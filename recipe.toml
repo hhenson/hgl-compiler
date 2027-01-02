@@ -348,7 +348,8 @@ paths = [
     "crates/hgl_program/src/body/build/**",
     "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
     "crates/hgl_rust/src/nodes/**",
-    "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_diagnostics/src/**", "crates/hgl_fetch/src/**", "crates/hgl_lexer/src/**",
+    "crates/hgl_manifest/src/**", "crates/hgl_parser/src/**",
     "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_stamp_and_path/src/**",
     "crates/hgl_test_paths/src/**", "crates/hgl_value_rules/src/**",
     # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
@@ -361,6 +362,7 @@ paths = [
     "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
@@ -614,7 +616,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "runtime-changed"
 compile = "build"
-on = ["pull-request"]
+on = ["pull-request", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -644,7 +646,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 [[step]]
 name = "macos-runtime-changed"
 compile = "build"
-on = ["pull-request"]
+on = ["pull-request", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -676,7 +678,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "pr-test-programs"
 compile = "suites"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -688,7 +690,7 @@ set -eu
 if git log -1 --format=%s | grep -q '^Batch: merge #'; then
     note="$HGL_AI_BUILD_DIR/pr-group"
     mkdir -p "$note"
-    printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"
+    printf '#!/bin/sh\necho "A landing group runs no tests: they run on landed main."\n' > "$note/hgl-tests"
     chmod 755 "$note/hgl-tests"
     tar -C "$note" -czf "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" hgl-tests
     exit 0

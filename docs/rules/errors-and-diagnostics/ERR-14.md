@@ -62,3 +62,9 @@ hgl-rust: partial
   which that published nothing. A `T?` place takes null for it, and a
   `result<delta<T>, error>` the failure, which is not the `ok` of a published null (#5307).
   Left: an input that holds a window in a field or an entry. Its `delta_value` is refused by name.
+- A plain read of a part at an index or a key known as the node runs fails with
+  `value.unset_read` where the part has no value, also where its type is nullable, in generic
+  code too. A nullable part is null there only under `all_valid` of its parent (TIME-9). A
+  struct or a tuple read whole takes its unset optional parts as null, and fails for any other (#5947).
+  Left: the `result<T, error>` and `T?` forms of such a read, a part that an inferred `let`
+  holds, and a dictionary whose entries are nullable scalars.

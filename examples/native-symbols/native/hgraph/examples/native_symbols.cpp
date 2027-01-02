@@ -6,6 +6,7 @@
 #include <cctype>
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace hgl_native::examples_hgl::native_symbols_hgl::n_
 {
@@ -47,5 +48,23 @@ bool Symbol_hgl::same(const data& lhs, const data& rhs) { return lhs.name == rhs
 Symbol_hgl symbol_of_hgl(const ::hgraph::Str& text_hgl)
 {
     return {::std::make_shared<const Symbol_hgl::data>(desk_symbol_hgl(text_hgl).value_or(""), text_hgl)};
+}
+
+::hgraph::Str heading_hgl(const ::hglrt::description& R_hgl)
+{
+    ::std::string names;
+    for (const auto& field : R_hgl.fields)
+    {
+        if (!names.empty())
+        {
+            names += ",";
+        }
+        names += field.name;
+        if (field.has_default)
+        {
+            names += "?";
+        }
+    }
+    return ::hgraph::Str{names};
 }
 }

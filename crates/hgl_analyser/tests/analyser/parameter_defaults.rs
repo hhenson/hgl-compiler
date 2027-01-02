@@ -204,6 +204,36 @@ fn an_omitted_default_keeps_the_path_through_another_default() {
     }
 }
 
+/// GEN-7p, condition 3, ERR-9: two calls in one default need the same default.
+/// Its fault is one error, which names each of them, also where another default
+/// stands between.
+#[test]
+fn two_calls_in_one_default_are_both_named() {
+    let choose = "const fn choose<T>(fallback: T = 1) -> T => fallback\n";
+    let through = "const fn through<T>(fallback: T = choose<T>()) -> T => fallback\n";
+    for (called, ways) in [("choose", 2), ("through", 1)] {
+        let checked = module(&format!(
+            "{choose}{through}\
+             const fn with_default<T>(v: tuple<T, T> = ({called}<T>(), {called}<T>())) -> tuple<T, T> => v\n\
+             const fn wrong() -> tuple<str, str> => with_default<str>()\n\
+             const fn okay() -> tuple<i64, i64> => with_default<i64>()\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:40 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+        let named = |instance: &str| {
+            let label = format!("this call makes the instance `{instance}<str>`");
+            checked.report.matches(&label).count()
+        };
+        assert_eq!(named("choose"), ways, "{}", checked.report);
+        assert_eq!(named(called), 2, "{}", checked.report);
+        assert_eq!(named("with_default"), 1, "{}", checked.report);
+    }
+}
+
 /// UNIT-8 and GEN-7: only an actual omission makes a default's helper.
 #[test]
 fn a_default_helper_uses_the_call_that_omits_the_default() {
@@ -2012,7 +2042,7 @@ const KIND: &str = concat!(
 /// A test that declares the candidate and asserts `call`.
 fn declaring(call: &str) -> String {
     format!(
-        "test declares {{\n    impl const fn kind(value: i64) -> i64 => 1\n    assert {call} == 1\n}}\n"
+        "test declares {{\n    impl const fn kind(value: i64) -> i64 => 1\n    assert {call} == 0\n}}\n"
     )
 }
 
@@ -2070,11 +2100,11 @@ fn call_of(program: &hgl_analyser::Program, body: &hgl_analyser::hir::Body, name
     found.unwrap_or_else(|| panic!("no call of `{name}`"))
 }
 
-/// A call in a default that a test's call leaves out selects a test's
-/// candidate (#771). An ordinary caller takes the production candidate. TST-26
-/// proposes that the test's call does too, which is left (#5706).
+/// TST-26: a default that a module declares has the value it has without the
+/// candidates of tests, also where a test's call leaves the argument out
+/// (#5706).
 #[test]
-fn a_default_selects_among_the_candidates_of_the_tests() {
+fn a_default_keeps_the_production_candidate_in_a_test() {
     for (declared, name) in [
         ("const fn taken(k: i64 = kind(7)) -> i64 => k\n", "taken"),
         ("const fn taken{k: i64 = kind(7)}() -> i64 => k\n", "taken"),
@@ -2108,7 +2138,7 @@ fn a_default_selects_among_the_candidates_of_the_tests() {
         let program = &checked.program;
         let unit = checked.modules()[0];
         let tested = call_of(program, unit.test_bodies[0].as_ref().unwrap(), name);
-        assert!(takes_a_test_candidate(program, &tested), "{source}");
+        assert!(!takes_a_test_candidate(program, &tested), "{source}");
         let ordinary = unit
             .declarations
             .iter()
@@ -2116,6 +2146,37 @@ fn a_default_selects_among_the_candidates_of_the_tests() {
             .unwrap();
         let ordinary = call_of(program, unit.bodies[ordinary].as_ref().unwrap(), name);
         assert!(!takes_a_test_candidate(program, &ordinary), "{source}");
+    }
+}
+
+/// TST-1: what a test declares is worked out with the candidates of tests, a
+/// default among it, and so is an argument that a test writes.
+#[test]
+fn a_default_of_a_test_selects_among_the_candidates_of_the_tests() {
+    for declared in [
+        "const fn own(k: i64 = kind(7)) -> i64 => k",
+        "const fn own{k: i64 = kind(7)}() -> i64 => k",
+        "const fn own(k: i64 = inner(7)) -> i64 => k",
+    ] {
+        let source = format!(
+            "{KIND}const fn inner(value: i64) -> i64 => kind(value)\n\
+             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             test declares {{\n    impl const fn kind(value: i64) -> i64 => 1\n    \
+             {declared}\n    assert own() == 1\n    assert taken(kind(7)) == 1\n}}\n"
+        );
+        let checked = module(&source);
+        assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+        let program = &checked.program;
+        let body = checked.modules()[0].test_bodies[0].as_ref().unwrap();
+        let own = call_of(program, body, "own");
+        assert!(takes_a_test_candidate(program, &own), "{source}");
+        let ExprKind::Call { arguments, .. } = call_of(program, body, "taken").kind else {
+            panic!("a call");
+        };
+        let ExprKind::Call { callee, .. } = &arguments[0].value.kind else {
+            panic!("the argument calls the operator");
+        };
+        assert!(selects_a_test_candidate(program, callee), "{source}");
     }
 }
 
@@ -2151,20 +2212,20 @@ fn a_module_constant_keeps_the_production_candidate() {
     ));
 }
 
-/// TST-1, GEN-6: a default that no longer selects one candidate with those of
-/// the tests is reported at the test's call: one that leaves it out, or one
-/// that reaches a body or an `expect` line that does (GEN-7, FN-20).
+/// TST-26, GEN-6: two candidates of a test that tie for the call in a default of
+/// a module take nothing from it, wherever the test's calls leave it out (GEN-7,
+/// FN-20). A test's own default that they tie for is reported.
 #[test]
-fn a_default_ambiguous_among_the_tests_candidates_is_reported() {
-    let errors = |helpers: &str, call: &str| {
+fn a_default_ambiguous_among_the_tests_candidates_is_reported_for_a_test_alone() {
+    let errors = |helpers: &str, own: &str, call: &str| {
         let checked = module(&format!(
             "operator pair<A, B>(a: A, b: B) -> i64\n\
              impl const fn pair<A, B>(a: A, b: B) -> i64 => 0\n\
              const fn taken(k: i64 = pair(1, 2)) -> i64 => k\n\
              {helpers}test ties {{\n    \
              impl const fn pair<A>(a: A, b: i64) -> i64 => 1\n    \
-             impl const fn pair<B>(a: i64, b: B) -> i64 => 2\n    \
-             assert {call} == 1\n}}\n"
+             impl const fn pair<B>(a: i64, b: B) -> i64 => 2\n{own}    \
+             assert {call} == 0\n}}\n"
         ));
         let mut errors = checked.summary();
         errors.retain(|line| !line.contains("warning/"));
@@ -2173,65 +2234,79 @@ fn a_default_ambiguous_among_the_tests_candidates_is_reported() {
     let outer = "const fn outer() -> i64 => taken()\n";
     let farther = format!("{outer}const fn farther() -> i64 => outer()\n");
     let lines =
-        "const fn lined() -> i64\n    expect taken() == 0 raises \"numeric.out_of_range\"\n=> 1\n";
-    for (helpers, call, at) in [
-        (outer, "taken()", "9:12"),
-        (outer, "outer()", "9:12"),
-        (&farther, "farther()", "10:12"),
-        (lines, "lined()", "11:12"),
+        "const fn lined() -> i64\n    expect taken() == 0 raises \"numeric.out_of_range\"\n=> 0\n";
+    for (helpers, call) in [
+        (outer, "taken()"),
+        (outer, "outer()"),
+        (&farther, "farther()"),
+        (lines, "lined()"),
     ] {
-        assert_eq!(
-            errors(helpers, call),
-            [format!("m.hgl:{at} operator/operator.ambiguous GEN-5")],
-            "{helpers}{call}"
-        );
+        assert_eq!(errors(helpers, "", call), [""; 0], "{helpers}{call}");
     }
-    // A body that gives the argument leaves nothing out.
-    let given = "const fn outer() -> i64 => taken(1)\n";
-    assert!(errors(given, "outer()").is_empty());
+    let own = "    const fn own(k: i64 = pair(1, 2)) -> i64 => k\n";
+    let found = errors("", own, "own()");
+    assert!(
+        !found.is_empty()
+            && (found.iter()).all(|line| line.ends_with("operator/operator.ambiguous GEN-5")),
+        "{found:?}"
+    );
 }
 
-/// UNIT-8, TST-1: a default that needs itself through a test's candidate is
-/// reported where it is written, as one through a production candidate is. One
-/// that the candidate gives its argument ends.
+/// UNIT-8, TST-26: a default of a module never reaches a test's candidate, so
+/// that candidate may leave it out. TST-1: one that the test declares itself
+/// needs itself through it, and is reported where it is written.
 #[test]
 fn a_default_that_needs_itself_through_a_tests_candidate_is_reported() {
-    let checked = |body: &str| {
+    let relays = "const fn relay(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+                  const fn farther(f: const fn(i64) -> i64) -> i64 => relay(f)\n\
+                  const fn unused(f: const fn(i64) -> i64) -> i64 => 1\n";
+    let defaults = [
+        "const fn taken(k: i64 = kind(7)) -> i64 => k\n",
+        "const fn whole{k: i64 = kind(7)}(x: i64) -> i64 => x + k\n",
+    ];
+    let of_module = |body: &str| {
         module(&format!(
-            "{KIND}const fn taken(k: i64 = kind(7)) -> i64 => k\n\
-             const fn relay(f: const fn(i64) -> i64) -> i64 => f(1)\n\
-             const fn farther(f: const fn(i64) -> i64) -> i64 => relay(f)\n\
-             const fn unused(f: const fn(i64) -> i64) -> i64 => 1\n\
-             const fn whole{{k: i64 = kind(7)}}(x: i64) -> i64 => x + k\n\
-             test t {{\n    \
-             impl const fn kind(value: i64) -> i64 => {body}\n    assert taken() == 1\n}}\n"
+            "{KIND}{relays}{}test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => {body}\n    assert taken() == 0\n}}\n",
+            defaults.concat()
+        ))
+    };
+    let of_test = |body: &str| {
+        module(&format!(
+            "{KIND}{relays}test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => {body}\n    {}    {}    \
+             assert taken() == 1\n}}\n",
+            defaults[0], defaults[1]
         ))
     };
     // FN-17: a function given counts where the body called invokes it.
     for (body, at) in [
-        ("taken()", "4:25"),
-        ("relay(fn(x) => taken())", "4:25"),
-        ("farther(fn(x) => taken())", "4:25"),
-        ("relay(fn(x) => relay(fn(y) => taken()))", "4:25"),
-        ("(fn(x: i64) -> i64 => taken())(1)", "4:25"),
+        ("taken()", "9:29"),
+        ("relay(fn(x) => taken())", "9:29"),
+        ("farther(fn(x) => taken())", "9:29"),
+        ("relay(fn(x) => relay(fn(y) => taken()))", "9:29"),
+        ("(fn(x: i64) -> i64 => taken())(1)", "9:29"),
         // A named function given leaves out its own configuration.
-        ("relay(whole)", "8:25"),
+        ("relay(whole)", "10:29"),
     ] {
-        let checked = checked(body);
+        let checked = of_test(body);
         assert_eq!(
             checked.summary(),
             [format!("m.hgl:{at} name/default.cycle UNIT-8")],
             "{body}\n{}",
             checked.report
         );
+        let checked = of_module(body);
+        assert!(checked.summary().is_empty(), "{body}\n{}", checked.report);
     }
     for body in [
         "taken(1)",
         "relay(fn(x) => taken(x))",
         "unused(fn(x) => taken())",
     ] {
-        let checked = checked(body);
-        assert!(checked.summary().is_empty(), "{body}\n{}", checked.report);
+        for checked in [of_test(body), of_module(body)] {
+            assert!(checked.summary().is_empty(), "{body}\n{}", checked.report);
+        }
     }
 }
 
@@ -2256,15 +2331,15 @@ fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
             "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
              impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
              const fn relay<T>(f: const fn(i64) -> i64, x: T) -> i64 => apply(f, x)\n\
-             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
              test t {{\n    \
              impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
              impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken(), {chosen})\n    \
+             const fn taken(k: i64 = kind(7)) -> i64 => k\n    \
              assert taken() == 1\n{other}}}\n"
         );
         let checked = module(&source);
         let expected: &[&str] = if cycles {
-            &["m.hgl:7:25 name/default.cycle UNIT-8"]
+            &["m.hgl:10:29 name/default.cycle UNIT-8"]
         } else {
             &[]
         };
@@ -2272,18 +2347,113 @@ fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
     }
 }
 
-/// GEN-16, TST-1: a call that the `requires` answers has the answer that the
-/// tests' candidates give for the types of the call.
+/// UNIT-8, TYPE-5, FN-17, TST-1: a field or helper default declared in a named
+/// or unnamed test context that closes a cycle through a module callback is
+/// still reported, whether a test declares a candidate (called or uncalled) or
+/// only a type, and respects a test candidate that changes whether the callback
+/// is invoked.
 #[test]
-fn a_required_call_of_a_default_has_the_tests_answer() {
+fn a_field_default_callback_cycle_in_a_test_is_reported() {
+    for use_point in ["assert true", "assert Point().x == 1"] {
+        let source = format!(
+            "{KIND}const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => 1\n    \
+             struct Point {{ x: i64 = apply(fn(n) => Point().x) }}\n    \
+             {use_point}\n}}\n"
+        );
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:7:29 name/default.cycle UNIT-8"],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+    // Unnamed test context (`test_only` with `test_owner: None`): both a
+    // shared struct field default and a shared helper parameter default.
+    for (shared, at, use_it) in [
+        (
+            "struct Point { x: i64 = apply(fn(n) => Point().x) }",
+            "6:29",
+            "assert Point().x == 1",
+        ),
+        (
+            "const fn shared(k: i64 = apply(fn(n) => shared())) -> i64 => k",
+            "6:30",
+            "assert shared() == 1",
+        ),
+    ] {
+        for body in ["assert true", use_it] {
+            let source = format!(
+                "{KIND}const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+                 test {{\n    {shared}\n}}\n\
+                 test t {{\n    impl const fn kind(value: i64) -> i64 => 1\n    {body}\n}}\n"
+            );
+            let checked = module(&source);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
+    for (production, tests, cycles) in [("f(1)", "1", false), ("1", "f(1)", true)] {
+        let source = format!(
+            "operator drive<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn drive<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
+             const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => drive(f, x)\n\
+             test t {{\n    \
+             impl const fn drive(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             struct Point {{ x: i64 = apply(fn(n) => Point().x, 1) }}\n    \
+             assert Point().x == 1\n}}\n"
+        );
+        let checked = module(&source);
+        let expected: &[&str] = if cycles {
+            &["m.hgl:7:29 name/default.cycle UNIT-8"]
+        } else {
+            &[]
+        };
+        assert_eq!(checked.summary(), expected, "{source}\n{}", checked.report);
+    }
+    // A test declaring a type alone (with an abstract comparison in scope)
+    // still checks its field default through the ordinary cycle graph.
+    let type_only = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "const fn same(a: Base, b: Base) -> bool => a == b\n",
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n",
+        "test t {\n",
+        "    struct Child : Base {}\n",
+        "    struct Point { x: i64 = apply(fn(n) => Point().x) }\n",
+        "    assert true\n",
+        "}\n",
+    );
+    let checked = module(type_only);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:29 name/default.cycle UNIT-8"],
+        "{type_only}\n{}",
+        checked.report
+    );
+}
+
+/// GEN-16, TST-26: a call of a default that the `requires` answers has the
+/// answer that the module's own candidates give for the types of the call. One
+/// in a test's own default has the tests' (TST-1).
+#[test]
+fn a_required_call_of_a_default_has_the_answer_of_its_declaration() {
     let checked = module(concat!(
         "operator mk<T>(value: T?) -> i64\n",
         "impl const fn mk<T>(value: T?) -> i64 => 0\n",
         "const fn taken<T>(k: i64 = mk<T>(null)) -> i64 requires mk(T?) -> i64 => k\n",
         "test t {\n",
         "    impl const fn mk(value: i64?) -> i64 => 1\n",
-        "    assert taken<i64>() == 1\n",
+        "    const fn own<T>(k: i64 = mk<T>(null)) -> i64 requires mk(T?) -> i64 => k\n",
+        "    assert taken<i64>() == 0\n",
         "    assert taken<str>() == 0\n",
+        "    assert own<i64>() == 1\n",
+        "    assert own<str>() == 0\n",
         "}\n",
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
@@ -2303,79 +2473,372 @@ fn a_required_call_of_a_default_has_the_tests_answer() {
             }
         },
     );
-    assert_eq!(taken, [true, false]);
+    assert_eq!(taken, [false, false, true, false]);
 }
 
-/// UNIT-8, GEN-2d, TST-1 (#5324): a generic default that needs itself through a
-/// test's candidate is reported as a parameter's is: of a function, of an
-/// operator's candidate and one that the operator declares. One that the call
-/// in the candidate gives ends.
+/// UNIT-8, GEN-2d, TST-1 (#5324): a generic default that a test declares and that
+/// needs itself through the test's candidate is reported as a parameter's is: of
+/// a function, of an operator's candidate and one that the operator declares. One
+/// that the call in the candidate gives ends. TST-26: a module's never reaches it.
 #[test]
 fn a_generic_default_that_needs_itself_through_a_tests_candidate_is_reported() {
     for (declared, call, given, at) in [
         (
-            "const fn taken<const k: i64 = kind(7)>() -> i64 => k\n",
+            &["const fn taken<const k: i64 = kind(7)>() -> i64 => k\n"][..],
             "taken()",
             "taken<1>()",
-            "4:31",
+            "6:35",
         ),
         (
-            "operator taken(x: i64) -> i64\n\
-             impl const fn taken<const k: i64 = kind(7)>(x: i64) -> i64 => k\n",
+            &[
+                "operator taken(x: i64) -> i64\n",
+                "impl const fn taken<const k: i64 = kind(7)>(x: i64) -> i64 => k\n",
+            ],
             "taken(1)",
             "taken(1, k: 2)",
-            "5:36",
+            "7:40",
         ),
         (
-            "operator taken<const k: i64 = kind(7)>(x: i64) -> i64\n\
-             impl const fn taken<const k: i64>(x: i64) -> i64 => k\n",
+            &[
+                "operator taken<const k: i64 = kind(7)>(x: i64) -> i64\n",
+                "impl const fn taken<const k: i64>(x: i64) -> i64 => k\n",
+            ],
             "taken(1)",
             "taken<2>(1)",
-            "4:31",
+            "6:35",
         ),
     ] {
-        let found = |body: &str| {
+        let of_test = |body: &str| {
+            let own: String = (declared.iter())
+                .map(|line| format!("    {line}"))
+                .collect();
             module(&format!(
-                "{KIND}{declared}test t {{\n    \
-                 impl const fn kind(value: i64) -> i64 => {body}\n    \
+                "{KIND}test t {{\n    impl const fn kind(value: i64) -> i64 => {body}\n{own}    \
                  assert {call} == 1\n}}\n"
             ))
         };
-        let cycle = found(call);
+        let of_module = |body: &str| {
+            module(&format!(
+                "{KIND}{}test t {{\n    impl const fn kind(value: i64) -> i64 => {body}\n    \
+                 assert {call} == 0\n}}\n",
+                declared.concat()
+            ))
+        };
+        let cycle = of_test(call);
         assert_eq!(
             cycle.summary(),
             [format!("m.hgl:{at} name/default.cycle UNIT-8")],
-            "{declared}\n{}",
+            "{declared:?}\n{}",
             cycle.report
         );
-        let ends = found(given);
-        assert!(ends.summary().is_empty(), "{declared}\n{}", ends.report);
+        for ends in [of_test(given), of_module(call), of_module(given)] {
+            assert!(ends.summary().is_empty(), "{declared:?}\n{}", ends.report);
+        }
     }
 }
 
-/// GEN-2d, GEN-7, TST-1 (#5324): what a generic default selects in the tests'
-/// view is what the types of each call say. The test's candidate takes an
-/// `i64`, so only the default that reads one needs itself.
+/// GEN-2d, GEN-7, TST-26: a generic default of a module that reads what the call
+/// gives selects without the candidates of tests too, whatever the types are.
 #[test]
-fn a_generic_default_needs_itself_for_the_types_of_its_call() {
-    let found = |asserted: &str| {
-        module(&format!(
-            "{KIND}const fn taken<T, const x: T, const k: i64 = kind(x)>() -> i64 => k\n\
-             test t {{\n    \
-             impl const fn kind(value: i64) -> i64 => taken<i64, 1>()\n{asserted}}}\n"
-        ))
-    };
-    let of_bool = "    assert taken<bool, true>() == 0\n";
-    let of_i64 = "    assert taken<i64, 1>() == 1\n";
-    let apart = found(of_bool);
-    assert!(apart.summary().is_empty(), "{}", apart.report);
-    for asserted in [format!("{of_bool}{of_i64}"), format!("{of_i64}{of_bool}")] {
-        let checked = found(&asserted);
+fn a_generic_default_of_a_module_reaches_no_tests_candidate() {
+    let checked = module(&format!(
+        "{KIND}const fn taken<T, const x: T, const k: i64 = kind(x)>() -> i64 => k\n\
+         test t {{\n    \
+         impl const fn kind(value: i64) -> i64 => taken<i64, 1>()\n    \
+         assert taken<i64, 1>() == 0\n    \
+         assert taken<bool, true>() == 0\n}}\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// UNIT-8, GEN-10c, CTRL-16: the arm of a default that a test of a type
+/// selects is judged for the call that takes the default, at that call, and
+/// for no call that gives the argument.
+#[test]
+fn a_type_test_in_a_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+const fn gives_on<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs, 7)
+const fn leaves_out<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs)
+const fn given_on() -> i64 => gives_on((1,))
+const fn fitting_on() -> i64 => leaves_out((1, 2))
+const fn taken_on() -> i64 => leaves_out((1,)) #! type/generic.argument_count GEN-10
+const fn option<T, ...Ts>{n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }}(x: T, xs: tuple<...Ts>) -> i64 => n
+const fn set_given() -> i64 => option{n: 7}(1, (1,))
+const fn set_taken() -> i64 => option(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-3: so are the `requires` of the structs that the arm applies,
+/// in their fields too.
+#[test]
+fn a_type_test_in_a_default_holds_its_structs_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn direct<T>(x: T, n: i64 = if T is i64 { unit<Text<T>>() } else { 0 }) -> i64 => n
+const fn inner<T>(x: T, n: i64 = if T is i64 { unit<Holds<T>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => direct(1, 7) + inner(1, 7)
+const fn other_arm() -> i64 => direct(true) + inner(true)
+const fn direct_taken() -> i64 => direct(1) #! constraint/requires.unmet GEN-3
+const fn inner_taken() -> i64 => inner(1) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// UNIT-8, TYPE-10: a list's size in such an arm is part of a type, so one that
+/// fails with the call's arguments is told at each call that takes the default,
+/// and not where the default is written.
+#[test]
+fn a_failing_size_in_a_default_is_told_at_each_call_that_leaves_it_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn slots<T, const N: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => slots<i64, 0>(1, 7)
+const fn fitting() -> i64 => slots<i64, 5>(1)
+const fn other_arm() -> i64 => slots<str, 0>("a")
+const fn first() -> i64 => slots<i64, 0>(1) #! type/constant.failure TYPE-10
+const fn second() -> i64 => slots<i64, 0>(2) #! type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-7p, condition 3, ERR-9: one call outside every generic body that
+/// leads twice to one failing default is told once, with both ways: two calls in
+/// one body, and one call in each of two.
+#[test]
+fn a_default_that_fails_by_two_ways_is_told_once_at_the_outside_call() {
+    let slots = "\
+const fn slots<T, const N: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+";
+    for (bodies, line) in [
+        (
+            "const fn both<T, const N: i64>(x: T) -> i64 => slots<T, N>(x) + slots<T, N>(x)\n",
+            9,
+        ),
+        (
+            "const fn one<T, const N: i64>(x: T) -> i64 => slots<T, N>(x)\n\
+             const fn two<T, const N: i64>(x: T) -> i64 => slots<T, N>(x)\n\
+             const fn both<T, const N: i64>(x: T) -> i64 => one<T, N>(x) + two<T, N>(x)\n",
+            11,
+        ),
+    ] {
+        let checked = module(&format!(
+            "{slots}{bodies}const fn bad() -> i64 => both<i64, 0>(1)\n\
+             const fn good() -> i64 => both<i64, 5>(1)\n"
+        ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:4:46 name/default.cycle UNIT-8"],
-            "{asserted}\n{}",
+            [format!("m.hgl:{line}:26 type/constant.failure TYPE-10")],
+            "{}",
+            checked.report
+        );
+        let label = "this call makes the instance `slots<i64, 0>`";
+        assert_eq!(
+            checked.report.matches(label).count(),
+            2,
+            "{}",
             checked.report
         );
     }
+}
+
+/// UNIT-8, FN-19, GEN-7p: a default on a pack's keys is read where a forwarded
+/// pack gives them. What the struct in its arm applies is told at the call
+/// outside every generic body.
+#[test]
+fn a_forwarded_pack_tells_a_defaults_struct_at_the_outside_call() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const First: i64 = 0
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn config<T, ...Ps>{n: i64 = if First in arg_keys(Ps) { if T is i64 { unit<Holds<T>>() } else { 0 } } else { 0 }}(x: T, items: ...Ps) -> i64 => n
+const fn gives_on<T, ...Ps>(x: T, items: ...Ps) -> i64 => config{n: 7}(x, ...items)
+const fn leaves_out<T, ...Ps>(x: T, items: ...Ps) -> i64 => config(x, ...items)
+const fn given() -> i64 => gives_on(1, true)
+const fn no_key() -> i64 => leaves_out(1)
+const fn other_arm() -> i64 => leaves_out("a", true)
+const fn taken() -> i64 => leaves_out(1, true) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-7j, TYPE-1: an `instantiate` makes no call and takes no default,
+/// so a key in an arm of one does not reject it. A key in the body does.
+#[test]
+fn an_instantiate_is_not_judged_for_a_type_test_in_a_default() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn unit<T>() -> i64 => 1
+const fn in_default<T>(x: T, n: i64 = if T is f64 { unit<set<T>>() } else { 0 }) -> i64 => n
+const fn in_body<T>(x: T) -> i64 => if T is f64 { unit<set<T>>() } else { 0 }
+instantiate in_default<f64>
+instantiate in_body<i64>
+instantiate in_body<f64> #! type/key.unstable TYPE-1
+const fn given() -> i64 => in_default(1.5, 7)
+const fn taken() -> i64 => in_default(1.5) #! type/key.unstable TYPE-1
+"#,
+    )]);
+}
+
+/// GEN-6g, UNIT-8: a candidate takes its operator's default only where the call
+/// leaves the argument out, so the arm is judged only there.
+#[test]
+fn a_type_test_in_an_inherited_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+operator pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64
+impl const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-3, TYPE-10: a size that fails in one arm hides no `requires` that
+/// does not hold in another. That the `null` beside it does not fit the type at
+/// fault only follows from it, and is not told.
+#[test]
+fn a_failing_size_in_a_default_leaves_an_unmet_requirement_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+const fn unit<T>() -> i64 => 1
+const fn both<T, const N: i64>(x: T, n: i64 = (if T is i64 { unit<Text<T>>() } else { 0 }) + (if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+})) -> i64 => n
+const fn given() -> i64 => both<i64, 0>(1, 7)
+const fn other_arm() -> i64 => both<str, 0>("a")
+const fn size_fits() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
+const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, EXPR-5, TYPE-10: in the arm of a failing size, a value that does not
+/// fit another type is told, as it has a cause of its own. One that does not
+/// fit the type at fault is not, nor is a later use of the name of that type.
+#[test]
+fn a_failing_size_in_a_default_leaves_another_mismatch_in_its_arm_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const N: i64, const M: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    let again: list<i64, M>? = xs
+    let ys: list<i64, M> = [1]
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2>(1, 7)
+const fn other_arm() -> i64 => both<str, 0, 2>("a")
+const fn fitting() -> i64 => both<i64, 10, 1>(1)
+const fn size_fails() -> i64 => both<i64, 0, 1>(1) #! type/constant.failure TYPE-10
+const fn misfits() -> i64 => both<i64, 5, 2>(1) #! type/type.mismatch TYPE-10
+const fn taken() -> i64 => both<i64, 0, 2>(1) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-3, TYPE-10: a failing size hides no `requires` that does not hold
+/// of a struct in the same written type.
+#[test]
+fn a_failing_size_in_a_default_leaves_a_requirement_in_its_type_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+const fn both<T, const N: i64>(x: T, n: i64 = if !(T is f64) {
+    let xs: tuple<Text<T>, list<i64, 10 // N>>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => both<i64, 0>(1, 7)
+const fn other_arm() -> i64 => both<f64, 0>(1.0)
+const fn fitting() -> i64 => both<str, 5>("a")
+const fn size_fails() -> i64 => both<str, 0>("a") #! type/constant.failure TYPE-10
+const fn unmet() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
+const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-7j, TYPE-10 (#5925): in a loop pass of a selected default arm, a
+/// failing size (`10 // k` at `k = 0`) is read as unknown so no follow-on
+/// `type.mismatch` is told beside it, while an independent mismatch stays
+/// visible and the `k = 1` pass still checks normally.
+#[test]
+fn a_failing_size_in_a_default_loop_pass_adds_no_follow_on_mismatch() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const S: i64, const M: i64, ...Ts>(
+    x: T,
+    xs: tuple<...Ts>,
+    n: i64 = if T is i64 {
+        for k in arg_keys(Ts) {
+            if k == S {
+                let empty: list<i64, 10 // k>? = null
+                let ys: list<i64, 10 // k>? = if k == 0 { [1] } else { empty }
+                let again: list<i64, 10>? = ys
+                let zs: list<i64, M> = [1]
+            }
+        }
+        1
+    } else {
+        0
+    },
+) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2), 7)
+const fn other_arm() -> i64 => both<str, 0, 2, i64, i64>("a", (1, 2))
+const fn k_one_fits() -> i64 => both<i64, 1, 1, i64, i64>(1, (1, 2))
+const fn k_one_misfits() -> i64 => both<i64, 1, 2, i64, i64>(1, (1, 2)) #! type/type.mismatch TYPE-10
+const fn k_zero_size_fails() -> i64 => both<i64, 0, 1, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10
+const fn k_zero_and_mismatch() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
+"#,
+    )]);
 }

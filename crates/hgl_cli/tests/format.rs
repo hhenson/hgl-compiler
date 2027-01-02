@@ -259,6 +259,43 @@ fn with_no_path_no_link_in_a_library_is_followed() {
     assert!(errors.contains("cannot resolve"), "{errors}");
 }
 
+/// A directory of a library that may not be searched fails nothing either: a
+/// link of the project's own that leads into it, or through it, is left out.
+#[cfg(unix)]
+#[test]
+fn with_no_path_a_link_into_an_unreadable_directory_of_a_library_is_left_out() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let directory = scratch("unreadable_directory");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    let library = write(&directory, "curves/closed/a.hgl", UGLY);
+    write(&directory, "curves/closed/below/b.hgl", UGLY);
+    let own = write(&directory, "own.hgl", UGLY);
+    for (name, target) in [
+        ("a.hgl", "curves/closed/a.hgl"),
+        ("below", "curves/closed/below"),
+        ("back", "curves/closed/../hgl.toml"),
+    ] {
+        symlink(target, directory.join(name)).unwrap();
+    }
+    let closed = directory.join("curves/closed");
+    let set = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o000);
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(&directory)
+        .arg("format")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the hgl binary runs");
+    // Before any assertion, so that the next run can clear the directory.
+    set(0o755);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+}
+
 /// A link that the system cannot follow is a fault of the project, also where
 /// its text names a library: `plain` is a file and has no `..`.
 #[cfg(unix)]
@@ -420,6 +457,207 @@ fn a_fetched_library_is_never_changed() {
     assert_eq!(run(&library, &["--check"]).status.code(), Some(1));
     assert_eq!(run(&directory, &["own.hgl"]).status.code(), Some(0));
     assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+}
+
+/// LIB-11: the cache may lie under the project's own `source`. With no path
+/// none of its libraries is visited, by a link neither.
+#[test]
+fn with_no_path_a_cache_inside_the_project_is_not_visited() {
+    let directory = scratch("cache_inside");
+    write(&directory, "hgl.toml", "source = ['.']\n");
+    let fetched = write(&directory, "cache/lib/commit/a.hgl", UGLY);
+    let own = write(&directory, "own.hgl", UGLY);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("cache/lib/commit", directory.join("linked")).unwrap();
+    let run = |arguments: &[&str]| {
+        Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(&directory)
+            .env("HGL_LIBRARY_CACHE", directory.join("cache"))
+            .arg("format")
+            .args(arguments)
+            .output()
+            .expect("the hgl binary runs")
+    };
+    let output = run(&["--check"]);
+    let listed = text(&output.stdout);
+    assert!(
+        listed.ends_with("1 file would change, 0 have the layout\n"),
+        "{listed}"
+    );
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&fetched).unwrap(), UGLY);
+}
+
+/// Runs `hgl format` with no path in the project at `directory`, which has its
+/// cache in `cache`. A file of the project's own is formatted, and the files
+/// `others` stay as they are.
+fn only_its_own_is_formatted(directory: &Path, others: &[&str]) {
+    let own = write(directory, "own.hgl", UGLY);
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(directory)
+        .env("HGL_LIBRARY_CACHE", directory.join("cache"))
+        .arg("format")
+        .output()
+        .expect("the hgl binary runs");
+    assert_eq!(output.status.code(), Some(0), "{own}: {output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT, "{own}");
+    for other in others {
+        assert_eq!(fs::read_to_string(other).unwrap(), UGLY, "{other}");
+    }
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// LIB-11: a `path` may lead into the cache, from the project or from a library
+/// of it. A fetched tree's root manifest is not read, so a wrong one stops
+/// nothing, whether it was fetched so or damaged since.
+#[test]
+fn with_no_path_a_path_library_in_the_cache_is_not_read() {
+    let tree = format!("cache/lib/{COMMIT}");
+    let through = format!("../{tree}");
+    for (name, dependency, near) in [
+        ("cache_direct", tree.as_str(), "."),
+        ("cache_through", "near", through.as_str()),
+    ] {
+        let directory = scratch(name);
+        let manifest =
+            format!("source = ['.']\n[dependencies]\nlib = {{ path = '{dependency}' }}\n");
+        write(&directory, "hgl.toml", &manifest);
+        let manifest = format!("source = ['.']\n[dependencies]\nfar = {{ path = '{near}' }}\n");
+        write(&directory, "near/hgl.toml", &manifest);
+        write(&directory, &format!("{tree}/hgl.toml"), "source = 1\n");
+        let fetched = write(&directory, &format!("{tree}/a.hgl"), UGLY);
+        let cache = hgl_fetch::Cache::new(directory.join("cache"));
+        cache.index_fixture("lib", COMMIT);
+        only_its_own_is_formatted(&directory, &[&fetched]);
+
+        write(&directory, &format!("{tree}/hgl.toml"), "source = 2\n");
+        assert!(!cache.has("lib", COMMIT), "{name}: it is damaged");
+        only_its_own_is_formatted(&directory, &[&fetched]);
+    }
+}
+
+/// LIB-7, LIB-11: only the root `NAME/COMMIT` of a fetched checkout is
+/// restricted to no local dependencies. A nested directory inside a valid
+/// checkout used by `path` can name local dependencies, which stay untouched.
+#[test]
+fn with_no_path_a_nested_path_library_in_a_fetched_checkout_is_read() {
+    let directory = scratch("cache_nested_path");
+    let checkout = format!("cache/bundle/{COMMIT}");
+    let inner = format!("{checkout}/inner");
+    write(
+        &directory,
+        "hgl.toml",
+        &format!("source = ['.']\n[dependencies]\ninner = {{ path = '{inner}' }}\n"),
+    );
+    write(
+        &directory,
+        &format!("{checkout}/hgl.toml"),
+        "source = ['hgl']\n[library]\nname = 'bundle'\n",
+    );
+    write(
+        &directory,
+        &format!("{inner}/hgl.toml"),
+        "source = ['.']\n[library]\nname = 'inner'\n\
+         [dependencies]\nsibling = { path = '../../../../sibling' }\n",
+    );
+    let nested = write(&directory, &format!("{inner}/a.hgl"), UGLY);
+    let cache = hgl_fetch::Cache::new(directory.join("cache"));
+    cache.index_fixture("bundle", COMMIT);
+    assert!(cache.has("bundle", COMMIT));
+
+    write(&directory, "sibling/hgl.toml", "source = ['.']\n");
+    let sibling = write(&directory, "sibling/b.hgl", UGLY);
+    only_its_own_is_formatted(&directory, &[&nested, &sibling]);
+}
+
+/// LIB-7, LIB-11: a library that was not fetched may name another by its
+/// directory, also where it lies below the cache (including where an
+/// `install.lock` of that library name sits in `.inventory`). That other one
+/// is not visited.
+#[test]
+fn with_no_path_an_ordinary_library_below_the_cache_is_read() {
+    for (name, local, sibling, lock) in [
+        ("cache_local", "cache/local", "../../sibling", None),
+        (
+            "cache_local_deep",
+            "cache/local/deep",
+            "../../../sibling",
+            None,
+        ),
+        (
+            "cache_install_lock",
+            "cache/lib/install.lock",
+            "../../../sibling",
+            Some("cache/.inventory/lib/install.lock"),
+        ),
+    ] {
+        let directory = scratch(name);
+        if let Some(lock) = lock {
+            write(&directory, lock, "");
+        }
+        let manifest = format!("source = ['.']\n[dependencies]\nlocal = {{ path = '{local}' }}\n");
+        write(&directory, "hgl.toml", &manifest);
+        let manifest =
+            format!("source = ['.']\n[dependencies]\nsibling = {{ path = '{sibling}' }}\n");
+        write(&directory, &format!("{local}/hgl.toml"), &manifest);
+        write(&directory, "sibling/hgl.toml", "source = ['.']\n");
+        let local = write(&directory, &format!("{local}/a.hgl"), UGLY);
+        let sibling = write(&directory, "sibling/b.hgl", UGLY);
+        only_its_own_is_formatted(&directory, &[&local, &sibling]);
+    }
+}
+
+/// LIB-12: as for the project's own, only a file is a manifest. A pipe is not
+/// opened: here it would give a manifest that is refused.
+#[cfg(unix)]
+#[test]
+fn with_no_path_a_librarys_manifest_that_is_a_pipe_is_not_read() {
+    let directory = scratch("manifest_pipe");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "a.hgl", UGLY);
+    fs::create_dir(directory.join("curves")).unwrap();
+    let pipe = directory.join("curves/hgl.toml");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // It waits for a reader, so a command that opens the pipe ends too.
+    let mut writer = Command::new("sh")
+        .args(["-c", "echo 'source = 1' > \"$0\""])
+        .arg(&pipe)
+        .spawn()
+        .unwrap();
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(&directory)
+        .args(["format", "--check"])
+        .output()
+        .expect("the hgl binary runs");
+    writer.kill().unwrap();
+    writer.wait().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+/// The row of the cheat sheet on `hgl format` with no path, in a copy of its
+/// sources: its own files are formatted, and the libraries beside them are not.
+#[test]
+fn the_cheat_sheets_libraries_are_not_visited() {
+    let directory = copied(&workspace().join("docs/cheat-sheet"), "sheet_libraries");
+    let own = write(&directory, "new.hgl", UGLY);
+    let libraries = ["curves/hgl/points.hgl", "units/hgl/rate.hgl"]
+        .map(|library| write(&directory, library, UGLY));
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(&directory)
+        .arg("format")
+        .output()
+        .expect("the hgl binary runs");
+    // Some of the sheet's sources show a syntax error.
+    assert_ne!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    for library in &libraries {
+        assert_eq!(fs::read_to_string(library).unwrap(), UGLY, "{library}");
+    }
 }
 
 /// LIB-9: with no path the manifest is the project's, as for `hgl check`.

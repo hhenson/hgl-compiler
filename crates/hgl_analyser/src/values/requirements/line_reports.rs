@@ -74,9 +74,10 @@ pub(super) fn tell_application(
         return;
     };
     path.retain(|call| !names(&diagnostics.as_slice()[index], call));
-    if !path.is_empty() {
-        let told = diagnostics.remove(index);
-        diagnostics.emit(with_making_calls(told, &[path]));
+    if path.is_empty() {
+        diagnostics.note(index);
+    } else {
+        diagnostics.amend(index, |told| with_making_calls(told, &[path]));
     }
 }
 
@@ -111,7 +112,7 @@ pub(in crate::values) fn tell_line_reports(
     for report in reports.as_slice() {
         if !in_line(report) {
             rest.emit(report.clone());
-        } else if !diagnostics.as_slice().contains(report) {
+        } else if !diagnostics.contains(report) {
             super::emit_instance_report(report.clone(), &paths, diagnostics);
         }
     }

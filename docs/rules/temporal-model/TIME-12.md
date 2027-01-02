@@ -12,6 +12,9 @@ analyser: partial
   includes direct anonymous calls with the enclosing instance's payload
   types (FN-7, #4729) and anonymous functions in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
+- Each application is a program of its own (UNIT-14): the uses of two
+  applications may differ, and those of a module or its tests are compared
+  with each application's (#5575, `application_candidates`).
 - A key read from a `str?` is as known as its value (ERR-12), and a constant
   that `map` hands to a named callback fixes that callback's `const` parameter
   (MAP-2). Left: a callback with a pack of its own, and a `const` of the

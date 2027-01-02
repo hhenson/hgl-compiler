@@ -16,6 +16,8 @@ mod core_target;
 #[cfg(all(test, unix))]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[cfg(unix)]
+mod includes;
 mod judge;
 mod launch;
 mod list_checks;
@@ -33,6 +35,8 @@ mod run_output;
 #[cfg(unix)]
 mod test_pack;
 mod unique;
+#[cfg(unix)]
+mod workspace;
 
 use core_target::CoreTarget;
 

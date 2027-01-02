@@ -58,6 +58,7 @@ mod channels;
 mod composites;
 mod configuration;
 mod control;
+mod described;
 mod dispatch;
 mod each;
 mod endpoints;
@@ -100,6 +101,7 @@ mod windows;
 
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
+pub(crate) use described::constant as description_constant;
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
 pub(crate) use struct_constants::register as register_struct_constants;
 pub(crate) use windows::add_window_overloads;
@@ -178,6 +180,9 @@ pub(crate) struct Piece {
     pub(crate) applied_parents: std::collections::BTreeMap<String, hgl_analyser::Type>,
     /// TYPE-9: large temporal schemas this piece names, in dependency order.
     pub(crate) schema_aliases: std::collections::BTreeMap<usize, std::sync::Arc<str>>,
+    /// The descriptions of types that its calls give to native functions
+    /// (NATIVE-7), each by its number in the module, with the C++ that defines it.
+    pub(crate) descriptions: std::collections::BTreeMap<usize, std::sync::Arc<str>>,
     /// The modules whose own native functions it calls (NATIVE-7): its unit
     /// includes the header of each one's provider and is linked with it.
     pub(crate) natives: std::collections::BTreeSet<usize>,
@@ -225,6 +230,7 @@ pub(crate) fn module(
         module: index,
         abstract_structs: &equality.parents,
         struct_schemas: Vec::new(),
+        descriptions: Vec::new(),
         provides,
         natives,
         equality,
@@ -330,6 +336,9 @@ struct Emitter<'a> {
     /// TYPE-9: completed temporal schemas by full struct application.
     /// A shared child needs one expansion across the module's pieces.
     struct_schemas: Vec<(hgl_analyser::Type, forms::StructSchema)>,
+    /// NATIVE-7: each type the module describes to a native function, by its
+    /// number.
+    descriptions: Vec<described::Description>,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
     /// The program's own native functions and their providers.

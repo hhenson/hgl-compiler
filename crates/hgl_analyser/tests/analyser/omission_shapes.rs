@@ -126,6 +126,197 @@ struct Nested<T> { held: Own<T> }
     );
 }
 
+/// GEN-10d, GEN-17, TYPE-12, TYPE-14: each pack of a struct is followed, in
+/// the struct itself and under one wrapper and two, so a wrapper changes
+/// nothing about what a null is. Every pack after the first takes one argument
+/// of a written application.
+#[test]
+fn each_pack_of_a_struct_says_what_a_null_is() {
+    use Null::{LeftOut, Published};
+
+    let shared = r#"module m
+struct S<const k: i64, ...As, ...Ps> { left: tuple<...As>
+    right: Ps[k] }
+struct Right<...As, ...Ps> { left: delta<tuple<...As>>
+    right: tuple<...Ps> }
+struct Left<...As, ...Ps> { left: tuple<...As>
+    right: delta<tuple<...Ps>> }
+struct Third<const k: i64, ...As, ...Bs, ...Cs> { first: As[k]
+    last: tuple<...Cs> }
+struct Passed<const k: i64, ...As, ...Ps> { inner: S<k, ...As, ...Ps> }
+struct Own<...As, ...Ps> { inner: S<0, ...As, atomic<list<i64>>>
+    right: delta<tuple<...Ps>> }
+struct Box<T> { member: T }
+"#;
+    let cases = [
+        ("S<0, i64, atomic<list<i64>>>", LeftOut),
+        ("S<0, atomic<list<i64>>, i64>", LeftOut),
+        ("S<0, i64, list<i64>>", Published),
+        ("Right<i64, atomic<list<i64>>>", LeftOut),
+        ("Right<atomic<list<i64>>, i64>", Published),
+        ("Left<i64, atomic<list<i64>>>", Published),
+        ("Left<atomic<list<i64>>, i64>", LeftOut),
+        ("Third<0, i64, str, i64, atomic<list<i64>>>", LeftOut),
+        ("Third<0, i64, str, atomic<list<i64>>, i64>", Published),
+        ("Third<0, i64, atomic<list<i64>>, i64, i64>", Published),
+        ("Third<1, i64, atomic<list<i64>>, i64, i64>", LeftOut),
+        ("Passed<0, i64, atomic<list<i64>>>", LeftOut),
+        ("Passed<0, i64, list<i64>>", Published),
+        ("Own<i64, atomic<list<i64>>>", Published),
+        ("Own<atomic<list<i64>>, i64>", LeftOut),
+    ];
+    for wrap in [
+        |ty: &str| format!("{ty}?"),
+        |ty: &str| format!("Box<{ty}>?"),
+        |ty: &str| format!("Box<Box<{ty}>>?"),
+    ] {
+        let wrapped = cases.map(|(ty, null)| (wrap(ty), null));
+        let wrapped: Vec<_> = (wrapped.iter())
+            .map(|(ty, null)| (ty.as_str(), *null))
+            .collect();
+        inputs_take(shared, &wrapped);
+    }
+}
+
+/// GEN-7d, GEN-10d, GEN-17, TYPE-14: what the `?` of a generic input is, is
+/// asked of each choice that the `requires` leaves, through the fields of a
+/// struct too. A null is no value of the local that holds the input where one
+/// choice makes the `?` a mark of omission. A connection that no choice of the
+/// key selects marks nothing, and a constant that selects nothing hides none.
+#[test]
+fn each_choice_of_a_requirement_says_what_a_null_is() {
+    let mut source = r#"module m
+struct Quote { bid: f64 }
+struct Trade { size: i64 }
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct First<const k: i64, ...Us> { inner: Pick<k, atomic<list<i64>>, ...Us> }
+struct Given<T> { held: First<1, T> }
+struct Own<T> { held: First<0, T> }
+struct Two<const k: i64, ...As, ...Ps> { left: tuple<...As>
+    right: Ps[k] }
+struct Third<const k: i64, ...As, ...Bs, ...Cs> { first: As[k]
+    last: tuple<...Cs> }
+struct Tag<const n: i64> { value: i64 }
+struct Box<T> { member: T }
+"#
+    .to_string();
+    let rejected = " #! type/type.mismatch TYPE-14";
+    for (index, (generics, ty, requires, mark)) in [
+        ("T", "Given<atomic<T>>?", "T in {Quote, Trade}", rejected),
+        (
+            "T",
+            "Box<Given<atomic<T>>>?",
+            "T in {Quote, Trade}",
+            rejected,
+        ),
+        ("T", "Own<atomic<T>>?", "T in {Quote, Trade}", ""),
+        ("T", "Given<atomic<T>>?", "T in {i64, str}", ""),
+        ("T", "Given<atomic<T>>?", "T in {Quote, i64}", rejected),
+        (
+            "T",
+            "Box<Two<0, i64, atomic<T>>>?",
+            "T in {Quote, Trade}",
+            rejected,
+        ),
+        ("T", "Box<Two<0, i64, atomic<T>>>?", "T in {i64, str}", ""),
+        (
+            "const k: i64",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1}",
+            rejected,
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) == i64 && type(N) == bool))",
+            "",
+        ),
+        (
+            "const k: i64, N, K",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) == type(K) && type(N) == i64 && type(K) == bool))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || !(type(N) != i64 || type(N) != bool))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) == i64 && type(N) != i64))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) in {i64, bool} && type(N) != i64 && type(N) != bool))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) in {i64, bool} && type(N) != i64))",
+            rejected,
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) in {i64, bool} && type(N) == bool))",
+            rejected,
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 1 || (type(N) == i64 && type(N) == bool))",
+            rejected,
+        ),
+        ("const k: i64", "First<k, atomic<i64>>?", "k in {0, 1}", ""),
+        (
+            "const k: i64",
+            "Third<k, i64, str, atomic<list<i64>>, i64, i64>?",
+            "k in {0, 1}",
+            "",
+        ),
+        (
+            "const k: i64",
+            "Third<k, i64, str, atomic<list<i64>>, i64, i64>?",
+            "k in {1, 2}",
+            rejected,
+        ),
+        (
+            "const n: i64, T",
+            "Box<Two<0, Tag<n>, atomic<T>>>?",
+            "T in {Quote, Trade}",
+            rejected,
+        ),
+        (
+            "const n: i64, T",
+            "Box<Two<0, Tag<n>, atomic<T>>>?",
+            "T in {i64, str}",
+            "",
+        ),
+        (
+            "const n: i64, T",
+            "Box<Third<0, Tag<n>, atomic<T>, i64, i64>>?",
+            "T in {Quote, Trade}",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            "fn clear{index}<{generics}>(x: {ty}) -> bool requires {requires} {{\n    \
+             when all_valid(x) {{\n        var held = x\n        \
+             held = null{mark}\n        return true\n    }}\n}}\n"
+        ));
+    }
+    marked(&[("m.hgl", &source)]);
+}
+
 /// TYPE-9, TYPE-14, GEN-2b: a generic input's null is read once the call's
 /// generic arguments are known, written or inferred, in either order.
 #[test]

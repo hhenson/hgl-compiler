@@ -1,5 +1,12 @@
 //! Rust for the reads of a list in value code: the whole of a window (TYPE-11),
-//! one element (EXPR-7) and the length (COLL-1).
+//! one element (EXPR-7) and the length (COLL-1). And for a list that a loop makes
+//! (EXPR-17), a pass for each entry, as a `for` has them:
+//!
+//! ```text
+//! [for i in 0..<n: i * i]    { let mut temp101: Vec<i64> = Vec::new();
+//!                              for i in (0)..(n) { let temp3: i64 = ..; temp101.push(temp3); }
+//!                              temp101 }
+//! ```
 //!
 //! A window that is an input of the node, or a part of one, is read in place, through the
 //! engine's view of it. That fails before the window is all valid (ERR-14).
@@ -7,14 +14,23 @@
 use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Constant, Element, Value, ValueKind};
+use hgl_lower::code::{Call, Collection, Comprehension, Constant, Element, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
-use super::Writer;
 use super::repr::Repr;
+use super::{Writer, indent};
 use crate::collections::Keyed;
 use crate::composites::{self, Shape};
 use crate::program::place;
+use crate::reasons;
+
+/// What holds the entries of a list while a loop makes them. The head of a loop and an entry
+/// use the temporaries below it.
+const ENTRIES: &str = "temp101";
+
+/// The most entries that a list gets room for before its first pass. An entry can fail at
+/// once, so a long loop does not take the memory for all of them first.
+const ROOM: usize = 1 << 16;
 
 impl Writer<'_> {
     /// Whether `local` is a window endpoint.
@@ -78,12 +94,16 @@ impl Writer<'_> {
     }
 
     /// TIME-9, END-7, END-9. A window is all valid from its minimum on, an input with
-    /// parts or a dictionary where each of them is valid, and any other where it is
+    /// parts, a dictionary or a growing list where each of them is valid, and any other where it is
     /// valid itself.
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals.iter().any(|&local| match self.bindings[local].role {
             Role::Input => false,
-            Role::Out => !self.is_window(local) && self.edited().is_none(),
+            Role::Out => {
+                !self.is_window(local)
+                    && self.edited().is_none()
+                    && self.null_shape(local).is_none()
+            }
             _ => true,
         }) {
             return self.missing(at, "the `all_valid` endpoint question of the result");
@@ -92,12 +112,17 @@ impl Writer<'_> {
             .iter()
             .map(|&local| {
                 let view = self.view(local);
-                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                if let Some(test) = self.null_test(local, "all_valid_or_null") {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
                     format!("{}::all_valid(&{view}.parts())", composites::PATH)
                 } else if self.composite(local).is_some() {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
-                    || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                    || matches!(
+                        self.keyed(local).or_else(|| self.null_keyed(local)),
+                        Some(Keyed::Dict(..) | Keyed::List(_))
+                    )
                     || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")
@@ -153,6 +178,54 @@ impl Writer<'_> {
         )
     }
 
+    /// EXPR-17. A list with an entry for each pass of a loop. An entry that fails ends the
+    /// whole. One of a fixed length has the form of any other list here (TYPE-10).
+    pub(super) fn made_by_loop(
+        &mut self,
+        of: &Comprehension,
+        value: &Value,
+        depth: usize,
+    ) -> String {
+        let Some(Repr::Elements(element)) = self.repr(&value.ty) else {
+            let ty = value.ty.to_string();
+            return self.missing_for(value.at, &reasons::MADE_TYPE, Some(&ty));
+        };
+        let Some(head) = self.loop_head(&of.names, &of.over, value.at, depth + 1) else {
+            return String::new();
+        };
+        let entry = self.fitted(&of.entry, Some(&*element), depth + 2);
+        let known = of.passes.filter(|count| *count <= ROOM);
+        let room = known.map_or("new()".to_owned(), |count| {
+            format!("with_capacity({count})")
+        });
+        let (ty, outer, tab) = (element.text(), indent(depth), indent(depth + 1));
+        format!(
+            "{{\n{tab}let mut {ENTRIES}: ::std::vec::Vec<{ty}> = ::std::vec::Vec::{room};\n\
+             {head}{tab}    let temp3: {ty} = {entry};\n\
+             {tab}    {ENTRIES}.push(temp3);\n{tab}}}\n{tab}{ENTRIES}\n{outer}}}"
+        )
+    }
+
+    /// TYPE-10, EXPR-17. The same in the form of an endpoint, where `value` is made by a loop
+    /// and its type is a fixed list of scalars. `None` for any other value.
+    pub(super) fn row_by_loop(&mut self, value: &Value, depth: usize) -> Option<String> {
+        let Some(Collection::Each(of)) = value.collection() else {
+            return None;
+        };
+        let Shape::List(element, length) = self.shape(&value.ty)? else {
+            return None;
+        };
+        if !element.is_leaf() {
+            return None;
+        }
+        let made = self.made_by_loop(of, value, depth);
+        let ty = Repr::part(&element).text();
+        Some(format!(
+            "{}::row::<{ty}, {length}>(&{made})",
+            composites::PATH
+        ))
+    }
+
     /// COLL-1. The length of the one argument of `call`, a list, a set or a
     /// dictionary.
     pub(super) fn length(&mut self, call: &Call, depth: usize) -> String {
@@ -163,6 +236,8 @@ impl Writer<'_> {
         let count = if let Some(view) = self.window_view(value, depth) {
             let at = place(self.lowered, self.module, value.at);
             format!("{view}.checked_window({at})?.len()")
+        } else if let Some(size) = self.listed_size(value) {
+            size
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(

@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::slice;
 
 use crate::branch::{BranchResult, BranchWires};
-use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
+use crate::collections::{Collection, EntriesRecord, Held, ListRecord, NullRecord, RecordOf};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
 use crate::config::{Settings, StackStart};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
@@ -792,9 +792,15 @@ impl Wiring {
     /// wired.unwrap().join().unwrap();
     /// ```
     pub fn with(settings: Settings) -> Self {
+        Self::counting(settings, Rc::default())
+    }
+
+    /// A graph with no node, at these settings, whose calls `depth` counts: a counter
+    /// of its own, or that of the graph around it.
+    fn counting(settings: Settings, depth: Rc<GraphDepth>) -> Self {
         Wiring {
             settings,
-            depth: Rc::default(),
+            depth,
             layout: Layout::new(settings),
             graph: Graph::default(),
             kinds: Kinds::default(),
@@ -822,14 +828,12 @@ impl Wiring {
     /// from that mark to the first graph call counts against the half that calls may use
     /// (FN-3, RUN-4). The frames above the mark do not.
     pub fn on_stack(settings: Settings, start: StackStart) -> Self {
-        Wiring {
-            depth: Rc::new(GraphDepth {
-                active: Cell::new(0),
-                base: Cell::new(start.address),
-                given: true,
-            }),
-            ..Self::with(settings)
-        }
+        let depth = GraphDepth {
+            active: Cell::new(0),
+            base: Cell::new(start.address),
+            given: true,
+        };
+        Self::counting(settings, Rc::new(depth))
     }
 
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
@@ -1043,6 +1047,15 @@ impl Wiring {
         }
     }
 
+    /// The same for a nullable set, dictionary or list, where `R` is the record of its V.
+    pub fn record_nullable<R: RecordOf>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<R::Of>() {
+            let held = HeldOrNull::<R>(held, PhantomData);
+            let recorded = self.node::<RecordResult<R::Of, HeldOrNull<R>>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// The same for an `atomic` composite (TYPE-9), with the names `D` of its parts.
     pub fn record_atomic<V: Stored + Clone + Default, D: Described>(&mut self) {
         if let Some(input) = self.observed::<V>() {
@@ -1132,6 +1145,21 @@ impl<V: Stored + Clone> Observes<Dict<i64, V>> for HeldList {
         now: crate::Time,
     ) -> Option<Self::Record> {
         ListRecord::observe(input, self.0.at(now))
+    }
+}
+
+/// [`Held`], for a nullable whose V has the record `R`.
+struct HeldOrNull<R>(Held, PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] HeldOrNull<R> { Self(held, of) }
+}
+
+impl<R: RecordOf> Observes<R::Of> for HeldOrNull<R> {
+    type Record = NullRecord<R>;
+
+    fn observe(&self, input: crate::In<'_, R::Of>, now: crate::Time) -> Option<Self::Record> {
+        NullRecord::observe(input, self.0.at(now))
     }
 }
 

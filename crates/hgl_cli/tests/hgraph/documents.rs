@@ -2,25 +2,31 @@
 //!
 //! One ignored test for each document, so that a failure names it and
 //! the documents share the job budget as the other cases do. The tests
-//! are made by `sdk_tests!` from one list, which also gives
-//! `REGISTERED`; `every_checked_document_has_an_ignored_test`, which is
+//! are made by `sdk_tests!` from the list in `document_cases.rs`, which also
+//! gives `REGISTERED`; `every_checked_document_has_an_ignored_test`, which is
 //! not ignored and so runs with `cargo test --workspace`, fails for a
 //! checked document with no test there, or with one this program does
 //! not list as ignored.
 
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::Command;
 
 use super::checked::{
-    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
-    run_tests, unregistered,
+    Checked, Document, cheat_sheet, checked_document, checked_documents, run_cases, run_commands,
+    run_sources, unregistered,
 };
+use super::common::{copied_files, workspace};
 use super::{scratch, sdk_named, write};
 
-/// The sources and the identities, `module::name`, of the tests to run of a document, in place of all
-/// that it shows. The packed runner sets both for the tests that a change adds
-/// or edits (#5295).
-const FILES: &str = "HGL_DOCUMENT_FILES";
-const TESTS: &str = "HGL_DOCUMENT_TESTS";
+// `macro_use` lets this file call the macro that the module defines.
+#[macro_use]
+#[path = "document_cases.rs"]
+mod document_cases;
+
+/// A JSON file with the cases to run of a document, in place of all that it
+/// shows. The packed runner sets it for the cases that the packer chose (#5295).
+const CASES: &str = "HGL_DOCUMENT_CASES";
 
 /// Runs the commands of the checked document named `document`, a path
 /// relative to the workspace, in a copy of its sources, and fails with
@@ -34,11 +40,10 @@ fn commands_hold(document: &str) {
         return;
     }
     let copy = scratch(&format!("documents/{}", document.replace('/', "-")));
-    let problems = if let Ok(names) = std::env::var(TESTS) {
-        let files = std::env::var_os(FILES).expect("the sources of the named tests");
-        let files: Vec<_> = std::env::split_paths(&files).collect();
-        let names: Vec<_> = names.split(',').collect();
-        run_tests(&checked, &copy, &files, &names)
+    let problems = if let Some(cases) = std::env::var_os(CASES) {
+        let cases = std::fs::read(cases).expect("the file of the cases");
+        let cases: Vec<_> = serde_json::from_slice(&cases).expect("the cases are JSON");
+        run_cases(&checked, &copy, &cases)
     } else if checked.name() == cheat_sheet().name() {
         run_sources(&checked, &copy)
     } else {
@@ -48,13 +53,16 @@ fn commands_hold(document: &str) {
 }
 
 /// Declares an ignored test for each `name: "document"` entry, which
-/// runs that document's commands, and `REGISTERED`, the list of entries.
+/// runs that document's commands, `REGISTERED`, the list of entries, and
+/// `READ`, the files that each document's entry says its test reads.
 // `macro_rules!` writes the code once for each entry: `$( ... )*` repeats
 // its body, and `stringify!` gives an identifier's text.
 macro_rules! sdk_tests {
-    ($($test:ident: $document:literal;)*) => {
+    ($($test:ident: $document:literal reads [$($file:literal),+];)*) => {
         /// Each SDK test of this file, with the document it runs.
         const REGISTERED: &[(&str, &str)] = &[$((stringify!($test), $document)),*];
+        /// Each document, with the files that its test reads.
+        const READ: &[(&str, &[&str])] = &[$(($document, &[$($file),+])),*];
         $(
             #[test]
             #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -65,44 +73,7 @@ macro_rules! sdk_tests {
     };
 }
 
-sdk_tests! {
-    the_pricing_example_runs_as_shown: "examples/pricing/README.md";
-    the_rolling_average_example_runs_as_shown: "examples/rolling-average/README.md";
-    the_positions_example_runs_as_shown: "examples/positions/README.md";
-    the_order_validation_example_runs_as_shown: "examples/order-validation/README.md";
-    the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
-    the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
-    the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
-    the_audit_records_example_runs_as_shown: "examples/audit-records/README.md";
-    the_trades_and_quotes_example_runs_as_shown: "examples/trades-and-quotes/README.md";
-    the_sized_batches_example_runs_as_shown: "examples/sized-batches/README.md";
-    the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
-    the_backtest_and_live_example_runs_as_shown: "examples/backtest-and-live/README.md";
-    the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
-    the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
-    the_weather_station_example_runs_as_shown: "examples/weather-station/README.md";
-    the_message_frames_example_runs_as_shown: "examples/message-frames/README.md";
-    the_settlement_dates_example_runs_as_shown: "examples/settlement-dates/README.md";
-    the_venue_link_example_runs_as_shown: "examples/venue-link/README.md";
-    the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
-    the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
-    the_2026_12_3_release_note_runs_as_shown: "docs/releases/2026.12.3.md";
-    the_2026_12_4_release_note_runs_as_shown: "docs/releases/2026.12.4.md";
-    the_2026_12_5_release_note_runs_as_shown: "docs/releases/2026.12.5.md";
-    the_2026_12_6_release_note_runs_as_shown: "docs/releases/2026.12.6.md";
-    the_2026_12_7_release_note_runs_as_shown: "docs/releases/2026.12.7.md";
-    the_2026_12_8_release_note_runs_as_shown: "docs/releases/2026.12.8.md";
-    the_2026_12_9_release_note_runs_as_shown: "docs/releases/2026.12.9.md";
-    the_2026_12_10_release_note_runs_as_shown: "docs/releases/2026.12.10.md";
-    the_2026_12_11_release_note_runs_as_shown: "docs/releases/2026.12.11.md";
-    the_2026_12_12_release_note_runs_as_shown: "docs/releases/2026.12.12.md";
-    the_2026_12_13_release_note_runs_as_shown: "docs/releases/2026.12.13.md";
-    the_2026_12_14_release_note_runs_as_shown: "docs/releases/2026.12.14.md";
-    the_2026_12_15_release_note_runs_as_shown: "docs/releases/2026.12.15.md";
-    the_2026_12_16_release_note_runs_as_shown: "docs/releases/2026.12.16.md";
-    the_2026_12_18_release_note_runs_as_shown: "docs/releases/2026.12.18.md";
-    the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
-}
+sdk_documents!(sdk_tests);
 
 /// An abbreviated test run still checks its shown case and exit status.
 #[test]
@@ -207,4 +178,30 @@ fn every_checked_document_has_an_ignored_test() {
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// #5379: a change of a file that a case reads starts the case, by the files
+/// that its entry names. So they are those that the case takes, all of them.
+#[test]
+fn each_case_names_the_files_that_it_reads() {
+    let root = workspace();
+    let below = |folder: &Path| -> BTreeSet<_> { copied_files(folder).collect() };
+    for (document, entries) in READ {
+        let checked = checked_document(document).expect("a checked document");
+        let mut read = below(&checked.sources);
+        // The cheat sheet's case runs its sources and not the page.
+        if checked.name() != cheat_sheet().name() {
+            read.insert(checked.document);
+        }
+        let mut named = BTreeSet::new();
+        for entry in *entries {
+            match entry.strip_suffix("/**") {
+                Some(folder) => named.extend(below(&root.join(folder))),
+                None => {
+                    named.insert(root.join(entry));
+                }
+            }
+        }
+        assert_eq!(named, read, "{document}");
+    }
 }

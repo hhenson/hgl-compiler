@@ -6,7 +6,7 @@
 
 use std::marker::PhantomData;
 
-use crate::collections::{Collection, EntriesEdit, ListEdit};
+use crate::collections::{Collection, EntriesEdit, ListEdit, NullEdit, Nullable};
 use crate::composite::{EntryParts, InPlace, Moved};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
@@ -39,13 +39,13 @@ impl<T> Cells<T> {
 /// whole, and an edit of a set or a dictionary changes what is there (CEVAL-2).
 /// It is `pub` only because [`Collection`] names it.
 pub trait Publishes<T>: Stored {
-    /// Publishes it.
+    /// Publishes it. An output with parts tells `cx` which of them changed (TIME-3).
     #[doc(hidden)]
-    fn publish(&self, out: &mut Out<'_, T>, at: Place) -> Result<(), Fault>;
+    fn publish(&self, out: &mut Out<'_, T>, at: Place, cx: &mut Cx<'_>) -> Result<(), Fault>;
 }
 
 impl<T: Stored + Clone> Publishes<T> for T {
-    fn publish(&self, out: &mut Out<'_, T>, _: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, T>, _: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         out.write(self.clone());
         Ok(())
     }
@@ -54,7 +54,7 @@ impl<T: Stored + Clone> Publishes<T> for T {
 /// TYPE-16i. What a cell of the trace of a composite does to one leaf of it. A leaf with no
 /// value has none to lose.
 impl<T: Stored + Clone> Publishes<T> for Moved<T> {
-    fn publish(&self, out: &mut Out<'_, T>, _: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, T>, _: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         match self {
             Moved::Given(value) => out.write(value.clone()),
             Moved::Lost => out.invalidate(),
@@ -121,7 +121,7 @@ impl<T: Stored + Default, C: Publishes<T>> Piece for Replay<T, C> {
         // It may be walked again at one time, and then nothing is due.
         if self.wakes.delivered() {
             let (time, value) = &cells.0[self.next];
-            value.publish(out, Self::DESC.at)?;
+            value.publish(out, Self::DESC.at, cx)?;
             self.next += 1;
             self.wake_after(cells, cx.now(), *time);
         }
@@ -137,6 +137,25 @@ impl<T, C> Replay<T, C> {
             // No run gets to the last `i64`, so there is no cycle for it.
             self.wakes.at(now.saturating_add(time - passed));
         }
+    }
+}
+
+/// A cell of the trace of a composite: what it does to the parts (TYPE-16).
+struct PartsEdit<P: EntryParts>(P::Change);
+
+registered! {
+    [P: EntryParts] PartsEdit<P> { Self(change) }
+}
+
+impl<P: EntryParts> Publishes<InPlace<P>> for PartsEdit<P> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, InPlace<P>>,
+        _: Place,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.change_parts(self.0.clone(), cx);
+        Ok(())
     }
 }
 
@@ -189,6 +208,24 @@ impl Wiring {
         self.node::<Replay<Dict<i64, V>, ListEdit<V>>>(Cells::new(cells), ())
     }
 
+    /// The same for a nullable set, dictionary or list, where `E` is the edit of its V
+    /// (TYPE-9).
+    pub fn replay_nullable<T: Nullable + Default, E: Publishes<T>>(
+        &mut self,
+        cells: Vec<(Time, NullEdit<E>)>,
+    ) -> Wire<T> {
+        self.node::<Replay<T, NullEdit<E>>>(Cells::new(cells), ())
+    }
+
+    /// The same for a composite whose parts can lose their value, as those of a nullable do
+    /// at a null: one source, whose cells each change the parts that they name.
+    pub fn replay_parts<P: EntryParts>(&mut self, cells: Vec<(Time, P::Change)>) -> P::Wires {
+        let cells = cells.into_iter();
+        let cells = cells.map(|(time, change)| (time, PartsEdit::<P>(change)));
+        let whole = self.node::<Replay<InPlace<P>, PartsEdit<P>>>(Cells::new(cells.collect()), ());
+        self.parts(whole)
+    }
+
     /// The same for a dictionary whose entries are structs, tuples or lists of a fixed
     /// length. A change gives the parts of an entry that it names (TYPE-16c).
     pub fn replay_entries<K: Key, P: EntryParts>(
@@ -206,6 +243,7 @@ impl<T: Stored + Clone, const MAX: usize, const MIN: usize>
         &self,
         out: &mut Out<'_, crate::window::CountWindow<T, MAX, MIN>>,
         _: Place,
+        _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         out.arrive(self.clone());
         Ok(())

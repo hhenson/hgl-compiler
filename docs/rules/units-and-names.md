@@ -78,6 +78,7 @@ analyser: partial
 - A native `endpoint<T>` parameter's default is held to the borrowed-binding requirement in its cold defining scope (TIME-9, UNIT-7), including for a generic payload. An ordinary literal, null or module constant is `endpoint.argument`.
 - A bool generic law default is evaluated from the static function supplied at the call; an explicit bool value overrides it (GEN-18).
 - A default on a `ref` parameter is checked against the type after its mode (FN-16).
+- The types in an arm of a parameter's default that a test of a type selects are judged for the call that leaves the argument out, at that call. A call that gives it is not held to them (CTRL-16, GEN-3, GEN-10c, #5751). A written type whose size fails in the arm, including in a loop pass over a pack's keys, is read as unknown so no follow-on `type.mismatch` is reported beside the size fault, while an independent mismatch stays visible (ERR-9, #5925).
 - Known required-constant failures reject at the parameter or field default (ERR-9). A window default is checked as an arrival and an atomic default as its whole payload (TYPE-9, TYPE-11).
 - Required-constant failures in parameter and field defaults use `constant.failure` (ERR-9).
 - A default that generic arguments decide is judged where it is left out, with the arguments of that call or construction in place: a field's for its type and its value, a parameter's too. It is reported there, a `constant.failure` at the default. One that is given is not evaluated, so nothing is asked of it or of the calls it would make (TYPE-5). A fault the declaration has, or that no argument of an enclosing generic decides, is told once, where it is written (ERR-9, GEN-7a). Defaults whose instances never end are `generic.instance_limit` (GEN-13). Left: the value of a parameter's default that also makes a call its function's `requires` answers (GEN-16).
@@ -85,8 +86,8 @@ analyser: partial
 - A named callback's omitted configuration makes the calls in its default with the callback's generic arguments. If a helper constructs an unknown enum member, the callback reference reports `member.unknown` (FN-17, FN-18, GEN-7l, TYPE-7, #2465, `generic_defaults::a_named_callback_makes_the_calls_of_its_configuration_default`).
 - An omitted default with a pack-key guard checks the selected arm using the call's concrete keys (CTRL-16). A standalone pack-key loop in the default is reread with those keys too, composing no passes for an empty pack and one per supplied key otherwise (GEN-7, GEN-17). Cycle checks still read dependencies in both written arms.
 - An aggregate literal default is reread against that concrete context, so its list and tuple elements take their expected types, including under a nullable. A named constant retains its already established type (EXPR-5). Generic field defaults use the applied field type through the same existing contextual read.
-- A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). This includes a switch label in a field default whose configured implementation constructs the same struct with that field omitted (CTRL-6, TYPE-5). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`). One that needs itself only through a test's candidate is reported too; whether a body invokes a function it is given is then read with the tests' candidates (TST-1, FN-17, `cycles/tests_view.rs`).
-- A call also reads an omitted parameter default inherited from its operator. A generic value default contributes its own calls only when selected, including by a callback reference (GEN-2d, GEN-6, FN-17, #2334). With the candidates that a module's tests see too (TST-1, #5324, `parameter_defaults`). An omitted default that calls a required operation depends on the answer for that call. An inherited default uses the operator’s bindings (GEN-16).
+- A field or parameter default that needs itself through omitted arguments reports `default.cycle` at its expression, also where a module constant reads it (#2799, `constants.rs`). This includes a switch label in a field default whose configured implementation constructs the same struct with that field omitted (CTRL-6, TYPE-5). Its dependency path follows checked calls, the `expect` conditions a call checks (FN-20), directly invoked anonymous functions, concrete forwarded packs and the static callables those bodies or conditions invoke (FN-17) (`cycles.rs`, `cycles/callbacks.rs`, tested in `expectations.rs` and `default_callbacks.rs`). One that a test declares and that needs itself only through a test's candidate is reported too, and a module's reaches none (TST-26); whether a body invokes a function it is given is then read with the tests' candidates (TST-1, FN-17, `cycles/tests_view.rs`).
+- A call also reads an omitted parameter default inherited from its operator. A generic value default contributes its own calls only when selected, including by a callback reference (GEN-2d, GEN-6, FN-17, #2334). One that a test declares does with the candidates of tests (TST-1, TST-26, #5324, `parameter_defaults`). An omitted default that calls a required operation depends on the answer for that call. An inherited default uses the operator’s bindings (GEN-16).
 - The default and constant dependency checks follow the written branches (UNIT-13).
 - A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A body kept by a speculative reading is discarded with that reading, so it supplies no cycle evidence of its own. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
 
@@ -185,7 +186,7 @@ analyser: partial
 - A constant with a child struct in the place of its abstract parent keeps its other parts known, and the value keeps the child's type (TYPE-3, #5275).
 - A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).
-- A constant can give a different list size in each application (UNIT-14). The constant reader follows a single selectable value implementation under the same limits as a value function. It reads an inherited parameter default in the operator’s scope before using implicit null (GEN-5, GEN-6g, `application_candidates`).
+- A constant has one value in a program. No application declares a candidate (UNIT-14), and a test that declares one reads the module's constant, an entry of it and a field of it with the module's own (TST-1, #5575, `application_candidates`). The constant reader follows a single selectable value implementation under the same limits as a value function. It reads an inherited parameter default in the operator's scope before using implicit null (GEN-5, GEN-6g).
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
 - It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
@@ -194,8 +195,9 @@ analyser: partial
 - Every operand of a part read, of a slice, written in brackets or as core's `slice`, and of core's `len` is evaluated, in the body of a function that it calls too, so one that fails is `constant.failure` where the read itself is not worked out: `[1 // 0, 7][-1]`, `P(a: 1 // 0, b: 7).b`, `(1 // 0, 7)[1:]` and `len([1, 1 // 0])` (ERR-9, EXPR-2, `constant_values`). Left: in an operation outside such a read, an operand after one that is not worked out, `len([7]) + 1 // 0`, is not judged; nor is an `if` that is not decided here, or whose arm has statements, given to a field whose type a generic parameter leaves open beside an `f64`, `tuple<T, f64>`; nor is a failure told that takes more than half the call limit to reach, in a field of the type `T` beside another that may make `T` an `f64`, since it is judged as both types
 - Left: a part whose type is not told by the written types on the way to it, such as a list of structs taken whole, is no constant in place
 - A part behind an `atomic<...>` field, entry or position is the value written for it (TYPE-9, #5324, `constant_parts`)
-- `==` of two struct constants in a type is worked out from their fields, and by the program's `compare_` where it declares one: `F<(A == B)>`. It is so wherever the type is written: a declaration, a body, or a generic argument of a call, an `instantiate`, a `bind` or a `serves` (OPS-2, GEN-3, GEN-8, #5324, #5642, `constant_identity`)
-- Left: an `if` of another type than `bool` whose guard compares two struct constants, with no generic parameter in it, is no compile-time constant (`generic.argument_constant`). Where a generic parameter is compared, `XS[(if t == C { 0 } else { 1 })]`, the instance has the value
+- `==` of two struct constants in a type is worked out from their fields, and by the program's `compare_` where it declares one: `F<(A == B)>`, also within another operation or a list. It is so wherever the type is written: a declaration, a body, or a generic argument of a call, an `instantiate`, a `bind` or a `serves` (OPS-2, GEN-3, GEN-8, #5324, #5543, #5642, `constant_identity`)
+- An `if` whose guard compares two struct constants has its value in a generic argument of a call, by their fields or by the program's `compare_` (GEN-8c, CTRL-10, OPS-12, #5922, `constant_parts`)
+- Left: such an `if` of another type than `bool` is no compile-time constant (`generic.argument_constant`) in a written type or an `instantiate`, and where the structs hold an abstract struct, an `any` or an optional struct. A module constant declared with one goes by its name. Where a generic parameter is compared, `XS[(if t == C { 0 } else { 1 })]`, the instance has the value
 - Left: a collection of atomics read whole from a constant's field is no constant in place
 - Left: in a declared type, an equality of constants that may hold an abstract struct, an `any` or a `T?` of a struct is kept as written, and is known beside no other
 - One that a value function or an `if` computes has the value that gives, wherever it is read, where the reader follows the function (GEN-8, `constant/computed.rs`, #2414): a size or an instance given it is one given that value, and a failure is `constant.failure` where it is declared. Any other, a struct a call gives among them, is held by its name, the same as itself and known beside no other
@@ -233,7 +235,7 @@ parser: partial
 
 analyser: partial
 
-- Left: an application's file may declare no candidate. The compiler still accepts one and reads the modules with it, as the entries below say (#5575).
+- An application's file declares no candidate (UNIT-16) and no operator, dispatch or mesh (UNIT-17). A program that had an `impl` in its application file moves it into a module, or passes the difference as a setting of the entry (FN-18, #5575).
 - An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
@@ -242,14 +244,8 @@ analyser: partial
 - `application.statement` covers other capabilities and statements the parser retains, including configured and generic calls, assignments, `let` and `if`. It also covers store statements before a declaration, after the run or in a module.
 - Those statements, the defaults among them, and the arguments of the run statement's call are value code: a call of a node, a graph or a source there is `call.role`, the code proposed, an operator selects among all its candidates and a temporal one selected is `call.role` too (GEN-5), and nothing is lifted; the call of the entry is composition (RUN-1)
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
-- Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`), a generic one where it is declared, whether or not a call makes an instance of it (#2514).
-- When a module constant, parameter default or field default selects differently, the analyser keeps a typed program for each application. Lowering plans each separately and hgraph links each entry with its own definitions (#2458, UNIT-13, GEN-5).
-- The modules' own tests read such a value with the candidates of the modules alone. What has no value without an application is an error where one of those tests evaluates it: a constant it reads, a candidate it selects, or a default its call leaves out. A production build reports it too (#5296, TST-1).
+- No application changes what a module is, so the modules are read once for all the applications and for the modules' tests (#5575, `application_candidates`). A comparison can meet the types that an application declares, which are its own (OPS-14, `TestCandidateScope`).
 - Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
-
-docs: done
-
-- An application's candidates appear under their operators only with `hgl doc --private` (UNIT-3, SDOC-10).
 
 hgraph: done
 
@@ -269,9 +265,9 @@ diagnostics: done
 
 - The catalogue lists the proposed `application.implementation`
 
-analyser: planned
+analyser: done
 
-- Report it at the name of a candidate in an application's file, before every other fault of the candidate (#5575)
+- A candidate in an application's file, in a test there too, native or not, of an operator, a dispatch or a mesh, reports it at its name, before every other fault of the candidate. The candidate is no part of the program then, so no call selects it. Tests: `application_candidates`.
 
 ## UNIT-17
 
@@ -279,6 +275,6 @@ diagnostics: done
 
 - The catalogue lists the proposed `application.operator`
 
-analyser: planned
+analyser: done
 
-- Report it at the name of an operator, a dispatch or a mesh that an application's file declares (#5575)
+- An operator, a dispatch or a mesh that an application's file declares, in a test there too, reports it at its name. Tests: `application_candidates`.
