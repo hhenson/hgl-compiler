@@ -798,23 +798,6 @@ if only.sequence() && only.view().entries().next().is_none());
         self.read_endpoint_given(node, false)
     }
 
-    /// FN-15, END-11: `invalidate` writes its `var` endpoint parameter, and a
-    /// temporal input is read-only, including a child of one.
-    pub(super) fn invalidate_input(&mut self, at: Location) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Name,
-                codes::BINDING_IMMUTABLE,
-                at,
-                "the `var` parameter `input` of `invalidate` is written, and a temporal input is \
-                 read-only"
-                    .to_string(),
-                "FN-15",
-            )
-            .with_note("it takes the node's own `out`, or a place in it"),
-        );
-    }
-
     /// The endpoint an argument of an endpoint operation names: a
     /// temporal parameter of the node, or its injected `out`. An input given
     /// to `invalidate` is `binding.immutable` (FN-15); any other argument that

@@ -1862,6 +1862,23 @@ impl<'a> Typer<'a> {
         Some(has_child.then_some(child))
     }
 
+    /// FN-15, END-11: `invalidate` writes its `var` endpoint parameter, and a
+    /// temporal input is read-only, including a child of one.
+    pub(super) fn invalidate_input(&mut self, at: Location) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::BINDING_IMMUTABLE,
+                at,
+                "the `var` parameter `input` of `invalidate` is written, and a temporal input is \
+                 read-only"
+                    .to_string(),
+                "FN-15",
+            )
+            .with_note("it takes the node's own `out`, or a place in it"),
+        );
+    }
+
     /// The operation `operation`, written at `at`, on the child `given`
     /// names (TIME-9, END-8): "A child of a collection is an endpoint
     /// whether or not it is valid: `valid`, `modified`, `delta_value`
