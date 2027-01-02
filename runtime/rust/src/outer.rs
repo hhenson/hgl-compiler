@@ -127,7 +127,7 @@ impl<'c> Lower<'c> {
     }
 
     /// Where `link` lies, here or further up, with no view of the cycle's time.
-    pub(crate) fn place<T: Stored>(&self, link: Link<T>) -> Option<&'c Stamped<T>> {
+    pub(crate) fn stored<T: Stored>(&self, link: Link<T>) -> Option<&'c Stamped<T>> {
         if link.levels() == 0 {
             return Some(self.output(link));
         }

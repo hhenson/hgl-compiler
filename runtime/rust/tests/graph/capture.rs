@@ -1311,7 +1311,7 @@ fn an_entry_of_a_chosen_dictionary_is_followed() {
 fn an_entry_of_a_chosen_dictionary_removed_in_the_failing_cycle() {
     let mut w = Wiring::new();
     let x = w.replay(vec![(0, 1), (1, -1)]);
-    let on = w.replay(vec![(0, true)]);
+    let selector = w.replay(vec![(0, 1)]);
     let key = w.replay(vec![(0, 1)]);
     let book = dict(
         &mut w,
@@ -1322,11 +1322,13 @@ fn an_entry_of_a_chosen_dictionary_removed_in_the_failing_cycle() {
         ],
     );
     let c = w.capture_with_restart(CAP, false, |p| {
-        let (x, on, book, key) = (p.outer(x), p.outer(on), p.outer(book), p.outer(key));
+        let (x, selector, book, key) = (p.outer(x), p.outer(selector), p.outer(book), p.outer(key));
         p.node::<Guard>((), (x,));
         // Put the branch above Guard's rank so Guard fails before the branch copies the removal.
-        let on = p.node::<Pass>(1, (on,));
-        let chosen = p.if_then(CAP, on, |b| b.outer(book));
+        let selector = p.node::<Pass>(1, (selector,));
+        let chosen = p.switch(SWITCH, selector, |cases| {
+            cases.case(1, |b| b.outer(book));
+        });
         p.select(chosen, key)
     });
     w.result(c.value);

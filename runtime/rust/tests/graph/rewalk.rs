@@ -736,7 +736,6 @@ fn check_captured(fails_at: usize, late: bool, chosen: bool) {
         // Their own times are after all of the steps: only the wakes at a step play them.
         let key = maybe(graph, vec![(100, Some(1))]);
         let fails = maybe(graph, vec![(100, Some(1))]);
-        let on = graph.replay(vec![(0, true)]);
         let c = graph.capture_with_restart(MAP, false, |part| {
             let (quotes, key) = (part.outer(quotes), part.outer(key));
             // TIME-2. The selection is a rank after the node that fails, or before it.
@@ -748,8 +747,9 @@ fn check_captured(fails_at: usize, late: bool, chosen: bool) {
             part.node::<Fails>((), (failing,));
             let key = part.node::<Positive>((), (key,));
             let quotes = if chosen {
-                let on = part.outer(on);
-                part.if_then(MAP, on, |b| b.outer(quotes))
+                part.switch(MAP, key, |cases| {
+                    cases.case(1, |b| b.outer(quotes));
+                })
             } else {
                 quotes
             };

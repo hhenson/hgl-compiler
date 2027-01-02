@@ -102,7 +102,7 @@ impl<T: Stored> Endpoint<T> for Link<T> {
     }
 
     fn read(&self, from: &Reach<'_>, read: &mut dyn FnMut(&T)) {
-        if let Some(place) = from.frame.read().place(*self) {
+        if let Some(place) = from.frame.read().stored(*self) {
             read(place.inside());
         }
     }
@@ -145,7 +145,8 @@ fn step_entry<K: Key, V: Stored>(
     let mut key = None;
     dict.read(from, &mut |local| key = local.key_of(entry));
     let key = key?;
-    let outside = from.resolve(dict.step(from))?;
+    let next = dict.step(from);
+    let outside = from.resolve(next)?;
     let mut found = None;
     outside.read(from, &mut |target| found = target.entry_of(&key));
     Some((outside, found))
