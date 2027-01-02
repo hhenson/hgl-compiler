@@ -1,6 +1,6 @@
 # The description of a type, for a native function
 
-Design for #5749, its first step. No code follows before it is accepted. It lets one provider serve every struct: `from_csv`, `from_json` and `to_json` of `std` are written once, and know no program's types.
+Design for #5749, its first step. Slice 1 (#5765) is in: [Providers](../hgraph-target.md#providers) says what a provider is given today. The design lets one provider serve every struct: `from_csv`, `from_json` and `to_json` of `std` are written once, and know no program's types.
 
 ```hgl
 export native const fn from_csv<R>{separator: str = ",", quote: str = "\""}(line: str) -> result<R, error>
@@ -10,9 +10,11 @@ export native const fn to_json<R>(value: R) -> str
 
 **In short.** The compiler writes a constant **description** of each `R` that a call names. The runtime library reads and makes values by it. A provider gets three things and no C++ or Rust type of the program: the description, a **view** of a value it is given, and a **slot** for a value it makes.
 
-## What the code says today
+## The starting point
 
-| Fact | Where | What follows |
+What the code said before the first slice. Format 7 has since come, for a generic native.
+
+| Fact, then | Where | What follows |
 | --- | --- | --- |
 | `hgl prepare` refuses a generic native, a setting in braces and a `result` | `check_form` and `headers`, `hgl_hgraph/src/emit/provider` | A new header format. Formats 1 to 6 stay as they are |
 | The Rust target has no providers. `hgl prepare` is declined, and a call of a native that is not core's is not written | `hgl_rust_driver/src/lib.rs`, `hgl_rust/src/nodes/values.rs` | Slice 0 below |
@@ -60,7 +62,7 @@ Two questions, each answered where the call is compiled, and each refusal with t
 
    GEN-10f and GEN-3d have these forms. It was not run here, and slice 1 tests it.
 
-   **The path.** A call that it refuses is `requires.unmet`, whose message names the function alone today (`unmet_at`, `hgl_analyser/src/values/requirements.rs`). Slice 1 adds the field: `` the `requires` of `from_csv` does not hold for this call: `Fill.legs` is a `list<Leg>` ``. Where a false conjunct is an `each` over `field_types`, the report names the first field, in the view's order, whose body is false, with its type. It is found again only as the report is written, so a call that is accepted pays nothing. The code and its place stay as they are.
+   **The path.** A call that it refuses is `requires.unmet`, whose message named the function alone at the start. Slice 1 added the field (`unmet_with_field`, `hgl_analyser/src/values/requirements/refused_field.rs`): `` the `requires` of `from_csv` does not hold for this call: `Fill.legs` is a `list<Leg>` ``. Where a false conjunct is an `each` over `field_types`, the report names the first field, in the view's order, whose body is false, with its type. It is found again only as the report is written, so a call that is accepted pays nothing. The code and its place stay as they are.
 
 A limit at any depth, such as "a key is a `str`", can be a requirement on a private operator that recurses over `field_types`, as the example of GEN-10g does. The path then goes on through the one candidate whose parameter takes the field's type, `Fill.legs[].zone`, and ends at a field that none or several take. A native that leaves a limit out of `requires` gives an `err` or fails when it meets the type.
 

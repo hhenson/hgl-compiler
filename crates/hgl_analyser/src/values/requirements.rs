@@ -1354,8 +1354,7 @@ impl<'a> Typer<'a> {
             // A repeat is not reported, but is rejected all the same.
             self.record_rejected(at, callee, &generics, type_packs);
         } else {
-            let report = unmet(self.env.program, callee, at, &condition);
-            self.reject(report, callee, &generics, type_packs);
+            self.reject_unmet(at, callee, (&generics, type_packs), &condition);
         }
         true
     }

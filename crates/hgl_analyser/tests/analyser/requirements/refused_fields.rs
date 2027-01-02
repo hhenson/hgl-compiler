@@ -98,7 +98,7 @@ fn a_recursing_requirement_names_the_field_at_depth() {
             "`Fill.legs[].zone` is a `timezone`",
         ),
         // The struct inside itself is refused for its other field.
-        ("plain(R) -> bool", "Node", "`Node.zone` is a `timezone`"),
+        ("plain(R) -> bool", "Node", "`Node.zone` is a `timezone?`"),
     ] {
         let message = unmet(&format!(
             "{plain}native const fn to_json<R>() -> str requires {requires}\n\
@@ -164,6 +164,40 @@ fn the_path_follows_the_part_that_a_candidate_asks_of() {
         let declared = format!("{flat}{candidate}struct Root {{ {root} }}\n");
         refused_for(&declared, each, field);
     }
+}
+
+/// GEN-10f, GEN-16: the message has the type of the field, and not the one that
+/// an operand written of it asks of.
+#[test]
+fn the_message_has_the_fields_own_type() {
+    let number = "operator number<T>(value: T) -> bool\n\
+        impl const fn number(value: i64) -> bool => true\n";
+    for (operand, root, field) in [
+        ("T?", "id: i64", "`Root.id` is an `i64`"),
+        ("strip_null(T)", "note: str?", "`Root.note` is a `str?`"),
+        ("T", "note: str?", "`Root.note` is a `str?`"),
+    ] {
+        refused_for(
+            &format!("{number}struct Root {{ {root} }}\n"),
+            &format!("each T in field_types(R) {{ number({operand}) -> bool }}"),
+            field,
+        );
+    }
+}
+
+/// GEN-10b, GEN-10f: an `any` that leaves a parameter with no value does not
+/// keep the field of a false `each` from the message.
+#[test]
+fn a_parameter_left_open_does_not_hide_the_field() {
+    let message = unmet(
+        "struct Other { x: i64 }\n\
+         struct Seen<S, const N: i64> requires each F in field_types(S) { F == str } && any T in field_types(S) { T == list<i64, N> } { value: S }\n\
+         const fn number() -> i64 {\n    let c = Seen(value: Other(x: 1))\n    return 1\n}\n",
+    );
+    assert_eq!(
+        message,
+        "the `requires` of `Seen` does not hold for this call: `Other.x` is an `i64`"
+    );
 }
 
 /// GEN-10g: the repeat is of one requirement. Another `each` over a struct that
