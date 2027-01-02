@@ -943,7 +943,7 @@ fn paired_instantiate_queues_ordinary_input_once() {
     let (mut program, _) =
         resolve_store(&store, &[&[], &[]], &[false, false], None, &mut diagnostics);
     let indexed = read::index(&mut program, &mut diagnostics);
-    let ordinary_inputs = read::complete(&mut program, &indexed, &mut diagnostics);
+    let left = read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
-    assert_eq!(ordinary_inputs.len(), 1);
+    assert_eq!(left.ordinary_inputs.len(), 1);
 }
