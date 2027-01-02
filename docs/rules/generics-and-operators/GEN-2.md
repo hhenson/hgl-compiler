@@ -18,7 +18,7 @@ lowering: partial
 
 hgraph: partial
 
-- A struct's value parameter can be a struct or its nullable, `Kept<C>`, or have the type of another parameter, `Rated<T, const rate: T>`. A struct value is a tag of its type and fields, so a constant's name and its fields written out give one C++ type (GEN-8, GEN-13, UNIT-13). A dependent value is written at the type given: `Rated<f64, 1>` is `Rated<f64, 1.0>` (GEN-13a, EXPR-5). Ordinary values only for a struct value: a temporal one is reported. Tests: `struct_templates`, `demo.struct_value_types` (#5353, #5835).
+- A struct's value parameter can be a struct, a list, a tuple, a set or a dictionary, or the nullable of one, `Kept<C>` and `Listed<[C, null]>`, or have the type of another parameter, `Rated<T, const rate: T>`. Such a value is a tag of its type and fields or of its entries, so a constant's name and its fields written out give one C++ type (GEN-8, GEN-13, UNIT-13). A dependent value is written at the type given: `Rated<f64, 1>` is `Rated<f64, 1.0>` (GEN-13a, EXPR-5). Ordinary values only for a struct or a collection value: a temporal one is reported. Tests: `struct_templates`, `demo.struct_value_types` (#5353, #5835, #5962).
 - Left: a literal for a dependent value inside a template that leaves its type open, `Rated<T, 1>`, and a struct value that names a parameter of the template, `Kept<Pair(a: N, b: 2.0)>`, are reported.
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and

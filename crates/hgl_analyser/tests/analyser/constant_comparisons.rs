@@ -1016,7 +1016,8 @@ const fn number() -> W<i64, 3> => any_of<i64, 3>()
 
 /// UNIT-13, TYPE-3, TYPE-14 (#5962): so it is wherever a struct can stand: for
 /// a nullable parameter, a constant declared nullable, a field and its
-/// default, and the entries of a list, a tuple or a dictionary.
+/// default, an atomic field that can be null (TYPE-9), and the entries of a
+/// list, a tuple, a set or a dictionary.
 #[test]
 fn a_struct_constant_below_another_type_names_one_type() {
     let shared = r#"
@@ -1034,6 +1035,16 @@ struct Held<const s: Hold> { q: i64 }
 struct Open<T, const s: T> { q: i64 }
 struct Around<T> { w: Open<T, C> }
 struct Need<const s: S> { q: i64 }
+struct Whole { p: atomic<S>? }
+struct Kept<const s: Whole> { q: i64 }
+struct K { n: i64 }
+struct Tagged { k: K? }
+struct Bag<const s: set<K>> { q: i64 }
+struct Group<const s: set<Tagged>> { q: i64 }
+const K1: K = K(n: 1)
+const K2: K = K(n: 2)
+const KS: set<K> = {K1, K(n: 2)}
+const W: Whole = Whole(p: C)
 const C: S = S(a: 1, b: 2.0)
 const D: S = S(a: 1, b: 3.0)
 const A: S? = C
@@ -1073,6 +1084,11 @@ const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
         ["Held<H>", "Held<Hold(p: S(a: 1, b: 2.0))>"],
         ["Held<Hold(p: C)>", "Held<H>"],
         ["Open<S?, C>", "Open<S?, S(a: 1, b: 2.0)>"],
+        ["Kept<Whole(p: C)>", "Kept<Whole(p: S(a: 1, b: 2.0))>"],
+        ["Kept<Whole(p: A)>", "Kept<W>"],
+        ["Bag<{K1, K2}>", "Bag<{K(n: 2), K(n: 1)}>"],
+        ["Bag<KS>", "Bag<{K2, K1}>"],
+        ["Group<{Tagged(k: K1),}>", "Group<{Tagged(k: K(n: 1)),}>"],
     ] {
         let checked = module(&text("same", types));
         assert_eq!(checked.summary(), NONE, "{types:?}: {}", checked.report);
@@ -1082,6 +1098,9 @@ const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
         ["Maybe<C>", "Maybe<null>"],
         ["Listed<XS>", "Listed<[D, null]>"],
         ["Held<H>", "Held<Hold(p: null)>"],
+        ["Kept<W>", "Kept<Whole(p: D)>"],
+        ["Bag<{K1,}>", "Bag<{K2,}>"],
+        ["Group<{Tagged(k: K1),}>", "Group<{Tagged(k: null),}>"],
         // TYPE-14: a constant declared nullable is no value of an `S`.
         ["Need<A>", "Need<A>"],
     ] {

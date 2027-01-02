@@ -459,6 +459,62 @@ fn a_nullable_struct_value_names_one_type_however_it_is_written() {
     }
 }
 
+/// UNIT-13, TYPE-3, GEN-8 (#5962): so it is for a list, a tuple, a set or a
+/// dictionary of structs, and for an atomic field that can be null. Each is
+/// one tag, whichever of its structs are named.
+#[test]
+fn a_collection_of_struct_values_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Id { n: i64 }\n",
+                "struct Whole { p: atomic<Pair>? }\n",
+                "struct Listed<const s: list<Pair?>> { q: i64 }\n",
+                "struct Paired<const s: tuple<Pair?, i64>> { q: i64 }\n",
+                "struct Keyed<const s: dict<str, Pair>> { q: i64 }\n",
+                "struct Bag<const s: set<Id>> { q: i64 }\n",
+                "struct Kept<const s: Whole> { q: i64 }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const ONE: Id = Id(n: 1)\n",
+                "const XS: list<Pair?> = [C, null]\n",
+                "const PAIR: tuple<Pair?, i64> = (C, 1)\n",
+                "const BOOK: dict<str, Pair> = {\"k\": C}\n",
+                "const IDS: set<Id> = {ONE, Id(n: 2)}\n",
+                "const fn listed(x: Listed<XS>) -> Listed<[Pair(a: 1, b: 2.0), null]> => x\n",
+                "const fn paired(x: Paired<PAIR>) -> Paired<(Pair(a: 1, b: 2.0), 1)> => x\n",
+                "const fn keyed(x: Keyed<BOOK>) -> Keyed<{\"k\": Pair(a: 1, b: 2.0)}> => x\n",
+                "const fn bag(x: Bag<IDS>) -> Bag<{Id(n: 2), Id(n: 1)}> => x\n",
+                "const fn kept(x: Kept<Whole(p: C)>) -> Kept<Whole(p: Pair(a: 1, b: 2.0))> => x\n",
+                "test t {\n",
+                "    assert listed(Listed<[C, null]>(q: 3)).q == 3\n",
+                "    assert paired(Paired<(C, 1)>(q: 3)).q == 3\n",
+                "    assert keyed(Keyed<{\"k\": C}>(q: 3)).q == 3\n",
+                "    assert bag(Bag<{Id(n: 1), Id(n: 2)}>(q: 3)).q == 3\n",
+                "    assert kept(Kept<Whole(p: C)>(q: 3)).q == 3\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <auto s_p_>\nstruct Listed_hgl",
+        "Listed_hgl<::hglrt::type_tag{\"[m::Pair(a: 1, b: 2.0), null]\", \"[Pair(a: 1, b: 2.0), null]\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    for name in ["Listed", "Paired", "Keyed", "Bag", "Kept"] {
+        let tags: std::collections::BTreeSet<_> = unit
+            .split(&format!("{name}_hgl<::hglrt::type_tag{{"))
+            .skip(1)
+            .filter_map(|rest| rest.split("\"}>").next())
+            .collect();
+        assert_eq!(tags.len(), 1, "{name}: {tags:?}");
+    }
+}
+
 /// GEN-2, GEN-13a, EXPR-5 (#5835): a value whose type is another parameter is
 /// taken as it comes, so the argument has that type: the `1` of a `Rated<f64,
 /// 1>` is `1.0`. A literal in a template that leaves the type open is reported.

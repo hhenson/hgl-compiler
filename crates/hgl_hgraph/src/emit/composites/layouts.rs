@@ -845,9 +845,9 @@ fn keeps_windows<'a>(
 /// argument: an integer, a `bool`, an enum's member, an `f64` (C++ tells
 /// `-0.0` from `0.0` as a template argument, as TYPE-3 does an argument
 /// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), the tag of
-/// a `str`, a `duration` or a struct (`value_tag`), or a generic value parameter of the struct being declared or an `i64` worked
-/// out from one. `kind` is of the parameter that takes it. `None` for any
-/// other.
+/// a `str`, a `duration`, a struct or a collection (`value_tag`), or a generic
+/// value parameter of the struct being declared or an `i64` worked out from
+/// one. `kind` is of the parameter that takes it. `None` for any other.
 fn constant_argument(
     program: &Program,
     value: &ConstantValue,
@@ -885,22 +885,28 @@ fn constant_argument(
         | ConstantValue::Boxed(..)
         | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
         // UNIT-13, GEN-13: a struct constant named in a type is its fields
-        // here, so the name and the fields written out give one tag.
-        ConstantValue::Str(_) | ConstantValue::Duration(_) | ConstantValue::Struct(..) => {
-            value_tag(program, value)
-        }
+        // here, so the name and the fields written out give one tag, in a
+        // collection too.
+        ConstantValue::Str(_)
+        | ConstantValue::Duration(_)
+        | ConstantValue::Struct(..)
+        | ConstantValue::List(_)
+        | ConstantValue::Tuple(_)
+        | ConstantValue::Set(..)
+        | ConstantValue::StringSet(_)
+        | ConstantValue::Dict(..) => value_tag(program, value),
         // EXPR-7, GEN-5k: a field or entry declared as any already
         // supplies a box. Its index may depend on the enclosing layout.
         value if value.is_box_projection() => type_tag(program, value, queries),
         // UNIT-13: a call returning any already supplies a box.
-        // One of a struct whose fields are not all known is its name, by
-        // which the analyser tells it from another.
-        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box() || is_struct(ty)) => {
+        // One of a struct or a collection that is not all known is its name,
+        // by which the analyser tells it from another.
+        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box() || is_tagged(ty)) => {
             value_tag(program, value)
         }
         ConstantValue::Null
             if matches!(kind, GenericKind::Value(ty)
-                if is_nullable(ty) && (is_nullable_any(ty) || is_struct(ty))) =>
+                if is_nullable(ty) && (is_nullable_any(ty) || is_tagged(ty))) =>
         {
             value_tag(program, value)
         }
@@ -964,8 +970,9 @@ fn dependent_argument(
     }
 }
 
-/// True where `ty` is a struct or the nullable of one.
-fn is_struct(ty: &Type) -> bool {
+/// True where a value of `ty` is written as a tag (`value_tag`): `ty` is a
+/// struct, a list, a tuple, a set or a dictionary, or the nullable of one.
+fn is_tagged(ty: &Type) -> bool {
     let ty: &Type = match ty {
         Type::Nullable(payload) => payload,
         ty => ty,
@@ -975,7 +982,10 @@ fn is_struct(ty: &Type) -> bool {
         Type::Named {
             kind: NamedKind::Struct,
             ..
-        }
+        } | Type::List { .. }
+            | Type::Tuple(_)
+            | Type::Set(_)
+            | Type::Dict { .. }
     )
 }
 
@@ -1110,9 +1120,9 @@ fn type_tag(
     Some(query_parameter(index))
 }
 
-/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str`, `duration` or struct argument has no C++
-/// template parameter type of its own, so it is carried as the same
-/// structural tag a `Type` is: its identity, `canonical_value`, which
+/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str`, `duration`, struct or
+/// collection argument has no C++ template parameter type of its own, so it is
+/// carried as the same structural tag a `Type` is: its identity, `canonical_value`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
 /// text, `Two<"x, y", "z">`, `Timed<5m>` and `Kept<Pair(a: 1, b: 2.0)>`.
 ///
@@ -1375,7 +1385,8 @@ fn template_head(
             // A value written with no type is a size, or has its kind once
             // resolved (GEN-13): the template takes it as it comes. A `Type`
             // parameter receives a structural `hglrt::type_tag<N>` (TYPE-18),
-            // as a `str`, a `duration` or a struct one does (`value_tag`).
+            // as a `str`, a `duration`, a struct or a collection one does
+            // (`value_tag`).
             // One of another parameter's type has the type of its argument
             // (GEN-13a, `dependent_argument`).
             GenericKind::Value(
@@ -1388,7 +1399,7 @@ fn template_head(
                     | hgl_analyser::Scalar::Duration,
                 ),
             ) => format!("auto {name}"),
-            GenericKind::Value(ty) if is_nullable_any(ty) || is_struct(ty) => {
+            GenericKind::Value(ty) if is_nullable_any(ty) || is_tagged(ty) => {
                 format!("auto {name}")
             }
             GenericKind::Value(
@@ -1471,11 +1482,11 @@ impl Emitter<'_> {
             return;
         };
         // A generic value parameter's type, an enum of another module's
-        // among them, is named where the struct is declared. A struct's is
-        // not: its value is a tag (`value_tag`).
+        // among them, is named where the struct is declared. A struct's or a
+        // collection's is not: its value is a tag (`value_tag`).
         for generic in &read.generics {
             if let GenericKind::Value(ty) = &generic.kind
-                && !is_struct(ty)
+                && !is_tagged(ty)
             {
                 self.note_types(ty);
             }

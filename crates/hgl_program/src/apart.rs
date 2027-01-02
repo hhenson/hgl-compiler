@@ -174,6 +174,7 @@ impl Program {
             dispatch_tables: _,
             has_dependent_type_queries: _,
             struct_constants: _,
+            read_struct_constants: _,
             deferred_type_fits: _,
             callback_phase_bodies: _,
             graph_sources: _,

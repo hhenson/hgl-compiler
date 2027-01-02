@@ -376,6 +376,12 @@ pub struct Program {
     /// before the members of each struct are known, and in a program with no
     /// struct that can take such a constant.
     pub struct_constants: Option<HashMap<(usize, usize), crate::types::ConstantValue>>,
+    /// UNIT-13: the constants that are or hold a struct and whose fields the
+    /// analyser has read, by module and declaration. No type that it gives a
+    /// target holds one of these by its name; any other name is kept because
+    /// its fields are not all known. Empty until the bodies are typed, and in
+    /// a program with no struct that can take such a constant.
+    pub read_struct_constants: HashSet<(usize, usize)>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -1243,6 +1249,7 @@ const _: fn(&Program, &Module) = |program, module| {
         body_tree: _,
         has_dependent_type_queries: _,
         struct_constants: _,
+        read_struct_constants: _,
         rejected_recursive_fields: _,
         argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.

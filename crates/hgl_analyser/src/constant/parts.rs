@@ -1049,7 +1049,7 @@ fn compare_scalars(
 /// call. `slot` is the type its parameter is declared with. TYPE-3: one in
 /// the place of an abstract struct is the concrete struct it holds. TYPE-14:
 /// one in the place of a nullable is its fields too, or `null`. So is each
-/// name that `value` holds in a field, a list, a tuple or a dictionary.
+/// name that `value` holds in a field, a list, a tuple, a set or a dictionary.
 /// `None` where every name is kept: the fields are not known, or `slot` takes
 /// no such struct, which the typing pass reports with the declared type.
 pub(crate) fn struct_argument(
@@ -1058,23 +1058,65 @@ pub(crate) fn struct_argument(
     program: &Program,
     constants: &Constants,
 ) -> Option<ConstantValue> {
-    let mut room = super::computed::STEPS;
     give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
-        read_named((of, named, own), program, constants, &mut room)
+        read_named((of, named, own), program, constants)
     })
 }
 
 /// The fields of the constant `named`, which is held by its name: `of` is its
-/// module and declaration, and `own` its declared type.
+/// module and declaration, and `own` its declared type. Each has the whole
+/// budget, so that whether it is read depends on no other name beside it
+/// ([`read_struct_constants`]).
 fn read_named(
     (of, named, own): ((usize, usize), &ConstantValue, &Type),
     program: &Program,
     constants: &Constants,
-    room: &mut usize,
 ) -> Option<ConstantValue> {
     let (_, file) = body_of_declaration(program, of)?;
     let scope = plain_scope(program, file, constants);
-    read_struct(named, own, &scope, DEPTH, room)
+    let mut room = super::computed::STEPS;
+    read_struct(named, own, &scope, DEPTH, &mut room)
+}
+
+/// The constants that are or hold a struct and whose fields can all be read,
+/// each by its module and its declaration: [`Program::read_struct_constants`].
+pub(crate) fn read_struct_constants(program: &Program) -> HashSet<(usize, usize)> {
+    let constants = Constants::default();
+    let mut found = HashSet::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            let Detail::Constant(own) = detail else {
+                continue;
+            };
+            if !holds_struct(own) {
+                continue;
+            }
+            let named = ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out: false,
+                shape: None,
+                nullable: matches!(own, Type::Nullable(_)),
+                alias: None,
+            };
+            let of = (module, declaration);
+            if read_named((of, &named, own), program, &constants).is_some() {
+                found.insert(of);
+            }
+        }
+    }
+    found
+}
+
+/// Whether `value`, given to a parameter of the type `slot`, holds by its name
+/// a constant of [`Program::read_struct_constants`] where [`struct_argument`]
+/// gives a name its fields. It asks the finished program and reads no
+/// declaration's expression.
+pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Program) -> bool {
+    give_fields(value, slot, program, DEPTH, &mut |of, named, _| {
+        (program.read_struct_constants.contains(&of)).then(|| named.clone())
+    })
+    .is_some()
 }
 
 /// [`struct_argument`] where the fields of some constants are `known`, by the
@@ -1085,12 +1127,11 @@ pub(crate) fn known_struct_argument(
     program: &Program,
     known: &HashMap<(usize, usize), ConstantValue>,
 ) -> Option<ConstantValue> {
-    let mut room = super::computed::STEPS;
     give_fields(value, slot, program, DEPTH, &mut |of, named, own| {
-        known.get(&of).cloned().or_else(|| {
-            let constants = Constants::default();
-            read_named((of, named, own), program, &constants, &mut room)
-        })
+        known
+            .get(&of)
+            .cloned()
+            .or_else(|| read_named((of, named, own), program, &Constants::default()))
     })
 }
 
@@ -1111,11 +1152,6 @@ fn give_fields(
     if !holds_name(value) {
         return None;
     }
-    // TYPE-9: an atomic field holds the value itself.
-    let slot: &Type = match slot {
-        Type::Atomic(inner) => inner,
-        slot => slot,
-    };
     // Each part in its place: `None` where no part has changed.
     let mut each = |parts: &[ConstantValue], places: &[&Type]| {
         if parts.len() != places.len() {
@@ -1130,7 +1166,7 @@ fn give_fields(
         }
         changed.then_some(given)
     };
-    match (value, super::non_null(slot)) {
+    match (value, held_in(slot)) {
         (
             ConstantValue::Named {
                 module,
@@ -1176,50 +1212,64 @@ fn give_fields(
         (ConstantValue::Tuple(values), Type::Tuple(places)) => {
             each(values, &places.iter().collect::<Vec<_>>()).map(ConstantValue::Tuple)
         }
-        // The entries are put in order again: it is by the text of each.
+        // The members are put in order again: it is by the text of each.
+        // EXPR-9: two that are then one constant leave the set no value.
+        (ConstantValue::Set(members, origins), Type::Set(element)) => {
+            let given = each(members, &vec![&**element; members.len()])?;
+            Some(super::distinct(Keyed::Member, given, origins))
+        }
         (ConstantValue::Dict(entries, origins), Type::Dict { key, value }) => {
             let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
             let given = each(entries, &vec![&entry; entries.len()])?;
-            Some(ConstantValue::dictionary_with_origins(
-                given,
-                origins.clone(),
-            ))
+            Some(super::distinct(Keyed::Key, given, origins))
         }
         _ => None,
+    }
+}
+
+/// What a place of the type `ty` holds: `ty` under any `?` (TYPE-14), under an
+/// `atomic`, which holds the value itself (TYPE-9), and without the parts of a
+/// key (TYPE-25), in whatever order they stand.
+fn held_in(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) | Type::Keyed(inner, _) => held_in(inner),
+        ty => ty,
     }
 }
 
 /// Whether `value` is a constant held by its name, or a constructor or a
 /// choice that holds one. A part read of one, `H.width`, is none.
 pub(crate) fn holds_name(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Named { .. } => true,
-        ConstantValue::Choice(parts) => parts[1..].iter().any(holds_name),
-        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| holds_name(value)),
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Dict(values, _) => values.iter().any(holds_name),
-        _ => false,
-    }
+    any_held_name(value, &mut |_| true)
 }
 
 /// Adds to `found` each constant held by its name that [`holds_name`] sees in
 /// `value`.
 pub(crate) fn held_names<'v>(value: &'v ConstantValue, found: &mut Vec<&'v ConstantValue>) {
-    let parts: &[ConstantValue] = match value {
-        ConstantValue::Named { .. } => return found.push(value),
-        ConstantValue::Choice(parts) => &parts[1..],
+    any_held_name(value, &mut |name| {
+        found.push(name);
+        false
+    });
+}
+
+/// Whether `holds` is true of a constant held by its name in `value`, at each
+/// place where [`struct_argument`] can give one its fields. It stops at the
+/// first.
+fn any_held_name<'v>(
+    value: &'v ConstantValue,
+    holds: &mut dyn FnMut(&'v ConstantValue) -> bool,
+) -> bool {
+    let mut part = |value: &'v ConstantValue| any_held_name(value, holds);
+    match value {
+        ConstantValue::Named { .. } => holds(value),
+        ConstantValue::Choice(parts) => parts[1..].iter().any(part),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| part(value)),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
-        | ConstantValue::Dict(values, _) => values,
-        ConstantValue::Struct(_, fields) => {
-            return fields
-                .iter()
-                .for_each(|(_, value)| held_names(value, found));
-        }
-        _ => return,
-    };
-    parts.iter().for_each(|value| held_names(value, found));
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(part),
+        _ => false,
+    }
 }
 
 /// Whether a value of the type `ty` is a struct, or can hold one in a place
@@ -1227,9 +1277,11 @@ pub(crate) fn held_names<'v>(value: &'v ConstantValue, found: &mut Vec<&'v Const
 pub(crate) fn holds_struct(ty: &Type) -> bool {
     match ty {
         Type::Named { kind, .. } => *kind == NamedKind::Struct,
-        Type::Nullable(inner) | Type::Atomic(inner) | Type::List { element: inner, .. } => {
-            holds_struct(inner)
-        }
+        Type::Nullable(inner)
+        | Type::Atomic(inner)
+        | Type::Keyed(inner, _)
+        | Type::Set(inner)
+        | Type::List { element: inner, .. } => holds_struct(inner),
         Type::Tuple(places) => places.iter().any(holds_struct),
         Type::Dict { key, value } => holds_struct(key) || holds_struct(value),
         _ => false,
@@ -1266,11 +1318,13 @@ fn taken_struct<'p>(value: &ConstantValue, slot: &Type, program: &'p Program) ->
     if !(holds_struct(own) && holds_struct(written) && holds_struct(slot)) {
         return None;
     }
+    // TYPE-9: a field of `atomic<S>?` is given what one of `S?` is.
+    let slot = &ordinary(program, slot);
     // TYPE-14: a `T` stands for a `T?`, and a `T?` for no `T`.
     if matches!(written, Type::Nullable(_)) && !matches!(slot, Type::Nullable(_)) {
         return None;
     }
-    let (given, place) = (super::non_null(written), super::non_null(slot));
+    let (given, place) = (held_in(written), held_in(slot));
     // TYPE-3: a collection is invariant, so only a whole struct can be a
     // child. TYPE-10: a list can prove the size that its place asks for.
     let admitted = same_type(given, place) != Some(false)
@@ -1351,7 +1405,7 @@ fn read_struct(
 }
 
 /// [`read_struct`] for a type that holds a struct and is none itself: a
-/// nullable, an atomic, a list, a tuple or a dictionary.
+/// nullable, an atomic, a list, a tuple, a set or a dictionary.
 fn read_holder(
     value: &ConstantValue,
     ty: &Type,
@@ -1359,12 +1413,15 @@ fn read_holder(
     depth: usize,
     room: &mut usize,
 ) -> Option<ConstantValue> {
-    // TYPE-9: an atomic field holds the value itself.
-    if let Type::Atomic(inner) = ty {
+    // TYPE-9: an atomic field holds the value itself. TYPE-25: so does a key.
+    if let Type::Atomic(inner) | Type::Keyed(inner, _) = ty {
         return read_struct(value, inner, scope, depth, room);
     }
     let held = opened(value, scope.program, scope.constants)?;
     let mut part = |value: &ConstantValue, ty: &Type| read_struct(value, ty, scope, depth, room);
+    // EXPR-9: braces in which two entries are then one have no value.
+    let apart =
+        |braces: ConstantValue| (!matches!(braces, ConstantValue::Unevaluated)).then_some(braces);
     match (&held, ty) {
         (ConstantValue::Null, Type::Nullable(_)) => Some(ConstantValue::Null),
         (_, Type::Nullable(inner)) => part(&held, inner),
@@ -1376,16 +1433,18 @@ fn read_holder(
             let values = values.iter().zip(types).map(|(value, ty)| part(value, ty));
             values.collect::<Option<_>>().map(ConstantValue::Tuple)
         }
+        (ConstantValue::Set(members, origins), Type::Set(element)) => {
+            let members = members.iter().map(|member| part(member, element));
+            let members = members.collect::<Option<_>>()?;
+            apart(super::distinct(Keyed::Member, members, origins))
+        }
         (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
             let entries = held.entries().map(|(name, value)| {
                 let sides = vec![part(name, key)?, part(value, of)?];
                 Some(ConstantValue::Tuple(sides))
             });
             let entries = entries.collect::<Option<_>>()?;
-            Some(ConstantValue::dictionary_with_origins(
-                entries,
-                origins.clone(),
-            ))
+            apart(super::distinct(Keyed::Key, entries, origins))
         }
         _ => None,
     }

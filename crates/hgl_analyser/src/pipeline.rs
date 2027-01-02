@@ -654,6 +654,11 @@ fn analyse_store(
     let module_tests = ModuleTests::of(&program);
     let alone = (module_tests.as_ref())
         .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
+    // UNIT-13: what a target is told of a struct constant still held by its
+    // name. Only a struct that takes one can hold it.
+    if program.struct_constants.is_some() {
+        program.read_struct_constants = crate::constant::read_struct_constants(&program);
+    }
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
