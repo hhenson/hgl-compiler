@@ -259,10 +259,13 @@ fn select_comparison(
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // OPS-14: core compares two values typed as an abstract struct by the
     // order of their fields, which a program can declare.
-    if equality
+    let core = equality
         && super::requirements::abstract_struct(program, ty) != Some(true)
-        && core_equality(program, ty, scope, operator)
-    {
+        && core_equality(program, ty, scope, operator);
+    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
+        eprintln!("SELECT_DEBUG scope={scope:?}, core={core}");
+    }
+    if core {
         return Some(ComparisonSelection::Structural);
     }
     let name = if operator == BinaryOperator::Compare {
@@ -284,6 +287,9 @@ fn select_comparison(
             || typer.selects_comparison(ty, asking, name);
         admitted.then(|| typer.equality_answer(asking, ty))
     })?;
+    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
+        eprintln!("SELECT_DEBUG scope={scope:?}, answer={answer:#?}");
+    }
     let compare = if equality {
         if matches!(&answer, Answer::Candidate { module, declaration, .. }
             if structural_equality(program) == Some((*module, *declaration)))
