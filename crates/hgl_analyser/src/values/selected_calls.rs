@@ -356,6 +356,7 @@ impl<'a> Typer<'a> {
         operator_generics: Vec<Argument>,
         (form, at): (Form, Location),
     ) -> (ExprKind, Type) {
+        self.report_selected_struct_repeats(&chosen);
         let defaulted = chosen.defaulted().to_vec();
         let operator_defaulted = chosen.operator_defaulted();
         let asked = chosen.operator_arguments().to_vec();
@@ -969,6 +970,27 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-9: report struct-constant repeats of the selected candidate, whether
+    /// the call selects it directly or defers that selection.
+    fn report_selected_struct_repeats(&mut self, chosen: &Chosen<'_>) {
+        if !chosen.generics.iter().any(|argument| {
+            matches!(argument, Argument::Constant(constant)
+                if crate::constant::holds_name(&constant.value))
+        }) {
+            return;
+        }
+        let Some(Detail::Callable(signature)) = self.env.program.modules[chosen.module]
+            .details
+            .get(chosen.declaration)
+        else {
+            return;
+        };
+        let mut found: Vec<_> = chosen.generics.iter().cloned().map(Some).collect();
+        let mut repeats = Vec::new();
+        self.give_struct_fields(&signature.generics, &mut found, Some(&mut repeats));
+        self.emit_struct_repeats(&repeats);
+    }
+
     /// [`Typer::note_asked`] of the one candidate `selected` for a use that
     /// gives `ty`.
     pub(super) fn note_selected(
@@ -979,18 +1001,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
     ) {
         if let [chosen] = selected {
-            if chosen.generics.iter().any(|argument| {
-                matches!(argument, Argument::Constant(constant)
-                    if crate::constant::holds_name(&constant.value))
-            }) && let Some(Detail::Callable(signature)) = self.env.program.modules[chosen.module]
-                .details
-                .get(chosen.declaration)
-            {
-                let mut found: Vec<_> = chosen.generics.iter().cloned().map(Some).collect();
-                let mut repeats = Vec::new();
-                self.give_struct_fields(&signature.generics, &mut found, Some(&mut repeats));
-                self.emit_struct_repeats(&repeats);
-            }
+            self.report_selected_struct_repeats(chosen);
             let callee = (chosen.module, chosen.declaration, &chosen.generics[..]);
             self.note_asked((operator, public), given, (callee, ty));
         }
