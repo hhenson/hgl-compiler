@@ -13,8 +13,5 @@ hgl_driver.workspace = true
 hgl_hgraph_driver.workspace = true
 hgl_rust_driver.workspace = true
 
-[dev-dependencies]
-hgl_lower.workspace = true
-
 [lints]
 workspace = true
