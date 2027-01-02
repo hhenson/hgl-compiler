@@ -170,12 +170,27 @@ test named { assert eval bound([1, _, 3], [_, 2, 4]) == [1, 2, 3] }
     }
 }
 
+/// The C++ unit for module `m` when the module declares a native helper
+/// (NATIVE-1, NATIVE-7) whose provider is available.
+#[track_caller]
+fn module_with_provider(text: &str) -> String {
+    let (told, output) =
+        super::services::with_providers(&[("m.hgl", text)], &|_| Ok("/lib".to_string()));
+    assert!(told.is_empty(), "{told:?}");
+    output
+        .files
+        .into_iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the module is written")
+        .text
+}
+
 /// GEN-13, TYPE-10, UNIT-13: use the proved extent at the instance
 /// while keeping the module constant's original storage and single read
 /// when its element value stays unknown at compile time (NATIVE-1).
 #[test]
 fn a_named_open_list_supplies_the_fixed_array() {
-    let text = super::module(
+    let text = module_with_provider(
         "module m
 struct Money { minor: i64 }
 native const fn seed() -> i64
@@ -200,7 +215,7 @@ fn a_projected_list_supplies_a_fixed_array() {
         ("const BOX: Box = Box(rows: ROWS)", "BOX.rows"),
         ("const BOOK: dict<i64, list<Row>> = {7: ROWS}", "BOOK[7]"),
     ] {
-        let text = super::module(&format!(
+        let text = module_with_provider(&format!(
             "module m
 struct Row {{ n: i64 }}
 struct Box {{ rows: list<Row> }}
@@ -222,7 +237,7 @@ const fn read() -> list<Row, 1> => take<{projection}>()
 /// and an optional row.
 #[test]
 fn a_named_list_can_refine_only_the_present_rows() {
-    let text = super::module(
+    let text = module_with_provider(
         "module m
 struct Row { n: i64 }
 native const fn seed() -> i64
