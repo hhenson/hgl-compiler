@@ -666,17 +666,23 @@ fn add_types(types: &mut Vec<Type>, more: impl IntoIterator<Item = Type>) {
     }
 }
 
-/// The whole types that the `requires` of `declaration` names, without those
-/// that name a generic parameter, in written order.
-fn guard_types(program: &Program, declaration: &Declaration) -> Vec<Type> {
+/// The whole types that the `requires` of `declaration` names, with `given` in
+/// place of its generic parameters and without those that name another, in
+/// written order.
+fn guard_types(
+    program: &Program,
+    declaration: &Declaration,
+    given: &[(Location, &Argument)],
+) -> Vec<Type> {
     let mut types = Vec::new();
     if let Some(condition) = declaration.written_condition(program) {
         for node in condition.operations() {
             if let Some(read) = program.written_of(node.owner, node.used)
-                && whole(&read.ty)
-                && !names_parameter(&read.ty)
+                && let ty = substitute_within(&read.ty, given)
+                && whole(&ty)
+                && !names_parameter(&ty)
             {
-                add_types(&mut types, [read.ty.clone()]);
+                add_types(&mut types, [ty]);
             }
         }
     }
@@ -688,7 +694,7 @@ fn guard_types(program: &Program, declaration: &Declaration) -> Vec<Type> {
 fn witness_types(program: &Program, pair: [Candidate<'_>; 2]) -> Vec<Type> {
     let mut types = WITNESS_SCALARS.map(Type::Scalar).to_vec();
     for (module, index, _) in pair {
-        let named = guard_types(program, &program.modules[module].declarations[index])
+        let named = guard_types(program, &program.modules[module].declarations[index], &[])
             .into_iter()
             .filter(|ty| matches!(ty, Type::Named { .. }));
         add_types(&mut types, named);
@@ -2153,6 +2159,7 @@ fn judge_witness<'t>(
         &public_inputs(public, given),
         &mut found,
     );
+    let inputs = found.clone();
     let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
@@ -2160,7 +2167,8 @@ fn judge_witness<'t>(
     }
     let among = intersect_results(request.result_sets.into_iter());
     let place = request.place.as_ref().or(witness.output);
-    let writings = witness_writings(typer.env.program, declaration, public, candidates);
+    let program = typer.env.program;
+    let writings = witness_writings(program, declaration, (public, &inputs), candidates);
     let mut first = None;
     let mut mark = Some(mark);
     for said in &writings {
@@ -2213,10 +2221,14 @@ fn judge_witness<'t>(
 /// `requires U == F<true>` tie for `pick<F<true>>(1)`. Only a parameter that a
 /// candidate's condition reads takes them. Another keeps the operator's own, so
 /// it uses up none of the [`MAX_WRITINGS`] lists.
+///
+/// `inputs` has what the inputs of the witness make of the operator's
+/// parameters. It completes a type that the operator's condition names: the
+/// `list<T>` of `U in {T, list<T>}` is a `list<i64>` for an `i64`.
 fn witness_writings(
     program: &Program,
     declaration: &Declaration,
-    public: &Signature,
+    (public, inputs): (&Signature, &[Option<Argument>]),
     candidates: &[Candidate<'_>],
 ) -> Vec<Vec<Option<Argument>>> {
     let by_name = taken_by_name(program, declaration, public);
@@ -2239,7 +2251,7 @@ fn witness_writings(
                 .map(|generic| generic.name.as_str());
             read.extend(named);
         }
-        add_types(&mut types, guard_types(program, candidate));
+        add_types(&mut types, guard_types(program, candidate, &[]));
     }
     // Without a condition on it, the operator's own parameter tells all there is.
     let constrained: Vec<_> = (by_name.iter())
@@ -2249,7 +2261,10 @@ fn witness_writings(
     if constrained.is_empty() {
         return writings;
     }
-    add_types(&mut types, guard_types(program, declaration));
+    let inputs: Vec<_> = (public.generics.iter().zip(inputs))
+        .filter_map(|(generic, input)| Some((generic.at, input.as_ref()?)))
+        .collect();
+    add_types(&mut types, guard_types(program, declaration, &inputs));
     add_types(&mut types, WITNESS_SCALARS.map(Type::Scalar));
     let mut lists = vec![symbolic];
     for index in constrained {

@@ -357,10 +357,7 @@ pub(in crate::values) fn named_alone(signature: &Signature, generic: &GenericPar
 /// those that are [`named_alone`]. The match with a candidate says nothing of
 /// them, so only the name does.
 ///
-/// One that the operator's `requires` ties to a parameter or to the result is
-/// none of them: `O in {T, result<T, error>}` holds the written `T` to what
-/// the candidate gives (GEN-5c), as core's `convert<T, V, O>` does, whose
-/// candidates declare no `T`.
+/// One that the operator's `requires` settles is none of them ([`settled`]).
 pub(in crate::values) fn taken_by_name<'s>(
     program: &Program,
     declared: &Declaration,
@@ -369,13 +366,59 @@ pub(in crate::values) fn taken_by_name<'s>(
     let mut alone: Vec<_> = (public.generics.iter().enumerate())
         .filter(|(_, generic)| named_alone(public, generic))
         .collect();
-    let condition = if alone.is_empty() {
-        None
-    } else {
-        declared.written_condition(program)
-    };
-    let Some(condition) = condition else {
-        return alone;
+    if !alone.is_empty() {
+        let settled = settled(program, declared, public);
+        alone.retain(|(_, generic)| !settled.contains(&generic.at));
+    }
+    alone
+}
+
+/// One side of an equality, or one type of a membership, in a `requires`.
+struct Side {
+    /// The generic parameters it reads.
+    reads: Vec<Location>,
+    /// The type it writes, where it writes one.
+    ty: Option<Type>,
+}
+
+impl Side {
+    fn of(program: &Program, node: &SourceUse) -> Self {
+        let node = node.ungrouped();
+        Self {
+            reads: node.generic_reads(program).collect(),
+            ty: (program.written_of(node.owner, node.used)).map(|written| written.ty.clone()),
+        }
+    }
+
+    /// Whether its type names the generic parameter declared at `at`.
+    fn names(&self, at: Location) -> bool {
+        self.ty.as_ref().is_some_and(|ty| mentions(ty, &[at]))
+    }
+
+    /// Whether it reads some generic parameters, and all are among `known`.
+    fn told(&self, known: &[Location]) -> bool {
+        !self.reads.is_empty() && self.reads.iter().all(|at| known.contains(at))
+    }
+}
+
+/// Where each generic parameter of the operator `declared` is declared that a
+/// match with a candidate settles: one that stands in the signature, and one
+/// that the `requires` ties to it, so that no more than one type is left.
+///
+/// - `L == list<T>` and `L in {list<T>, set<T>}` give `T` where `L` is known,
+///   and `U == list<T>` gives `U` where `T` is. `U in {T, list<T>}` leaves `U`
+///   a choice, and so does `T in {U, list<U>}`: only the call says which.
+/// - `O in {T, result<T, error>}`, with `O` in the result, holds the written
+///   `T` to what the candidate gives (GEN-5c), as core's `convert<T, V, O>`
+///   does, whose candidates declare no `T`.
+fn settled(program: &Program, declared: &Declaration, public: &Signature) -> Vec<Location> {
+    let all = || public.generics.iter().map(|generic| generic.at);
+    let mut known: Vec<_> = (public.generics.iter())
+        .filter(|generic| stands_in_signature(public, generic))
+        .map(|generic| generic.at)
+        .collect();
+    let Some(condition) = declared.written_condition(program) else {
+        return known;
     };
     let mut terms = Vec::new();
     let ties = |term: &SourceUse| {
@@ -385,30 +428,83 @@ pub(in crate::values) fn taken_by_name<'s>(
         )
     };
     conjoined_terms(&condition, &ties, &mut terms);
-    let reads: Vec<Vec<_>> = (terms.iter())
-        .map(|term| term.generic_reads(program).collect())
+    let relations: Vec<(Side, Vec<Side>)> = (terms.iter())
+        .filter_map(|term| {
+            let (left, right) = term.predicate_pair()?;
+            let listed = match term.predicate()? {
+                Predicate::Equal => vec![Side::of(program, &right)],
+                _ if right.constraint_set() => {
+                    (right.parts().map(|part| Side::of(program, &part))).collect()
+                }
+                _ => return None,
+            };
+            Some((Side::of(program, &left), listed))
+        })
         .collect();
-    let mut matched: Vec<_> = (public.generics.iter())
-        .filter(|generic| stands_in_signature(public, generic))
-        .map(|generic| generic.at)
-        .collect();
-    // A term can tie one parameter to another that a later round ties.
+    let in_result = |at: &Location| {
+        let result = public.result.as_ref();
+        result.is_some_and(|result| mentions(result, &[*at]))
+    };
+    // Where no two of the types can be one, a known type is of one alone.
+    let apart = |listed: &[Side]| {
+        listed.iter().enumerate().all(|(index, one)| {
+            listed[index + 1..].iter().all(|two| {
+                one.ty.as_ref().zip(two.ty.as_ref()).is_some_and(|(a, b)| {
+                    !crate::values::types_may_meet(a, b, &|at| program.is_type_pack(at))
+                })
+            })
+        })
+    };
+    // A term can settle a parameter that another term then reads.
     loop {
-        let before = matched.len();
-        for read in &reads {
-            if read.iter().any(|at| matched.contains(at)) {
-                let tied: Vec<_> = (read.iter().copied())
-                    .filter(|at| !matched.contains(at))
-                    .collect();
-                matched.extend(tied);
+        let before = known.len();
+        for (element, listed) in &relations {
+            let mut told: Vec<Location> = Vec::new();
+            if element.reads.iter().any(in_result) {
+                told.extend(listed.iter().flat_map(|side| &side.reads));
+            }
+            if element.told(&known) && apart(listed) {
+                told.extend(all().filter(|at| listed.iter().all(|side| side.names(*at))));
+            }
+            if let [one] = listed.as_slice()
+                && one.told(&known)
+            {
+                told.extend(all().filter(|at| element.names(*at)));
+            }
+            for at in told {
+                if !known.contains(&at) {
+                    known.push(at);
+                }
             }
         }
-        if matched.len() == before {
-            break;
+        if known.len() == before {
+            return known;
         }
     }
-    alone.retain(|(_, generic)| !matched.contains(&generic.at));
-    alone
+}
+
+/// GEN-6, GEN-8d (hgl_spec#754): the type parameters that the candidate
+/// `signature` takes by their name from the operator `declared`, each by its
+/// position in the operator's list and in the candidate's own.
+///
+/// They are those of [`taken_by_name`], and those that the operator's
+/// `requires` settles but that are [`named_alone`] in the candidate too: its
+/// match says nothing of these, so its own `requires` would bind one to
+/// another type than the operator's (GEN-3c).
+pub(super) fn slots_by_name(
+    program: &Program,
+    (declared, public): (&Declaration, &Signature),
+    signature: &Signature,
+) -> Vec<(usize, usize)> {
+    (public.generics.iter().enumerate())
+        .filter(|(_, generic)| named_alone(public, generic))
+        .filter_map(|(index, generic)| {
+            let slot = type_parameter(signature, &generic.name)?;
+            let takes = named_alone(signature, &signature.generics[slot])
+                || !settled(program, declared, public).contains(&generic.at);
+            takes.then_some((index, slot))
+        })
+        .collect()
 }
 
 /// The position of the type parameter of `signature` with the `name`.
@@ -445,10 +541,10 @@ pub(in crate::values) fn missing_type_parameter<'s>(
 }
 
 /// GEN-8.1, GEN-8d (hgl_spec#754): a type that a call writes for a parameter
-/// of the operator `declared` that is [`taken_by_name`] is that of the
-/// candidate's type parameter of the same name. What the call writes stands
-/// before what the candidate's own signature and `requires` bind (GEN-3c),
-/// which the type then has to meet.
+/// of the operator `declared` that the candidate takes by its name
+/// ([`slots_by_name`]) is that of the candidate's own. What the call writes
+/// stands before what the candidate's own signature and `requires` bind
+/// (GEN-3c), which the type then has to meet.
 pub(in crate::values) fn bind_written_types(
     program: &Program,
     signature: &Signature,
@@ -456,10 +552,9 @@ pub(in crate::values) fn bind_written_types(
     said: &[Option<Argument>],
     found: &mut [Option<Argument>],
 ) {
-    for (index, generic) in taken_by_name(program, declared, public) {
+    for (index, own) in slots_by_name(program, (declared, public), signature) {
         if let Some(Some(Argument::Type(ty))) = said.get(index)
             && !incomplete(ty)
-            && let Some(own) = type_parameter(signature, &generic.name)
         {
             found[own] = Some(Argument::Type(ty.clone()));
         }

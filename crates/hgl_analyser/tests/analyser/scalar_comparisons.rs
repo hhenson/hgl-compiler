@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::{Checked, check};
+use hgl_analyser::InstanceKey;
 
 const NONE: [&str; 0] = [];
 
@@ -31,9 +32,9 @@ fn holds(declared: &str, cases: &[(&str, bool)]) {
     assert_eq!(checked.summary(), NONE, "{declared}{}", checked.report);
 }
 
-/// The generic arguments of each instance of `told` of module `m`, which each
-/// call of it is a request for.
-fn told_keys(checked: &Checked) -> Vec<String> {
+/// The key of each instance of `told` of module `m`, which each call of it is a
+/// request for.
+fn told_instances(checked: &Checked) -> Vec<InstanceKey> {
     let program = &checked.program;
     common::monomorphise(program);
     let module = program.modules.iter().position(|unit| unit.path == "m");
@@ -43,22 +44,33 @@ fn told_keys(checked: &Checked) -> Vec<String> {
         .expect("`told` is declared");
     let made = program.instances().of_declaration((module, told)).to_vec();
     (made.into_iter())
-        .map(|id| format!("{:?}", program.instance(id).key().generics))
+        .map(|id| program.instance(id).key().clone())
         .collect()
 }
 
-/// Checks that `text` reports nothing, and that `told` is given `true` in one
-/// place of it and `false` in another.
-fn told_both_ways(text: &str) {
+/// The generic arguments of each of [`told_instances`].
+fn told_keys(checked: &Checked) -> Vec<String> {
+    (told_instances(checked).iter())
+        .map(|key| format!("{:?}", key.generics))
+        .collect()
+}
+
+/// Checks that `text` reports nothing, and that `told` is given `ordinary` in
+/// ordinary code alone, and the other value in the test alone (TST-1).
+fn told_apart(text: &str, ordinary: bool) {
     let checked = case(text);
     assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
-    let keys = told_keys(&checked);
-    for value in ["true", "false"] {
-        assert!(
-            keys.iter().any(|key| key.contains(value)),
-            "{value}: {text}{keys:?}"
-        );
-    }
+    let mut told: Vec<_> = (told_instances(&checked).iter())
+        .map(|key| {
+            let in_test = key.scope.is_some_and(|scope| scope.is_tests());
+            let value = format!("{:?}", key.generics);
+            assert_ne!(value.contains("true"), value.contains("false"), "{value}");
+            (in_test, value.contains("true"))
+        })
+        .collect();
+    told.sort_unstable();
+    told.dedup();
+    assert_eq!(told, [(false, ordinary), (true, !ordinary)], "{text}");
 }
 
 /// OPS-12: the outcome of the selected `compare_` decides each comparison.
@@ -976,7 +988,7 @@ test scoped {{
 }}
 "
         );
-        told_both_ways(&text);
+        told_apart(&text, false);
     }
 }
 
@@ -1032,7 +1044,7 @@ test scoped {{
 }}
 "
         );
-        told_both_ways(&text);
+        told_apart(&text, true);
     }
 }
 

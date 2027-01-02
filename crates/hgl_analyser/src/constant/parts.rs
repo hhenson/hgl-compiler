@@ -541,6 +541,27 @@ pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Ve
     literal_paths(root).map(|(at, _)| at.used).collect()
 }
 
+/// The indices in the expression at `used` that can choose the type of what is
+/// read, in every read in it. All the entries of a list written in place have
+/// one type, so its index is none of them (EXPR-7).
+pub(crate) fn type_choosing_indices(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
+    let Ok(root) = super::at(program, used) else {
+        return Vec::new();
+    };
+    walk::written(root.body, [root.used])
+        .into_iter()
+        .map(|written| {
+            root.to(Use {
+                term: written.term,
+                at: written.site,
+            })
+        })
+        .filter(|at| reads_a_part(*at))
+        .filter(|at| base_of(*at).is_none_or(|base| base.form() != WrittenForm::Sequence))
+        .filter_map(|at| Some(operand(at, Operand::Key)?.value))
+        .collect()
+}
+
 /// EXPR-7: the first index in the `requires` written at `used` that is known
 /// and outside the tuple written before it.
 pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {

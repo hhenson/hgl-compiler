@@ -1266,9 +1266,11 @@ pub(in crate::values) fn rejected_instance(
 ) -> bool {
     // EXPR-7: a `requires` with an index outside its tuple rejects as
     // `tuple.index`, at the application or, where the index names no
-    // parameter, in the `requires` itself (ERR-9).
+    // parameter, in the `requires` itself (ERR-9). One whose quantifiers are
+    // past a limit rejects as that (GEN-13).
     if !unmet_reported(diagnostics, at)
         && !reported_at(diagnostics, codes::TUPLE_INDEX, at)
+        && !limit_reported(diagnostics, at)
         && !rejections::rejected_in_callee(program, callee, at)
     {
         return false;

@@ -11,7 +11,7 @@ use super::{
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::{OriginId, walk};
-use crate::constant::{Constants, OutsideTuple, literal_tuple_reads};
+use crate::constant::{Constants, OutsideTuple, literal_tuple_reads, type_choosing_indices};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
 use crate::instance_set::bounded_instance_key;
@@ -28,6 +28,7 @@ use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -317,6 +318,9 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 ///
 /// Each read is tried with the keys that it names alone: another quantifier
 /// around it changes its index in no pass, and matters only where it has none.
+/// Of those, only the keys that an index names are tried with every value. One
+/// that only an element of the tuple names, as in `(p, q)[0]`, changes no more
+/// than the element, so one value of each type stands for all.
 /// Whether it has one is asked only of a read that some key puts outside.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
@@ -349,6 +353,24 @@ pub(super) fn outside_tuple_index(
             if keys.is_empty() {
                 return None;
             }
+            let indexing: Vec<_> = type_choosing_indices(program, (read.owner, read.used))
+                .into_iter()
+                .flat_map(|index| names_bound(program, &read.to(index), generics))
+                .collect();
+            let tried: Vec<(Location, Cow<'_, [Argument]>)> = (keys.into_iter())
+                .map(|(at, values)| {
+                    let values = if indexing.contains(&at) {
+                        Cow::Borrowed(values)
+                    } else {
+                        Cow::Owned(one_of_each_type(values))
+                    };
+                    (at, values)
+                })
+                .collect();
+            let keys: Vec<_> = tried
+                .iter()
+                .map(|(at, values)| (*at, &values[..]))
+                .collect();
             let found = outside_with_keys(read, generics, (given, &keys), constants)?;
             Some((read, found))
         })
@@ -708,6 +730,23 @@ fn known_keys(pack: &TypePackArgument) -> Vec<Argument> {
                 value,
             }))
         })
+        .collect()
+}
+
+/// The first of the `keys` that is a name, and the first that is a position.
+fn one_of_each_type(keys: &[Argument]) -> Vec<Argument> {
+    let is_name = |key: &Argument| {
+        matches!(
+            key,
+            Argument::Constant(Constant {
+                value: ConstantValue::Str(_),
+                ..
+            })
+        )
+    };
+    [true, false]
+        .into_iter()
+        .filter_map(|name| keys.iter().find(|key| is_name(key) == name).cloned())
         .collect()
 }
 
