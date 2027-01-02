@@ -336,6 +336,12 @@ fn an_unknown_name_is_an_error_that_names_the_nearest() {
         ("x/type.mismatch", Some("type.mismatch")),
         ("expr-5", Some("EXPR-5")),
         ("nothing-like-this", None),
+        // A third of the longer name may differ.
+        ("EXP5", Some("EXPR-5")),
+        // Of several as near as one another none is meant more than the others.
+        ("LEX-0", None),
+        // `TEN-12`, `TIME-12` and `TST-12`.
+        ("TI-12", None),
     ] {
         let output = hgl(&["explain", name]);
         assert_eq!(output.status.code(), Some(2), "{name}");
@@ -434,6 +440,22 @@ fn a_failed_check_names_the_command_once() {
     assert!(!said.contains(LINE), "{said}");
     let unknown = hgl(&["explain", "denied.debug_print"]);
     assert_eq!(unknown.status.code(), Some(2));
+
+    // FN-20: a program's own code is its own, also where the compiler has one
+    // that is spelled the same.
+    let own = write(
+        &root,
+        "own.hgl",
+        "module q\n\nerrors { \"type.mismatch\" }\n\n\
+         const fn ordered(x: i64) -> i64\n    expect (x > 0) raises \"type.mismatch\"\n=> x\n\n\
+         const fn bad() -> i64 => ordered(0)\n",
+    );
+    let raised = hgl(&["check", &own]);
+    assert_eq!(raised.status.code(), Some(1));
+    let said = text(&raised.stderr);
+    assert_eq!(said.matches("error[").count(), 1, "{said}");
+    assert!(said.contains("error[constraint/type.mismatch]"), "{said}");
+    assert!(!said.contains(LINE), "{said}");
 
     // CORE-11: a list with a call fails the check without a code.
     let open = write(

@@ -2701,7 +2701,7 @@ pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMu
         | V::Parameter { .. }
         | V::Named { .. }
         | V::DeferredTypeQuery(_)
-        | V::DeferredDefaultQuery(_)
+        | V::DeferredDefaultQuery { .. }
         | V::Unevaluated
         | V::Unknown => {}
     }

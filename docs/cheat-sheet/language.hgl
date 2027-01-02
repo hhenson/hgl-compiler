@@ -211,6 +211,11 @@ const fn slot_fee<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] =
 instantiate slot_fee<1>
 # expect-error(type, "tuple.index")
 instantiate slot_fee<2>
+operator slot_cap<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] == 5
+impl const fn slot_cap() -> i64 => 1
+instantiate slot_cap<1>
+# expect-error(type, "tuple.index")
+instantiate slot_cap<2>
 
 # GEN-8a.3: the second slot stays open in both requests.
 const fn keyed<T, U>(x: T, y: U) -> i64 {
@@ -499,6 +504,12 @@ const fn shown<...As{1:*}>(values: ...As) -> str
 const fn first_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
 
+# FN-8b, GEN-10b.5. The callback takes its side first, so that is the first match.
+enum OrderSide { buy, sell }
+const fn take_side(side: OrderSide, lots: i64) -> bool => lots > 0
+const fn side_given<U, ...Ps>(f: const fn(...{Ps}) -> bool, tag: U, xs: ...{Ps}) -> bool
+    requires any T in types(Ps) { T == U } => f(...xs)
+
 # FN-19b, GEN-7c, GEN-17, GEN-10b. Only the tail supplies keys, starting at 0.
 const fn key_after<const n: i64, ...Ts>(head: str, xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
@@ -613,6 +624,7 @@ test operators_and_packs {
     assert paired_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
+    assert side_given(take_side, .buy, lots: 1, side: OrderSide.sell)
     assert forward_after("header", 7) == 0
     assert forward_after("header", true) == 0
     let widths: list<i64, 2> = [3, 4]

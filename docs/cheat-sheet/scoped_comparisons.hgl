@@ -1,8 +1,17 @@
 module sheet.scoped_comparisons
 
 enum Marker { ready }
+struct Truth<const enabled: bool> { value: i64 }
 const fn flag<const enabled: bool>() -> bool => enabled
 const fn small<const N: i64>() -> bool => flag<(N < 3)>()
+const fn held<const N: i64>() -> Truth<(N < 3)> => Truth<(N < 3)>(value: 4)
+const fn labelled(x: bool) -> i64 {
+    # CTRL-6, TST-1: a module's switch label keeps the module's candidate.
+    switch x {
+        case (1 < 2): return 10
+        case false: return 0
+    }
+}
 
 enum Pool { north, south }
 impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
@@ -20,10 +29,17 @@ test a_requirement_compares_elements {
 test scoped_constant_comparison {
     impl const fn compare_(a: i64, b: i64) -> CmpResult => .greater
     impl const fn compare_(a: str, b: str) -> CmpResult => .equivalent
+    const fn own<const N: i64>() -> Truth<(N < 3)> => Truth<(N < 3)>(value: 4)
     assert !flag<(1 < 2)>()
     assert flag<(1 == 1)>()
     # TST-26: the module writes this one, and the test's candidate does not count.
     assert small<2>()
+    # CTRL-6, TST-1: the module's switch label keeps true under `.greater`.
+    assert labelled(true) == 10
+    # GEN-7, TST-1: a written type settles by its own declaration's candidates.
+    let test_written: Truth<false> = own<2>()
+    let module_written: Truth<true> = held<2>()
+    assert test_written.value == module_written.value
     # OPS-2: each position has its own equality.
     assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
     assert flag<([("a", null)] == [("b", null)])>()

@@ -592,10 +592,12 @@ impl CallbackUses {
                     );
                 }
                 // TST-1: in the ordinary pass, a module function called in a
-                // test's view selects among the tests' candidates; `in_instances`
+                // view with test candidates selects among them; `in_instances`
                 // reads its instance instead of its production body.
                 if !self.instances
-                    && callee.test_candidates().is_some()
+                    && callee
+                        .test_candidates()
+                        .is_some_and(|view| view.has_test_candidates(program))
                     && program.modules[called.0].declarations[called.1]
                         .test_owner
                         .is_none()

@@ -552,7 +552,7 @@ fn is_resolved_argument(argument: &Argument) -> bool {
                     ConstantValue::Unknown
                         | ConstantValue::Unevaluated
                         | ConstantValue::DeferredTypeQuery(_)
-                        | ConstantValue::DeferredDefaultQuery(_)
+                        | ConstantValue::DeferredDefaultQuery { .. }
                         | ConstantValue::InstanceTypeQuery { .. }
                 )
         }
@@ -858,11 +858,25 @@ fn materialize_operator(
     let public_arguments = super::requirements::trial_arguments(&public.generics, &request.found);
     let projected = supplied.is_empty()
         || project_requested(&mut request, public, &supplied, &public_arguments);
-    if (complete || request.found.iter().all(Option::is_some))
-        && refuses_instance(typer, target, &public_arguments, &supplied)
-    {
-        report_no_candidate(typer, at, operator_declaration, complete);
-        return Judged::default();
+    if complete || request.found.iter().all(Option::is_some) {
+        // EXPR-7: an index outside its tuple rejects whatever the condition
+        // comes to, as in a call. Only a request that writes every generic
+        // argument is judged (GEN-8a.3); an inferred argument still makes no
+        // instance a call would refuse.
+        let outside = if complete {
+            typer.skipped_index_rejects(at, target, (&public_arguments, &supplied))
+        } else {
+            typer
+                .outside_applied_tuple(at, target, (&public_arguments, &supplied))
+                .is_some()
+        };
+        if outside {
+            return Judged::default();
+        }
+        if refuses_instance(typer, target, &public_arguments, &supplied) {
+            report_no_candidate(typer, at, operator_declaration, complete);
+            return Judged::default();
+        }
     }
     let mut requests = Vec::new();
     let mut closed = Vec::new();
@@ -870,15 +884,9 @@ fn materialize_operator(
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
             // TST-1: module-level `instantiate` never pulls in test candidates.
-            // UNIT-14: nor those of an application but the one it is in.
-            if candidate.test_only
-                || !crate::TestCandidateScope::sees(
-                    program,
-                    typer.env.test_candidates,
-                    cand_module_index,
-                    candidate,
-                )
-            {
+            // An application has none: one that it declares is left out of the
+            // program (UNIT-14, UNIT-16).
+            if candidate.test_only {
                 continue;
             }
             if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
@@ -915,7 +923,12 @@ fn materialize_operator(
             // GEN-15: the operator's own `requires` is judged with every
             // argument the call would give it, a default included. GEN-5,
             // GEN-2d: a candidate a `requires` drops takes no default.
-            if refuses_instance(typer, target, &bound.public, &supplied) {
+            // EXPR-7, GEN-8a.3: a request that leaves an argument open is not
+            // judged, but makes no instance a call would refuse.
+            let given = (bound.public.as_slice(), supplied.as_slice());
+            if typer.outside_applied_tuple(at, target, given).is_some()
+                || refuses_instance(typer, target, &bound.public, &supplied)
+            {
                 continue;
             }
             let condition = typer.requires_told_with_packs(

@@ -1016,7 +1016,7 @@ impl Typer<'_> {
             // GEN-3c, GEN-8d: an equality may need the selected value
             // before the request can tell which defaults its output uses.
             let mut instance = dependent;
-            let read = match self.typed_value(default.view(), expected) {
+            let read = match self.typed_own_default(default, expected) {
                 Err(Fault::NotConstant) if default.operations().any(|part| part.conditional()) => {
                     instance |= default
                         .generic_reads(program)

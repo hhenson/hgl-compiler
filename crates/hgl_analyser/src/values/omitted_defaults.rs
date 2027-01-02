@@ -13,7 +13,7 @@ use crate::substitution::Specialization;
 use crate::values::constants::{FieldDefaults, RangePasses, field_initializer, with_field_default};
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::SourceOperands;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
@@ -29,8 +29,8 @@ use super::operator_defaults::{
 use super::requirements::branch_types::{BranchInstance, InstanceBranches};
 use super::requirements::{
     Made, MakingCall, MakingPath, contains_location, default_arguments_settled,
-    default_passes_arguments, emit_labeled_instance_report, past_the_limit,
-    resolved_default_argument, settled_argument,
+    default_passes_arguments, emit_omission_report, extend_with_omissions, naming_instances,
+    past_the_limit, resolved_default_argument, settled_argument,
 };
 use super::tables::{self, BranchTables};
 use super::{PackTypes, Typer, Written};
@@ -110,8 +110,15 @@ pub(super) fn check(
 pub(super) struct Defaults<'a> {
     /// The declaration under the initial walk. Instances have already selected.
     owner: Option<OwnerId>,
-    /// The uses followed, by the place of the default.
-    seen: HashMap<Location, Vec<DefaultUse>>,
+    /// The uses followed, by the place of the default, each with its place in
+    /// `inside`.
+    seen: HashMap<Location, Vec<(DefaultUse, usize)>>,
+    /// For each use followed, the use whose default makes it.
+    inside: Vec<Option<usize>>,
+    /// The omissions that need a default which is followed already.
+    repeated: Vec<RepeatedOmission>,
+    /// What was told of each use, as reported before it got its place.
+    faults: Vec<(usize, Diagnostic)>,
     /// The arguments of each declaration whose defaults are left out.
     instances: HashMap<(usize, usize), Vec<Given>>,
     /// The declaration that exhausted the instance budget.
@@ -122,6 +129,8 @@ pub(super) struct Defaults<'a> {
     pending: Vec<PendingDefault>,
     /// Path to the default whose expression the worklist is visiting.
     containing_default: Option<Rc<MakingPath>>,
+    /// The place in `inside` of the use of that default.
+    containing_use: Option<usize>,
     pack_conditions_only: bool,
     /// Enclosing body-instance paths, needed only if a default rejects.
     making_paths: Option<&'a dyn Fn() -> Vec<Vec<MakingCall>>>,
@@ -141,14 +150,32 @@ type Given = (Vec<Argument>, Vec<hir::TypePackArgument>);
 
 struct PendingDefault {
     value: Expr,
+    /// Its place among the uses followed.
+    used: usize,
     path: Rc<MakingPath>,
     dependent_calls: Vec<Location>,
     /// The structs that the types in its selected arms apply (GEN-3).
     applied: Vec<Made>,
 }
 
+/// A call or a construction that leaves out a default which is followed from an
+/// earlier one: another route to what that default has wrong (GEN-7p).
+struct RepeatedOmission {
+    /// The use that is followed.
+    used: usize,
+    /// What the call makes an instance of, with what it gives.
+    callee: (usize, usize),
+    given: Given,
+    at: Location,
+    /// The default that makes the call, and its use.
+    containing: Option<Rc<MakingPath>>,
+    inside: Option<usize>,
+}
+
 /// Where the reports of one omitted default go.
 struct Omission<'a> {
+    /// The place of the use among those followed.
+    used: usize,
     path: &'a dyn Fn() -> Rc<MakingPath>,
     /// The call or the construction that leaves it out.
     at: Location,
@@ -230,10 +257,12 @@ fn follow_defaults<'a>(
         );
         made.extend(default.applied);
         defaults.containing_default = Some(default.path);
+        defaults.containing_use = Some(default.used);
         default
             .value
             .walk(&mut |value| defaults.visit(program, value, diagnostics));
     }
+    defaults.name_other_routes(program, diagnostics);
 }
 
 // FN-14: in a walk that already descends into anonymous functions,
@@ -365,7 +394,7 @@ pub(super) fn check_instance(
             );
         }
     });
-    diagnostics.extend(reports.as_slice().iter().cloned());
+    extend_with_omissions(diagnostics, &reports);
     Some(instance)
 }
 
@@ -546,8 +575,17 @@ impl<'a> Defaults<'a> {
         {
             return true;
         }
-        if instances.len() < crate::INSTANCES
-            && crate::instance_set::bounded_instance_key(owner, generics, type_packs, &[]).is_some()
+        let limits = &program.limits;
+        // All roots of a view share the search for coverage (GEN-39d.1). The
+        // program's own limit is of what one expression makes.
+        let most = if self.coverage.is_some() {
+            crate::INSTANCES
+        } else {
+            program.most_instances()
+        };
+        if instances.len() < most
+            && crate::instance_set::bounded_instance_key(limits, owner, generics, type_packs, &[])
+                .is_some()
         {
             instances.push((generics.to_vec(), type_packs.to_vec()));
             return true;
@@ -568,14 +606,100 @@ impl<'a> Defaults<'a> {
         false
     }
 
-    /// Record a use of a default. False where it was followed before.
-    fn first_use(&mut self, at: Location, used: DefaultUse) -> bool {
-        let uses = self.seen.entry(at).or_default();
-        let first = !uses.contains(&used);
-        if first {
-            uses.push(used);
+    /// Record a use of the default at `default`, which the call at `at` makes
+    /// with an instance of `callee`. Gives its place among the uses, or `None`
+    /// where it was followed before: the call is then another route to it.
+    fn first_use(
+        &mut self,
+        default: Location,
+        used: DefaultUse,
+        (callee, at): ((usize, usize), Location),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    ) -> Option<usize> {
+        let uses = self.seen.entry(default).or_default();
+        let Some(&(_, followed)) = uses.iter().find(|(earlier, _)| *earlier == used) else {
+            let place = self.inside.len();
+            uses.push((used, place));
+            self.inside.push(self.containing_use);
+            return Some(place);
+        };
+        if self.coverage.is_none() {
+            self.repeated.push(RepeatedOmission {
+                used: followed,
+                callee,
+                given: (generics.to_vec(), type_packs.to_vec()),
+                at,
+                containing: self.containing_default.clone(),
+                inside: self.containing_use,
+            });
         }
-        first
+        None
+    }
+
+    /// The use at `place`, and each whose default leads to it.
+    fn uses_out(&self, place: Option<usize>) -> impl Iterator<Item = usize> {
+        std::iter::successors(place, |&place| self.inside[place])
+    }
+
+    /// GEN-7p, condition 3, ERR-9: a default is followed once, for the first
+    /// omission that needs it. Adds the other routes to what was told of it.
+    /// They are added after the walk, since a longer route can reach a default
+    /// that is judged already.
+    fn name_other_routes(&self, program: &Program, diagnostics: &mut Diagnostics) {
+        if self.repeated.is_empty() {
+            return;
+        }
+        for (used, fault) in &self.faults {
+            let added = self.other_routes(program, *used);
+            // Every route of one walk ends at the call that the walk began
+            // with. A report that does not name it is of another walk.
+            let Some(root) = added.last().map(MakingCall::at) else {
+                continue;
+            };
+            let of_this_walk = |told: &Diagnostic| {
+                let labelled = |at: Location| told.related.iter().any(|label| label.location == at);
+                told.code == fault.code
+                    && told.message == fault.message
+                    && labelled(fault.primary)
+                    && (told.primary == root || labelled(root))
+            };
+            let told: Vec<_> = (diagnostics.as_slice().iter().enumerate())
+                .filter(|(_, told)| of_this_walk(told))
+                .map(|(index, _)| index)
+                .collect();
+            // From the last: an amendment can take out a report after it.
+            for index in told.into_iter().rev() {
+                diagnostics.amend(index, |told| naming_instances(told, added.iter()));
+            }
+        }
+    }
+
+    /// The calls on each route to the use at `used` but the first.
+    fn other_routes(&self, program: &Program, used: usize) -> Vec<MakingCall> {
+        let mut named: HashSet<usize> = self.uses_out(Some(used)).collect();
+        let mut left: Vec<_> = self.repeated.iter().collect();
+        let mut added = Vec::new();
+        loop {
+            let before = left.len();
+            left.retain(|route| {
+                if !named.contains(&route.used) {
+                    return true;
+                }
+                // A recursion is no other route to the default.
+                if !self.uses_out(route.inside).any(|out| out == route.used) {
+                    let (generics, packs) = (&route.given.0, &route.given.1);
+                    let call = MakingCall::new(program, route.callee, generics, packs, route.at);
+                    added.push(call);
+                    let outer = route.containing.iter().flat_map(|path| path.calls());
+                    added.extend(outer.cloned());
+                    named.extend(self.uses_out(route.inside));
+                }
+                false
+            });
+            if left.len() == before {
+                return added;
+            }
+        }
     }
 
     /// TYPE-5, UNIT-8: a construction evaluates the default of each field
@@ -654,9 +778,11 @@ impl<'a> Defaults<'a> {
                 tests: None,
                 expected: expected.clone(),
             };
-            if !self.first_use(default.value.at, used) {
+            let given = (&arguments[..], &owner_packs[..]);
+            let Some(used) = self.first_use(default.value.at, used, (owner, value.at), given)
+            else {
                 continue;
-            }
+            };
             let mut reports = Diagnostics::new();
             let mut read = program.read_field_default(
                 field,
@@ -691,6 +817,7 @@ impl<'a> Defaults<'a> {
             self.tell(
                 &reports,
                 &Omission {
+                    used,
                     path: &path,
                     at: value.at,
                     field: true,
@@ -703,6 +830,7 @@ impl<'a> Defaults<'a> {
             if let Some(read) = read {
                 self.pending.push(PendingDefault {
                     value: read.value,
+                    used,
                     path: path(),
                     dependent_calls: dependent_default_call_sites(program, &own, &default.value),
                     applied: Vec::new(),
@@ -719,7 +847,12 @@ impl<'a> Defaults<'a> {
     /// keeps the expression that fails (UNIT-8, ERR-9). The size of a list or a
     /// window is part of a type and no such expression: where a call's arguments
     /// make it fail, the call is told (TYPE-10, TYPE-11).
-    fn tell(&self, reports: &Diagnostics, omission: &Omission<'_>, diagnostics: &mut Diagnostics) {
+    fn tell(
+        &mut self,
+        reports: &Diagnostics,
+        omission: &Omission<'_>,
+        diagnostics: &mut Diagnostics,
+    ) {
         for report in reports.as_slice() {
             let size = !omission.field && matches!(report.rule, Some("TYPE-10" | "TYPE-11"));
             let same = |earlier: &Diagnostic| {
@@ -761,9 +894,18 @@ impl<'a> Defaults<'a> {
                         && (earlier.related.iter()).any(|label| label.location == report.primary)
                         && path.calls().any(|call| call.at() == earlier.primary)
                 };
-                let mut earlier = self.reported.iter().chain(diagnostics.as_slice());
-                if !earlier.any(told) {
-                    self.report_at_omission(&path, report, diagnostics);
+                self.faults.push((omission.used, report.clone()));
+                // GEN-7p, condition 3: one told at the outside call is the same
+                // error by another route, which it names.
+                let outside = path.calls().last().map(MakingCall::at);
+                let by_another_route = |earlier: &Diagnostic| {
+                    self.making_paths.is_none() && Some(earlier.primary) == outside && told(earlier)
+                };
+                let another = (diagnostics.as_slice().iter()).position(by_another_route);
+                if let Some(index) = another {
+                    diagnostics.amend(index, |earlier| naming_instances(earlier, path.calls()));
+                } else if !(self.reported.iter().chain(diagnostics.as_slice())).any(told) {
+                    self.report_at_omission(&path, &report, diagnostics);
                 }
                 continue;
             }
@@ -774,7 +916,7 @@ impl<'a> Defaults<'a> {
     fn report_at_omission(
         &self,
         here: &MakingPath,
-        report: Diagnostic,
+        report: &Diagnostic,
         diagnostics: &mut Diagnostics,
     ) {
         let mut paths = self.making_paths.map_or_else(Vec::new, |paths| paths());
@@ -786,12 +928,7 @@ impl<'a> Defaults<'a> {
             }
         }
         let paths: Vec<&[MakingCall]> = paths.iter().map(Vec::as_slice).collect();
-        emit_labeled_instance_report(
-            report,
-            &paths,
-            diagnostics,
-            "the omitted default is checked here",
-        );
+        emit_omission_report(report, &paths, diagnostics);
     }
 
     /// Check a default in its defining scope and follow the calls it uses.
@@ -834,9 +971,11 @@ impl<'a> Defaults<'a> {
             tests,
             expected: parameter.ty.clone(),
         };
-        if !self.first_use(default.value.at, used) {
+        let call = (owner, at);
+        let Some(used) = self.first_use(default.value.at, used, call, (generics, type_packs))
+        else {
             return;
-        }
+        };
         let mut reports = Diagnostics::new();
         let specialized =
             program.specialize_parameter_default(default, owner, given, parameter, &mut reports);
@@ -896,6 +1035,7 @@ impl<'a> Defaults<'a> {
             )
         };
         let omission = |arm_fault: bool| Omission {
+            used,
             path: &path,
             at,
             field: false,
@@ -933,6 +1073,7 @@ impl<'a> Defaults<'a> {
             }
             self.pending.push(PendingDefault {
                 value: specialized.value,
+                used,
                 path,
                 dependent_calls,
                 applied,

@@ -7,8 +7,9 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 
+use common::heard::Heard;
 use common::{argument, fixture, hgl_in, scratch, text, write};
 
 const PROGRAM: &str = concat!(
@@ -286,6 +287,45 @@ fn a_filtered_run_keys_its_workspace_by_the_source_inventory() {
     assert_eq!(workspaces(), changed);
 }
 
+/// A run that waits for the workspace of another says so in every form of the
+/// progress (#5733). In the live form the notice clears the line drawn in place,
+/// so that it does not go on from it.
+#[test]
+fn a_wait_for_the_workspace_is_said() {
+    let demo = Demo::new("workspace_wait");
+    let source = write(
+        &demo.directory,
+        "m.hgl",
+        "module m\nfn kept(x: i64) -> i64 => x\ntest runs { eval kept([1]) }\n",
+    );
+    let keep = demo.directory.join("w");
+    fs::create_dir(&keep).unwrap();
+    for (form, clear) in [("off", ""), ("plain", ""), ("live", "\r\x1b[2K")] {
+        let held = fs::File::create(keep.join(".hgl-lock")).unwrap();
+        held.lock().unwrap();
+        let mut hgl = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .args(["test", &source, "--target", "hgl-rust", "--progress", form])
+            .arg("--keep")
+            .arg(&keep)
+            // No Cargo: the run ends soon after it has the workspace.
+            .env("PATH", demo.directory.join("empty"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The workspace is let go before any check.
+        let mut heard = Heard::of(&mut hgl);
+        let waited = heard.until("waiting for another command");
+        drop(held);
+        let said = text(&heard.ended(hgl).stderr);
+        let notice = format!(
+            "{clear}hgl: waiting for another command that uses {}\n",
+            keep.display()
+        );
+        assert!(waited && said.contains(&notice), "{form}: {said:?}");
+    }
+}
+
 /// The commands that the target has not got yet say so, with status 2, and
 /// write nothing.
 #[test]
@@ -353,7 +393,7 @@ fn no_help_names_the_target() {
 }
 
 /// UNIT-11, DBG-2, DBG-3: a dependency on unsupported core code blocks the whole emit.
-/// Core's `debug_print` cannot call the program's own `convert` yet.
+/// Core's `debug_print` cannot write a width beside `?` yet (FMT-4).
 #[test]
 fn a_core_dependency_cannot_silently_drop_an_export() {
     let demo = Demo::new("core_blocked");
@@ -362,9 +402,7 @@ fn a_core_dependency_cannot_silently_drop_an_export() {
         "watch.hgl",
         r#"module demo.watch
 export fn keep(x: i64) -> i64 => x
-export struct Lot { size: i64 }
-impl const fn convert(value: Lot) -> str => "lot"
-export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
+export const fn watch(text: str) { debug_print("seen {:>10?}", text) }
 "#,
     );
     let out = demo.directory.join("out");
@@ -372,6 +410,9 @@ export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
     let said = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(said.contains("the specifier `>10?`"), "{said}");
+    // The refusal is in core, and is reported at the program's call.
+    assert!(said.contains("watch.hgl:3:"), "{said}");
     assert!(said.contains("debug_print"), "{said}");
     assert!(!out.exists());
 }

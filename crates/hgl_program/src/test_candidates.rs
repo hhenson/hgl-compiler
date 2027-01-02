@@ -10,7 +10,8 @@ use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program,
 use crate::types::Type;
 
 /// The view a body is read in, where it is not the ordinary one: a module's
-/// testing run, or an application whose own types a comparison can meet.
+/// testing run, or an application whose own types a comparison can meet or
+/// the search for ties can try.
 ///
 /// The ordinary view, written `None`, has the candidates of the modules. All
 /// that a module works out where it is declared, a constant's value among it,
@@ -31,7 +32,7 @@ enum View {
     /// comparison of two values of an abstract struct can meet their types.
     Tests,
     /// Its run, for an application with types of its own that a comparison can
-    /// meet (OPS-14, UNIT-14).
+    /// meet (OPS-14, UNIT-14), or that can witness a tie (GEN-6h).
     Application,
 }
 
@@ -96,15 +97,22 @@ impl TestCandidateScope {
         }
     }
 
-    /// The views of the program's applications but the first, whose types the
-    /// ordinary view has.
+    /// GEN-6h: the views in which the search for ties meets the types of the
+    /// program's applications, leaving out the first only where the ordinary
+    /// view already has its types (`Self::of` gives it no view of its own). A
+    /// type can witness a tie where no comparison meets it, so an application
+    /// has one here also where [`Self::of`] gives it none.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
-        program
-            .modules
-            .iter()
-            .filter(|module| module.application)
-            .skip(1)
-            .filter_map(|module| Self::of(program, module, false))
+        let first = first_application(program);
+        (program.modules.iter().enumerate())
+            .filter(|(_, module)| module.application && declares_types(module, false))
+            .filter(move |&(index, module)| {
+                Some(index) != first || Self::of(program, module, false).is_some()
+            })
+            .map(|(module, _)| Self {
+                module,
+                view: View::Application,
+            })
     }
 
     /// Whether what is read in the view `scope` sees `declared`, a candidate
@@ -138,6 +146,12 @@ impl TestCandidateScope {
     /// True for the view of a module's testing run (TST-1).
     pub fn is_tests(self) -> bool {
         self.view == View::Tests
+    }
+
+    /// True where this view is a module's testing run and that module's tests
+    /// declare operator candidates (TST-1).
+    pub fn has_test_candidates(self, program: &Program) -> bool {
+        self.is_tests() && declares_test_candidates(&program.modules[self.module])
     }
 
     /// Whether the view `scope` has each type that `ty` names, at any depth: a

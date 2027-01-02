@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    CapturedError, Cx, Dict, Failure, Fault, In, Join, NodeDesc, Out, Phase, Piece, Wiring, stored,
+    CapturedError, Cx, Dict, Failure, Fault, In, Join, Named, NodeDesc, Out, Phase, Piece, Ref,
+    Wiring, stored,
 };
 
 use crate::common::branch_parts::tell;
 use crate::common::branches::SWITCH;
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Count, Div, MAP, Shown, desc, dict, drive, gives, maybe, said, say};
+use crate::common::refs::{Pick, row};
 use crate::common::{Alone, START};
 use crate::nodes::{Pass, Quiet, fail, log, panic_in};
 use crate::timed::{AsksAndFails, Breaks, Once, OnceAfter};
@@ -1117,4 +1119,86 @@ fn a_returned_dictionary_is_followed_after_the_part_has_ended() {
     });
     w.result(c.value);
     gives::<Book>(w, &["0 {1: 10, 2: 20}", "2 {3: 30}", "3 {2: 21} -1"]);
+}
+
+node! {
+    /// [`Pick`], which fails after it has named `high`.
+    PickThenFail, 8, {}, (flag: i64, low: Named<i64>, high: Named<i64>) -> Ref<i64>,
+    |_own, out, _cx| {
+        if flag.modified() {
+            let first = flag.value() == Some(&0);
+            out.name(if first { low.get() } else { high.get() });
+            if !first {
+                return Err(Fault::new("test.named", Self::DESC.at));
+            }
+        }
+    }
+}
+
+/// ERR-8.1, ERR-8.5, TIME-10. A node of the part names another endpoint in the cycle of the
+/// failure, before whoever follows the reference can run. The name stands: the reader hears of
+/// that endpoint at once, and of the first one no more.
+#[test]
+fn a_reference_named_in_the_cycle_of_the_failure_is_followed() {
+    /// Where the failure is.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum At {
+        /// In the node that names.
+        Naming,
+        /// The same in a branch.
+        InABranch,
+        /// In a sink after it.
+        After,
+        /// In a sink before it, so nothing is named.
+        Before,
+        /// In the node that names one of the part's own.
+        Own,
+    }
+    for at in [At::Naming, At::InABranch, At::After, At::Before, At::Own] {
+        let mut w = Wiring::new();
+        let flag = row(&mut w, "0 1");
+        let x = row(&mut w, "1 -1");
+        let (low, high) = (row(&mut w, "7 _ _ 8"), row(&mut w, "9 _ 10"));
+        let on = w.replay(vec![(0, true)]);
+        let c = w.capture_with_restart(CAP, false, |p| {
+            let (flag, x) = (p.outer(flag), p.outer(x));
+            let (low, high) = (p.outer(low), p.outer(high));
+            match at {
+                At::Naming => {
+                    let named = p.node::<PickThenFail>((), (flag, low, high));
+                    p.follow(named)
+                }
+                At::InABranch => {
+                    let on = p.outer(on);
+                    p.if_then(CAP, on, |b| {
+                        let (flag, low, high) = (b.outer(flag), b.outer(low), b.outer(high));
+                        let named = b.node::<PickThenFail>((), (flag, low, high));
+                        b.follow(named)
+                    })
+                }
+                At::After => {
+                    let named = p.node::<Pick>((), (flag, low, high));
+                    p.node::<Guard>((), (x,));
+                    p.follow(named)
+                }
+                At::Before => {
+                    p.node::<Guard>((), (x,));
+                    let named = p.node::<Pick>((), (flag, low, high));
+                    p.follow(named)
+                }
+                At::Own => {
+                    let high = p.node::<Pass>(1, (high,));
+                    let named = p.node::<PickThenFail>((), (flag, low, high));
+                    p.follow(named)
+                }
+            }
+        });
+        w.result(c.value);
+        let expected = match at {
+            At::Naming | At::InABranch | At::After => ["7*", "9*", "10*", "10"],
+            At::Before => ["7*", "7", "7", "8*"],
+            At::Own => ["7*", "9*", "9", "9"],
+        };
+        assert_eq!(held(w), expected, "{at:?}");
+    }
 }

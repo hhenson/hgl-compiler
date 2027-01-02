@@ -67,6 +67,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- A struct that selects one column from a type pack by a generic value,
+  `AuditColumn<const at: i64, ...Ts>`, published as a temporal struct
+  ([GEN-10][generics], [GEN-17][generics], [TYPE-9][types]).
 - A carried fill count written before a pack of later counts that is given
   on, `total_fills(carried, ...counts)`, which adds up however many there
   are. An `each` over the caller's own pack states what the called function
@@ -75,7 +78,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
 - An operator, `checked_rows`, whose rows have the order of the inputs of the
-  check it is given, in whatever order the call names the cells
+  first check it is given, in whatever order the call names the cells
   ([FN-8][functions], [GEN-17][generics]).
 - A function written in place, `fn(minor) => minor + fee`, that captures a
   fee and is given to a value function ([FN-14][functions],
@@ -236,20 +239,23 @@ const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
 ```
 
 A batch can also take its cells from a check of its rows, given as a function.
-`checked_rows` names each cell as the check names its input, and its rows have
-the order of those inputs ([FN-8][functions], [GEN-17][generics]).
-`starts_empty` knows only that the check takes a `label` first. It writes the
+`checked_rows` names each cell as its first check names the input, and its rows
+have the order of those inputs ([FN-8][functions], [GEN-17][generics]). The
+other check takes the same cells, and its own names for them do not count.
+`starts_empty` knows only that the first takes a `label` first. It writes the
 amount before the label, and `no_rows_yet` still takes the rows, whose first
 cell has to be a `str`.
 
 ```hgl
 operator checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>>
 
 impl const fn checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>> => []
 
@@ -257,16 +263,18 @@ const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => le
 
 const fn starts_empty<...Us{1}>(
     check: const fn(label: str, ...{Us}) -> bool,
+    other: const fn(x: str, ...{Us}) -> bool,
     rest: tuple<...Us>,
 ) -> bool {
-    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    let rows = checked_rows(check, other, amount: rest[0], label: "opening")
     return no_rows_yet(rows)
 }
 
 const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+const fn has_text(x: str, minor: i64) -> bool => x != ""
 
 test a_checked_batch_keeps_the_label_first {
-    assert starts_empty(has_amount, (150,))
+    assert starts_empty(has_amount, has_text, (150,))
 }
 ```
 
@@ -703,6 +711,29 @@ use writes, `AuditRow<str, i64>`, so `row.cells` is a
 
 ```hgl
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+```
+
+`AuditColumn` combines a generic value with a type pack and indexes the
+pack by that value, `Ts[at]` ([GEN-10][generics], [GEN-17][generics]).
+`audit_minor_column` publishes `AuditColumn<1, str, i64>` as a temporal
+struct ([TYPE-9][types]):
+
+```hgl
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
+```
+
+```hgl
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
+}
 ```
 
 `audit_row_names` takes a row of any cells. Its parameter

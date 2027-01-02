@@ -371,14 +371,16 @@ fn reads_of(
                 &supplied,
                 &mut callback_reads,
             );
-            // TST-1: a module function called in a test's view selects among
-            // the tests' candidates, so whether it invokes a function given is
+            // TST-1: a module function called in a view with test candidates
+            // selects among them, so whether it invokes a function given is
             // read from its instance in `tests_view`, not its written body.
-            if callee.test_candidates().is_none()
-                || program.modules[called.0].declarations[called.1]
+            let in_tests_view = callee
+                .test_candidates()
+                .is_some_and(|view| view.has_test_candidates(program))
+                && program.modules[called.0].declarations[called.1]
                     .test_owner
-                    .is_some()
-            {
+                    .is_none();
+            if !in_tests_view {
                 for (target, supplied) in callbacks.of_call(called, arguments) {
                     if let Some(declared) = target.declaration() {
                         callback_reads.push(Part::Body(declared));

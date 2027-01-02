@@ -204,6 +204,36 @@ fn an_omitted_default_keeps_the_path_through_another_default() {
     }
 }
 
+/// GEN-7p, condition 3, ERR-9: two calls in one default need the same default.
+/// Its fault is one error, which names each of them, also where another default
+/// stands between.
+#[test]
+fn two_calls_in_one_default_are_both_named() {
+    let choose = "const fn choose<T>(fallback: T = 1) -> T => fallback\n";
+    let through = "const fn through<T>(fallback: T = choose<T>()) -> T => fallback\n";
+    for (called, ways) in [("choose", 2), ("through", 1)] {
+        let checked = module(&format!(
+            "{choose}{through}\
+             const fn with_default<T>(v: tuple<T, T> = ({called}<T>(), {called}<T>())) -> tuple<T, T> => v\n\
+             const fn wrong() -> tuple<str, str> => with_default<str>()\n\
+             const fn okay() -> tuple<i64, i64> => with_default<i64>()\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:40 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+        let named = |instance: &str| {
+            let label = format!("this call makes the instance `{instance}<str>`");
+            checked.report.matches(&label).count()
+        };
+        assert_eq!(named("choose"), ways, "{}", checked.report);
+        assert_eq!(named(called), 2, "{}", checked.report);
+        assert_eq!(named("with_default"), 1, "{}", checked.report);
+    }
+}
+
 /// UNIT-8 and GEN-7: only an actual omission makes a default's helper.
 #[test]
 fn a_default_helper_uses_the_call_that_omits_the_default() {
@@ -2317,6 +2347,67 @@ fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
     }
 }
 
+/// UNIT-8, TYPE-5, FN-17, TST-1: a field default of a struct in a test that
+/// closes a cycle through a module callback is still reported, whether the
+/// test declares a candidate (called or uncalled) or only a type, and respects
+/// a test candidate that changes whether the callback is invoked.
+#[test]
+fn a_field_default_callback_cycle_in_a_test_is_reported() {
+    for use_point in ["assert true", "assert Point().x == 1"] {
+        let source = format!(
+            "{KIND}const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => 1\n    \
+             struct Point {{ x: i64 = apply(fn(n) => Point().x) }}\n    \
+             {use_point}\n}}\n"
+        );
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:7:29 name/default.cycle UNIT-8"],
+            "{source}\n{}",
+            checked.report
+        );
+    }
+    for (production, tests, cycles) in [("f(1)", "1", false), ("1", "f(1)", true)] {
+        let source = format!(
+            "operator run<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn run<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
+             const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => run(f, x)\n\
+             test t {{\n    \
+             impl const fn run(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             struct Point {{ x: i64 = apply(fn(n) => Point().x, 1) }}\n    \
+             assert Point().x == 1\n}}\n"
+        );
+        let checked = module(&source);
+        let expected: &[&str] = if cycles {
+            &["m.hgl:7:29 name/default.cycle UNIT-8"]
+        } else {
+            &[]
+        };
+        assert_eq!(checked.summary(), expected, "{source}\n{}", checked.report);
+    }
+    // A test declaring a type alone (with an abstract comparison in scope)
+    // still checks its field default through the ordinary cycle graph.
+    let type_only = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "const fn same(a: Base, b: Base) -> bool => a == b\n",
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n",
+        "test t {\n",
+        "    struct Child : Base {}\n",
+        "    struct Point { x: i64 = apply(fn(n) => Point().x) }\n",
+        "    assert true\n",
+        "}\n",
+    );
+    let checked = module(type_only);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:29 name/default.cycle UNIT-8"],
+        "{type_only}\n{}",
+        checked.report
+    );
+}
+
 /// GEN-16, TST-26: a call of a default that the `requires` answers has the
 /// answer that the module's own candidates give for the types of the call. One
 /// in a test's own default has the tests' (TST-1).
@@ -2503,6 +2594,51 @@ const fn second() -> i64 => slots<i64, 0>(2) #! type/constant.failure TYPE-10
     )]);
 }
 
+/// UNIT-8, GEN-7p, condition 3, ERR-9: one call outside every generic body that
+/// leads twice to one failing default is told once, with both ways: two calls in
+/// one body, and one call in each of two.
+#[test]
+fn a_default_that_fails_by_two_ways_is_told_once_at_the_outside_call() {
+    let slots = "\
+const fn slots<T, const N: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+";
+    for (bodies, line) in [
+        (
+            "const fn both<T, const N: i64>(x: T) -> i64 => slots<T, N>(x) + slots<T, N>(x)\n",
+            9,
+        ),
+        (
+            "const fn one<T, const N: i64>(x: T) -> i64 => slots<T, N>(x)\n\
+             const fn two<T, const N: i64>(x: T) -> i64 => slots<T, N>(x)\n\
+             const fn both<T, const N: i64>(x: T) -> i64 => one<T, N>(x) + two<T, N>(x)\n",
+            11,
+        ),
+    ] {
+        let checked = module(&format!(
+            "{slots}{bodies}const fn bad() -> i64 => both<i64, 0>(1)\n\
+             const fn good() -> i64 => both<i64, 5>(1)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{line}:26 type/constant.failure TYPE-10")],
+            "{}",
+            checked.report
+        );
+        let label = "this call makes the instance `slots<i64, 0>`";
+        assert_eq!(
+            checked.report.matches(label).count(),
+            2,
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// UNIT-8, FN-19, GEN-7p: a default on a pack's keys is read where a forwarded
 /// pack gives them. What the struct in its arm applies is told at the call
 /// outside every generic body.
@@ -2637,6 +2773,42 @@ const fn fitting() -> i64 => both<str, 5>("a")
 const fn size_fails() -> i64 => both<str, 0>("a") #! type/constant.failure TYPE-10
 const fn unmet() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
 const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-7j, TYPE-10 (#5925): in a loop pass of a selected default arm, a
+/// failing size (`10 // k` at `k = 0`) is read as unknown so no follow-on
+/// `type.mismatch` is told beside it, while an independent mismatch stays
+/// visible and the `k = 1` pass still checks normally.
+#[test]
+fn a_failing_size_in_a_default_loop_pass_adds_no_follow_on_mismatch() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const S: i64, const M: i64, ...Ts>(
+    x: T,
+    xs: tuple<...Ts>,
+    n: i64 = if T is i64 {
+        for k in arg_keys(Ts) {
+            if k == S {
+                let empty: list<i64, 10 // k>? = null
+                let ys: list<i64, 10 // k>? = if k == 0 { [1] } else { empty }
+                let again: list<i64, 10>? = ys
+                let zs: list<i64, M> = [1]
+            }
+        }
+        1
+    } else {
+        0
+    },
+) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2), 7)
+const fn other_arm() -> i64 => both<str, 0, 2, i64, i64>("a", (1, 2))
+const fn k_one_fits() -> i64 => both<i64, 1, 1, i64, i64>(1, (1, 2))
+const fn k_one_misfits() -> i64 => both<i64, 1, 2, i64, i64>(1, (1, 2)) #! type/type.mismatch TYPE-10
+const fn k_zero_size_fails() -> i64 => both<i64, 0, 1, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10
+const fn k_zero_and_mismatch() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
 "#,
     )]);
 }

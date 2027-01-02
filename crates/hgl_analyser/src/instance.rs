@@ -154,8 +154,8 @@ impl DefaultInputs<'_> {
     /// TST-1: the tests' view in which `default`, which `owner` writes, is read
     /// again: it may select another candidate there. TST-26: `None` for the
     /// default of a module, which "has the value it has without the candidates
-    /// of tests". UNIT-14: application-specific defaults are already typed in
-    /// their own program by the pipeline.
+    /// of tests". An application declares no candidate (UNIT-14, UNIT-16), so a
+    /// default selects in its view as in the ordinary one.
     pub(crate) fn tests_view(
         &self,
         program: &Program,
