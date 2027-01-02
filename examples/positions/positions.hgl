@@ -566,6 +566,12 @@ const fn first_quantity(held: set<Fill with key {.instrument}>) -> i64 {
     return 0
 }
 
+test the_first_fill_of_an_instrument_is_held {
+    let first = Fill(instrument: "AAPL", quantity: 100)
+    let second = Fill(instrument: "AAPL", quantity: -40)
+    assert first_quantity({first, second}) == 100
+}
+
 # GEN-39e. A share is quoted per unit and a contract per lot.
 abstract struct Quote { price: f64 }
 struct ShareQuote : Quote {}

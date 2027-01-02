@@ -660,9 +660,21 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             && self.again
             && state & (HELD | REMOVED) == REMOVED
             && self.latest_of(at, state) & REMOVED == 0;
+        // TYPE-25.4,5: keys that are equal can hold other values. One held
+        // before this cycle stays the key where it comes back. Any other that
+        // left has gone, and the key that comes now is held.
+        let kept = state & (HELD | WAS_HELD) != 0;
         if ended || state & (HELD | RETIRED) == RETIRED {
+            let key = if kept {
+                std::mem::replace(&mut self.slots[at].key, key)
+            } else {
+                key
+            };
             (self.relocate(at, key), Some(at))
         } else {
+            if !kept {
+                self.slots[at].key = key;
+            }
             (at, None)
         }
     }

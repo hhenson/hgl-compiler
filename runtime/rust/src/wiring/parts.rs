@@ -182,8 +182,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         let moved = std::mem::replace(&mut self.had, now) != now;
         // The stamp of a leaf that an earlier walk wrote is of this time too.
         let edited = now.is_some_and(|entry| dict.leaf_ticked(told, entry, nth.0));
-        let mut nth = nth.0;
-        let leaf = entry.and_then(|(_, parts)| parts?.leaf(&mut nth));
+        let leaf = entry.and_then(|(_, parts)| parts?.leaf(nth.0));
         let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {
             leaf.downcast_ref()
                 .expect("a leaf has the type of its wire")

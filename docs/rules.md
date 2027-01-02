@@ -294,7 +294,7 @@ unsupported case blocks only the pieces that depend on it.
 | GEN-3, GEN-6, GEN-18 | Read law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
 | LEX-29, EXPR-16, EXPR-17, FN-19, CTRL-16 | Ranges, loops that make lists and packs, and constant branches in unrolled passes. [#368](https://github.com/hhenson/hgl-compiler/issues/368) |
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
-| COLL-11, SET-3 | Compare a key by its declared parts, and check which of two values of one key `difference` holds. [#3966](https://github.com/hhenson/hgl-compiler/issues/3966) |
+| SET-3 | Make `difference` callable with the next core pin, and check which of two values of one key it holds. [#6066](https://github.com/hhenson/hgl-compiler/issues/6066) |
 | LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | END-3 to END-5, TIME-7 | Finish net changes. |

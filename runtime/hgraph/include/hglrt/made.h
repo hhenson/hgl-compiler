@@ -13,8 +13,10 @@
 // they come, so that a reader sees what it would of the connections.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/collections.h>
 #include <hglrt/control.h>
+#include <hglrt/key_parts.h>
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
@@ -749,13 +751,22 @@ hgraph::Port<hgraph::TSD<K, V>> made_dictionary(hgraph::Wiring& wiring, const K 
     // key written twice, only fills the input.
     parts.resize(N, parts.front());
     const auto whole = detail::structural<hgraph::TSL<V, N>>(wiring, std::move(parts));
+    const configured<list<K>> named{std::move(held)};
+    // TYPE-25.4: equal keys with parts can hold other values, and a node shared
+    // between two such literals would publish those of the first.
+    const auto wired = [&]<class Node>(std::type_identity<Node>,
+                                       const auto&... inputs) -> hgraph::Port<hgraph::TSD<K, V>> {
+        if constexpr (detail::holds_key_parts<K>) {
+            return hgraph::Port<hgraph::TSD<K, V>>{wiring, detail::add<Node>(wiring, whole, named, inputs...)};
+        } else {
+            return hgraph::wire<Node>(wiring, whole, named, inputs...);
+        }
+    };
     if constexpr (key_ticks::KeyTicks<V>::any) {
-        return with_given(
-            hgraph::wire<detail::MadeDictionaryKeyed<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)},
-                                                               key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole)));
+        return with_given(wired(std::type_identity<detail::MadeDictionaryKeyed<K, V, N>>{},
+                                key_ticks::KeyTicks<hgraph::TSL<V, N>>::of(wiring, whole)));
     } else {
-        return with_given(
-            hgraph::wire<detail::MadeDictionary<K, V, N>>(wiring, whole, configured<list<K>>{std::move(held)}));
+        return with_given(wired(std::type_identity<detail::MadeDictionary<K, V, N>>{}));
     }
 }
 
@@ -914,12 +925,25 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
                     std::optional<i64> index, std::optional<i64>& previous, const hgraph::TSInputView& part,
                     Caller site);
 
+/// What names a part of `S` in a write whose selector is of `Key`: the value it
+/// gives, or the key of a dictionary that goes by its parts (TYPE-25).
+template <class S, class Key>
+struct written_key {
+    using type = schema_value_t<Key>;
+};
+template <class T, class By, class V, class Key>
+struct written_key<hgraph::TSD<keyed<T, By>, V>, Key> {
+    using type = keyed<T, By>;
+};
+template <class S, class Key>
+using written_key_t = typename written_key<S, Key>::type;
+
 /// The saved key is the only state. The value at the old key comes from
 /// this cycle's input, including changes masked by the previous write.
 template <class S, class Key>
 struct IndexedWrite {
     using V = part_schema_t<S>;
-    using K = schema_value_t<Key>;
+    using K = written_key_t<S, Key>;
     using Saved = configured<std::optional<K>>;
     static constexpr auto name = "hgl.indexed_write";
 
@@ -935,7 +959,7 @@ struct IndexedWrite {
                      hgraph::In<"part", V, hgraph::InputValidity::Unchecked> part,
                      hgraph::Scalar<"site", Caller> site, hgraph::State<Saved> saved, hgraph::Out<S> out) {
         auto& previous = saved.modify().held;
-        auto current = whole<Key>::read(key);
+        std::optional<K> current = whole<Key>::read(key);
         if constexpr (list_schema<S>::value) {
             if constexpr (!list_schema<S>::growing) {
                 // IDX-7: "any index outside a `list<V, N>`" fails the write.
@@ -945,6 +969,9 @@ struct IndexedWrite {
             }
             write_position(out.base(), original.base(), current, previous, part.base(), site.value());
         } else {
+            if (current) {
+                check_selected_key(*current);
+            }
             const auto wanted = current ? hgraph::Value{*current} : hgraph::Value{};
             const auto left = previous ? hgraph::Value{*previous} : hgraph::Value{};
             write_entry(out.base(), original.base(), wanted.view(), left.view(), part.base());
@@ -988,8 +1015,9 @@ struct ActiveWrite {
                      hgraph::In<"prior", Flag, hgraph::InputValidity::Unchecked> prior,
                      hgraph::Scalar<"site", Caller> site, hgraph::Scalar<"next_site", Caller> next_site,
                      hgraph::Out<Flag> out) {
-        auto current = whole<Key>::read(key);
-        auto other = whole<Key>::read(next);
+        using K = written_key_t<S, Key>;
+        std::optional<K> current = whole<Key>::read(key);
+        std::optional<K> other = whole<Key>::read(next);
         if constexpr (list_schema<S>::value) {
             current = write_index(current, original.base().data_view().indexed_child_count(), site.value());
             const auto count = later.base().data_view().indexed_child_count();

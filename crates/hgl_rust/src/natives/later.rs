@@ -29,6 +29,8 @@ const KEYS: &str = "Written in value code (`nodes::changes`)";
 #[cfg(test)]
 const KEY_SET: &str = "A node of the engine, wired where it is called (`graphs`)";
 #[cfg(test)]
+const DIFFERENCE: &str = "The difference of two sets, which hgl-rust does not write yet (SET-3)";
+#[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`) and lifted (`graphs::lifted`)";
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
@@ -84,8 +86,8 @@ pub(super) const ELSEWHERE: &[super::Elsewhere] = &[
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const AHEAD: &[super::Deferred] = &[
-    ("native impl const fn difference<T>(a: set<T>, b: set<T>) -> set<T>", COLLECTIONS),
-    ("native impl fn difference<T>(a: set<T>, b: set<T>) -> set<T>", COLLECTIONS),
+    ("native impl const fn difference<T>(a: set<T>, b: set<T>) -> set<T>", DIFFERENCE),
+    ("native impl fn difference<T>(a: set<T>, b: set<T>) -> set<T>", DIFFERENCE),
     ("native const fn _set_has<T>(store: set<T>, key: T) -> bool", HELD),
     ("native const fn zoned_at(instant: datetime, zone: timezone) -> zoned_datetime", ZONES),
     ("native const fn zoned_from_local(local: civil_datetime, zone: timezone) -> zoned_datetime", ZONES),

@@ -1,6 +1,7 @@
 // Core's SET-1 dictionary key projection, SET-3 difference and MAP-5 lifecycle key joins.
 
 #include <hglrt/key_sets.h>
+#include <hglrt/keyed.h>
 
 #include "map_entries.h"
 
@@ -32,8 +33,8 @@ bool owned_dictionary(const hgraph::WiringPortRef& dictionary) {
 namespace hglrt {
 namespace {
 
-// A set of its own that holds the members of `keys` and publishes a change of
-// membership alone, also where `keys` comes to be another set.
+using keyed_detail::FollowMembers;
+
 template <hgraph::fixed_string Name>
 struct MembershipAlone {
     using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
@@ -41,48 +42,36 @@ struct MembershipAlone {
 
     static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<Keys> out) {
-        const hgraph::TSSInputView& now_held = keys;
-        const hgraph::TSSOutputView& held = out;
-        if (!now_held.valid()) {
-            if (held.valid()) {
-                static_cast<void>(out.base().begin_mutation(held.evaluation_time()).invalidate());
-            }
-            return;
-        }
-        const bool first = !held.valid();
-        auto mutation = held.begin_mutation(held.evaluation_time());
-        if (first || now_held.base().delta_is_sampled_rebind()) {
-            std::vector<hgraph::Value> gone;
-            for (const auto& key : held.values()) {
-                if (!now_held.contains(key)) {
-                    gone.emplace_back(key);
-                }
-            }
-            for (const auto& key : gone) {
-                static_cast<void>(mutation.remove(key.view()));
-            }
-            for (const auto& key : now_held.values()) {
-                if (!mutation.contains(key)) {
-                    static_cast<void>(mutation.add(key));
-                }
-            }
-            if (first) {
-                mutation.touch();
-            }
-            return;
-        }
-        // Between switches the set's own changes, which name a key without a
-        // value too (MAP-10).
-        for (const auto& key : now_held.removed()) {
-            if (!now_held.contains(key) && mutation.contains(key)) {
-                static_cast<void>(mutation.remove(key));
-            }
-        }
-        for (const auto& key : now_held.added()) {
-            if (now_held.contains(key) && !mutation.contains(key)) {
+        FollowMembers::run(keys, out, [](auto& mutation, const auto& key) {
+            static_cast<void>(mutation.add(key));
+        });
+    }
+};
+
+// MAP-5, TYPE-25: the same keys, each as `split` holds it when it enters, or as
+// `keys` does where `split` has not the key. A chain of these, the last split
+// first, adds a key in one cycle throughout, so the first split's value wins.
+struct SplitKeyValues {
+    using Key = hgraph::ScalarVar<"K">;
+    using Keys = hgraph::TSS<Key>;
+    using Dictionary = hgraph::TSD<Key, hgraph::TsVar<"V">>;
+    static constexpr auto name = "hgl.map_split_key_values";
+
+    static void eval(hgraph::In<"keys", Keys, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::In<"split", Dictionary, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> split,
+                     hgraph::Out<Keys> out) {
+        const hgraph::TSDInputView& entries = split;
+        FollowMembers::run(keys, out, [&](auto& mutation, const hgraph::ValueView& key) {
+            // SET-1: a map's result can hold a key and no value.
+            if (!entries.empty() && entries.contains(key)) {
+                const auto data = entries.base().data_view().as_dict();
+                const hgraph::Value held{data.key_at_slot(entries.find_slot(key))};
+                static_cast<void>(mutation.add(held.view()));
+            } else {
                 static_cast<void>(mutation.add(key));
             }
-        }
+        });
     }
 };
 
@@ -106,43 +95,7 @@ struct MapSplit {
     static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
                      hgraph::In<"keys", hgraph::TSS<hgraph::ScalarVar<"K">>, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<Dictionary> out) {
-        // SET-1, MAP-10: another map's result has a key for each live child,
-        // which can come and go with no tick, and while none has a value.
-        const hgraph::TSDInputView& entries = source;
-        const hgraph::TSDOutputView& result = out;
-        const bool rebound = source.base().delta_is_sampled_rebind();
-        if (!source.valid() && !entries.empty()) {
-            keyed_detail::forward_silent(out.base(), source.base(), keys);
-        } else if (source.valid() && (rebound || (!out.valid() && result.empty()))) {
-            // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
-            // Compare against the held slots. sample_map_entry already does
-            // this for dictionary rows and for an invalid destination.
-            if (result.valid() && source.base().schema()->element_ts()->kind != hgraph::TSTypeKind::TSD) {
-                keyed_detail::drop_absent(out.base(), entries);
-            }
-            keyed_detail::sample_map_entry(out.base(), source.base());
-        } else if (!source.valid()) {
-            // SET-1: neither a value nor a key. hgraph clears only a value.
-            keyed_detail::drop_left_keys(out.base());
-            hgraph::reconcile_current_state(out.base(), source.base(), {
-                .scope = hgraph::TSCurrentReconcileScope::Sample,
-                .sample_all = true,
-                .membership = true,
-            });
-        } else {
-            // MAP-7: the key set can rebind while the dictionary sends a delta.
-            if (keys.base().delta_is_sampled_rebind()) {
-                keyed_detail::drop_absent(out.base(), entries);
-            }
-            // END-2, END-5: ordinary writes tick only the changed entries.
-            keyed_detail::forward_map_entry(out.base(), source.base());
-            // A newly selected map can publish its own sparse delta. Once
-            // arrivals are in place, even a one-for-one exchange exposes
-            // a missed departure as an extra slot (MAP-7).
-            if (result.size() > entries.size()) {
-                keyed_detail::drop_absent(out.base(), entries);
-            }
-        }
+        keyed_detail::split_entries(out.base(), source.base(), keys);
     }
 };
 
@@ -336,6 +289,47 @@ struct JoinSets {
 
 } // namespace
 
+void keyed_detail::split_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                                 const hgraph::TSSInputView& keys) {
+    // SET-1, MAP-10: another map's result has a key for each live child,
+    // which can come and go with no tick, and while none has a value.
+    const auto entries = source.as_dict();
+    const auto result = target.as_dict();
+    const bool rebound = source.delta_is_sampled_rebind();
+    if (!source.valid() && !entries.empty()) {
+        forward_silent(target, source, keys);
+    } else if (source.valid() && (rebound || (!result.valid() && result.empty()))) {
+        // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
+        // Compare against the held slots. sample_map_entry already does
+        // this for dictionary rows and for an invalid destination.
+        if (result.valid() && source.schema()->element_ts()->kind != hgraph::TSTypeKind::TSD) {
+            drop_absent(target, entries);
+        }
+        sample_map_entry(target, source);
+    } else if (!source.valid()) {
+        // SET-1: neither a value nor a key. hgraph clears only a value.
+        drop_left_keys(target);
+        hgraph::reconcile_current_state(target, source, {
+            .scope = hgraph::TSCurrentReconcileScope::Sample,
+            .sample_all = true,
+            .membership = true,
+        });
+    } else {
+        // MAP-7: the key set can rebind while the dictionary sends a delta.
+        if (keys.base().delta_is_sampled_rebind()) {
+            drop_absent(target, entries);
+        }
+        // END-2, END-5: ordinary writes tick only the changed entries.
+        forward_map_entry(target, source);
+        // A newly selected map can publish its own sparse delta. Once
+        // arrivals are in place, even a one-for-one exchange exposes
+        // a missed departure as an extra slot (MAP-7).
+        if (result.size() > entries.size()) {
+            drop_absent(target, entries);
+        }
+    }
+}
+
 hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
     // A direct, owned dictionary already has stable entries.
     if (key_sets_detail::owned_dictionary(dictionary)) {
@@ -397,6 +391,15 @@ hgraph::WiringPortRef joined_map_keys(
             : hgraph::wire<JoinSets<SetJoin::Intersection>>(wiring, keys, next);
     }
     return keys.erased();
+}
+
+hgraph::WiringPortRef first_split_keys(
+    hgraph::Wiring& wiring,
+    const hgraph::WiringPortRef& keys,
+    const hgraph::WiringPortRef& dictionary
+) {
+    return hgraph::wire<SplitKeyValues>(wiring, hgraph::Port<void>{wiring, keys},
+                                        hgraph::Port<void>{wiring, dictionary}).erased();
 }
 
 } // namespace hglrt
