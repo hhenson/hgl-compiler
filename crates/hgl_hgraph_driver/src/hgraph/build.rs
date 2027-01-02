@@ -32,8 +32,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use hgl_driver::launch::TestRuns;
+use hgl_driver::notice::{self, say};
 use hgl_driver::progress::Phase;
 use hgl_driver::tree::SourcePath;
 use hgl_hgraph::{Executable, Native, Output, application_stem};
@@ -99,6 +101,9 @@ const WAITING: u8 = 1;
 const INTERRUPTED: u8 = 2;
 const FINISHED: u8 = 3;
 const INTERRUPTED_BUILD: &str = "the build was interrupted";
+/// Said on the first stop, once it is counted: until the native tool has
+/// ended, nothing else shows that hgl took it.
+const STOPPING: &str = "stopping when the native tool has ended; stop again to exit now";
 
 /// A stop requested during a build. The process waits for its native
 /// child on the first request, before releasing the workspace lock.
@@ -129,10 +134,16 @@ impl Interrupt {
                 matches!(state, PREPARING | WAITING).then_some(INTERRUPTED)
             });
             match previous {
-                Ok(WAITING) => {}
+                // The second stop needs this thread, so it waits for no reader.
+                // The line is a best effort: a build that ends right after the
+                // stop can end hgl before it is written.
+                Ok(WAITING) => drop(say(format!("hgl: {STOPPING}"))),
                 Err(FINISHED) => after_build(),
                 _ => {
-                    eprintln!("hgl: {INTERRUPTED_BUILD}");
+                    // The reason is given a second to be written: a reader that
+                    // has stalled does not keep hgl from exiting.
+                    let said = say(format!("hgl: {INTERRUPTED_BUILD}"));
+                    let _ = said.recv_timeout(Duration::from_secs(1));
                     std::process::exit(i32::from(crate::EXIT_FAILED));
                 }
             }
@@ -299,17 +310,29 @@ pub(super) fn cache() -> Result<PathBuf, String> {
 /// Takes the lock of `directory`, waiting for the driver and any native
 /// jobs that inherited a copy of its lock.
 pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
+    lock_or_wait(directory, || {})
+}
+
+/// As [`lock`], for a workspace: says so where another command holds it, as
+/// the wait lasts for as long as that command's build.
+fn lock_workspace(directory: &Path) -> Result<fs::File, String> {
+    // A reader that has stalled does not keep hgl from taking the lock.
+    lock_workspace_telling(directory, |line| drop(say(line)))
+}
+
+/// [`lock_workspace`], with what it says given to `tell`.
+fn lock_workspace_telling(directory: &Path, tell: impl FnOnce(String)) -> Result<fs::File, String> {
+    lock_or_wait(directory, || {
+        tell(notice::waiting(directory));
+    })
+}
+
+/// Takes the lock of `directory`. Where another holds it, calls `waits` and
+/// then waits for it.
+fn lock_or_wait(directory: &Path, waits: impl FnOnce()) -> Result<fs::File, String> {
     let path = directory.join(LOCK);
-    let file = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|error| format!("{} could not be opened: {error}", path.display()))?;
-    file.lock()
-        .map_err(|error| format!("{} could not be locked: {error}", path.display()))?;
-    Ok(file)
+    hgl_fetch::hold(&path, waits)
+        .map_err(|error| format!("{} could not be locked: {error}", path.display()))
 }
 
 /// Writes `text` to `path`, making the directories on the way, where
@@ -416,7 +439,7 @@ impl Workspace {
         };
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
-        let lock = lock(&directory)?;
+        let lock = lock_workspace(&directory)?;
         // A selector may already have collapsed two names for one file.
         // Retain explicit files as they are when we acquire the lock (#3476).
         let mut inputs = SourceIndex::default();
@@ -471,8 +494,9 @@ impl Workspace {
             }
             Err(error) => return Err(failed(error)),
         }
-        let inner = lock(&directory)?;
-        let stamped = || super::PreviousBuild::read_dir(&directory).is_some();
+        let inner = lock_workspace(&directory)?;
+        let stamped =
+            || super::PreviousBuild::read_checked(&directory).map(|stamp| stamp.is_some());
         if !super::clean::owns_workspace(&directory, stamped).map_err(failed)? {
             for entry in fs::read_dir(&directory).map_err(failed)? {
                 if entry.map_err(failed)?.file_name() != LOCK {
@@ -1006,19 +1030,70 @@ impl Workspace {
                 last_lines(&printed, 20)
             ));
         }
-        // What failed first and what the compiler said of it, without
-        // the command `ninja` prints on the line after.
-        let failure = match printed.find("FAILED:") {
-            Some(first) => {
-                let mut lines = printed[first..].lines();
-                let head = lines.next().unwrap_or_default().trim_end();
-                let said: Vec<&str> = lines.skip(1).take(20).collect();
-                format!("{head}\n{}", said.join("\n"))
-            }
-            None => last_lines(&printed, 20),
-        };
-        Err(format!("the build of its executable failed:\n{failure}"))
+        // Where Ninja ran in `progress::FORMAT`, `Steps::line` has put each
+        // status line that is in `printed` back in the default form.
+        let form = std::env::var_os(progress::STATUS).map_or_else(
+            || progress::DEFAULT.to_string(),
+            |form| form.to_string_lossy().into_owned(),
+        );
+        Err(format!(
+            "the build of its executable failed:\n{}",
+            first_failure(&printed, &form)
+        ))
     }
+}
+
+/// What `printed`, the output of a failed build, says of the step that
+/// failed first: its name, the lines with the compiler's errors, and then the
+/// start of the rest, without the command `ninja` prints after the name. An
+/// error can stand far below the notes of the templates that led to it, so
+/// its line comes before them. `form` is that of Ninja's status lines.
+///
+/// Ninja names a failed step right after the step's status line. A tool can
+/// print such lines too, as a command to try again, also in a step that passed.
+/// So the place counts, except in a form whose lines are not known here.
+fn first_failure(printed: &str, form: &str) -> String {
+    let lines: Vec<&str> = printed.lines().collect();
+    let is_status = |at: usize| progress::is_status(lines[at], form);
+    let form_known = (0..lines.len()).any(is_status);
+    let names_step = |at: usize| {
+        if form_known && at > 0 && !is_status(at - 1) {
+            return false;
+        }
+        let command = lines.get(at + 1);
+        command.is_some_and(|command| is_failed_step(lines[at], command))
+    };
+    let Some(head) = (0..lines.len()).find(|&at| names_step(at)) else {
+        return last_lines(printed, 20);
+    };
+    // The step's output ends where `ninja` names another step or stops.
+    let (errors, rest): (Vec<&str>, Vec<&str>) = (head + 2..lines.len())
+        .take_while(|&at| !lines[at].starts_with("ninja: ") && !is_status(at) && !names_step(at))
+        .map(|at| lines[at])
+        .partition(|line| line.contains("error:"));
+    let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
+    let head = lines[head].trim_end();
+    let said: Vec<&str> = std::iter::once(head).chain(said).collect();
+    said.join("\n")
+}
+
+/// Whether `line` is the one with which Ninja names a failed step: `FAILED: `,
+/// from version 1.13 on the exit code as `[code=1] `, and the step's output. The
+/// step's command is on the line after it, and each rule of [`ninja_file`] gives
+/// it that output with `-o`. A tool can begin a line with `FAILED:` too, also
+/// right after the status line of a step that passed, but seldom with a command.
+fn is_failed_step(line: &str, command: &str) -> bool {
+    let Some(named) = line.strip_prefix("FAILED: ") else {
+        return false;
+    };
+    let coded = named.strip_prefix("[code=");
+    let output = coded
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(named, |(_, output)| output)
+        .trim_end();
+    // Ninja quotes a path in the command, and not in the line that names the step.
+    let command = command.replace('\'', "") + " ";
+    !output.is_empty() && command.contains(&format!(" -o {output} "))
 }
 
 /// Use the SDK's include and link paths for every native build tool.
@@ -1366,14 +1441,242 @@ fn changed_object_outputs(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::time::Duration;
 
     use tempfile::tempdir;
 
     use super::{
-        Workspace, changed_object_outputs, ninja_path, object_prefixes, quoted,
+        Workspace, changed_object_outputs, first_failure, lock, lock_or_wait,
+        lock_workspace_telling, ninja_path, object_prefixes, progress, quoted,
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+    use hgl_driver::notice::say_apart;
+
+    /// #5645: an error below the notes of its templates is shown, before
+    /// them, and what another step printed is not.
+    #[test]
+    fn a_failed_build_shows_its_errors_first() {
+        let notes = "forwards.h:70:5: required from here\n".repeat(40);
+        let printed = format!(
+            "[1/3] compile a.cpp\nFAILED: [code=1] obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
+             {notes}forwards.h:70:9: error: use of deleted function\n   70 | start(node);\n\
+             [2/3] compile b.cpp\nFAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\n\
+             b.cpp:1:1: error: another\nninja: build stopped: subcommand failed.\n"
+        );
+        let said = first_failure(&printed, progress::DEFAULT);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines[..3],
+            [
+                "FAILED: [code=1] obj/a.o",
+                "forwards.h:70:9: error: use of deleted function",
+                "forwards.h:70:5: required from here",
+            ]
+        );
+        assert_eq!(lines.len(), 22);
+        assert!(!said.contains("another") && !said.contains("g++"), "{said}");
+        assert_eq!(
+            first_failure("ninja: error: no input\n", progress::DEFAULT),
+            "ninja: error: no input"
+        );
+    }
+
+    /// #5645: a tool's line in brackets belongs to its step, and the next
+    /// step is told by the form that the caller gave Ninja.
+    #[test]
+    fn a_failed_step_ends_at_the_next_status_line() {
+        for (form, next) in [
+            (progress::DEFAULT, "[2/3] compile b.cpp"),
+            ("%p %es> ", " 66% 1.250s> compile b.cpp"),
+        ] {
+            let printed = format!(
+                "FAILED: [code=1] obj/a.o\ng++ -c a.cpp -o obj/a.o\n[compiler] note: first\n\
+                 [compiler] error: oops\na.cpp:2:1: error: later\n{next}\n\
+                 b.cpp:1:1: warning: of another step\n"
+            );
+            assert_eq!(
+                first_failure(&printed, form),
+                "FAILED: [code=1] obj/a.o\n[compiler] error: oops\n\
+                 a.cpp:2:1: error: later\n[compiler] note: first",
+                "{form}"
+            );
+        }
+    }
+
+    /// The caller's form can begin as the heading of a failed step does.
+    #[test]
+    fn a_status_line_is_no_failed_step() {
+        let printed = "FAILED: [1/2] compile a.cpp\nFAILED: [2/2] compile b.cpp\n\
+                       FAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        assert_eq!(
+            first_failure(printed, "FAILED: [%f/%t] "),
+            "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
+        );
+    }
+
+    /// #5943: a step can print the word, within a line or at its start, and right
+    /// after the status line too. No failed step is then named by it.
+    #[test]
+    fn a_warning_is_no_failed_step() {
+        let failed = "FAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\n";
+        for warning in [
+            "a.cpp:1: warning: FAILED: optional check",
+            "a.cpp:1: warning: of several lines\nFAILED: optional check",
+            "FAILED: optional check",
+            "FAILED: optional check\na.cpp:1: note: of the check",
+            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
+        ] {
+            let passed = format!("[1/2] compile a.cpp\n{warning}\n");
+            let printed = format!(
+                "{passed}[2/2] compile b.cpp\n{failed}FAILED: a note\nb.cpp:1:1: error: oops\n\
+                 ninja: build stopped: subcommand failed.\n"
+            );
+            assert_eq!(
+                first_failure(&printed, progress::DEFAULT),
+                "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops\nFAILED: a note",
+                "{warning}"
+            );
+            // Where Ninja names no step, the last lines are shown as they are.
+            let stopped = format!("{passed}ninja: error: no input");
+            assert_eq!(first_failure(&stopped, progress::DEFAULT), stopped);
+        }
+    }
+
+    /// #5943: the caller's form can have several lines, so that none is known as
+    /// a status line. The step is then named by its output alone.
+    #[test]
+    fn a_failed_step_is_found_after_an_unknown_status_line() {
+        let printed = "step 1\nof 1: compile a.cpp\nFAILED: [code=1] obj/a.o\n\
+                       g++ -c a.cpp -o obj/a.o\na.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        assert_eq!(
+            first_failure(printed, "step %f\nof %t: "),
+            "FAILED: [code=1] obj/a.o\na.cpp:1:1: error: oops"
+        );
+    }
+
+    /// Ninja before version 1.13 prints no exit code. It quotes a path in the
+    /// command alone.
+    #[test]
+    fn a_failed_step_is_named_by_its_output() {
+        for (line, command, named) in [
+            ("FAILED: obj/a.o ", "g++ -c a.cpp -o obj/a.o", true),
+            ("FAILED: [code=1] bin/a ", "g++ -o bin/a obj/a.o -lm", true),
+            (
+                "FAILED: obj/a b.o ",
+                "g++ -c 'a b.cpp' -o 'obj/a b.o'",
+                true,
+            ),
+            ("FAILED: obj/a", "g++ -c a.cpp -o obj/a.o", false),
+            ("FAILED: ", "g++ -c a.cpp -o obj/a.o", false),
+            ("note: FAILED: obj/a.o", "g++ -c a.cpp -o obj/a.o", false),
+        ] {
+            assert_eq!(super::is_failed_step(line, command), named, "{line}");
+        }
+    }
+
+    /// A lock that is free is taken with nothing said. One that is held is refused
+    /// first, which is said, and is had once its holder lets it go.
+    #[test]
+    fn a_held_lock_is_waited_for_and_said() {
+        let directory = tempdir().unwrap();
+        let held = lock_or_wait(directory.path(), || panic!("the lock is free")).unwrap();
+        let (says, said) = channel();
+        std::thread::scope(|scope| {
+            let waiting = scope
+                .spawn(|| lock_or_wait(directory.path(), move || says.send(()).unwrap()).map(drop));
+            // A limit for a hang. The lock is let go before any check, as the
+            // scope waits for the thread where one fails.
+            let refused = said.recv_timeout(Duration::from_secs(30));
+            let waits = !waiting.is_finished();
+            drop(held);
+            waiting.join().unwrap().unwrap();
+            refused.expect("the lock is refused while it is held");
+            assert!(waits);
+        });
+        drop(lock(directory.path()).unwrap());
+    }
+
+    /// A writer whose reader has stalled: a write lasts until the test lets it go.
+    struct Stalled {
+        go: Receiver<()>,
+        wrote: Sender<Vec<u8>>,
+    }
+
+    impl std::io::Write for Stalled {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let _ = self.go.recv();
+            let _ = self.wrote.send(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The interrupt handler says its line to a stalled reader and goes on: the
+    /// call returns while the write is held.
+    #[test]
+    fn a_stalled_reader_does_not_hold_what_is_said() {
+        let (release, go) = channel();
+        let (wrote, written) = channel();
+        let (returns, returned) = channel();
+        let caller = std::thread::spawn(move || {
+            let _ = returns.send(say_apart(Stalled { go, wrote }, "stopping".to_string()));
+        });
+        // Limits for a hang. The writer is let go before the join and any check.
+        let limit = Duration::from_secs(30);
+        let ends = returned.recv_timeout(limit);
+        let held = written.try_recv().is_err();
+        drop(release);
+        caller.join().unwrap();
+        let ends = ends.expect("the call returns while the write is held");
+        assert!(held);
+        let ended = ends.recv_timeout(limit);
+        assert_eq!(ended, Err(RecvTimeoutError::Disconnected));
+        let bytes: Vec<u8> = written.iter().flatten().collect();
+        assert_eq!(bytes, b"stopping\n");
+    }
+
+    /// A workspace is had once its holder lets it go, while what hgl said of
+    /// the wait is still held by a stalled reader.
+    #[test]
+    fn a_stalled_reader_does_not_hold_the_workspace() {
+        let directory = tempdir().unwrap();
+        let held = lock(directory.path()).unwrap();
+        let (release, go) = channel();
+        let (wrote, written) = channel();
+        let (says, said) = channel();
+        let (takes, taken) = channel();
+        let path = directory.path().to_owned();
+        let command = std::thread::spawn(move || {
+            let lock = lock_workspace_telling(&path, move |line| {
+                let _ = says.send(());
+                drop(say_apart(Stalled { go, wrote }, line));
+            });
+            let _ = takes.send(lock.map(drop));
+        });
+        // Limits for a hang. All is let go before the join and any check.
+        let limit = Duration::from_secs(30);
+        let refused = said.recv_timeout(limit);
+        drop(held);
+        let taken = taken.recv_timeout(limit);
+        let stalled = written.try_recv().is_err();
+        drop(release);
+        command.join().unwrap();
+        refused.expect("the lock is refused while it is held");
+        taken
+            .expect("the lock is had while the line is not written")
+            .unwrap();
+        assert!(stalled);
+        let bytes: Vec<u8> = written.iter().flatten().collect();
+        let line = String::from_utf8(bytes).unwrap();
+        assert!(line.starts_with("hgl: waiting for another command that uses "));
+    }
 
     /// #3789: the other inventory must not enter an unrelated directory
     /// or wait on a second name for the lock it already holds.

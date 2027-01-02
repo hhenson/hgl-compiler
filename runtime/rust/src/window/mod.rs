@@ -8,9 +8,8 @@ mod ring;
 mod tests;
 mod timed;
 
-use crate::types::Value;
 use crate::{FOREVER, NEVER, Time};
-pub use endpoint::{CountWindow, TimeWindow};
+pub use endpoint::{CountWindow, Rolling, TimeWindow};
 use ring::Ring;
 
 #[derive(Clone)]
@@ -22,14 +21,14 @@ enum Bounds {
 /// A window of ordinary values. The bounds are the resolved constants
 /// of TYPE-11. Times and durations are in microseconds (CRUN-3).
 #[derive(Clone)]
-pub struct Window<T: Value> {
+pub struct Window<T> {
     bounds: Bounds,
     ring: Ring<(Time, T)>,
     now: Time,
     modified: Option<Time>,
 }
 
-impl<T: Value> Window<T> {
+impl<T> Window<T> {
     /// Keep the last `max` arrivals. Requires `1 <= min <= max`.
     pub fn by_count(max: usize, min: usize) -> Self {
         assert!((1..=max).contains(&min));
@@ -142,6 +141,18 @@ impl<T: Value> Window<T> {
     /// The newest value still held.
     pub fn last(&self) -> Option<&T> {
         self.ring.last().map(|(_, value)| value)
+    }
+
+    /// EXPR-7, END-9. Read a position counted from the oldest arrival.
+    /// The newest is available directly, even for a multi-block history.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len() {
+            None
+        } else if index + 1 == self.len() {
+            self.last()
+        } else {
+            self.values().nth(index)
+        }
     }
 
     /// TYPE-11. Borrow the held values in arrival order.

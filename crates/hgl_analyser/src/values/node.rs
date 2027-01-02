@@ -3,13 +3,16 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use crate::near_names::among_names;
 use std::collections::HashMap;
 
-use super::SourceUse;
 use super::read_state::Step;
+use super::written::OperandUses;
+use super::{SourceUse, Written};
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
+    walk,
 };
 use crate::declared::{same_type, substitute_within};
 use crate::layout_queries::LayoutChecks;
@@ -28,10 +31,10 @@ use super::{Fact, Typer, children, invalidated};
 use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
-    ValueCategory,
+    Value, ValueCategory,
 };
-use crate::program::{Injectable, LocalKind};
-use crate::types::{Argument, Detail, Scalar, Type};
+use crate::program::{Binding, Injectable, LocalKind};
+use crate::types::{Argument, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
 impl<'a> Typer<'a> {
@@ -119,9 +122,32 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, arg)| (*at, arg))
                 .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
-            let inputs = self.invalidation_inputs(&values);
+            let mut inputs = self.invalidation_inputs(&values);
+            let held = self.held_entry_inputs(&inputs);
+            inputs.extend(held);
+            // TYPE-16, END-11: projected keys must share one pool across
+            // invalidations, direct writes and delta updates.
+            let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::new(
+                super::part_equalities::compare_constants,
+            ));
+            // One slot per concrete key throughout this handler analysis,
+            // including both arms of a branch and repeated loop passes.
+            let slots = std::cell::RefCell::new(HashMap::new());
             let node = invalidated::Node {
+                key: &|ty, index| {
+                    let written = self.index_source(index, None)?;
+                    let mut keys = keys.borrow_mut();
+                    keys.enter_pass(self.pass_keys(written, index)?);
+                    let value = self.constant_key(written, ty, Some(index), &mut keys)?;
+                    let slot = value.key().and_then(|key| {
+                        let mut slots = slots.borrow_mut();
+                        let next = i64::try_from(slots.len()).ok()?;
+                        Some(*slots.entry(key).or_insert(next))
+                    });
+                    Some(super::list_extent::Key { value, slot })
+                },
                 fields: &|ty| self.env.program.field_types(ty),
+                omission_removed: &|ty| super::omission_removed(self.env.program, ty).clone(),
                 locals: self.flow.locals(),
                 typed_lets: self.flow.typed_lets(),
                 out,
@@ -140,11 +166,7 @@ impl<'a> Typer<'a> {
                     may_match(place)
                         || matches!(place, Type::Nullable(payload) if may_match(payload))
                 },
-                entry: &|read| {
-                    self.pack_endpoint_selection(read)
-                        .and_then(|entry| inputs.get(&entry.pack).cloned())
-                        .or_else(|| self.packed_input(read))
-                },
+                entry: &|read| self.entry_input(read, &inputs),
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
@@ -165,6 +187,50 @@ impl<'a> Typer<'a> {
             locals: self.flow.take_locals(),
             statements,
         })
+    }
+
+    /// CTRL-16, GEN-17: each loop name over `arg_keys(Ps)` in the key
+    /// `written`, with what it is in the pass that `index` was read in.
+    /// The passes are over by now, and the source names the same binding in
+    /// each. The expression holds the key of its own pass, as a literal.
+    /// `None` where it does not say which key that is: the run then checks
+    /// the write (TIME-7).
+    fn pass_keys(
+        &self,
+        written: Written<'_>,
+        index: &Expr,
+    ) -> Option<Vec<(Location, ConstantValue)>> {
+        let program = self.env.program;
+        let mut keys: Vec<(Location, ConstantValue)> = Vec::new();
+        for read in walk::references(written.body(), written.used) {
+            let Some(Binding::Local {
+                at: name,
+                kind: LocalKind::PackIterationKey,
+            }) = program.binding_of(written.owner, read)
+            else {
+                continue;
+            };
+            let at = program.operand_use(written.owner, read).at();
+            let mut found = Vec::new();
+            index.walk(&mut |part| {
+                if part.at == at {
+                    match &part.kind {
+                        ExprKind::Literal(Value::Int(key)) => found.push(ConstantValue::Int(*key)),
+                        ExprKind::Literal(Value::Str(key)) => {
+                            found.push(ConstantValue::Str(key.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let key = found.pop()?;
+            // A loop inside the index has several keys at one place.
+            if found.iter().any(|other| other.equals(&key) != Some(true)) {
+                return None;
+            }
+            keys.push((*name, key));
+        }
+        Some(keys)
     }
 
     /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout
@@ -201,6 +267,27 @@ impl<'a> Typer<'a> {
                     _ => parameter.ty.clone(),
                 };
                 Some((local, ty))
+            })
+            .collect()
+    }
+
+    /// The declared type of the temporal input that `read`, a read of an entry of
+    /// an argument pack, names (FN-19). `inputs` has the packs of one type.
+    fn entry_input(&self, read: &Expr, inputs: &HashMap<LocalId, Type>) -> Option<Type> {
+        self.pack_endpoint_selection(read)
+            .and_then(|entry| inputs.get(&entry.pack).cloned())
+            .or_else(|| self.packed_input(read))
+    }
+
+    /// TIME-7, FN-19: each `let` that holds a whole entry of a pack, with the
+    /// type of that input. Once an instance fits the pack, no statement declares
+    /// the `let` (`holds_fitted_entry`), so the pass is told of it here.
+    fn held_entry_inputs(&self, inputs: &HashMap<LocalId, Type>) -> Vec<(LocalId, Type)> {
+        let locals = self.flow.locals().iter().enumerate();
+        locals
+            .filter_map(|(local, binding)| {
+                let read = self.entry_endpoint(local, binding.at)?;
+                Some((local, self.entry_input(&read, inputs)?))
             })
             .collect()
     }
@@ -523,7 +610,19 @@ impl<'a> Typer<'a> {
             .unwrap_or_default();
         let mut entries: Vec<ConfigEntry> = Vec::new();
         let mut named: Vec<String> = Vec::new();
-        for (name, value) in entries_in {
+        let entries_in: Vec<_> = entries_in.into_iter().collect();
+        // The fields that no entry names, for one that names none.
+        let near = std::cell::OnceCell::new();
+        let unnamed = || {
+            let named = |field: &str| entries_in.iter().any(|(name, _)| *name.text == *field);
+            let names = fields.iter().map(|(name, _)| name);
+            among_names(
+                "`RunConfig`",
+                "a field",
+                names.filter(|name| !named(name.as_str())),
+            )
+        };
+        for (name, value) in &entries_in {
             let at = Location::new(self.env.file, name.span);
             let field = name.text.to_string();
             let Some((_, ty)) = fields.iter().find(|(known, _)| *known == field) else {
@@ -542,12 +641,13 @@ impl<'a> Typer<'a> {
                         .with_note(format!(
                             "its fields are `{}`, core's `RunConfig`'s",
                             known.join("`, `")
-                        )),
+                        ))
+                        .seeking(&field, near.get_or_init(unnamed).clone()),
                     );
                 }
                 // The value is read all the same, with nothing expected
                 // of it.
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression(value, Some(&Type::Unknown));
                 continue;
             };
             if named.contains(&field) {
@@ -558,11 +658,11 @@ impl<'a> Typer<'a> {
                     format!("the field `{field}` of the run's configuration is given twice"),
                     "EXPR-10",
                 ));
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression(value, Some(&Type::Unknown));
                 continue;
             }
             named.push(field.clone());
-            let read = self.expression(&value, Some(ty));
+            let read = self.expression(value, Some(ty));
             let value = self.fit(
                 read,
                 ty,
@@ -786,8 +886,8 @@ impl<'a> Typer<'a> {
         let mut required: Vec<LocalId> = Vec::new();
         // TIME-3: "`valid(a, b)` requires both named inputs", and
         // "Omitting the validity selector requires all temporal inputs
-        // to be valid". `out` is no input, so `valid(out)` names none:
-        // it is required, and the default stands beside it.
+        // to be valid". Output-only validity stays in condition order
+        // (EXPR-6), leaving the default admission in place.
         let mut asks_valid = false;
         let own = |local: LocalId| Some(local) == self.flow.out();
         let mut subscribed_entries = Vec::new();
@@ -835,10 +935,14 @@ impl<'a> Typer<'a> {
                     operation: EndpointOperation::Valid,
                     inputs: named,
                 } => {
-                    add(&mut required, named);
-                    asks_valid |= !named.as_deref().is_some_and(|named| {
+                    if named.as_deref().is_some_and(|named| {
                         !named.is_empty() && named.iter().all(|&local| own(local))
-                    });
+                    }) {
+                        conditions.push(position);
+                    } else {
+                        asks_valid = true;
+                        add(&mut required, named);
+                    }
                 }
                 ExprKind::PackedEndpoint { operation, inputs }
                     if matches!(
@@ -847,9 +951,13 @@ impl<'a> Typer<'a> {
                     ) =>
                 {
                     let (direct, packed) = if *operation == EndpointOperation::Valid {
-                        asks_valid |= !inputs.iter().all(
+                        if !inputs.is_empty() && inputs.iter().all(
                             |input| matches!(input.kind, ExprKind::EndpointOf(local) if own(local)),
-                        );
+                        ) {
+                            conditions.push(position);
+                            continue;
+                        }
+                        asks_valid = true;
                         (&mut required, &mut required_entries)
                     } else {
                         names = true;
@@ -886,9 +994,7 @@ impl<'a> Typer<'a> {
             }
         }
         if !asks_valid && !alone {
-            // Only `out` can already be required here. The temporal
-            // input IDs are unique and exclude it (TIME-3).
-            required.extend_from_slice(&inputs);
+            required.clone_from(&inputs);
         }
         (
             hir::Header {

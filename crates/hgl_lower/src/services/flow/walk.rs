@@ -7,11 +7,12 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Case, Expr, ExprKind, LabelValue, LocalId, ServiceMember, Stmt, Value,
 };
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Type};
+use hgl_diagnostics::Location;
 
+use super::Flows;
 use super::generics::Generics;
-use super::shape::{Flow, Join, Shape, Source};
+use super::shape::{Child, Construct, Flow, Join, Shape, Source};
 use super::state::{Known, Path, State};
-use super::{Children, Flows};
 use crate::references::passes::{PassCount, pass_count};
 use crate::types::fixed_list_size;
 use crate::work::{Work, note_all};
@@ -98,9 +99,9 @@ impl<'a> Flows<'a> {
                 value,
                 ..
             } => self.assign_place(place, operator.is_some(), value, path),
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, at } => {
                 let result = value.as_ref().map(|value| self.expression(value, path));
-                path.leave(result);
+                path.leave(result, Some(*at));
             }
             Stmt::For {
                 names,
@@ -120,8 +121,9 @@ impl<'a> Flows<'a> {
                 selector,
                 cases,
                 default,
+                at,
                 ..
-            } => self.switch(selector, cases, default.as_deref(), path),
+            } => self.switch(selector, (cases, default.as_deref()), *at, path),
             // A node's, a source's or a test's: a graph has none.
             Stmt::Assert { .. }
             | Stmt::AssertRaises { .. }
@@ -284,17 +286,17 @@ impl<'a> Flows<'a> {
         path.chosen(walked)
     }
 
-    /// CTRL-2: composes every one of `arms`, children that `selector`
-    /// selects among and that read `reads` too.
+    /// CTRL-2: composes every one of `arms`, the children `child` that
+    /// `selector` selects among and that read `reads` too.
     pub(super) fn select(
         &mut self,
+        child: Child,
         selector: &Flow,
         reads: &Flow,
         path: &mut Path,
         arms: Vec<Arm<'_, 'a>>,
     ) -> Shape {
-        let whole = self.children == Children::Whole;
-        let Some(entered) = path.select(selector, reads, whole) else {
+        let Some(entered) = path.select(selector, reads, child) else {
             return Shape::default();
         };
         let walked = arms.into_iter().map(|mut arm| {
@@ -306,11 +308,12 @@ impl<'a> Flows<'a> {
         path.selected(entered, walked)
     }
 
+    /// The `switch` written at `at`.
     fn switch(
         &mut self,
         selector: &Expr,
-        cases: &[Case],
-        default: Option<&[Stmt]>,
+        (cases, default): (&[Case], Option<&[Stmt]>),
+        at: Location,
         path: &mut Path,
     ) {
         let known = self.known(selector, path.state.as_ref());
@@ -338,19 +341,23 @@ impl<'a> Flows<'a> {
         });
         let arms = arms.collect();
         if selector.is_connection() {
-            self.select(&flow, &Flow::default(), path, arms);
+            let child = Child {
+                construct: Construct::Switch,
+                at,
+            };
+            self.select(child, &flow, &Flow::default(), path, arms);
         } else {
             self.choose(path, arms, false);
         }
     }
 
     /// CTRL-1, CTRL-2, EXPR-6: an absent arm leaves the path as it
-    /// stands after evaluating the condition.
+    /// stands after evaluating the condition. The choice is written at `at`.
     fn branch(
         &mut self,
         condition: &Expr,
-        then: Option<&Expr>,
-        otherwise: Option<&Expr>,
+        (then, otherwise): (Option<&Expr>, Option<&Expr>),
+        at: Location,
         path: &mut Path,
     ) -> Shape {
         let known = self.known_bool(condition, path);
@@ -365,7 +372,11 @@ impl<'a> Flows<'a> {
         let arms = [then, otherwise]
             .map(|arm| -> Arm<'_, 'a> { Box::new(move |flows, path| one(flows, arm, path)) });
         if condition.is_connection() {
-            self.select(&flow, &Flow::default(), path, arms.into())
+            let child = Child {
+                construct: Construct::If,
+                at,
+            };
+            self.select(child, &flow, &Flow::default(), path, arms.into())
         } else {
             self.choose(path, arms.into(), true)
         }
@@ -391,7 +402,9 @@ impl<'a> Flows<'a> {
                 // an arrival.
                 ServiceMember::Status | ServiceMember::Error => Shape::default(),
             },
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.statements(statements, path);
                 match value {
                     Some(value) => self.expression(value, path),
@@ -403,14 +416,17 @@ impl<'a> Flows<'a> {
                 then,
                 otherwise,
                 ..
-            } => self.branch(condition, Some(then), otherwise.as_deref(), path),
+            } => {
+                let arms = (Some(&**then), otherwise.as_deref());
+                self.branch(condition, arms, value.at, path)
+            }
             ExprKind::Call { .. } => self.invoke(value, path),
             ExprKind::Capture { call, restart, .. } => {
                 // ERR-8: the parent evaluates restart before the inputs.
                 if let Some(option) = restart {
                     self.expression(option, path);
                 }
-                self.capture(call, path)
+                self.capture(call, value.at, path)
             }
             ExprKind::Captured { capture, error } => {
                 self.expression(capture, path).part(usize::from(*error))
@@ -469,13 +485,17 @@ impl<'a> Flows<'a> {
                 left,
                 right,
                 ..
-            } if !value.is_connection() => self.branch(left, Some(right), None, path),
+            } if !value.is_connection() => {
+                self.branch(left, (Some(&**right), None), value.at, path)
+            }
             ExprKind::Binary {
                 operator: BinaryOperator::Or,
                 left,
                 right,
                 ..
-            } if !value.is_connection() => self.branch(left, None, Some(right), path),
+            } if !value.is_connection() => {
+                self.branch(left, (None, Some(&**right)), value.at, path)
+            }
             ExprKind::PresentChild(inner) | ExprKind::ProvedStruct(inner) => {
                 self.expression(inner, path)
             }
@@ -531,8 +551,17 @@ impl<'a> Flows<'a> {
             | ExprKind::Range {
                 lower: left,
                 upper: right,
+            } => self.node([&**left, right], path),
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                let options = within.iter().map(|entry| &entry.value);
+                let parts = std::iter::once(&**left).chain(options).chain([&**right]);
+                self.node(parts, path)
             }
-            | ExprKind::TraceCompare { left, right, .. } => self.node([&**left, right], path),
             ExprKind::Delta { arguments } => {
                 self.node(arguments.iter().map(|argument| &argument.value), path)
             }

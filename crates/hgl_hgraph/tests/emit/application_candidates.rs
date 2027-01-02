@@ -1,36 +1,42 @@
-//! GEN-5, UNIT-14: each application's generated code calls its own
-//! candidate, in its own functions and in a module's
-//! (hgl-compiler#2372). The SDK case lives in `hgl_cli`'s
-//! `application_candidates`.
+//! UNIT-14: what a program of several applications writes, in module order.
 
 use super::emit_with;
 
-/// The definitions in `unit` that call the candidate of application `name`.
-fn calls(files: &[hgl_hgraph::File], unit: &str, name: &str) -> usize {
-    let unit = files
-        .iter()
-        .find(|file| file.path.ends_with(unit))
-        .unwrap_or_else(|| panic!("no {unit}"));
-    unit.text
-        .lines()
-        .filter(|line| line.contains(&format!("::hgl::{name}_hgl::m_::c_::")))
-        .filter(|line| line.trim_start().starts_with("return "))
-        .count()
-}
-
+/// UNIT-14, TST-1: a module following both applications keeps its
+/// declaration order and its test links, and is written once.
 #[test]
-fn a_modules_function_calls_each_applications_candidate() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const fn h(x: i64) -> i64 => o(x) + 100\n";
-    let application = |name: &str, by: i64| {
+fn output_of_two_applications_is_in_module_order() {
+    let lib = "module z\nexport operator o<T>(x: T) -> i64\nimpl const fn o<T>(x: T) -> i64 => 3\nexport const base: i64 = o(3)\ntest last { assert true }\ntest first { assert true }\n";
+    let app = |name: &str| {
         format!(
-            "application {name}\nuse lib::{{o, h}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => h(2)\neval g()\n"
+            "application {name}\nuse z::{{base}}\ntest own {{ assert true }}\nfn g() -> i64 => base\neval g()\n"
         )
     };
-    let (p, q) = (application("p", 1), application("q", 7));
-    let emitted = emit_with(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)], &|_| true);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let files = &emitted.output.files;
-    // One `h` for each: the ordinary one and the instance for `q`.
-    assert_eq!(calls(files, "mod-lib.cpp", "p"), 1);
-    assert_eq!(calls(files, "mod-lib.cpp", "q"), 1);
+    let (a, b) = (app("a"), app("b"));
+    let emitted = emit_with(&[("z.hgl", lib), ("a.hgl", &a), ("b.hgl", &b)], &|_| true);
+    let output = &emitted.output;
+    let written = (output.units.iter()).filter(|unit| unit.module == "z" && !unit.test_only);
+    assert_eq!(written.count(), 1);
+    let tests: Vec<_> = output
+        .tests
+        .iter()
+        .map(hgl_hgraph::Test::identity)
+        .collect();
+    assert_eq!(tests, ["a::own", "b::own", "z::last", "z::first"]);
+    assert!(
+        output
+            .units
+            .is_sorted_by(|a, b| (&a.module, a.test_only) <= (&b.module, b.test_only))
+    );
+    assert!(output.executables.is_sorted_by(|a, b| a.module <= b.module));
+    for test in &output.tests {
+        let entry = &output.executables[test.executable.unwrap()];
+        assert_eq!(entry.module, test.module);
+        assert!(
+            entry
+                .units
+                .iter()
+                .any(|&index| output.units[index].module == test.module)
+        );
+    }
 }

@@ -45,6 +45,12 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let rows: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         rows[..3],
@@ -66,4 +72,82 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
         )),
         "{stdout}"
     );
+}
+
+/// ERR-16, TST-10: a prefix alone cannot match. Observe each FN-20
+/// failure as data too, so two truncated codes cannot hide each other.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn error_codes_keep_every_byte_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("error-codes");
+    let file = write(
+        &root,
+        "src/audit.error_codes.hgl",
+        r#"module audit.error_codes
+errors { "numeric.division_by_zero\u{0}x", "a\u{0}b", "a\u{0}é" }
+
+test wrong {
+    assert raises("numeric.division_by_zero\u{0}x") { 7 // 0 }
+}
+
+fn positive(x: i64) -> i64
+    expect x > 0 raises "a\u{0}b"
+{
+    when { return x }
+}
+fn observed(x: i64) -> str? {
+    let c = capture(positive, x)
+    return c.error.code
+}
+test full_code { assert eval observed(x: [0]) == ["a\u{0}b"] }
+test full { assert raises("a\u{0}b") { eval positive(x: [0]) } }
+
+const fn checked(x: i64) -> result<i64, error>
+    expect x > 0 raises "a\u{0}é"
+=> ok(x)
+const fn returned(x: i64) -> str? {
+    let r = checked(x)
+    # ERR-3: prove the failure before reading its code.
+    if is_ok(r) { return null }
+    return r.error.code
+}
+test result_code { assert returned(0) == "a\u{0}é" }
+
+# ERR-16, ERR-4: a computed code needs no registry entry at runtime.
+fn bad(x: str) -> i64 {
+    when {
+        let r: result<i64, error> = err(error(message: "bad", code: x))
+        return r
+    }
+}
+fn unlisted_code(x: str) -> str? {
+    let c = capture(bad, x)
+    return c.error.code
+}
+test unlisted { assert eval unlisted_code(x: ["private.x"]) == ["private.x"] }
+"#,
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("FAILED   executable  audit.error_codes::wrong\n")
+            && stdout.contains("the block raised numeric.division_by_zero")
+            && stdout.contains(r"and `numeric.division_by_zero\u{0}x` was expected"),
+        "{stdout}"
+    );
+    for name in ["full_code", "full", "result_code", "unlisted"] {
+        assert!(
+            stdout.contains(&format!("passed   executable  audit.error_codes::{name}\n")),
+            "{stdout}"
+        );
+    }
 }

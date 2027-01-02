@@ -18,19 +18,15 @@ analyser: partial
 
 analyser: partial
 
-- An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
-- A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
-- Agreed readings (#517). Public parameter names match. Generic parameters match by position (GEN-8). Defaults belong to the declaration and are outside the comparison. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
-- Plain conjuncts compare independently of order or grouping. Equality and inequality between generic parameters match in either operand order. A finite type membership compares the admitted types without regard to order (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
-- Concrete equalities and singleton membership sets settle the parameters of `strip_null`, `atomic` and `delta` in equality, inequality and membership tests. An equality between parameters carries the known type to both (GEN-3, #4477).
-- Each restriction evaluates its constant operand before applying the generic parameter's box conversion (TYPE-8). For `const N: any`, `N != 1` and `N != 1.0` exclude different boxes. For `const N: f64`, they exclude the same number.
-- When a concrete parameter is compared with an `any` constant, the parameter's declared type determines its box. For `const N: bool`, a boxed Boolean holding `true` excludes the same value under `!=` as plain `true`. A boxed string excludes no Boolean. Likewise, a boxed `f64` holding 1.0 excludes no integer.
-- Numeric restrictions compare exactly (NUM-2, NUM-5). For `const N: i64`, `N != 1.5` admits every integer, just like inequality with a boxed float. For `const N: f64`, no float equals the integer `9007199254740993`. An inequality with NaN admits every number.
-- The same equality rule applies inside lists and tuples (UNIT-13). For `const N: list<f64>`, `N != [0.0 / 0.0]` admits every list because no element equals NaN. The restriction `N != [1.0]` excludes the list `[1.0]`.
-- Equality can bind an unresolved type, so `T == i64` and `T in {i64}` are distinct (GEN-3c). An equality that can bind a value must also offer the same value. Positive and negative zero pass the same equality test but give different bindings (UNIT-13). Self-equality adds no restriction for types or values of `i64`, `bool`, `str` and `duration`. For `const N: f64`, `N == N` excludes NaN (GEN-3c.4, UNIT-13). Other value domains await comparison.
-- Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second body completing it in the same part reports the same code. Distinct parts may implement the same candidate.
-- Closed equalities use the requirement’s constant comparison. Constant operands are evaluated before comparing their values. Dependent type operands compare by generic position where type identity is known. A repeated deferred condition can match by its written form and resolved references.
-- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs. Provider selection remains open (NATIVE-4).
+- Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
+- Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Parameter and result types keep the same generic type and value positions through renaming, including list sizes (GEN-8).
+- Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either order, and finite memberships in any type order (GEN-3, GEN-8).
+- Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
+- Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters carries the known type to both (GEN-3, #4477).
+- An equality that can bind a value must offer the same value: opposite zeros differ (UNIT-13). Self-equality does not restrict types, `i64`, `bool`, `str` and `duration` (GEN-3c.4). Other domains await comparison.
+- Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
+- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs.
 
 ## NATIVE-3
 
@@ -110,9 +106,10 @@ analyser: done
 
 lowering: partial
 
-- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
+- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core. Rows for providers that land first are marked `ahead`, as for `log_message` (#2359) and `_set_insert` (#4950).
 - Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
-- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
+- Matches the generic parameters that no type of the declaration names, such as a policy, by their types. A declaration with one that the row lacks has no row, and the target reports its provider as missing (#5831). Tests: `unlisted_natives::a_generic_argument_that_the_library_does_not_take_is_reported`, `operations::tests::a_generic_parameter_that_the_row_lacks_is_another_operation`.
+- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`), whatever provides it, and a form of core's `map` or `reduce` with none (`COLLECTION_CALL`, #370).
 
 hgraph: partial
 
@@ -132,6 +129,8 @@ hgraph: partial
   cannot claim a handwritten header later reached through a provider link.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
+- A generic value function takes a constant description of each type it is called with (`hglrt/described.h`). A type with none at any depth is refused at the call, with the path of the field. Tests: `providers::a_header_gives_a_generic_function_descriptions`, `providers::a_type_with_no_description_is_refused_with_its_path`, `described::a_provider_reads_the_description_of_a_type`.
+- Left: a parameter or a result of a generic type (#5915, #5916), and a setting in braces (#5917).
 - A generic leaf registered by a header contributes the providers of its
   nested field layouts and applied parent arguments to the executable that
   uses the registration.
@@ -144,5 +143,7 @@ hgl-rust: partial
 - Lifted scalar calls and written node handlers select a Rust body from the
   checked core operation identity and policy. The table test matches each
   native body to one checked operation.
+- `time_after_midnight` has its body, in value code and lifted, ahead of the core pin (hgl_core#1046, #5738). The six zoned natives
+  beside it wait for zone data (V3b).
 - The target reports unsupported operations by name. User providers and
   composite argument and result types remain open.

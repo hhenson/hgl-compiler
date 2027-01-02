@@ -31,6 +31,7 @@ use crate::body::{
 };
 use crate::program::{DeclarationKind, Injectable, Module, Role as CallableRole};
 use crate::{codes, error};
+use hgl_program::capability::Owner;
 
 /// Checks every declaration of the given module.
 pub(crate) fn check(module: &Module, store: &BodyStore, diagnostics: &mut Diagnostics) {
@@ -364,20 +365,24 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
                     }));
             match (omissible_seen, omissible) {
                 (None, true) => omissible_seen = Some(name),
-                (Some(earlier), false) => diagnostics.emit(
-                    error(
-                        Category::Type,
-                        codes::DEFAULT_ORDER,
-                        at(name),
-                        format!(
-                            "parameter `{}` may not be omitted, and follows `{}`, which may",
-                            name.text, earlier.text
+                (Some(earlier), false) => {
+                    diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::DEFAULT_ORDER,
+                            at(name),
+                            format!(
+                                "parameter `{}` may not be omitted, and follows `{}`, which may",
+                                name.text, earlier.text
+                            ),
+                            "UNIT-8",
+                        )
+                        .with_related(at(earlier), "this one may be omitted")
+                        .with_note(
+                            "a parameter with a default or a type `T?` comes after the others",
                         ),
-                        "UNIT-8",
-                    )
-                    .with_related(at(earlier), "this one may be omitted")
-                    .with_note("a parameter with a default or a type `T?` comes after the others"),
-                ),
+                    );
+                }
                 _ => {}
             }
             continue;
@@ -530,7 +535,7 @@ fn hooks(
         let Some((_, inject)) = body.origin(statement.site).tokens.first() else {
             continue;
         };
-        let mut needs_when = false;
+        let mut needs_when = None;
         // The lowering gives each injected name its own binder. Other
         // inputs are configuration and do not name injected capabilities.
         let capabilities = inputs
@@ -545,20 +550,13 @@ fn hooks(
             if kind == Injectable::Out && body.root(Slot::Result).is_none() {
                 crate::phases::out_without_result(at(capability), name, diagnostics);
             }
-            needs_when |= !matches!(
-                kind,
-                Injectable::GlobalState | Injectable::RunConfig | Injectable::Unknown
-            );
+            needs_when = needs_when
+                .or_else(|| crate::phases::refused_by_phase(capability, Owner::NativeGraph));
         }
         // NATIVE-3, FN-2: without `when` the contract denotes a graph.
-        if !has_when && needs_when {
-            diagnostics.emit(crate::local_error(
-                Category::Phase,
-                codes::local::NATIVE_INJECT_WITHOUT_WHEN,
-                at(inject),
-                "this injection needs a `when` hook".to_string(),
-                "NATIVE-3",
-            ));
+        if !has_when && let Some(refusal) = needs_when {
+            let message = "this injection needs a `when` hook".to_string();
+            diagnostics.emit(crate::phases::refuse(&refusal, at(inject), message));
         }
     }
     for kind in [Hook::Start, Hook::Stop] {

@@ -129,6 +129,8 @@ fn a_valid_composite_can_leave_a_node_unwoken() {
         ("list<list<i64>, 2>", "", "when { return true }", true),
         ("list<Sides>", "", "when { return true }", true),
         ("list<list<i64>>", "", "when { return true }", true),
+        // TYPE-9: a nullable row is told of its parts as the row itself is.
+        ("list<tuple<i64, i64>?>", "", "when { return true }", true),
         ("list<i64>", "", "when { return true }", false),
         (
             "Sides",
@@ -307,21 +309,18 @@ fn mixed(x: i64) -> i64 {
         if !injection_first {
             body.statements.swap(0, 1);
         }
-        let lowered = hgl_lower::lower(
-            &program,
-            super::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let node = lowered.nodes.declared((module, 0), None).first().unwrap();
         assert_eq!(node.injected[0].kind, Injectable::RunConfig);
         let refusal = node.refusal.unwrap();
-        let (at, what) = if injection_first {
-            (node.injected[0].at, "an injected `run_config`")
+        let (at, what, name) = if injection_first {
+            (node.injected[0].at, "an injected `run_config`", "INJECTION")
         } else {
             (
                 refusal.at,
                 "`modified([])` beside another `modified` selector",
+                "MODIFIED_NONE_BESIDE",
             )
         };
         let before = diagnostics.len();
@@ -334,11 +333,18 @@ fn mixed(x: i64) -> i64 {
         let messages: Vec<_> = diagnostics.as_slice()[before..]
             .iter()
             .filter(|report| report.primary.file == at.file)
-            .map(|report| (report.primary, report.message.clone()))
+            .map(|report| {
+                let reason = report.unsupported_reason;
+                (report.primary, report.message.clone(), reason)
+            })
             .collect();
         assert_eq!(
             messages,
-            [(at, format!("the hgraph target does not write {what} yet"))]
+            [(
+                at,
+                format!("the hgraph target does not write {what} yet"),
+                Some(name)
+            )]
         );
     }
 }
@@ -358,4 +364,20 @@ fn a_followed_result_preserves_written_validity_order() {
         ),
         "{pick}"
     );
+}
+
+/// TIME-3, EXPR-6: on the first tick an invalid output cannot hide a
+/// division by zero to its left. A mixed selector still admits both first.
+#[test]
+fn output_validity_is_checked_in_condition_order() {
+    for (guard, first) in [("valid(out)", false), ("valid(out, n)", true)] {
+        let source = format!(
+            "module m\nexport fn f(n: i64) -> i64 {{\n    inject out\n    when 12 // n > 0 && {guard} {{ return 1 }}\n    when {{ return 7 }}\n}}\n"
+        );
+        let unit = keyed_unit(&source, guard);
+        let handler = unit.split("// when, ").nth(1).unwrap();
+        let valid = handler.find("::fn_valid(out_)").unwrap();
+        let division = handler.find("::floordiv__i64_i64").unwrap();
+        assert_eq!(valid < division, first, "{handler}");
+    }
 }

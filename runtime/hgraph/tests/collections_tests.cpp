@@ -14,6 +14,7 @@
 #include <source_location>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -193,6 +194,38 @@ struct hglrt::parents<Square> {
     using type = std::tuple<Shape>;
 };
 
+TEST_CASE("GEN-13, TYPE-10, TYPE-14: a named list keeps absent rows and fixes present ones") {
+    using Row = hglrt::list<Point>;
+    using Fixed = std::array<Point, 1>;
+    using Rows = hglrt::list<std::optional<Fixed>>;
+    const Point point{4.0, 5.0};
+    const hglrt::list<std::optional<Row>> source{std::nullopt, Row{point}};
+    const auto rows = hglrt::sized_constant<Rows>(source);
+    REQUIRE(rows.size() == 2);
+    CHECK_FALSE(rows[0].has_value());
+    REQUIRE(rows[1].has_value());
+    CHECK((*rows[1])[0] == point);
+    using Empty = std::array<Point, 0>;
+    CHECK(hglrt::sized_constant<Empty>(Row{}).empty());
+}
+
+TEST_CASE("FN-3, NUM-2: configuration identity follows fields and keys through a box") {
+    using hglrt::detail::identical;
+    using hglrt::detail::identity_hash;
+    using Book = hglrt::dict<i64, std::array<Point, 1>>;
+    const auto nan = std::numeric_limits<f64>::quiet_NaN();
+    Book left{{1, std::array{Point{nan, 0.0}}}, {2, std::array{Point{1.0, 2.0}}}};
+    Book right{{2, std::array{Point{1.0, 2.0}}}, {1, std::array{Point{-nan, 0.0}}}};
+    CHECK(identical(hglrt::any{left}, hglrt::any{right}));
+    CHECK(identity_hash(hglrt::any{left}) == identity_hash(hglrt::any{right}));
+    right.at(1)[0].y = -0.0;
+    CHECK(identity_hash(hglrt::any{left}) != identity_hash(hglrt::any{right}));
+    CHECK(identity_hash(hglrt::list<i64>{1, 2}) != identity_hash(hglrt::list<i64>{2, 1}));
+    CHECK_FALSE(identical(hglrt::any{left}, hglrt::any{right}));
+    CHECK(identical(hglrt::set<f64>{nan, 1.0}, hglrt::set<f64>{1.0, -nan}));
+    CHECK_FALSE(identical(hglrt::set<f64>{0.0}, hglrt::set<f64>{-0.0}));
+}
+
 TEST_CASE("a set holds each member once and is equal whatever the order (TYPE-14, OPS-2)") {
     const hglrt::set<i64> made{3, 1, 2, 1};
     CHECK(made.size() == 3);
@@ -256,6 +289,17 @@ TEST_CASE("a dictionary is made of its entries in the order written (EXPR-9)") {
     const auto repeated = hglrt::dict_of<str, i64>({{"a", 1}, {"a", 2}, {"a", 3}});
     CHECK(repeated.size() == 1);
     CHECK(hglrt::entry_at(repeated, "a") == 3);
+}
+
+TEST_CASE("EXPR-7, ERR-6, TIME-7: a temporary dictionary yields an owned entry") {
+    using Book = hglrt::dict<i64, str>;
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<Book&&>(), 0)), str>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<const Book&&>(), 0)), str>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<const Book&>(), 0)), const str&>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<Book&>(), 0)), str&>);
+    const auto& held = hglrt::entry_at(Book{{0, "abcdefghijklmnopqrstuvwxyz"}}, 0);
+    CHECK(held == "abcdefghijklmnopqrstuvwxyz");
+    CHECK_THROWS_AS(hglrt::entry_at(Book{}, 0), hglrt::Failure);
 }
 
 TEST_CASE("a strict read of a key a dictionary has not fails with value.missing_key (ERR-6)") {
@@ -470,20 +514,20 @@ TEST_CASE("a list's and a dictionary's delta of atomic members holds each member
     // The host-facing text (failures, application results) keeps each
     // member's name and writes its delta.
     CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{0, AtomicOpt{}}}, {3}, {})) ==
-          "delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()], removed: [3])");
+          "delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()}, removed: {3,})");
     CHECK(hglrt::text_of(hglrt::list_delta_of<hglrt::list<Opt>, AtomicOpt>({{1, Items{1, 2}}}, {}, 2)) ==
-          "delta<list<atomic<list<i64>?>>>(updated: [1: delta<atomic<list<i64>?>>(value: [1, 2])], "
-          "removed: [], size_modified: 2)");
+          "delta<list<atomic<list<i64>?>>>(updated: {1: delta<atomic<list<i64>?>>(value: [1, 2])}, "
+          "size_modified: 2)");
     CHECK(hglrt::text_of(hglrt::list_delta_of<std::array<Opt, 2>, AtomicOpt>({}, {1}, {})) ==
-          "delta<list<atomic<list<i64>?>, 2>>(updated: [], removed: [1])");
+          "delta<list<atomic<list<i64>?>, 2>>(removed: {1,})");
     CHECK(hglrt::text_of(Whole{.updated = {{0, Items{4}}}}) ==
-          "delta<list<atomic<list<i64>>>>(updated: [0: [4]], removed: [])");
+          "delta<list<atomic<list<i64>>>>(updated: {0: [4]})");
     CHECK(hglrt::text_of(hglrt::list_delta<hglrt::list<Items>>{}) ==
-          "delta<list<list<i64>>>(updated: [], removed: [])");
+          "delta<list<list<i64>>>()");
     CHECK(hglrt::text_of(hglrt::dict_delta<str, Opt, AtomicOpt>{.updated = {{"a", AtomicOpt{}}}}) ==
-          "delta<dict<str, atomic<list<i64>?>>>(updated: [\"a\": delta<atomic<list<i64>?>>()], removed: [])");
+          "delta<dict<str, atomic<list<i64>?>>>(updated: {\"a\": delta<atomic<list<i64>?>>()})");
     CHECK(hglrt::text_of(hglrt::dict_delta<str, Items, Items>{.updated = {{"a", Items{1}}}}) ==
-          "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [])");
+          "delta<dict<str, atomic<list<i64>>>>(updated: {\"a\": [1]})");
 }
 
 TEST_CASE("a window member delta names the held list instead of slicing the arrival type "
@@ -494,11 +538,11 @@ TEST_CASE("a window member delta names the held list instead of slicing the arri
     using WindowDictDelta = hglrt::dict_delta<i64, Items, i64>;
     CHECK(hglrt::type_name<WindowDictDelta>() == "delta<dict<i64, list<i64>>>");
     CHECK(hglrt::text_of(WindowDictDelta{.updated = {{1, 7}}}) ==
-          "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])");
+          "delta<dict<i64, list<i64>>>(updated: {1: 7})");
     using WindowListDelta = hglrt::list_delta<hglrt::list<Items>, i64>;
     CHECK(hglrt::type_name<WindowListDelta>() == "delta<list<list<i64>>>");
     CHECK(hglrt::text_of(WindowListDelta{.updated = {{0, 7}}}) ==
-          "delta<list<list<i64>>>(updated: [0: 7], removed: [])");
+          "delta<list<list<i64>>>(updated: {0: 7})");
     // Longer arrival names must not be silently sliced by `substr(6, size - 7)`.
     using TupleWindowDelta =
         hglrt::dict_delta<i64, hglrt::list<std::tuple<i64, str>>, std::tuple<i64, str>>;
@@ -541,7 +585,7 @@ TEST_CASE("a nullable-element window member delta keeps its outer list "
           "delta<list<list<list<i64>?>>>");
     // The value text names it the same way.
     CHECK(hglrt::text_of(hglrt::dict_delta<i64, WindowI64, NullI64>{.updated = {{1, NullI64{7}}}}) ==
-          "delta<dict<i64, list<i64?>>>(updated: [1: delta<i64?>(value: 7)], removed: [])");
+          "delta<dict<i64, list<i64?>>>(updated: {1: delta<i64?>(value: 7)})");
     // Controls: the non-nullable window and an ordinary list element.
     CHECK(hglrt::type_name<hglrt::dict_delta<i64, Items, i64>>() == "delta<dict<i64, list<i64>>>");
     CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Items>>>() == "delta<list<list<i64>>>");
@@ -762,6 +806,44 @@ TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE
     CHECK(order_of(low, high) == partial_ordering::less);
     CHECK(order_of(low, low) == partial_ordering::equivalent);
     CHECK(low != high);
+}
+
+TEST_CASE("a part is ordered by what the program declares for its type (OPS-14, hgl-compiler#1436)") {
+    using hglrt::CmpResult;
+    using std::partial_ordering;
+    // Points by `y` alone, the greater first; leanings by their position; and
+    // `==` of a mark by whether it has a value, and of a dictionary always.
+    const hglrt::declared_order declared[] = {
+        hglrt::ordered_by<Point>([](const auto& lhs, const auto& rhs) { return hglrt::compare__T_T(rhs.y, lhs.y); }),
+        hglrt::ordered_by<Leaning>([](const auto& lhs, const auto& rhs) {
+            return hglrt::compare__T_T(static_cast<i64>(lhs), static_cast<i64>(rhs));
+        }),
+        hglrt::equal_by<std::optional<i64>>(
+            [](const auto& lhs, const auto& rhs) { return lhs.has_value() == rhs.has_value(); }),
+        hglrt::equal_by<hglrt::dict<i64, i64>>([](const auto&, const auto&) { return true; }),
+    };
+    using hglrt::detail::has_order;
+    using hglrt::detail::order_of;
+    CHECK(order_of(Point{1, 2}, Point{2, 2}, declared) == partial_ordering::equivalent);
+    CHECK(order_of(Point{1, 1}, Point{1, 2}, declared) == partial_ordering::greater);
+    CHECK(order_of(hglrt::list<Point>{{1, 1}}, hglrt::list<Point>{{0, 2}}, declared) == partial_ordering::greater);
+    // A part the program orders gives an order to what holds it.
+    CHECK(!has_order<std::tuple<i64, Leaning>>());
+    CHECK(has_order<std::tuple<i64, Leaning>>(declared));
+    CHECK(has_order<Branch>(declared));
+    CHECK(!has_order<std::optional<i64>>(declared));
+    const Branch left{{}, Leaning::left, {}};
+    const Branch right{{}, Leaning::right, {}};
+    CHECK(hglrt::held_order(left, right, declared) == partial_ordering::less);
+    CHECK(hglrt::held_order(Branch{{right}, Leaning::left, {}}, Branch{{left}, Leaning::left, {}}, declared) ==
+          partial_ordering::greater);
+    // A field with no order counts by the `==` given, and a dictionary of one
+    // size too.
+    CHECK(hglrt::compare__S_S(Shape{Marked{1, 7}}, Shape{Marked{1, 8}}, declared) == CmpResult::equivalent);
+    CHECK(hglrt::compare__S_S(Shape{Marked{1, 7}}, Shape{Marked{1, std::nullopt}}, declared) == CmpResult::unordered);
+    CHECK(order_of(hglrt::dict<i64, i64>{{1, 2}}, hglrt::dict<i64, i64>{{1, 3}}, declared) ==
+          partial_ordering::equivalent);
+    CHECK(order_of(hglrt::dict<i64, i64>{}, hglrt::dict<i64, i64>{{1, 3}}, declared) == partial_ordering::less);
 }
 
 TEST_CASE("a recursive field with no order counts by its == (OPS-14, TYPE-6, hgl-compiler#1509)") {

@@ -1,0 +1,20 @@
+module audit.parent_test_candidates
+
+# OPS-14, TST-1: a candidate that a test declares orders a field of a struct
+# held as its parent in the runs of the module's tests.
+
+struct Lot {
+    size: i64
+}
+abstract struct Leg {}
+struct Fill : Leg {
+    lot: Lot
+}
+
+const fn below(a: Leg, b: Leg) -> bool => a < b
+
+test a_test_candidate {
+    impl const fn compare_(lhs: Lot, rhs: Lot) -> CmpResult => compare_(rhs.size, lhs.size)
+    assert !below(Fill(lot: Lot(size: 1)), Fill(lot: Lot(size: 2)))
+    assert below(Fill(lot: Lot(size: 2)), Fill(lot: Lot(size: 1)))
+}

@@ -11,14 +11,15 @@
 //! A function is named by [`identifier`] and its types are those of any
 //! value function (`types`). What is written so far is a `native const fn`
 //! of scalars, a nullable of one or a growing list of one, a struct and a
-//! native type of its module; a native type (`natives`); and a native
+//! native type of its module, which can have generic type parameters that none
+//! of these name (`described`); a native type (`natives`); and a native
 //! adaptor of the types `adaptors` takes. Every other native declaration is
 //! reported, and the rest of its module is written.
 
 mod adaptors;
 mod natives;
 
-pub(super) use adaptors::declared_type;
+pub(super) use adaptors::{declared_type, provider_delta};
 pub(super) use natives::crosses;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +51,19 @@ use super::types::BYTES;
 ///
 /// Format 5 is of a module with a native adaptor that has a buffer pool for an
 /// option (TIME-13), which no release before it had a type for.
-pub const FORMAT: u32 = 5;
+///
+/// Format 6 admits a delta as a value (CSVC-20.7). Earlier headers
+/// omitted declarations that needed one.
+///
+/// Format 7 is of a module with a generic native value function, which is given
+/// the description of each type (`described`). Each earlier release left one out.
+pub const FORMAT: u32 = 7;
+
+/// The format that gives a native function the descriptions of types.
+const DESCRIPTIONS: u32 = 7;
+
+/// The first format that carries a distinct delta as a value.
+const DELTA_VALUES: u32 = 6;
 
 /// The format that has an adaptor's option that is a buffer pool.
 const BUFFER_POOLS: u32 = 5;
@@ -341,14 +354,20 @@ fn found(program: &Program, index: usize, root: ProviderRoot, format: u32) -> Op
         root: None,
         deltas: BTreeSet::new(),
     };
-    // A header declares a struct once, so first what each adaptor needs of the
-    // structs it may share with another declaration.
+    // NATIVE-7: collect shared struct deltas before declaring any struct.
+    // A function naming a native type needs its provider root in both passes.
     let mut deltas = BTreeSet::new();
     for (position, (declaration, detail)) in
         module.declarations.iter().zip(&module.details).enumerate()
     {
-        if native(declaration.kind).is_some()
-            && let Ok(written) = written(program, (index, position), declaration, detail, &shared)
+        if native(declaration.kind).is_none() {
+            continue;
+        }
+        let Ok(directory) = root(declaration.at) else {
+            continue;
+        };
+        shared.root = Some(directory);
+        if let Ok(written) = written(program, (index, position), declaration, detail, &shared)
             && written.format <= format
         {
             deltas.extend(written.deltas);
@@ -472,13 +491,13 @@ pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provid
         for (position, written) in &found.declared {
             let declaration = &program.modules[found.module].declarations[*position];
             if let (Err(why), Some(what)) = (written, native(declaration.kind)) {
-                diagnostics.emit(super::unsupported(
-                    declaration.at,
+                diagnostics.emit(
                     reasons::with(
                         &reasons::NATIVE_PROVIDER,
                         &[&what, &declaration.name, &bracketed(why)],
-                    ),
-                ));
+                    )
+                    .report(declaration.at),
+                );
             }
         }
         providers.extend(found.provider);

@@ -84,14 +84,14 @@ pub fn delta_properties<'p>(program: &'p Program, of: &Type) -> Option<Vec<Delta
             slot(Updated, Type::updated_positions(positions), NullPositions),
             slot(Removed, Type::Set(position()), Empty),
         ],
-        Type::Nullable(inner) => vec![slot(Value, property_type(inner), Null)],
+        Type::Nullable(inner) => vec![slot(Value, property_type(program, inner), Null)],
         Type::Atomic(inner) if matches!(**inner, Type::Nullable(_)) => {
             vec![slot(Value, (**inner).clone(), Null)]
         }
         _ => {
             let mut slots: Vec<_> = fields_of(program, of)?
                 .into_iter()
-                .map(|(field, ty)| slot(Field(&field.name), property_type(&ty), Null))
+                .map(|(field, ty)| slot(Field(&field.name), property_type(program, &ty), Null))
                 .collect();
             // TYPE-16i: a field of this name keeps it in reads and constructors.
             if !slots.iter().any(|s| s.property == Field("removed")) {
@@ -256,6 +256,33 @@ const fn make() -> delta<Named> => delta<Named>(other: "a", removed: 7)
         assert_eq!(
             arguments.iter().map(|a| a.parameter).collect::<Vec<_>>(),
             [Some(1), Some(0)]
+        );
+    }
+
+    /// TYPE-14, TYPE-16a,c: the `?` of an optional field that is no ordinary
+    /// value, by the fields of a struct in it, is no part of its delta.
+    #[test]
+    fn optional_connection_fields() {
+        let p = program(&[(
+            "m.hgl",
+            r#"module m
+struct Live { w: rolling_window<i64, 2> }
+struct Held {
+    xs: list<Live>?
+    plain: list<i64>?
+}
+const fn xs(d: delta<Held>) -> delta<list<Live>>? => d.xs
+const fn plain(d: delta<Held>) -> delta<list<i64>?>? => d.plain
+const fn names(d: delta<Held>) -> set<str> => d.removed
+"#,
+        )]);
+        check(
+            &p,
+            &[
+                ("xs", Field("xs"), Null),
+                ("plain", Field("plain"), Null),
+                ("names", RemovedFields, Empty),
+            ],
         );
     }
 

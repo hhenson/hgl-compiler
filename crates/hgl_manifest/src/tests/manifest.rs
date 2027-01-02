@@ -49,6 +49,34 @@ other = { path = "../other" }
 }
 
 #[test]
+fn the_width_of_the_layout_is_read() {
+    assert_eq!(manifest("[format]\nwidth = 40\n").format.width, Some(40));
+    assert_eq!(manifest("[format]\nwidth = 400\n").format.width, Some(400));
+    assert_eq!(manifest("[format]\n").format.width, None);
+    assert_eq!(manifest("").format.width, None);
+
+    // A later compiler may have more settings (LIB-6).
+    let parsed = parse("[format]\nindent = 2\nwidth = 80\n").expect("reads");
+    assert_eq!(parsed.manifest.format.width, Some(80));
+    assert_eq!(parsed.warnings.len(), 1);
+    assert_eq!(parsed.warnings[0].key, "format.indent");
+}
+
+#[test]
+fn a_wrong_width_is_refused_naming_the_key() {
+    for value in ["39", "401", "-80", "65616", "80.0", "\"80\"", "true"] {
+        assert_eq!(
+            refused(&format!("[format]\nwidth = {value}\n")),
+            "/p/hgl.toml: `format.width`: must be a whole number from 40 to 400"
+        );
+    }
+    assert_eq!(
+        refused("format = 80\n"),
+        "/p/hgl.toml: `format`: must be a table"
+    );
+}
+
+#[test]
 fn there_is_no_default_source() {
     // LIB-6
     let m = manifest("");
@@ -571,4 +599,39 @@ fn warnings_come_in_key_order() {
     let parsed = parse("z = 1\na = 2\n").expect("reads");
     let keys: Vec<&str> = parsed.warnings.iter().map(|w| w.key.as_str()).collect();
     assert_eq!(keys, ["a", "z"]);
+}
+
+#[test]
+fn a_librarys_name_is_an_identifier() {
+    // LIB-16, LEX-1: its modules begin with it, the project's own too.
+    for good in ["rates_2", "_rates", "native"] {
+        assert!(super::parse(&format!("[library]\nname = \"{good}\"\n")).is_ok());
+    }
+    for bad in ["2rates", "my-rates", "a.b", "_", "fn", "i64"] {
+        let text = format!("[library]\nname = \"{bad}\"\n");
+        for message in [refused(&text), refused_project(&text)] {
+            assert!(
+                message.contains("`library.name`") && message.contains(&format!("`{bad}`")),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_two_tables_may_name_one_directory_by_two_paths() {
+    // LIB-9: as two libraries may.
+    let (_held, dir) = real_temp();
+    std::fs::create_dir(dir.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", dir.join("link")).unwrap();
+    let read = |other: &str| {
+        let text = format!(
+            "[dependencies]\na = {{ path = \"a\" }}\n\
+             [test-dependencies]\na = {{ path = \"{other}\" }}\n"
+        );
+        Manifest::parse_project(&dir.join("hgl.toml"), &text)
+    };
+    assert!(read("link").is_ok());
+    assert!(read("elsewhere").is_err());
 }

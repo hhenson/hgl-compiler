@@ -20,21 +20,68 @@ const fn first_of(bid: i64?, ask: i64?) -> i64 {
 }
 
 const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
+const fn listed(sizes: list<i64>) -> str => format("{}", sizes)
+fn held(sizes: dict<str, i64>) -> str => format("held {}", sizes)
 
+# MAP-5: a single split supplies the same keys for every literal join.
+fn echo(x: i64) -> i64 => x
+fn picked(bids: dict<str, i64>) -> dict<str, i64> => map{join: .left}(echo, bids)
 fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(sum, bids, asks)
 fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
 fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(first_of, bids, asks)
 fn left(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .left}(sum, bids, asks)
+# MAP-5, EXPR-2: explicit keys determine membership even with a written join.
+fn chosen_left(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> =>
+    map{keys: names, join: .left}(sum, bids, asks)
 fn chosen(bids: dict<str, i64>, asks: dict<str, i64>, names: set<str>) -> dict<str, i64> => map{keys: names}(sum, bids, asks)
 fn labels(bids: dict<str, i64>) -> dict<str, str> => map{key: "name"}(label, bids)
 const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
 fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
+# MAP-6, MAP-8: only split lists determine how many positions have children.
+fn paired(bids: list<i64>, asks: list<i64>) -> list<i64> => map(sum, bids, asks)
+fn either_side(bids: list<i64>, asks: list<i64>) -> list<i64> => map{join: .outer}(sum, bids, asks)
+fn bid_side(bids: list<i64>, asks: list<i64>) -> list<i64> => map{join: .left}(sum, ask: asks, bid: bids)
+
+# MAP-7: a returning position starts a new child.
+fn visit(bid: i64, ask: i64) -> i64 {
+    state visits_here: i64 = 0
+    when {
+        visits_here += 1
+        return visits_here
+    }
+}
+fn visits(bids: list<i64>, asks: list<i64>) -> list<i64> => map(visit, bids, asks)
+
+# MAP-6, MAP-8: a held null still occupies a position.
+fn overlap(a: list<i64?>, b: list<i64?>) -> list<i64> => map{join: .inner}(first_of, a, b)
+fn combined(a: list<i64?>, b: list<i64?>) -> list<i64> => map{join: .outer}(first_of, a, b)
+fn aligned(a: list<i64?>, b: list<i64?>) -> list<i64> => map{join: .left}(first_of, a, b)
+
+test positional_joins {
+    assert eval overlap(a: [[null, 2]], b: [[10, 20, 30]]) == [[10, 2]]
+    assert eval combined(a: [[null, 2]], b: [[10, 20, 30]]) == [[10, 2, 30]]
+    assert eval aligned(a: [[null, 2]], b: [[10]]) == [[10, 2]]
+    assert eval aligned(a: [[null]], b: [[10, 20]]) == [[10]]
+    assert eval paired(bids: [[1, 2], _, _], asks: [[10], [20, 30], [40]]) == [
+        [11], [21, 32], delta<list<i64>>(updated: {0: 41}, removed: {1,}, size_modified: 1),
+    ]
+    assert eval either_side(bids: [[1, 2]], asks: [[10]]) == [[11, 2]]
+    assert eval bid_side(bids: [[1, 2], [3]], asks: [[10], [20, 30]]) == [
+        [11, 2], delta<list<i64>>(updated: {0: 23}, removed: {1,}, size_modified: 1),
+    ]
+    assert eval visits(bids: [[1, 2], _, _], asks: [[10, 20], [30], [40, 50]]) == [
+        [1, 1], delta<list<i64>>(updated: {0: 2}, removed: {1,}, size_modified: 1), [3, 1],
+    ]
+}
+
 test maps {
+    assert eval picked(bids: [{"a": 1}]) == [{"a": 1}]
     assert eval inner(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"b": 7}]
     assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
     assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]
     assert eval left(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7}]
+    assert eval chosen_left(bids: [{"a": 1}], asks: [{"c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval chosen(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}], names: [{"c",}]) == [{"c": 9}]
     assert eval labels(bids: [{"a": 1}]) == [{"a": "a=1"}]
     assert eval places(items: [[5, 7]]) == [[5, 17]]
@@ -53,7 +100,18 @@ fn held_digits(items: list<i64?>) -> i64 => reduce(digit_or_five, items, 1)
 fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)
 fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)
 
+# RED-2, RED-4, RED-6, RED-7: the operator supplies both laws.
+fn set_total(items: set<i64>) -> i64 => reduce(add_, items)
+fn set_total_from(items: set<i64>, zero: i64?) -> i64 => reduce(add_, items, zero)
+fn set_product(items: set<i64>) -> i64 => reduce(mul_, items, 1)
+
 test reductions {
+    assert eval set_total(items: [
+        {,}, {2,}, {2, 3, 7}, delta<set<i64>>(removed: {3,}), {,}, {9,},
+    ]) == [_, 2, 12, 9, _, 9]
+    # RED-6: a nullable identity matters only while the set is empty.
+    assert eval set_total_from(items: [{,}, _, {4,}, {,}], zero: [null, 0, null, _]) == [_, 0, 4, _]
+    assert eval set_product(items: [{,}, {2, 3}, {5,}, {,}]) == [1, 6, 5, 1]
     assert eval added<3>(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]
     assert eval in_order(items: [[1, 2, 3]]) == [123]
@@ -77,6 +135,9 @@ test one_side_is_enough {
     assert eval net(a: [_, 5], b: [2, _]) == [-2, 3]
 }
 
+# GEN-8c, NUM-3. Both spellings accept a computed policy.
+const fn policy() -> ZeroPolicy => .fail
+
 test divisions {
     let a = 1.0
     let b = 0.0
@@ -86,6 +147,17 @@ test divisions {
     assert nan != nan
     assert a / b == a /{zero: .ieee} b
     assert raises("numeric.division_by_zero") { let bad = a /{zero: .fail} b }
+    assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
+    assert raises("numeric.division_by_zero") { let bad = div_(a, b, zero: policy()) }
+    assert div_(a, 2.0, zero: policy()) == 0.5
+    # NUM-12: floor division of two `i64`, with its default policy written.
+    var n = 7
+    n = n //{zero: .fail} 2
+    assert n == 3
+    # EXPR-18, ASG-2
+    n = 7
+    n //={zero: .fail} 2
+    assert n == 3
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2
@@ -125,8 +197,10 @@ fn partial(a: i64, b: i64) -> str => format{require_valid: false}("{} {}", a, b)
 fn dashed(a: i64, b: i64) -> str => format{require_valid: false, not_valid: "-"}("{} {}", a, b)
 fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
 fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
-fn opened() -> str => format{sample: 1}("open {engine_time:%H:%M}")
+fn opened() -> str => format("open {engine_time:%H:%M}")
+fn opened_once() -> str => format{sample: 1}("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
+fn beats(beat: bool) -> str => format{trigger: beat}("beat")
 
 fn watched(a: i64, beat: bool) -> i64 {
     # `hgl check --deny debug-print` rejects this call: `denied.debug_print`.
@@ -134,21 +208,39 @@ fn watched(a: i64, beat: bool) -> i64 {
     return a
 }
 
+# With no connection: the first prints as the graph is built, the second as it starts.
+fn announced(a: i64) -> i64 {
+    debug_print("plain")
+    debug_print{sample: 1}("plain")
+    return a
+}
+
 test formats {
+    assert listed([1, 2]) == "[1, 2]"
+    assert eval held(sizes: [{"a": 1}]) == ["held {\"a\": 1}"]
     assert eval partial(a: [1, _], b: [_, 2]) == ["1 <not valid>", "1 2"]
     assert eval dashed(a: [1, _], b: [_, 2]) == ["1 -", "1 2"]
     assert eval marked(a: [1, 3], b: [2, _]) == ["!1 !2", "!3 2"]
     assert eval sampled(a: [1, 2, 3, 4]) == [_, "2", _, "4"]
     assert eval{start: @2026-01-05T09:30:00Z} opened() == ["open 09:30"]
+    assert eval{start: @2026-01-05T09:30:00Z} opened_once() == ["open 09:30"]
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
+    assert eval beats(beat: [_, true, false]) == [_, "beat", "beat"]
     assert eval watched(a: [1], beat: [true]) == [1]
+    assert eval announced(a: [1]) == [1]
 }
 
 # Core's `and_` takes no option, so the module declares a candidate with one.
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool => if lenient { lhs || rhs } else { lhs && rhs }
 const fn fair(live: bool, bid: i64, size: i64) -> bool => live &&{lenient: true} (bid // size > 1)
 
+# EXPR-20, ERR-9: the configured call evaluates both operands.
+const guarded: bool = false && (1 // 0 > 1)
+# expect-error(type, "constant.failure")
+const unguarded: bool = false &&{lenient: true} (1 // 0 > 1)
+
 test a_link_with_an_option {
+    assert !guarded
     assert fair(true, 1, 1)
     assert fair(false, 4, 2)
     assert !fair(false, 1, 1)

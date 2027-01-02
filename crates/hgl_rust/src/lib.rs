@@ -11,54 +11,60 @@
 //! Unsupported pieces are reported where they stand and left out with their callers.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
+//! - `collections`: the Rust types of sets and dictionaries.
+//! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
-//!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
+//!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
+//!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
+//!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
+//!   `capture` in `graphs::captures`. What a graph does with the run's
+//!   store is in `graphs::store`.
+//! - `homes`: the crate in which each function is written.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
-//!   written in `nodes::format`, and a read of a list or a window in `nodes::lists`.
+//! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
+//!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
+//!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
+//!   a part of an input or a value put together in `nodes::parts`, and what is read
+//!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
+//!   place in `nodes::changes`. `nodes::repr` has the
+//!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
+//!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
+//!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
+//! - `reasons`: the named refusals. `graphs`, `graphs::loops`, `graphs::test_body`,
+//!   `nodes::capabilities`, `nodes::parts` and `nodes::values` refuse with them alone, but
+//!   for what the other submodules give as text, and `program` refuses with one what no crate
+//!   can hold.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
-#[cfg(test)]
-mod format_tests;
+mod collections;
+mod composites;
+mod designations;
 mod graphs;
+mod homes;
 mod names;
 mod natives;
 mod nodes;
 mod program;
+mod reasons;
+// The engine's own file: its limits are written there alone.
+#[path = "../../../runtime/rust/src/roles.rs"]
+mod roles;
 pub mod runtime;
-#[cfg(test)]
-mod structs_tests;
 #[cfg(test)]
 mod tests;
 mod windows;
-#[cfg(test)]
-mod windows_tests;
 
 use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
-use hgl_lower::instances::CallableLimits;
 
 /// The name `--target` takes for this target.
 pub const TARGET: &str = "hgl-rust";
-
-/// FN-17: the bounds on copied callable bodies. They are the hgraph target's,
-/// so that `check` and `test` accept the same programs on both.
-pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
-    size: 200_000,
-    total: 2_000_000,
-    depth: 512,
-    growth: 64,
-};
-
-/// CTRL-5: the passes of loops that return that one graph may hold, the hgraph
-/// target's too.
-pub const RETURNING_PASSES: usize = 128;
 
 /// The codes of this target's own diagnostics, which are local to the compiler.
 pub mod codes {
@@ -155,9 +161,10 @@ impl Test {
 
 /// Writes the lowered program as Rust.
 ///
-/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
-/// form of a module but core's that is not written is reported to `diagnostics`
-/// where it stands, and blocks the tests that reach it.
+/// `lowered` is made under the limits that its caller gives ([`Lowered::limits`]). Each
+/// form that is not written is reported to `diagnostics` where it stands, and
+/// blocks the tests that reach it. One in a function of core is reported at the
+/// call that a program or a test of core makes (UNIT-11).
 pub fn transpile(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     program::output(lowered, diagnostics)
 }

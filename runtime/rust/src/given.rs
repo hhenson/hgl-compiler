@@ -4,10 +4,13 @@
 //! A run owns one [`Given`], in its [`Sched`](crate::Sched), and every body reaches it
 //! through [`Cx`](crate::Cx). A `stop` does too, also where it has no queue any more. It
 //! is always shared: a node may hold its clock while it writes a log record, and what
-//! changes lies in cells. The engine keeps nothing of the kind in a global.
+//! changes lies in cells. The engine keeps nothing of the kind in a global. What a run
+//! notes for itself as it goes lies beside it: see [`Shared`](crate::Shared).
 
 use std::cell::{Cell, OnceCell};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime};
+
+use hgl_value_rules::temporal::utc_micros;
 
 use crate::failure::{Failure, Phase, caught};
 use crate::log::{Level, LogRecord};
@@ -42,19 +45,6 @@ impl ComputerClock {
 /// So many microseconds. 292,000 years fit.
 fn micros(time: std::time::Duration) -> Time {
     time.as_micros().try_into().unwrap_or(Time::MAX)
-}
-
-/// TYPE-2, CAP-8. Floor the signed time to whole microseconds, including
-/// the fraction just before the epoch.
-fn utc_micros(time: SystemTime) -> Time {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => micros(after),
-        Err(before) => {
-            let nanos = before.duration().as_nanos();
-            let whole = nanos.div_ceil(1000);
-            -Time::try_from(whole).unwrap_or(Time::MAX)
-        }
-    }
 }
 
 /// TYPE-2. A capability cannot publish an instant outside years 1 to 9999.
@@ -120,8 +110,6 @@ pub struct Given {
     pub(crate) level: Level,
     pub(crate) log: Option<Box<Log>>,
     pub(crate) store: Store,
-    /// The root currently walking lends its books to every nested graph.
-    pub(crate) services: std::cell::RefCell<crate::services::Books>,
 }
 
 /// The place for the records of a run.
@@ -139,7 +127,6 @@ impl Given {
             level: Level::Info,
             log: None,
             store: Store::default(),
-            services: Default::default(),
         }
     }
 
@@ -315,6 +302,6 @@ mod tests {
             run.cycle(now, &mut sched).expect("no node fails");
         }
         run.end(sched.given()).expect("it stops");
-        assert!(unread(sched.given()));
+        assert!(unread(&sched.given().given));
     }
 }

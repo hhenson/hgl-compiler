@@ -90,8 +90,9 @@ const fn runtime<T, const key: str>(flag: bool, args: ...Point) -> i64 {
     return 0
 }
 
-# expect-error(type, "key.unstable")
 instantiate runtime<Round, _>
+# expect-error(type, "key.unstable")
+instantiate runtime<Round, "x">
 
 # GEN-8: an unknown operand does not fix the overload result.
 instantiate overload<Round, _, i64>

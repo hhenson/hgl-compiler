@@ -4,16 +4,20 @@
 
 use hgl_analyser::hir::{
     Body, Callee, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook,
-    LocalId, Stmt, walk_statements,
+    Local as HirLocal, LocalId, Stmt, walk_statements,
 };
-use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type};
+use hgl_analyser::{
+    DeclarationKind, Injectable, LocalKind, Phase, Program, Type, omission_removed,
+};
 use hgl_diagnostics::Location;
 
-use super::{Timer, guard_inputs, is_input, is_reference};
-use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
+use super::{Stages, Timer, guard_inputs, is_input, is_reference};
+use crate::capabilities::Uses;
+use crate::code::{self, Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
+use crate::references::follow::{Designation, candidates};
 use crate::wire::{Read, ReadKind, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
@@ -46,14 +50,22 @@ pub struct Node {
     pub inputs: Vec<Input>,
     /// The result, absent for a sink.
     pub output: Option<Output>,
+    /// FN-16. What a `ref` result can designate, each path once in the order of its first
+    /// use. Each needs its endpoint at the node as this is wired.
+    pub designates: Vec<Designation>,
     /// State and cache declarations in written order.
     pub cells: Vec<Cell>,
     /// Capabilities other than the result, including ones a target may decline.
     pub injected: Vec<Injected>,
     /// Which capability can wake the node, and its local (TIME-9).
     pub timer: Option<(Timer, LocalId)>,
+    /// What its hooks may ask of these, themselves or through a value function.
+    pub uses: Uses,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
+    /// What [`Check::holds`] reads by index: the parameters, in the places that they have
+    /// in `locals`, then the bindings of the conditions. Each is an ordinary value (FN-20).
+    pub checked: Vec<Local>,
     /// The hook after initialisation, if written (TIME-5).
     pub start: Option<HookBody>,
     /// What an evaluation runs.
@@ -73,6 +85,29 @@ pub struct Local {
     pub ty: Type,
     /// What supplies the local.
     pub role: Role,
+    /// TYPE-12, TYPE-14. The `?` of `ty` only marks that it may be left out, as
+    /// the analyser has it: a field of a struct can say so.
+    pub omission: bool,
+}
+
+impl Local {
+    /// The lowered form of `local`, a local of `program`, in `role`.
+    pub(crate) fn of(program: &Program, local: &HirLocal, role: Role) -> Self {
+        Local {
+            name: local.name.clone(),
+            ty: local.ty.clone(),
+            role,
+            omission: *omission_removed(program, &local.ty) != local.ty,
+        }
+    }
+
+    /// The type without a `?` that only marks omission (TYPE-14).
+    pub(crate) fn published(&self) -> &Type {
+        match &self.ty {
+            Type::Nullable(payload) if self.omission => payload,
+            ty => ty,
+        }
+    }
 }
 
 /// The role of a node local (FN-3, TIME-6 to TIME-8).
@@ -145,6 +180,8 @@ pub struct Cell {
     pub kept: Kept,
     /// Its initialiser, if present.
     pub first: Option<Typed>,
+    /// The same, lowered.
+    pub initial: Option<Value>,
     /// Where it is declared.
     pub at: Location,
 }
@@ -176,6 +213,9 @@ pub struct Check {
     pub line: Expectation,
     /// Empty for a start check, otherwise the inputs of an evaluation check.
     pub reads: Vec<LocalId>,
+    /// The condition as value code, whose locals are [`Node::checked`]. The hgraph target
+    /// writes the typed one of `line`.
+    pub holds: Value,
 }
 
 /// The work of a written node.
@@ -183,6 +223,8 @@ pub struct Check {
 pub enum Work {
     /// Executable handlers in source order (TIME-3).
     Handlers(Vec<Handler>),
+    /// The body of a source, which has no handler (SOURCE-1).
+    Source(Stages),
 }
 
 /// A position in the owning body's top-level statements. This avoids
@@ -398,7 +440,6 @@ impl Nodes {
         for (module, unit) in program.modules.iter().enumerate() {
             for (index, written) in unit.declarations.iter().enumerate() {
                 if unit.phases.get(index).copied().flatten() != Some(Phase::Node)
-                    || unit.is_source(index)
                     || !matches!(
                         written.kind,
                         DeclarationKind::Function(_)
@@ -417,7 +458,12 @@ impl Nodes {
                     let copies = Copies::of(program, concrete.body);
                     let mut calls = Calls::of(instances, operations, &copies, &pending);
                     calls.recorder = crate::store::recorder(program, module, index);
-                    let lower = Lower::of(program, &concrete, Returns::Publishes, calls);
+                    // UNIT-12. A `switch` of a hook asks where its bindings are used.
+                    let plans = crate::optimise::Optimisations::of(concrete.body);
+                    let lower = Lower {
+                        optimisations: Some(&plans),
+                        ..Lower::of(program, &concrete, Returns::Publishes, calls)
+                    };
                     let mut add_variant = |number, reads: &[Reading]| {
                         let of = NodeId {
                             reads: number,
@@ -444,6 +490,8 @@ impl Nodes {
 impl Node {
     fn lower(of: NodeId, at: Location, lower: &Lower, expectations: Option<&Expectations>) -> Self {
         let body = lower.body;
+        let (module, declaration) = of.declaration;
+        let source = lower.program.modules[module].is_source(declaration);
         let signature = lower.signature;
         let mut settings = Vec::new();
         let mut inputs = Vec::new();
@@ -467,11 +515,7 @@ impl Node {
                     LocalKind::Let if matches!(binding.ty, Type::Endpoint(_)) => Role::Held,
                     _ => Role::Plain,
                 };
-                Local {
-                    name: binding.name.clone(),
-                    ty: binding.ty.clone(),
-                    role,
-                }
+                Local::of(lower.program, binding, role)
             })
             .collect();
         let output = signature.result.clone().map(|ty| Output {
@@ -506,6 +550,7 @@ impl Node {
                         ty: binding.ty.clone(),
                         kept,
                         first: value.as_ref().map(|_| typed),
+                        initial: value.as_ref().map(|value| lower.initial(value)),
                         at,
                     });
                 }
@@ -556,6 +601,8 @@ impl Node {
                         handlers.push(handler);
                     }
                 }
+                // SOURCE-1. The body of a source is cut into stages (`sources`).
+                _ if source => {}
                 _ => {
                     refusal.get_or_insert(Refusal {
                         at,
@@ -566,14 +613,19 @@ impl Node {
             }
         }
         // FN-20. Start checks do not take part in evaluation admission.
-        let checks: Vec<_> = expectations
-            .into_iter()
-            .flat_map(|lines| &lines.lines)
-            .map(|line| Check {
-                reads: guard_inputs(&inputs, &line.condition),
-                line: line.clone(),
+        let (checks, checked): (Vec<_>, _) = expectations
+            .filter(|lines| !lines.lines.is_empty())
+            .map(|lines| {
+                code::within_checks(lower, lines, |guard| {
+                    let checks = lines.lines.iter().map(|line| Check {
+                        reads: guard_inputs(&inputs, &line.condition),
+                        line: line.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                    (checks.collect(), code::locals(guard.program, guard.body))
+                })
             })
-            .collect();
+            .unwrap_or_default();
         let switched = changed_inputs(&inputs, body, EndpointOperation::Activate);
         let paused = changed_inputs(&inputs, body, EndpointOperation::Passivate);
         // TIME-4. Only executable handlers contribute to either aggregate.
@@ -612,6 +664,11 @@ impl Node {
                 }
             })
             .collect();
+        let uses = if injected.is_empty() {
+            Uses::default()
+        } else {
+            Uses::of(lower.program, lower.calls.instances, body)
+        };
         Self {
             of,
             at,
@@ -619,12 +676,19 @@ impl Node {
             settings,
             inputs,
             output,
+            designates: candidates(signature, body),
             cells,
             injected,
             timer,
+            uses,
             checks,
+            checked,
             start,
-            work: Work::Handlers(handlers),
+            work: if source {
+                Work::Source(Stages::of(lower))
+            } else {
+                Work::Handlers(handlers)
+            },
             stop,
             refusal,
         }
@@ -732,8 +796,8 @@ fn changed_inputs(inputs: &[usize], body: &Body, operation: EndpointOperation) -
     found
 }
 
-/// Whether `statements`, or an anonymous function in them, hold `operation`,
-/// `activate` or `passivate` (END-5, FN-14).
+/// Whether `statements`, or an anonymous function in them, hold `operation`:
+/// `activate`, `passivate` (END-5, FN-14) or `invalidate` (END-4).
 pub fn changes_activity(statements: &[Stmt], operation: EndpointOperation) -> bool {
     let mut found = false;
     walk_statements(statements, &mut |value| {

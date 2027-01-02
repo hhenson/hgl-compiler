@@ -1,9 +1,21 @@
 module sheet.failures
 
-errors { "lots.negative" }
+use sheet.unmatched_switch::{case_price}
+
+errors { "lots.negative", "lots\u{0}zero", "node.no_activation" }
+
+# FN-20, ERR-16, TST-10: the zero byte is part of the code.
+fn nonzero(lots: i64) -> i64
+    expect lots != 0 raises "lots\u{0}zero"
+{
+    when { return lots }
+}
 
 # ERR-16, GEN-42, TIME-9a, MESH-10: catalogue codes need no declaration.
 test execution_codes {
+    # ERR-16 allows the spelling of a warning.
+    let declared = error(message: "inactive", code: "node.no_activation")
+    assert declared.code == "node.no_activation"
     let unmatched = error(message: "unknown instrument", code: "impl.unmatched")
     let limit = error(message: "too many instances", code: "graph.instance_limit")
     let unknown = error(message: "unknown shape", code: "struct.unknown")
@@ -51,6 +63,22 @@ fn shown_failure(show: bool, value: i64) -> str {
     return if show { code_seen(seen.error) } else { "hidden" }
 }
 
+# ERR-7, RED-5, MAP-1: `.value` in a list written out.
+const fn larger(a: i64, b: i64) -> i64 => if a > b { a } else { b }
+fn larger_seen(value: i64) -> i64 {
+    let seen = capture(attempt_number, value)
+    return reduce(larger, [seen.value, value], 0)
+}
+fn both_increased(value: i64) -> list<i64, 2> {
+    let seen = capture(attempt_number, value)
+    return map(increment, [seen.value, value])
+}
+
+test a_capture_read_in_a_list {
+    assert eval larger_seen(value: [8, -1, _, 9]) == [8, 1, _, 9]
+    assert eval both_increased(value: [8]) == [[2, 9]]
+}
+
 # ERR-7, FN-16: `.value` of a call with a `ref` result passes its connection on.
 fn best(side: i64, bid: i64, ask: i64) -> ref i64 {
     when modified(side) && valid([]) {
@@ -87,6 +115,31 @@ fn last_price(value: i64, price: i64) -> i64 {
     return seen.value
 }
 
+# ERR-8.5: so does stopping a graph whose plain result is an entry selected outside it.
+fn divides(value: i64) { when valid(value) { let quotient = 12 // value } }
+fn entry_price(value: i64, prices: dict<str, i64>, key: str) -> i64 {
+    divides(value)
+    return prices[key]
+}
+fn last_entry(value: i64, prices: dict<str, i64>, key: str) -> i64 {
+    let seen = capture{restart: false}(entry_price, value, prices, key)
+    return seen.value
+}
+fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
+    let seen = capture{restart: false}(entry_price, value, prices, key)
+    return code_seen(seen.error)
+}
+
+# ERR-8, CTRL-6: a switch that matches no case ticks `seen.error` too.
+fn case_code(key: i64, price: i64) -> str {
+    let seen = capture{restart: false}(case_price, key, price)
+    return code_seen(seen.error)
+}
+
+test an_unmatched_switch_is_captured {
+    assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
+}
+
 fn starts(value: i64) -> i64 {
     inject global_state
     start {
@@ -114,6 +167,8 @@ fn beside(value: i64) -> i64 {
 
 test what_a_failure_leaves_on_hgraph {
     assert eval last_price(value: [1, -1, _], price: [7, _, 9]) == [7, _, 9]
+    assert eval last_entry(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [1, _, 3]
+    assert eval entry_code(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [_, "numeric.division_by_zero", _]
     assert eval ended(value: [8, -1, _, 9]) == [1]
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]
     assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 2]
@@ -213,6 +268,17 @@ test a_success_waits_for_a_whole_value {
     ) == [false, true, false]
 }
 
+# ERR-15: compared with `null` in a graph, a failure is a null and ends nothing.
+fn lots_found(value: i64) -> result<i64?, error> {
+    when {
+        if value < 0 { return err(error(message: "negative input")) }
+        if value == 0 { return ok(null) }
+        return ok(value)
+    }
+}
+fn no_lots_found(value: i64) -> bool => lots_found(value) == null
+test a_failure_is_absent { assert eval no_lots_found(value: [1, 0, -1]) == [false, true, true] }
+
 # A failure is raised where a value is taken from an `err`.
 const fn doubled(value: i64) -> i64 {
     let checked_value: i64 = checked(value, value)
@@ -223,11 +289,38 @@ const fn per_lot(cost: i64, lots: i64) -> i64
     => cost // lots
 const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
 
+# FN-18, FN-20, UNIT-8. Omission leaves an input silent. A written null publishes.
+fn sized{floor: i64?}(lots: i64) -> i64
+    expect floor != null raises "numeric.out_of_range"
+{
+    when modified(lots) && valid(lots) { return lots }
+}
+fn without_floor(lots: i64) -> i64 => sized(lots)
+test omitted { assert eval without_floor([7]) == [7] }
+
+# expect-error(constraint, "numeric.out_of_range")
+fn null_floor(lots: i64) -> i64 => sized{floor: null}(lots)
+
 # FN-20: constants that make a line false reject the call where it is compiled.
 # expect-error(constraint, "lots.negative")
 const fn no_lots() -> i64 => per_lot(10, -5)
 
+# FN-20, CTRL-12: the loop runs when the argument is constant.
+const fn all_positive(sizes: set<i64>) -> bool {
+    for size in sizes {
+        if size <= 0 { return false }
+    }
+    return true
+}
+const fn check_sizes(sizes: set<i64>) -> bool
+    expect all_positive(sizes) raises "lots.negative"
+=> true
+
+# expect-error(constraint, "lots.negative")
+const fn bad_sizes() -> bool => check_sizes({0, 2})
+
 test raised {
+    assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }
     assert is_err(checked(-1, 0))
     assert raises("lots.negative") { doubled(-1) }
     assert per_lot(10, 5) == 2
@@ -241,3 +334,26 @@ fn invoice(x: i64) -> i64 {
     null_sink(charge(x))
     return x
 }
+
+# ERR-7, FN-7. The direct call has a live input, but step has none.
+const fn increment(n: i64) -> i64 => n + 1
+fn guarded_step(step: const fn(i64) -> i64, x: i64) -> i64? =>
+    (fn(y: i64) => capture(step, 3).value)(x)
+# expect-error(phase, "capture.phase")
+fn ordinary_step(x: i64) -> i64? => guarded_step(increment, x)
+
+# FN-14, ERR-7. The selected implementation supplies an ordinary value.
+operator starting_value<T>(input: T) -> i64
+impl const fn starting_value<T>(input: T) -> i64 => 3
+impl fn starting_value(input: i64) -> i64 { when { return input } }
+fn run_guard(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn guard_local<T>(const input: T, x: i64) -> i64? {
+    let derived = starting_value(input)
+    return run_guard(fn(y: i64) => capture(increment, derived).value, x)
+}
+# expect-error(phase, "capture.phase")
+fn ordinary_local(x: i64) -> i64? => guard_local("fixed", x)
+
+# EXPR-5: what `hgl explain type.mismatch` is shown for.
+# expect-error(type, "type.mismatch")
+const fn lots_as_text() -> i64 => "ten"

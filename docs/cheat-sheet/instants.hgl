@@ -5,6 +5,10 @@ const noon: time = @12:00
 const instant: datetime = @2026-07-24T12:00Z
 const offset: datetime = @2026-07-24T12:00+04:00
 const civil: civil_datetime = @2026-07-24T12:00
+# OPS-10, ERR-9: the shift starts at the date's midnight.
+const first: civil_datetime = @0001-01-01 - 0us
+# expect-error(type, "constant.failure")
+const before_first: civil_datetime = @0001-01-01 - 1us
 const zoned: zoned_datetime = @2026-07-24T12:00[Europe/London]
 const written: zoned_datetime = @2026-07-24T12:00+01:00[Europe/London]
 const early_new_york: zoned_datetime = @1883-11-02T00:03:58[America/New_York]
@@ -13,13 +17,20 @@ const elapsed: duration = 1h30m
 const settles: tenor = 3M
 
 test literals {
+    assert first == @0001-01-01T00:00
     assert @2026-07-24T12:00 + 100s == @2026-07-24T12:01:40
     assert zoned == written
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
+    assert 0.0000000003125d == 27us
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
+    # TEN-10, TEN-11: month ends keep the time. Weekdays use the local date.
+    assert end_of_month(day) == @2026-07-31
+    assert end_of_month(@2026-09-06T00:30) == @2026-09-30T00:30
+    assert end_of_month(@2026-09-06T00:30+01:00) == @2026-09-30T23:30Z
+    assert day_of_week(@2026-09-06T00:30+01:00[Europe/London]) == DayOfWeek.sunday
     assert day_of_week(day) == DayOfWeek.friday
 }
 
@@ -29,7 +40,15 @@ const fn hour_known() -> i64 => hour_of<written>()
 # expect-error(type, "generic.argument_constant")
 const fn hour_unknown() -> i64 => hour_of<zoned>()
 
+# EXPR-6, LEX-12: only the second guard reads the time.
+const fn wide<T>(at: T) -> bool => true
+const fn flag<const b: bool>() -> bool => b
+const fn skipped() -> bool => flag<false && !wide(@2026-07-24T12:00[Europe/London])>()
+# expect-error(type, "generic.argument_constant")
+const fn reached() -> bool => flag<true && !wide(@2026-07-24T12:00[Europe/London])>()
+
 test zoned_constants {
+    assert !skipped()
     assert hour_known() == 12
 }
 
@@ -41,7 +60,7 @@ test parts {
     assert offset.hour == 8
     assert written.hour == 12
     assert getattr_(day, "month") == 7
-    assert eval month_of([@2024-02-28, @2024-02-29]) == [2, 2]
+    assert eval month_of([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
 }
 
 fn last_three(price: f64) -> rolling_window<f64, 3> {
@@ -54,11 +73,6 @@ fn two_seconds(price: f64) -> rolling_window<f64, 2s, 0s> {
     when { return price }
 }
 
-# GEN-8, TYPE-11: the call writes the sizes of the window.
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 const fn total(prices: list<f64>) -> f64 {
     var sum = 0.0
     for price in prices { sum += price }
@@ -66,6 +80,7 @@ const fn total(prices: list<f64>) -> f64 {
 }
 fn sum_three(price: f64) -> f64 => total(last_three(price))
 fn sum_from_two(price: f64) -> f64 => total(from_two(price))
+# OPS-17, GEN-8, TYPE-11: the call writes the sizes of the window.
 fn sum_converted(price: f64) -> f64 {
     let window = convert<rolling_window<f64, 3>>(price)
     return total(window)
@@ -79,9 +94,47 @@ fn newest_left_out(price: f64) -> f64 => newest_of()
 # TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
 fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 
+# FN-17, TYPE-14, TYPE-16a: the `?` of a callback's input and of a `delta` admits a window.
+fn relay<T>(f: fn(T?) -> i64, x: T) -> i64 => f(x)
+fn relay_held(price: f64) -> i64 => relay(count_held, from_two(price))
+# TIME-9: `all_valid` needs a type with children or a window, so the `requires` says which T is.
+fn watch<T>(x: T, change: delta<T?>) -> i64 requires T == rolling_window<f64, 3, 2> {
+    when modified(x) && all_valid(x) { return 1 }
+}
+fn watch_held(price: f64) -> i64 => watch(from_two(price), price)
+
 # TYPE-14, TYPE-16: the `?` marks omission, so the delta is the list's own.
 fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
+}
+
+# TYPE-14, TYPE-12, GEN-10, GEN-17: `Own` shows the atomic that `Led` writes,
+# so its `?` is a null (`[null]`, rejecting bare `null`). `Given` shows the
+# atomic given as its argument, so its `?` marks omission (bare `null`,
+# rejecting `[null]`).
+struct Nth<const k: i64, ...Us> { value: Us[k] }
+struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
+struct Own<T> { held: Led<0, T> }
+fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
+struct Given<T> { held: Led<1, T> }
+fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_null_of_a_struct_that_writes_its_atomic {
+    assert eval own_is_null(xs: [null]) == [true]
+}
+
+test an_atomic_given_as_an_argument {
+    assert eval given_arrives(xs: null) == []
+}
+
+test own_rejects_omission {
+    # expect-error(type, "type.mismatch")
+    assert eval own_is_null(xs: null) == []
+}
+
+test given_rejects_null_cell {
+    # expect-error(type, "type.mismatch")
+    assert eval given_arrives(xs: [null]) == [true]
 }
 
 # TYPE-11: a null arrives as any price does, and a set arrives whole.
@@ -94,6 +147,35 @@ fn last_sets(sizes: atomic<set<i64>>) -> rolling_window<set<i64>, 3, 1> {
 }
 fn count_sets(sizes: atomic<set<i64>>) -> i64 => len(last_sets(sizes))
 
+# TYPE-9, TYPE-11: a struct's field holds such a window as it is alone.
+struct Asks { prices: rolling_window<f64?, 3, 1> }
+fn asked(price: f64?) -> Asks {
+    when { return delta<Asks>(prices: delta_value(price)) }
+}
+fn count_asked(asks: Asks) -> i64 {
+    when modified(asks) && valid(asks.prices) { return len(asks.prices) }
+}
+fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
+
+# TYPE-9, TYPE-11: a type argument gives the window's element.
+struct Recent<T> { fills: rolling_window<T, 3, 1> }
+fn filled(fill: atomic<list<tuple<i64, i64>>>) -> Recent<list<tuple<i64, i64>>> {
+    inject out
+    when { out.fills = fill }
+}
+fn count_filled(recent: Recent<list<tuple<i64, i64>>>) -> i64 {
+    when all_valid(recent.fills) { return len(recent.fills) }
+}
+fn filled_count(fill: atomic<list<tuple<i64, i64>>>) -> i64 => count_filled(filled(fill))
+
+# TYPE-5, TYPE-14: a window that may be left out of a struct.
+struct Quoted {
+    bid: f64
+    prices: rolling_window<f64, 3, 1>?
+}
+fn has_prices(quoted: Quoted) -> bool { when modified(quoted) { return valid(quoted.prices) } }
+fn no_prices(bid: f64) -> bool => has_prices(Quoted(bid: bid))
+
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
@@ -101,15 +183,43 @@ fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
+# TIME-7, TYPE-9: an input passed on publishes the arrival it received, on hgraph and hgl-rust.
+# A whole dictionary of windows has no arrival, so neither target publishes one.
+fn recent_by_key(price: f64) -> dict<str, rolling_window<f64, 2, 1>> {
+    when { return delta<dict<str, rolling_window<f64, 2, 1>>>(updated: {"a": price}) }
+}
+fn passed_on(held: dict<str, rolling_window<f64, 2, 1>>) -> dict<str, rolling_window<f64, 2, 1>> {
+    when { return held }
+}
+fn last_pair(price: f64) -> rolling_window<f64, 2, 1> { when { return price } }
+fn window_passed_on(held: rolling_window<f64, 2, 1>) -> rolling_window<f64, 2, 1> { when { return held } }
+fn sum_window_passed_on(price: f64) -> f64 => total(window_passed_on(last_pair(price)))
+fn sum_passed_on(price: f64) -> f64 => sum_a(passed_on(recent_by_key(price)))
+
 # GEN-5c, FN-12: the operator gives a window, and total takes its list.
 operator recent<V>(value: V) -> rolling_window<V, 3>
 impl fn recent<V>(value: V) -> rolling_window<V, 3> {
     when { return value }
 }
 fn sum_recent(price: f64) -> f64 => total(recent(price))
+fn sum_book(price: f64) -> f64 => sum_a({"a": recent(price)})
+
+# GEN-5c, FN-12: a value candidate takes the same list.
+operator sum_prices_in(prices: list<f64>) -> f64
+impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)
+fn sum_by_operator(price: f64) -> f64 => sum_prices_in(recent(price))
+
+test windows_in_a_struct {
+    assert eval filled_count(fill: [[(1, 2)], [(3, 4), (5, 6)]]) == [1, 2]
+    assert eval no_prices(bid: [1.0]) == [false]
+}
 
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
+    assert eval sum_passed_on(price: [1.0, 2.0, 4.0]) == [1.0, 3.0, 6.0]
+    assert eval sum_window_passed_on(price: [1.0, 2.0, 4.0]) == [1.0, 3.0, 6.0]
+    assert eval sum_by_operator(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
+    assert eval sum_book(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_recent(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_converted(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
@@ -121,8 +231,11 @@ test windows {
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
     assert eval length_change(xs: null) == []
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval relay_held(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval watch_held(price: [1.0, 2.0, 3.0]) == [_, 1, 1]
     assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
     assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
+    assert eval asked_count(price: [1.0, null]) == [1, 2]
 }
 
 /** The value before this one: what other libraries call `lag`. */
@@ -150,6 +263,221 @@ test one_entry {
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
+# TIME-7, TYPE-16e. Shrink the list at key 0 and keep the other entry.
+fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
+    inject out
+    when {
+        if shrink {
+            out[0] = delta<list<i64>>(size_modified: 2)
+        } else {
+            out = {0: [1, 2, 3], 1: [4]}
+        }
+    }
+}
+
+# TYPE-10, TYPE-16e, ERR-18
+fn resize_pair(n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(size_modified: n) }
+}
+
+test resize_one_entry {
+    assert raises("value.size_mismatch") { eval resize_pair([1]) }
+    assert eval resize_entry(shrink: [false, true]) ==
+        [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
+}
+
+/** The first two names: a third is written, counted and taken back. */
+fn first_two(name: str) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {name,})
+        if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }
+    }
+}
+
+test two_names {
+    assert eval first_two(name: ["b", "a", "c", "a"]) == [{"b",}, {"a", "b"}, _, _]
+}
+
+/** Each name's last price, and twice the newest: the entry just written is read. */
+fn with_double(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        out[name] = price
+        out["double"] = out[name] * 2.0
+    }
+}
+
+test an_entry_just_written {
+    assert eval with_double(name: ["a", "b"], price: [1.0, 2.0]) == [
+        {"a": 1.0, "double": 2.0},
+        delta<dict<str, f64>>(updated: {"b": 2.0, "double": 4.0}),
+    ]
+}
+
+/** Each name's two prices: one field of one entry is written, and the other stays. */
+struct Sides {
+    bid: f64
+    ask: f64
+}
+fn last_sides(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        if modified(ask) { out[name] = Sides(bid: bid, ask: ask) } else { out[name].bid = bid }
+    }
+}
+
+test one_field_of_an_entry {
+    assert eval last_sides(name: ["a", "a"], bid: [1.0, 2.0], ask: [3.0, _]) == [
+        {"a": Sides(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 2.0)}),
+    ]
+}
+
+/** The ask starts one above the first bid, and then stays. */
+fn with_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if !valid(out.ask) { out.ask = bid + 1.0 }
+    }
+}
+
+/** The ask is the first bid: the field's own write does not move its time. */
+fn first_as_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if last_modified(out.bid) == null { out.ask = bid }
+    }
+}
+
+test a_field_of_the_result_is_asked {
+    assert eval with_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 2.0), delta<Sides>(bid: 2.0)]
+    assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
+}
+
+struct BidLadder {
+    levels: list<f64>
+    first: f64
+}
+
+/** The first bid beside a list with the last one: a part of a result that holds a list is asked the same way. */
+fn bid_ladder(bid: f64) -> BidLadder {
+    inject out
+    when {
+        if last_modified(out.levels) == null { out.first = bid }
+        out.levels[0] = bid
+    }
+}
+
+test a_list_in_the_result_is_asked {
+    assert eval bid_ladder(bid: [1.0, 2.0]) ==
+        [BidLadder(levels: [1.0], first: 1.0), delta<BidLadder>(levels: delta<list<f64>>(updated: {0: 2.0}))]
+}
+
+/** The two prices first chosen. A part of a `ref` result has the time of the reference, null while there is none. */
+fn first_choice(second: bool, near: Sides, far: Sides) -> ref Sides {
+    inject out
+    when modified(second) && valid(second) {
+        if last_modified(out.bid) == null {
+            if second { out = far } else { out = near }
+        }
+    }
+}
+
+fn first_choice_bid(second: bool, near: Sides, far: Sides) -> f64 => first_choice(second, near, far).bid
+
+# TIME-9, TIME-10: once the result holds a reference, its time is not null, so a later choice is ignored.
+test a_part_of_a_ref_result_is_asked {
+    assert eval first_choice_bid(
+        second: [false, true, _],
+        near: [Sides(bid: 1.0, ask: 3.0), _, delta<Sides>(bid: 2.0)],
+        far: [Sides(bid: 5.0, ask: 6.0)],
+    ) == [1.0, _, 2.0]
+}
+
+/** Each name's last price, and the newest name's first: an entry's own write does not move its time. */
+fn with_opening(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        out[name] = price
+        if last_modified(out[name]) == null { out["opening"] = price }
+    }
+}
+
+test an_entry_of_the_result_is_asked {
+    assert eval with_opening(name: ["a", "a", "b"], price: [1.0, 2.0, 3.0]) == [
+        {"a": 1.0, "opening": 1.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(updated: {"b": 3.0, "opening": 3.0}),
+    ]
+}
+
+# TIME-9, END-6: a position of a growing list was last published in the evaluation before, and
+# its own write does not move that time.
+fn at_the_time_before(price: f64) -> list<f64> {
+    inject out
+    inject clock
+    state before: datetime? = null
+    when {
+        out[0] = price
+        if last_modified(out[0]) == before { out[1] = price }
+        before = clock.evaluation_time
+    }
+}
+
+test a_position_of_the_result_is_asked {
+    assert eval at_the_time_before(price: [1.0, 2.0, _, 3.0]) == [[1.0, 1.0], [2.0, 2.0], _, [3.0, 3.0]]
+}
+
+# TIME-1, TIME-7: the ask is unset when the bid is read.
+fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name].bid = bid
+        if valid(out[name].bid) { out["copy"].bid = out[name].bid }
+    }
+}
+
+test a_field_just_written {
+    assert eval copied_bid(name: ["a"], bid: [1.0]) == [
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 1.0), "copy": delta<Sides>(bid: 1.0)}),
+    ]
+}
+
+# TIME-1, TIME-7: a position of a list in an entry is read alone.
+fn copied_level(name: str, price: f64) -> dict<str, list<f64>> {
+    inject out
+    when {
+        out[name][0] = price
+        if valid(out[name][0]) { out["copy"][0] = out[name][0] }
+    }
+}
+
+test a_position_just_written {
+    assert eval copied_level(name: ["a"], price: [1.0]) == [{"a": [1.0], "copy": [1.0]}]
+}
+
+/** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
+fn narrowed(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name] = Sides(bid: bid, ask: ask)
+        if all_valid(out[name]) {
+            let sides = out[name]
+            if sides.ask - sides.bid > 2.0 { out[name].ask = sides.bid + 2.0 }
+        }
+    }
+}
+
+test a_whole_entry_just_written {
+    assert eval narrowed(name: ["a", "b"], bid: [1.0, 2.0], ask: [9.0, 3.0]) == [
+        {"a": Sides(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: 2.0, ask: 3.0)}),
+    ]
+}
+
 /** The price while it is one: a negative price clears the result. */
 fn priced(price: f64) -> f64 {
     inject out
@@ -160,6 +488,15 @@ fn priced(price: f64) -> f64 {
 }
 fn known(price: f64) -> bool { when valid([]) { return valid(price) } }
 fn has_price(price: f64) -> bool => known(priced(price))
+
+# TIME-1, TIME-7, TYPE-15: read the optional before clearing a null.
+fn quoted_price(price: f64?) -> f64? {
+    inject out
+    when {
+        out = price
+        if out == null { invalidate(out) }
+    }
+}
 
 struct Quote {
     bid: f64
@@ -181,6 +518,21 @@ test clears_a_field {
     assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: {"ask",})]
 }
 
+struct Pair {
+    a: i64
+    b: i64
+}
+fn first_only(x: i64) -> Pair? {
+    inject out
+    when {
+        if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }
+    }
+}
+
+test clears_a_field_of_a_nullable {
+    assert eval first_only(x: [2, 1]) == [Pair(a: 2, b: 2), delta<Pair>(removed: {"b",})]
+}
+
 fn cleared_first(price: f64) -> f64 {
     inject out
     when {
@@ -191,8 +543,10 @@ fn cleared_first(price: f64) -> f64 {
 }
 
 test clears {
+    assert eval quoted_price([null, 1.0, null, 2.0]) == [_, 1.0, _, 2.0]
     assert eval priced(price: [1.0, -1.0, 2.0]) == [1.0, _, 2.0]
-    assert eval has_price(price: [1.0, -1.0, 2.0]) == [true, false, true]
+    # TIME-7, END-4: only the loss of a held price wakes the reader.
+    assert eval has_price(price: [-1.0, 1.0, -1.0, -1.0, 2.0]) == [_, true, false, _, true]
 }
 
 /** Whether a price came before this one. */
@@ -215,4 +569,72 @@ fn own_change(price: f64) -> f64 {
 
 test follows_another {
     assert eval follows(price: [1.0, 2.0, 3.0]) == [false, true, true]
+}
+
+fn cleared_entry(price: f64) -> dict<i64, f64> {
+    inject out
+    when {
+        invalidate(out[0])
+        # expect-error(phase, "out.write_after_invalidate")
+        out[0] = price
+    }
+}
+
+# TIME-7, END-11: a position of a list that grows is written and cleared alone.
+fn placed(slot: i64, price: f64) -> list<f64> {
+    inject out
+    when {
+        if price < 0.0 { invalidate(out[slot]) } else { out[slot] = price }
+    }
+}
+test a_position_of_a_growing_list_is_written_and_cleared {
+    assert eval placed(slot: [0, 1, 0, 0], price: [1.0, 2.0, 3.0, -1.0]) == [
+        [1.0],
+        delta<list<f64>>(updated: {1: 2.0}, size_modified: 2),
+        delta<list<f64>>(updated: {0: 3.0}),
+        delta<list<f64>>(removed: {0,}),
+    ]
+}
+
+# TIME-7, CTRL-16. Each pass names an entry of its own.
+fn numbers_only<...Ps>(price: f64, sides: ...{Ps}) -> dict<str, f64> {
+    inject out
+    when valid(price) {
+        for side in arg_keys(Ps) {
+            if Ps[side] is str { invalidate(out[side]) } else { out[side] = price }
+        }
+    }
+}
+fn priced_sides(price: f64, note: str) -> dict<str, f64> => numbers_only(price, bid: note, ask: price)
+
+# END-4, END-11. A repeated clear wakes no reader.
+fn ask_available(price: f64) -> bool {
+    let q = one_side(price)
+    return known(q.ask)
+}
+test clears_one_field_once {
+    assert eval ask_available([2.0, 1.0, 1.0, 3.0]) == [true, false, _, true]
+}
+
+# TYPE-14, GEN-7d, GEN-17: under `k in {0, 1}`, choice 1 selects the given
+# atomic, so `held = null` rejects; an impossible alternative leaving only
+# choice 0 admits `held = null`.
+struct ChoicePick<const k: i64, ...Us> { value: Us[k] }
+struct ChoiceLed<const k: i64, ...Us> { inner: ChoicePick<k, atomic<list<i64>>, ...Us> }
+fn clear_choice<const k: i64>(x: ChoiceLed<k, atomic<list<i64>>>?) -> bool
+    requires k in {0, 1} {
+    when all_valid(x) {
+        var held = x
+        # expect-error(type, "type.mismatch")
+        held = null
+        return true
+    }
+}
+fn clear_possible_choice<const k: i64, N>(x: ChoiceLed<k, atomic<list<i64>>>?) -> bool
+    requires k in {0, 1} && (k == 0 || (type(N) == i64 && type(N) == bool)) {
+    when all_valid(x) {
+        var held = x
+        held = null
+        return true
+    }
 }

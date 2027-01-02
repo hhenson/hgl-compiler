@@ -43,13 +43,21 @@ pub(crate) fn generic_location(
     index: usize,
     application: Location,
 ) -> Location {
-    generic_entries(body, used)
-        .get(index)
-        .map(|&entry| {
-            let origin = body.origin(walk::own(body, entry).at);
-            Location::new(application.file, origin.span)
-        })
-        .unwrap_or(application)
+    entry_location(body, &generic_entries(body, used), index, application)
+}
+
+/// [`generic_location`] of the entry at `index` of `entries`, which
+/// [`generic_entries`] gave: for a reader that asks for several of them.
+pub(crate) fn entry_location(
+    body: &OwnerBody,
+    entries: &[Use],
+    index: usize,
+    application: Location,
+) -> Location {
+    entries.get(index).map_or(application, |&entry| {
+        let origin = body.origin(walk::own(body, entry).at);
+        Location::new(application.file, origin.span)
+    })
 }
 
 /// TYPE-16/18, #1649: the preorder range a written type's nesting is
@@ -251,7 +259,10 @@ impl Reader<'_> {
     /// but a struct there needs its arguments just as in a type annotation.
     fn field_domain_type(&self, node: Use) -> bool {
         let body = self.body();
-        if body.parents.root(node.term) != Some(crate::body::Slot::Requires) {
+        if !matches!(
+            body.parents.root(node.term),
+            Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+        ) {
             return false;
         }
         let Around::Input { parent, input } = self.around(node) else {
@@ -315,7 +326,7 @@ impl Reader<'_> {
             Around::Edge { parent, .. } if walk::own(body, parent).term == used.term => {
                 self.inside_type(parent)
             }
-            Around::Input { parent, input } if super::direct_input(input) => {
+            Around::Input { parent, input } if super::direct_input(body, input) => {
                 match body.term(parent.term) {
                     Term::Apply {
                         head: Head::Primitive(Primitive::Type(_)),
@@ -389,14 +400,18 @@ impl Reader<'_> {
 
         // FN-4, GEN-8: each role of a pair may declare its own generic
         // parameter list. Probe each role against the written request without
-        // duplicating recorded types or diagnostics.
+        // duplicating recorded types or diagnostics. The probes report into a
+        // sink of their own, which shows each fault: the reader's does not
+        // grow by a report that it has already (ERR-9). `mem::take` leaves an
+        // empty sink in its place and gives the reader's back, to be restored.
+        let reported = std::mem::take(self.diagnostics);
         let snapshot = self.snapshot_instantiation();
         let mut probed = Vec::with_capacity(targets.len());
         for &callee in &targets {
             self.restore_instantiation(&snapshot);
-            let diag_before = self.diagnostics.len();
             let arguments = self.check_instantiation_target(&list, at, callee);
-            let emitted = self.diagnostics.as_slice()[diag_before..].to_vec();
+            let emitted = std::mem::take(self.diagnostics);
+            let emitted = emitted.as_slice();
             let signature_errors = emitted
                 .iter()
                 .filter(|report| is_instantiation_signature_error(report))
@@ -415,6 +430,9 @@ impl Reader<'_> {
                 fixed_limit,
             ));
         }
+        // What is committed below is reported to the reader's own sink.
+        self.restore_instantiation(&snapshot);
+        *self.diagnostics = reported;
 
         let admitting: Vec<(Id, Vec<Argument>, bool)> = probed
             .iter()
@@ -430,7 +448,6 @@ impl Reader<'_> {
                 .find(|(_, _, clean)| *clean)
                 .map(|(callee, _, _)| *callee)
                 .unwrap_or(admitting[0].0);
-            self.restore_instantiation(&snapshot);
             self.check_instantiation_target(&list, at, chosen);
             for (callee, arguments, _) in admitting {
                 self.instantiation_checks.push(InstantiationCheck {
@@ -461,7 +478,6 @@ impl Reader<'_> {
                 .map(|(callee, ..)| *callee)
                 .unwrap_or(targets[0])
         };
-        self.restore_instantiation(&snapshot);
         self.check_instantiation_target(&list, at, chosen);
     }
 
@@ -599,10 +615,10 @@ impl Reader<'_> {
 
     fn snapshot_instantiation(&self) -> InstantiationSnapshot {
         InstantiationSnapshot {
-            diagnostics: self.diagnostics.len(),
             written_len: self.written.len(),
             delta_inputs: self.delta_inputs.len(),
             key_type_inputs: self.key_type_inputs.len(),
+            ordinary_inputs: self.ordinary_inputs.len(),
             struct_applications: self.struct_applications.len(),
             calls_len: self.calls.len(),
             read: self.read.clone(),
@@ -610,10 +626,10 @@ impl Reader<'_> {
     }
 
     fn restore_instantiation(&mut self, snapshot: &InstantiationSnapshot) {
-        self.diagnostics.truncate(snapshot.diagnostics);
         self.written.truncate(snapshot.written_len);
         self.delta_inputs.truncate(snapshot.delta_inputs);
         self.key_type_inputs.truncate(snapshot.key_type_inputs);
+        self.ordinary_inputs.truncate(snapshot.ordinary_inputs);
         self.struct_applications
             .truncate(snapshot.struct_applications);
         self.calls.truncate(snapshot.calls_len);
@@ -634,14 +650,9 @@ impl Reader<'_> {
             .iter()
             .copied()
             .filter(|&index| {
-                matches!(
-                    self.program.modules[*module].declarations[index].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                )
+                self.program.modules[*module].declarations[index]
+                    .kind
+                    .instantiates()
             })
             .map(|index| (*module, index))
             .collect()
@@ -714,7 +725,10 @@ impl Reader<'_> {
         };
         right.term == set.term
             && self.predicate(relation) == Some(Predicate::Membership)
-            && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
+            && matches!(
+                self.body().parents.root(relation.term),
+                Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+            )
             && self.body().declaration.role == crate::body::OwnerRole::Operator
             && self.constraint_type(*left)
             && self
@@ -889,9 +903,20 @@ impl Reader<'_> {
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
+            // GEN-7o, TST-5: a temporal function's type argument may
+            // supply a signal. Its uses are checked in the instance.
+            let temporal = callees.iter().any(|&(module, index)| {
+                matches!(
+                    self.program.modules[module].declarations[index].kind,
+                    DeclarationKind::Function(BindingRole::Temporal)
+                )
+            });
             let arguments = self.arguments(
                 &list,
-                Position::ARGUMENT,
+                Position {
+                    signal: temporal,
+                    ..Position::ARGUMENT
+                },
                 None,
                 callee,
                 paired,
@@ -1027,10 +1052,10 @@ impl Reader<'_> {
 /// Snapshot of reader buffers used while probing the two roles of a paired
 /// callable for an `instantiate` request (FN-4, GEN-8).
 struct InstantiationSnapshot {
-    diagnostics: usize,
     written_len: usize,
     delta_inputs: usize,
     key_type_inputs: usize,
+    ordinary_inputs: usize,
     struct_applications: usize,
     calls_len: usize,
     read: std::collections::HashMap<TermId, Type>,
@@ -1051,6 +1076,7 @@ fn is_instantiation_signature_error(diagnostic: &hgl_diagnostics::Diagnostic) ->
             | codes::MEMBER_UNKNOWN
             | codes::ENUM_CONTEXT
             | codes::SET_DUPLICATE_MEMBER
+            | codes::DICT_DUPLICATE_KEY
             | codes::NAME_UNKNOWN
     )
 }

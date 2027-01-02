@@ -32,6 +32,12 @@ impl Publications {
         self.outputs.insert(output(slot, link), news);
     }
 
+    /// The same for a part of an output, at its offset (TYPE-5).
+    pub(crate) fn part(&mut self, slot: u32, offset: u32, news: News) {
+        let part = u64::from(slot) << 32 | u64::from(offset);
+        self.outputs.insert(part, news);
+    }
+
     pub(crate) fn split(&mut self, slot: u32, split: usize, news: News) {
         // A replacement reports the old entry leaving and then the new
         // one arriving. Keep the stronger notification (MAP-7, MAP-10).
@@ -63,6 +69,12 @@ impl Report<'_> {
             .get(&output(self.slot, link))
             .copied()
             .unwrap_or(News::None)
+    }
+
+    /// Whether the part of an output at this offset was published or lost.
+    pub(crate) fn part(self, offset: u32) -> bool {
+        let part = u64::from(self.slot) << 32 | u64::from(offset);
+        self.all.outputs.get(&part) == Some(&News::Value)
     }
 
     pub(crate) fn split(self, split: u8) -> News {

@@ -53,5 +53,6 @@ const fn mixed<T, U>(flag: bool, args: ...U) -> i64 {
     return 0
 }
 
-# expect-error(type, "key.unstable")
 instantiate mixed<Round>
+# expect-error(type, "key.unstable")
+instantiate mixed<Round, str>

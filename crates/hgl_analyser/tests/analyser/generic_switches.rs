@@ -149,6 +149,8 @@ fn an_outer_switch_carries_an_inner_generic_switch() {
         "            switch b {\n                case Key: return x\n                case !Key: return -x\n            }\n",
         "        }\n",
         "        case false: return 0\n",
+        // CTRL-6: the unreachable default contributes no pending tail.
+        "        default: {}\n",
         "    }\n",
         "}\n",
         "const fn value<const Key: bool>(flag: bool, b: bool) -> i64 {\n",
@@ -184,6 +186,11 @@ fn a_deferred_selector_assigns_and_returns_through_an_outer_switch() {
             "        default: return x\n",
             "    }\n",
             "}\n",
+            "fn direct<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { true }\n",
+            "    switch side {\n        case true: return x\n        case false: return -x\n    }\n",
+            "}\n",
+            "fn c(x: i64) -> i64 => direct(1, x)\n",
             "fn a(x: i64) -> i64 => assigned(1, x)\n",
             "fn b(x: i64) -> i64 => nested(1, 0, x)\n",
         )
@@ -239,7 +246,7 @@ fn a_deferred_selector_with_an_arm_missing_rejects() {
 /// instance of another type that the labels do not cover rejects.
 #[test]
 fn a_value_function_waits_for_a_deferred_selector() {
-    let checked = module(concat!(
+    let source = concat!(
         "enum Side { buy, sell }\n",
         "enum Wide { buy, sell, hold }\n",
         "operator side<T, R>(value: T) -> R\n",
@@ -247,36 +254,41 @@ fn a_value_function_waits_for_a_deferred_selector() {
         "impl const fn side(value: i64) -> Side => Side.buy\n",
         "const fn returned<T>(value: T) -> i64 {\n",
         "    let chosen = side(value)\n",
-        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2@\n    }\n",
         "}\n",
         "const fn assigned<T>(value: T, flag: bool) -> i64 {\n",
         "    let chosen = side(value)\n",
         "    var y: i64\n",
         "    if flag {\n",
-        "        switch chosen {\n            case .buy: y = 1\n            case .sell: y = 2\n        }\n",
+        "        switch chosen {\n            case .buy: y = 1\n            case .sell: y = 2@\n        }\n",
         "    } else { y = 3 }\n",
         "    return y\n",
         "}\n",
         "const fn a() -> i64 => returned(1) + assigned(1, true)\n",
         "const fn b() -> i64 => returned(\"s\")\n",
         "const fn c() -> i64 => assigned(\"s\", true)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:26:24 type/return.missing FN-7",
-            "m.hgl:27:24 name/binding.unassigned EXPR-3"
-        ],
-        "{}",
-        checked.report
     );
+    // CTRL-6, GEN-7 I3: a written empty default changes neither
+    // the narrow instance's completeness nor the wide instance's error.
+    for suffix in ["", " default: {}"] {
+        let checked = module(&source.replace('@', suffix));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:26:24 type/return.missing FN-7",
+                "m.hgl:27:24 name/binding.unassigned EXPR-3"
+            ],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7, I3: cases that cover the provisional type of a selector need not
 /// cover the one an instance gives it.
 #[test]
 fn an_instance_with_more_values_than_the_provisional_type_rejects() {
-    let checked = module(concat!(
+    let source = concat!(
         "enum Side { buy, sell }\n",
         "enum Wide { buy, sell, hold }\n",
         "operator side<T, R>(value: T) -> R\n",
@@ -284,17 +296,22 @@ fn an_instance_with_more_values_than_the_provisional_type_rejects() {
         "impl const fn side(value: i64) -> Wide => Wide.buy\n",
         "const fn returned<T>(value: T) -> i64 {\n",
         "    let chosen = side(value)\n",
-        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2@\n    }\n",
         "}\n",
         "const fn a() -> i64 => returned(\"s\")\n",
         "const fn b() -> i64 => returned(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:15:24 type/return.missing FN-7"],
-        "{}",
-        checked.report
     );
+    // CTRL-6, GEN-7 I3: a written empty default changes neither
+    // the narrow instance's completeness nor the wide instance's error.
+    for suffix in ["", " default: {}"] {
+        let checked = module(&source.replace('@', suffix));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:15:24 type/return.missing FN-7"],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// CTRL-6, FN-17c: the same holds in an anonymous function of the body.
@@ -704,4 +721,68 @@ fn incompatible_explicit_labels_reject_without_a_call() {
         "{}",
         checked.report
     );
+}
+
+/// CTRL-12, TYPE-8, GEN-7 (#2082): a `default` leaves no value out, and says
+/// nothing of the selector's type. An instance that gives it a box rejects,
+/// where the selector is a local or the call itself.
+#[test]
+fn an_instance_whose_selector_is_a_box_rejects_beside_a_default() {
+    let checked = module(concat!(
+        "operator opened<T, R>(value: T) -> R\n",
+        "impl const fn opened<T>(value: T) -> i64 => 1\n",
+        "impl const fn opened(value: str) -> any => value\n",
+        "impl const fn opened(value: bool) -> any? => value\n",
+        "const fn local<T>(value: T) -> i64 {\n",
+        "    let chosen = opened(value)\n",
+        "    switch chosen {\n        default: return 1\n    }\n",
+        "}\n",
+        "const fn direct<T>(value: T) -> i64 {\n",
+        "    switch opened(value) {\n        default: return 1\n    }\n",
+        "}\n",
+        "const fn good() -> i64 => local(1) + direct(1)\n",
+        "const fn boxed_local() -> i64 => local(\"s\")\n",
+        "const fn boxed_direct() -> i64 => direct(\"s\")\n",
+        "const fn optional_local() -> i64 => local(true)\n",
+        "const fn optional_direct() -> i64 => direct(true)\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 4, "{}", checked.report);
+    for line in 18..22 {
+        let place = format!("m.hgl:{line}:");
+        assert!(
+            summary.iter().any(|report| report.starts_with(&place)
+                && report.ends_with("type/type.mismatch CTRL-12")),
+            "{}",
+            checked.report
+        );
+    }
+    for ty in ["any", "any?"] {
+        let message = format!("this is `{ty}`, and a `switch` selects on");
+        assert!(checked.report.contains(&message), "{}", checked.report);
+    }
+}
+
+/// CTRL-12, CTRL-15, TYPE-8 (#2082): a box is no selector in a value function,
+/// a hook or a graph, nor where a type parameter is given one.
+#[test]
+fn a_box_is_no_selector_in_any_body() {
+    for body in [
+        "const fn f(p: any) -> i64 {\n    switch p {\n        default: return 1\n    }\n}",
+        "const fn f(p: any?) -> i64 {\n    switch p {\n        default: return 1\n    }\n}",
+        "fn f(const p: any, x: i64) -> i64 {\n    switch p {\n        default: return x\n    }\n}",
+        "fn f(p: any, x: i64) -> i64 {\n    switch p {\n        default: return x\n    }\n}",
+        "fn f(const p: any, x: i64) -> i64 {\n    when {\n        switch p {\n            default: return x\n        }\n    }\n}",
+        "const fn g<T>(p: T) -> i64 {\n    switch p {\n        default: return 1\n    }\n}\nconst fn f(p: any) -> i64 => g(p)",
+    ] {
+        let checked = module(&format!("{body}\n"));
+        assert!(
+            checked
+                .summary()
+                .iter()
+                .any(|report| report.contains("type/type.mismatch CTRL-1")),
+            "{body}\n{}",
+            checked.report
+        );
+    }
 }

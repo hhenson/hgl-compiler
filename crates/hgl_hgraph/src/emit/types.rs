@@ -19,12 +19,12 @@
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
-//! Test-local optional recordings are written by [`Emitter::storage_type`].
+//! Test-local trace choices are written by [`Emitter::storage_type`].
 //! Other temporal types have no ordinary value type here.
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::runs::{TestPlan, TraceOrigin};
+use hgl_lower::runs::{TestPlan, TraceKind, TraceOrigin};
 use hgl_lower::types::{fixed_list_size, is_optional_trace, visit_applied_structs};
 
 use super::Emitter;
@@ -46,11 +46,42 @@ pub(super) fn cpp_type(program: &Program, ty: &Type) -> Option<String> {
 pub(super) struct Declaring<'a> {
     /// The reflected type identities the layout forwards (TYPE-18).
     pub(super) queries: &'a [ConstantValue],
-    /// True in the struct's delta, whose template is given an argument that
-    /// holds an atomic as `hglrt::applied` (`composites::layouts`), and
-    /// so names the value of a parameter as `hglrt::held_t` of it. The
-    /// struct's value is given the C++ type of the value alone.
-    pub(super) delta: bool,
+    /// True where the template can be given an argument whose C++ type is
+    /// no type of a value, and so names the value of a parameter as
+    /// `hglrt::held_t` of it (`composites::layouts`): in the struct's
+    /// delta, `hglrt::applied` for one that holds an atomic, and in either
+    /// layout of a struct with a parameter under `delta<...>`,
+    /// `hglrt::windowed` for one that holds a window. Any other struct's
+    /// value is given the C++ type of the value alone.
+    pub(super) held: bool,
+}
+
+/// A generic struct's type parameter `T`, or one member `Ts[0]` or `Ts[k]` of
+/// its type pack (GEN-17), as its C++ template names the argument it is given:
+/// `T_`, or `hglrt::member_t<0, Ts_...>` / `hglrt::member_t<k_, Ts_...>`.
+/// `None` for any other type, and for a member whose key is no integer
+/// constant expression of the struct's parameters.
+pub(super) fn template_argument(program: &Program, ty: &Type) -> Option<String> {
+    match ty {
+        Type::Parameter { name, .. } => Some(names::template_parameter(name)),
+        Type::PackMember {
+            name,
+            key,
+            sequence: None,
+            ..
+        } => {
+            let index = match &key.value {
+                ConstantValue::Int(position) => position.to_string(),
+                value => composites::integer_expression(program, value)?,
+            };
+            Some(format!(
+                "::{}::member_t<{index}, {}...>",
+                runtime::NAMESPACE,
+                names::template_parameter(name)
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// [`cpp_type`], where `within` is present when `ty` is written inside the
@@ -75,6 +106,11 @@ pub(super) fn cpp_type_in_with(
     within: Option<Declaring>,
     keeps: &mut composites::Keeps,
 ) -> Option<String> {
+    // TYPE-14, TYPE-15: the value of an `atomic<W?>?` is a `W?`, with one null.
+    // Whether a field of it was left out is its endpoint's to say.
+    if let Some(held) = super::structs::doubly_nullable(ty) {
+        return cpp_type_in_with(program, held, within, keeps);
+    }
     Some(match ty {
         Type::TypeValue => "::hglrt::type_value".to_string(),
         Type::Scalar(scalar) => scalar_type(*scalar)?.to_string(),
@@ -182,9 +218,10 @@ pub(super) fn cpp_type_in_with(
         Type::Set(_) | Type::Dict { .. } | Type::Delta(_) | Type::Atomic(_) => {
             composites::composite_type(program, ty, within, keeps)?
         }
-        Type::Parameter { name, .. } => {
-            let parameter = names::template_parameter(name);
-            if within?.delta {
+        Type::Parameter { .. } | Type::PackMember { .. } => {
+            let held = within?.held;
+            let parameter = template_argument(program, ty)?;
+            if held {
                 format!("::{}::held_t<{parameter}>", runtime::NAMESPACE)
             } else {
                 parameter
@@ -225,13 +262,24 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
 
 pub(super) use hgl_lower::code::by_value;
 
+/// True where enum `declaration` of `module` is one that core exports and the
+/// runtime library declares. An enum private to core, or of its test scope or
+/// of one test or example (TST-1), is its declarer's own, whatever its name.
+fn of_library(program: &Program, module: usize, declaration: usize) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    Some(module) == program.core()
+        && declared.is_public()
+        && !declared.test_only
+        && runtime::declares_enum(&declared.name)
+}
+
 /// The C++ name of enum `declaration` of `module`, qualified from the
 /// global namespace. An enum of core's that the runtime library
 /// declares, `ZeroPolicy` among them, is the library's: its natives take
 /// it, and it has core's members in core's order.
 pub(super) fn enum_name(program: &Program, module: usize, declaration: usize) -> String {
     let name = &program.modules[module].declarations[declaration].name;
-    if Some(module) == program.core() && runtime::declares_enum(name) {
+    if of_library(program, module, declaration) {
         return format!("::{}::{name}", runtime::NAMESPACE);
     }
     format!(
@@ -255,7 +303,7 @@ pub(super) fn enum_member(
     member: &str,
 ) -> String {
     let name = &program.modules[module].declarations[declaration].name;
-    if Some(module) == program.core() && runtime::declares_enum(name) {
+    if of_library(program, module, declaration) {
         return format!("::{}::{name}::{member}", runtime::NAMESPACE);
     }
     format!(
@@ -266,29 +314,49 @@ pub(super) fn enum_member(
 }
 
 impl Emitter<'_> {
-    /// CTRL-10, TST-16: an optional recording needs the same template
-    /// arguments as the eval that produced it, before TYPE-16 took its delta.
+    /// CTRL-10, TST-4, TST-16: a trace choice keeps the C++ type of its
+    /// sources, including the result type before TYPE-16 took its delta.
     pub(super) fn storage_type(
         &mut self,
         ty: &Type,
         at: Location,
         origins: impl FnOnce(&TestPlan) -> Vec<TraceOrigin<'_>>,
     ) -> Option<String> {
-        if is_optional_trace(ty)
+        let optional = is_optional_trace(ty);
+        if (optional || matches!(ty, Type::Trace { .. }))
             && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
             && let [source, others @ ..] = origins(plan).as_slice()
         {
-            let (_, types) = self.trace_types(source.ty, source.at)?;
-            // TYPE-11, TYPE-16: a window records its arrivals, while a
-            // list and its delta can have the same cells but distinct storage.
-            for other in others {
-                let (_, arguments) = self.trace_types(other.ty, other.at)?;
-                if source.kind != other.kind || types != arguments {
-                    return self.written_type(ty, at);
+            let mut storage = Vec::new();
+            for origin in std::iter::once(source).chain(others) {
+                let (_, types) = self.trace_types(origin.ty, origin.at)?;
+                let trace = names::testing(match origin.kind {
+                    TraceKind::Recording => "Recording",
+                    TraceKind::Dense => "Dense",
+                    TraceKind::Timed => "Timed",
+                });
+                let written = format!("{trace}<{types}>");
+                if !storage.contains(&written) {
+                    storage.push(written);
                 }
             }
-            let recording = names::testing("Recording");
-            return Some(format!("::std::optional<{recording}<{types}>>"));
+            let trace = if storage.len() == 1 {
+                storage.pop().unwrap()
+            } else if !optional
+                && source.kind == TraceKind::Recording
+                && others
+                    .iter()
+                    .all(|origin| origin.kind == TraceKind::Recording)
+            {
+                format!("{}<{}>", names::testing("TraceChoice"), storage.join(", "))
+            } else {
+                return self.written_type(ty, at);
+            };
+            return Some(if optional {
+                format!("::std::optional<{trace}>")
+            } else {
+                trace
+            });
         }
         self.written_type(ty, at)
     }
@@ -402,9 +470,7 @@ impl Emitter<'_> {
         if declared.kind != DeclarationKind::Enum {
             return;
         }
-        let name = &declared.name;
-        let library = Some(module) == self.program.core() && runtime::declares_enum(name);
-        if library {
+        if of_library(self.program, module, declaration) {
             return;
         }
         self.piece.reach.uses.insert((module, declaration, None));
@@ -428,9 +494,7 @@ impl Emitter<'_> {
                     self.refuse(at, &reasons::ENUM_DECLARATION);
                     return;
                 };
-                if Some(self.module) == self.program.core()
-                    && runtime::declares_enum(&declaration.name)
-                {
+                if of_library(self.program, self.module, index) {
                     return;
                 }
                 let members: Vec<String> = read

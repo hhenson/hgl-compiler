@@ -5,26 +5,88 @@ use sheet.nodes as nodes
 use sheet.values as values
 
 # An operator, its laws, a candidate for each type, and one made in advance.
+/** Combine two values.
+Properties:
+    associative: Integer sums can be regrouped.
+*/
 operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
+
+# GEN-6b. A candidate takes a parameter as its operator gives it, or as `any`.
+operator noted(size: i64) -> str
+impl const fn noted(size: any) -> str => "any size"
+# expect-error(operator, "impl.parameter")
+impl const fn noted(size: str) -> str => size
+
+# GEN-5g, TYPE-10. The whole list is wired as one constant.
+operator batch_width<C>(items: C) -> i64
+impl fn batch_width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
+    when valid(items) { return N }
+}
+fn pair_width() -> i64 => batch_width([8, 13])
+# FN-3, TYPE-10. A direct call infers the same length.
+fn fixed_count<const N: i64>(items: atomic<list<i64, N>>) -> i64 => N
+fn counted_pair() -> i64 => fixed_count([8, 13])
+test fixed_width {
+    assert eval counted_pair() == [2]
+    assert eval pair_width() == [2]
+}
+
+# GEN-7, FN-3. The string instance chooses the ordinary predicate.
+# begin nullable_payload
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+struct Child { count: i64 }
+fn hold<U>(x: atomic<U>) -> i64 => 1
+fn wide<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { Child(count: 1) }
+    return hold(chosen)
+}
+fn widened() -> i64 => wide("x")
+# end nullable_payload
+test nullable_payload {
+    assert eval widened() == [1]
+}
 
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 struct Option : Instrument {}
-dispatch label(what: atomic<Instrument>) -> str
+struct Legs<A, B> : Instrument {
+    first: A
+    second: B
+}
+const fn legs<A, B>(a: A, b: B) -> Instrument => Legs(id: "pair", first: a, second: b)
+dispatch
+    label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-39c, GEN-12b. A shared type wins when both legs have that type.
+impl fn label<T>(what: atomic<Legs<T, T>>) -> str => "same"
+impl fn label<A, B>(what: atomic<Legs<A, B>>) -> str => "mixed"
 # GEN-39e. The argument has the abstract type at this call.
 fn instrument_label(what: atomic<Instrument>) -> str => label(what)
 test labels {
+    # GEN-39d. The generic descendants are made outside eval.
+    let same = legs(1, 2)
+    let mixed = legs(1, "b")
+    assert eval instrument_label([same, mixed]) == ["same", "mixed"]
     assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
 }
 test uncovered {
     struct Bond : Instrument {}
     # expect-error(operator, "impl.missing")
     assert eval label(what: [Share(id: "a")]) == ["a"]
+}
+
+# GEN-39d–f. No concrete descendant and no selector value.
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+test no_items {
+    assert eval amount(x: [_], tick: [1]) == []
+    assert eval amount(x: [_, _], tick: [1, 2]) == []
 }
 
 # TYPE-6. A field holds its own struct by way of another module's parent.
@@ -39,7 +101,8 @@ test structs_that_hold_their_own {
 }
 
 # MESH-1, MESH-9. An ask in composition, checked only.
-mesh price(id: str) -> result<f64, error>
+mesh
+    price(id: str) -> result<f64, error>
 fn quote(id: str) -> result<f64, error> => price{path: "b"}(id)
 # GEN-40, TYPE-25. Two values of one struct and one `id` ask for one member.
 abstract struct Contract { id: str }
@@ -53,13 +116,68 @@ fn worth_of(future: atomic<Future>) -> result<f64, error> => worth(future)
 dispatch depth(what: atomic<Contract>) -> i64 => 0
 impl fn depth(what: atomic<Warrant>) -> i64 => depth(not_null(what.on)) + 1
 fn contract_depth(what: atomic<Contract>) -> i64 => depth(what)
+# GEN-39g, EXPR-34.9, MAP-2. The offsets split, the contract stays whole.
+dispatch adjusted_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 => 0
+impl fn adjusted_depth(what: atomic<Warrant>, offsets: list<i64, 2>) -> i64 {
+    let future = not_null(what.on) as Future
+    let depths = map(
+        fn(offset: i64, underlying: atomic<Future>) => adjusted_depth(underlying, offsets) + offset,
+        offsets,
+        not_null(future),
+    )
+    return depths[0]
+}
+fn first_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 =>
+    adjusted_depth(what, offsets)
+
+test whole_contract_part {
+    let contract = Warrant(id: "b", on: Future(id: "a"))
+    assert eval first_depth(what: [contract], offsets: [[1, 2]]) == [1]
+}
+
+# GEN-39g, TYPE-11. Follow the underlying contract's price window.
+dispatch recent(what: atomic<Contract>, price: i64) -> rolling_window<i64, 2> {
+    when { return price }
+}
+impl fn recent(what: atomic<Warrant>, price: i64) -> rolling_window<i64, 2> =>
+    recent(not_null(what.on), price)
+fn oldest(w: rolling_window<i64, 2>) -> i64 {
+    when all_valid(w) { return w[0] }
+}
+fn first_price(what: atomic<Contract>, price: i64) -> i64 => oldest(recent(what, price))
+# A window inside a larger result keeps its samples too.
+struct PriceHistory {
+    last: i64
+    prices: rolling_window<i64, 2>
+}
+dispatch history(what: atomic<Contract>, price: i64) -> PriceHistory {
+    when { return delta<PriceHistory>(last: price, prices: price) }
+}
+impl fn history(what: atomic<Warrant>, price: i64) -> PriceHistory => history(not_null(what.on), price)
+fn first_in_history(what: atomic<Contract>, price: i64) -> i64 => oldest(history(what, price).prices)
+test contract_prices {
+    assert eval first_price([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+    assert eval first_in_history([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+}
+
+# TYPE-12. Such a call can give a `signal` on.
+dispatch ticked(what: atomic<Contract>, tick: signal) -> bool {
+    when modified(tick) { return true }
+}
+impl fn ticked(what: atomic<Warrant>, tick: signal) -> bool => ticked(not_null(what.on), tick)
+fn contract_ticked(what: atomic<Contract>, tick: i64) -> bool => ticked(what, tick)
 test depths {
     assert eval contract_depth([Warrant(id: "b", on: Future(id: "a"))]) == [1]
+    assert eval contract_ticked([Warrant(id: "b", on: Future(id: "a"))], [1, _, 1]) == [true, _, true]
 }
 
 # MESH-8. A run that asks for the price must bind a provider of the rate.
 feed rate() -> f64
 impl fn price(id: str) -> result<f64, error> => ok(rate())
+
+# GEN-8, GEN-40. The key binds the implementation's size.
+mesh by_size<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error>
+impl fn by_size<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> => ok(M)
 
 # GEN-40. This key is a `str`, so only the generic arguments choose.
 mesh latest_of<T>(id: str) -> result<T, error>
@@ -71,20 +189,128 @@ test no_text {
     assert eval latest_text(id: ["a"]) == [_, ok("a")]
 }
 
+# LEX-10, GEN-14a
+const one: i64 = 1
+const fn strip_null(x: i64) -> i64 => x
+struct Tag<const N: i64> { v: i64 }
+const fn tag_value(x: Tag<strip_null(one)>) -> i64 => x.v
+const fn same_tag(x: Tag<1>) -> i64 => tag_value(x)
+
+/** Return the input.
+Requires:
+    T == i64: Only integers.
+*/
 const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
 instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 
+# EXPR-7, GEN-8a.3. The index is checked though `slot == 2` already holds.
+const fn slot_fee<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] == 5 => 1
+instantiate slot_fee<1>
+# expect-error(type, "tuple.index")
+instantiate slot_fee<2>
+operator slot_cap<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] == 5
+impl const fn slot_cap() -> i64 => 1
+instantiate slot_cap<1>
+# expect-error(type, "tuple.index")
+instantiate slot_cap<2>
+
+# GEN-8a.3: the second slot stays open in both requests.
+const fn keyed<T, U>(x: T, y: U) -> i64 {
+    if T is i64 { return 0 } else { let keys: set<T>? = null }
+    return 1
+}
+instantiate keyed<f64>
+instantiate keyed<f64, _>
+
+# GEN-8a, GEN-8b. An omitted default leaves the request open.
+const fn offset<const A: i64, const B: i64 = 3>(x: i64) -> i64 requires A != B => x + B
+instantiate offset<3>
+const fn text_fields<T, ...Fields>(x: T, named: ...{Fields}) -> T requires T == str => x
+# expect-error(constraint, "requires.unmet")
+instantiate text_fields<i64>
+
+# GEN-8b, GEN-2d. The known divisor fixes the default even with a pack hole.
+operator scale_by<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn scale_by<const D: i64, U, const factor: i64 = 1 // D>(x: U, rest: ...i64{2}) -> U => x
+# expect-error(type, "generic.argument_constant")
+instantiate scale_by<0, str, i64, _>
+
+# GEN-6g, GEN-13, EXPR-6. The candidate inherits the comparison.
+operator chosen<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool
+impl const fn chosen<U, const x: U>(v: U) -> bool => true
+instantiate chosen<i64, 2>
+# expect-error(operator, "operator.no_candidate")
+instantiate chosen<str, "a">
+
+# GEN-6g, GEN-13, NUM-12. Integer division cannot use the inherited policy.
+operator initial<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn initial<T, const N: T>(x: T) -> T => N
+# expect-error(operator, "operator.no_candidate")
+instantiate initial<i64>
+instantiate initial<i64, 3>
+
+# GEN-6g, GEN-13. The operator supplies the default even for a concrete implementation.
+operator fits<T, const b: T = 2>(x: T) -> T
+impl const fn fits(x: str) -> str => x
+# expect-error(type, "type.mismatch")
+instantiate fits<str>
+instantiate fits<str, "ok">
+
+# GEN-8d, CTRL-10. Only the selected size needs a value.
+operator sized<const D: i64, const k: i64 = 1 // D, const n: i64 = if (if D == 0 { true } else { D == 1 }) { 2 } else { k }>(v: i64) -> list<i64, n>
+impl const fn sized<const D: i64, const k: i64 = 3, const n: i64 = 2>(v: i64) -> list<i64, n> => [for i in 0..<n: v]
+instantiate sized<0>
+
+# GEN-3c, GEN-8d, EXPR-6. The equality supplies the result size.
+operator sized_by_key<T, const x: T, const k: i64 = if true || 1 == x { 2 } else { 3 }, const n: i64>(v: T) -> list<T, n> requires n == k
+impl const fn sized_by_key<T, const x: T, const k: i64 = 3, const n: i64 = 3>(v: T) -> list<T, n> => [for i in 0..<n: v]
+# expect-error(operator, "operator.no_candidate")
+instantiate sized_by_key<str, "a">
+instantiate sized_by_key<str, "a", 3>
+
+# GEN-5k, ERR-15. Both optional arguments can be kept whole.
+operator combine<U, V, T>(r: U, v: V, a: T, b: T) -> T
+impl const fn combine<U, V, T>(r: U, v: V, a: T, b: T) -> T requires U == V => a
+const fn optional_item(r: result<i64, error>, extra: bool) -> i64? {
+    let item = combine(r, 10, if extra { 1 }, if extra { 2 })
+    return item
+}
+
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>
+# expect-error(operator, "operator.no_candidate")
+instantiate without_candidate<any>
 
 # GEN-3b, GEN-7b, GEN-13b. Every remaining type must support the operator.
 const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
+# GEN-7b. Each side of the condition makes the comparison known.
+const fn before<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool => a < b
+# GEN-7c. Each side admits only what the called function takes.
+const fn text_or_real<T>(x: T) -> bool requires T in {str, f64} => true
+const fn on_either_side<T>(x: T) -> bool requires T in {str} || T == f64 => text_or_real(x)
+# GEN-3b.5, GEN-7c, GEN-13b. A side that admits no type for N need prove nothing.
+const fn needs_text<M>() -> bool requires type(M) == str => true
+const fn on_possible_side<N>() -> bool
+    requires type(N) == str || (type(N) == i64 && type(N) == bool) => needs_text<N>()
+# GEN-7c, GEN-13b. The mark T of N is the type that the called function asks.
+const fn value_of_type<T, N>(x: T) -> bool requires type(N) == T => true
+const fn marked_value<T, const N: T>(x: T) -> bool => value_of_type<T, N>(x)
+# GEN-7b, GEN-10. convert takes the tuple because it takes each entry.
+const fn entries_text<...Ts{2:*}>(row: tuple<...Ts>) -> str
+    requires each T in types(Ts) { convert(T) -> str } => convert<str>(row)
+
+# GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
+# UNIT-5. This dispatch has its own name, separate from the combine operator.
+dispatch combine_instrument<T>(what: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || T != i64
+impl fn combine_instrument<T>(what: atomic<Share>, f: const fn(i64, i64) -> i64, a: T)
+    requires associative(f) || !(T == i64) {}
 
 const fn regrouped<T>(f: const fn(T, T) -> T, a: T, b: T) -> T
     requires associative(f) && T in {i64, f64} => f(b, a)
@@ -95,9 +321,92 @@ impl const fn apply_packed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...
 const fn regrouped_integers<T>(a: T, b: T) -> T requires T == i64 =>
     apply_packed(regrouped<T>, combined, a, b)
 
+# GEN-7c, GEN-18. The same operand type is fixed for a direct call.
+const fn regrouped_direct<T>(a: T, b: T) -> T requires i64 == T =>
+    regrouped<T>(combined<T>, a, b)
+
+# GEN-2, GEN-7c, FN-17. The operator supplies the result type.
+operator describe<U>(x: U) -> str
+impl const fn describe(x: i64) -> str => "integer"
+const fn mapped<A, R>(x: A, f: const fn(A) -> R) -> R => f(x)
+const fn describe_integer<T>(x: T) -> str requires T == i64 {
+    let y = mapped(x, describe<T>)
+    return y
+}
+
+# GEN-2, GEN-7c, FN-17, TYPE-11. The operator supplies the second tuple type.
+operator recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3>
+impl fn recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3> {
+    when { return (x, "integer") }
+}
+fn mapped_window<A, R>(x: A, f: fn(A) -> rolling_window<tuple<A, R>, 3>) -> rolling_window<tuple<A, R>, 3> => f(x)
+fn labelled_window<T>(x: T) -> rolling_window<tuple<T, str>, 3> requires T == i64 {
+    let pairs = mapped_window(x, recent_pair)
+    return pairs
+}
+
+# FN-8, FN-17. The pack holds a function, and gives it on.
+const fn one_more(x: i64) -> i64 => x + 1
+const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn passed_on<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
+    apply_packed(f, ...args)
+
+# FN-17e. The pack gives on a function that the caller was itself given.
+const fn give_on(f: const fn(i64) -> i64, x: i64) -> i64 => passed_on(apply_to, f, x)
+
+# GEN-6d, GEN-31. Only the result names the pack, so the candidate's result
+# gives its types.
+operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>
+impl const fn labelled_rows(x: i64) -> list<tuple<i64, str>> => [(x, "lot")]
+
+# FN-8b. A name gives an argument to the callback's parameter of that name.
+const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
+operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
+impl const fn apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64 => f(...args)
+
+# FN-8b, GEN-7a. A function does the same, also for an entry of the caller's pack.
+const fn give_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> f64 => f(...args)
+const fn gap_to_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
+    give_named(gap, ask: asks[0], bid: 10.0)
+
+# FN-8b, GEN-17. The pack an operator returns has the order of the callback's inputs.
+operator cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>>
+impl const fn cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn bid_first<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true
+const fn rows_by_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> bool {
+    let rows = cell_rows(gap, ask: asks[0], bid: 10.0)
+    return bid_first(rows)
+}
+
+# FN-8b. The callback needs its bid, directly or through an expanded spread.
+const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 {
+    # expect-error(type, "argument.missing")
+    return give_named(gap, ask: asks[0])
+}
+const fn forward_named<...Us, ...Ks>(gap: const fn(bid: f64, ...{Us}) -> f64, args: ...{Ks}) -> f64 =>
+    give_named(gap, ...args)
+# expect-error(type, "argument.missing")
+const fn spread_without_bid() -> f64 => forward_named(price_gap, ask: 10.5)
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
+
+# GEN-3c, EXPR-7. The index selects the value that k takes.
+const fn chosen_entry<const m: i64, const k: i64>() -> i64 requires k == [7, 9][m] => k
+const fn tuple_entry<const k: i64>() -> i64 requires k == (true, 5)[1] => k
+
+# GEN-10b, GEN-17, EXPR-7. The key p of the second argument is 1.
+const fn keyed_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { [7, 9][p] == 9 }
+    => 9
+
+# EXPR-7. Each key has to be inside a tuple, here 0 or 1.
+const fn paired_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { (7, 9)[p] == 9 }
+    => 9
+# expect-error(type, "tuple.index")
+const fn past_pair() -> i64 => paired_entry("a", "b", "c")
 
 # GEN-13b, GEN-5d, TYPE-8, TYPE-18. Only the default boxes U.
 # expect-error(type, "generic.kind_conflict")
@@ -114,11 +423,26 @@ const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
 
 # GEN-2d, GEN-3c, GEN-7c. The equality binds j after taking k's default.
 struct Flagged<const flag: bool> { value: i64 }
+struct Coded<const code: str> { value: i64 }
+
+# GEN-8, GEN-18b, TYPE-18. The law determines the type argument.
+const fn law_flag<const law: bool = associative(f), const k: Type>(
+    f: const fn(i64, i64) -> i64
+) -> bool requires k == type(Flagged<law>(value: 1)) => law
+test a_law_in_a_type {
+    assert law_flag(combined)
+}
+
 const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(
     input: Flagged<m>
 ) -> i64 requires j == k => input.value
 
 const fn forwarded_flag<const m: bool>(input: Flagged<m>) -> i64 => flag_value(input)
+
+# GEN-3c, GEN-2d. Both value parameters are concrete in the instance.
+test a_default_supplies_an_equal_parameter {
+    assert forwarded_flag(Flagged<true>(value: 7)) == 7
+}
 
 # GEN-3c, GEN-7. A size computed from another, in the body and in a call.
 const fn fenced<const posts: i64, const gaps: i64>(at: list<i64, posts>, widths: list<i64, gaps>) -> list<i64, gaps + 1>
@@ -140,6 +464,8 @@ const FIRST_SLOT: i64 = 0
 const PACK_WIDTHS: dict<bool, i64> = {true: 2, false: 4}
 const fn pack_width<...Ps>(values: ...Ps) -> i64 {
     let slots: list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>? = null
+    if FIRST_SLOT in
+        arg_keys(Ps) { return 1 }
     return 0
 }
 
@@ -155,12 +481,26 @@ operator flag_count<T>(change: T) -> i64
 impl const fn flag_count<T>(change: T) -> i64
     requires T == delta<strip_null(bool?)> => 1
 
+# GEN-3d, TYPE-16a, TYPE-16b. The inner delta gives the whole list.
+const fn list_change<T>(change: T) -> T
+    requires T == delta<delta<strip_null(atomic<list<i64>>?)>> => change
+
+# GEN-3d, TYPE-14. A second `?` adds nothing, so T is i64 or i64?.
+const fn nullable_once<T>(value: T) -> i64
+    requires atomic<strip_null(T)?>? == i64? => 1
+
+const fn keep_change(change: delta<list<i64>>) -> delta<list<i64>> => list_change(change)
+
 const fn counted(values: ...i64) -> i64 {
     var number = 0
     for value in values { number += 1 }
     return number
 }
 const fn latest(values: ...i64) -> i64 => values[-1]
+# FN-1, FN-3, FN-19. In a graph a pack entry is a connection, and a `const` parameter takes none.
+const fn scaled_by(value: i64, const factor: i64) -> i64 => value * factor
+# expect-error(phase, "connection.as_constant")
+fn scaled_by_last(values: ...i64{2}) -> i64 => scaled_by(values[0], values[-1])
 const fn counted_later(values: ...i64) -> i64 {
     let later = values[1:]
     return counted(...later) + counted(...values[1:])
@@ -172,6 +512,17 @@ const fn shown<...As{1:*}>(values: ...As) -> str
 const fn first_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
 
+# FN-8b, GEN-10b.5. The callback takes its side first, so that is the first match.
+enum OrderSide { buy, sell }
+const fn take_side(side: OrderSide, lots: i64) -> bool => lots > 0
+const fn side_given<U, ...Ps>(f: const fn(...{Ps}) -> bool, tag: U, xs: ...{Ps}) -> bool
+    requires any T in types(Ps) { T == U } => f(...xs)
+
+# FN-19b, GEN-7c, GEN-17, GEN-10b. Only the tail supplies keys, starting at 0.
+const fn key_after<const n: i64, ...Ts>(head: str, xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p } => n
+const fn forward_after<...Us{2}>(xs: ...Us) -> i64 => key_after(...xs)
+
 # GEN-2d.2. A matching key takes precedence over a default.
 const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
@@ -180,6 +531,24 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
+# Proposed GEN-34. A single reading or a pair starts the same buffer.
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+const fn pending_pair(pair: list<i64, 2>) -> list<i64> {
+    let pending = pending_for(pair)
+    return pending
+}
+
+# GEN-3c, GEN-7a. The caller supplies the element type.
+const fn empty_items<S, U>(items: S) -> list<U> requires S == list<U> => []
+const fn reset_items<V>(items: list<V>) -> list<V> {
+    let pending = empty_items(items)
+    return pending
+}
+const fn reset_known<V, W>(items: V) -> list<W> requires V == list<W> {
+    let pending = empty_items(items)
+    return pending
+}
+
 # GEN-3c. The operator's equality supplies P to its candidate.
 operator empty_like<A, P>(value: A) -> list<P>
     requires A == list<P, 2>
@@ -187,6 +556,15 @@ impl const fn empty_like<A, P>(value: A) -> list<P> => []
 
 const fn from_pair(pair: list<i64, 2>) -> list<i64> {
     let items = empty_like(pair)
+    return items
+}
+
+# GEN-3, GEN-5. The operator checks the element type the candidate infers.
+operator empty_text<U, T>(sample: U) -> list<T> requires T == str
+impl const fn empty_text<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn text_buffer() -> list<str> {
+    let items = empty_text("sample")
     return items
 }
 
@@ -217,21 +595,47 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5g. The second candidate takes the list without borrowing a size.
+operator batch_source<A, B>(sample: A, readings: B) -> str
+impl const fn batch_source<T>(sample: tuple<i64, T>, readings: T) -> str => "same type"
+impl const fn batch_source<A, E>(sample: A, readings: list<E>) -> str => "list"
+
+# GEN-5c, GEN-5j. The requested size 3 rules out N == 2 before 1 takes its type.
+operator filled<T, R>(value: T) -> R
+impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
+impl const fn filled(value: f64) -> list<f64, 3> => [value, value, value]
+const fn three_filled() -> list<f64, 3> => filled(1)
+
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
+    let prior: list<i64, 1> = [8]
+    assert batch_source((0, prior), [9]) == "list"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
+    assert three_filled() == [1.0, 1.0, 1.0]
 }
 
 test operators_and_packs {
     assert smaller(1, 2)
+    assert before(1, 2) && before(1.5, 2.5)
+    assert on_either_side("a") && on_either_side(1.5)
+    assert on_possible_side<"a">()
+    assert marked_value<i64, 1>(2)
+    assert entries_text((4, true)) == "(4, true)"
     assert negative<-1>()
     assert !negative<1.5>()
     assert held<type(1)>() == 1
     assert from_end<-1>([3.0, 5.0]) == 5.0
+    assert chosen_entry<1>() == 9
+    assert tuple_entry() == 5
+    assert keyed_entry("a", "b") == 9
+    assert paired_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
+    assert side_given(take_side, .buy, lots: 1, side: OrderSide.sell)
+    assert forward_after("header", 7) == 0
+    assert forward_after("header", true) == 0
     let widths: list<i64, 2> = [3, 4]
     let at: list<i64, 3> = [0, 3, 7]
     assert fenced(at, widths)[2] == 7
@@ -239,10 +643,18 @@ test operators_and_packs {
     assert defaulted_key(7, 8) == 0
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
+    assert passed_on(apply_to, one_more, 2) == 3
+    assert give_on(one_more, 2) == 3
+    assert labelled_rows(3) == [(3, "lot")]
+    assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert give_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert gap_to_bid(price_gap, (10.5,)) == 0.5
+    assert rows_by_bid(price_gap, (10.5,))
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)
     assert flag_count(true) == 1 && flag_count(false) == 1
+    assert nullable_once(1) == 1
     assert counted(1, 2, 3) == 3
     assert latest(1, 2, 3) == 3
     assert counted_later(1, 2, 3) == 4 && counted_later() == 0
@@ -270,6 +682,11 @@ const fn quiet(size: i64) -> i64 {
     let moved = size
     return moved
 }
+
+# A warning that is the compiler's own is none that can be suppressed.
+# expect-error(name, "warning.unknown")
+@suppress_warning("sequence.braces_expected")
+const fn loud(size: i64) -> i64 => size
 
 # What the tests of the module share: in no program.
 test {
@@ -301,20 +718,47 @@ const poem: str = """
 
 const opens: zoned_time = @08:00[Europe/London]
 
+# OPS-12: core derives equality and order from this comparison.
+struct Ranked { score: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.score <=> rhs.score
+
+# GEN-8c, OPS-2, NUM-1, NUM-3, NUM-4, NUM-12
+const fn flag<const B: bool>() -> bool => B
+
 test value_code {
+    assert flag<(@2024-02-29 < @2024-03-01)>()
+    assert flag<((7.0 // 0.0) == (1.0 / 0.0))>()
+    assert flag<((6.0 /{zero: .fail} 2.0) =={abs: 0.5} 3.25)>()
     assert halvings(8) == 3
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"
     assert "\u{e9}" == "é"
+    # TYPE-18, TYPE-25.6. Only the descriptor is used.
+    let bounds_type = type({ var b: set<Bounds<i64, i64> with key {.high, .low}>
+        b })
+    assert convert<str>(bounds_type) == "set<Bounds<i64, i64> with key {.low, .high}>"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
+    # TYPE-18, FMT-5. A `str` argument is written as its literal.
+    assert format("{}", type(Coded<"a\u{0}">(value: 1))) == "Coded<\"a\\u{0}\">"
     # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing
     # values containing a struct with program-defined equality.
     let boxed: any = 3
     let other: any = "3"
     let pair: any = (3, "3")
     assert boxed != other && pair != boxed
+    # TYPE-8, TYPE-11, TYPE-16b
+    let changes: any = delta<list<rolling_window<i64, 2>>>()
+    assert changes != delta<list<rolling_window<i64, 3>>>()
+    let batch = [delta<list<rolling_window<i64, 2>>>()]
+    let boxed_batch: any = batch
+    assert boxed_batch == batch
     assert (2 <=> 3) == CmpResult.less
+    # OPS-14: length before elements, membership for equal-size sets.
+    assert ([9] <=> [1, 2]) == CmpResult.less
+    assert ({1, 2} <=> {1, 3}) == CmpResult.unordered
+    assert Ranked(score: 2) < Ranked(score: 3)
+    assert Ranked(score: 2) == Ranked(score: 2)
     assert all_(true, 1 < 2) && any_(false, true) && !all_(true, false)
     assert abs(-3) == 3
     assert sqrt(9.0) == 3.0
@@ -349,3 +793,33 @@ test calendars {
     assert day_of_week(day) == DayOfWeek.friday
     assert never < earliest_start && latest_end < forever
 }
+
+# SDOC-5: `hgl format` leaves the rows of this one as they are.
+# format: off
+const unit_matrix: list<list<i64>> = [
+    [1, 0],
+    [0, 1]
+]
+
+# GEN-2, GEN-8, CTRL-13. The first field supplies both branch results.
+struct Reading<T> { value: T }
+const fn reading<T>(value: T) -> Reading<T> => Reading(value: value)
+struct RangePair<T> {
+    low: T
+    high: T
+}
+fn reading_range<T>(const input: T, const flag: bool) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: reading(chosen), high: if flag { reading(2.5) } else { reading(3) })
+    return pair.low.value < pair.high.value
+}
+fn numeric_range() -> bool => reading_range(1, true)
+
+# GEN-2, EXPR-5. The first field also supplies the type of an operand.
+const fn kept<T>(value: T) -> T => value
+fn stepped_range<T>(const input: T) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: chosen, high: kept(2) + 1)
+    return pair.low < pair.high
+}
+fn numeric_step() -> bool => stepped_range(1)

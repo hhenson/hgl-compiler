@@ -19,11 +19,16 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use comprehension::extent as comprehension_extent;
 pub(crate) use dispatch::programs;
 pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
-pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub(crate) use mapping::split_set;
+pub use mapping::{
+    Binding, FixedFold, FixedInput, FixedMap, FixedSource, Join, KeyedMap, MapInput, MapOperand,
+    MapSource, Membership, Parent, Reduction,
+};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -34,15 +39,16 @@ pub use inputs::{Reading, reader_inner, reader_operand};
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::body::Lowering;
+use crate::body::{GraphBody, Lowering};
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use crate::statement::{self, Ordinary};
+use hgl_analyser::hir::Local;
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
 use hgl_analyser::monomorphise::Chosen;
-use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -84,6 +90,8 @@ pub enum Operand {
         parameter: usize,
         /// The checked default with this call's generic arguments in place (GEN-2).
         value: Box<DefaultExpr>,
+        /// EXPR-2: as [`Ordinary::after`].
+        after: usize,
     },
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
@@ -149,6 +157,8 @@ pub enum Wired {
     Struct {
         /// The input connection.
         of: Result<Operand, Unwritten>,
+        /// The type of the input connection, before the operation.
+        input: Type,
         /// The requested type.
         ty: Type,
         /// Whether this asks the connection or its payload.
@@ -228,6 +238,10 @@ pub enum Wired {
         value: Operand,
         /// The connection's type.
         ty: Type,
+        /// The default of an optional parameter or field left out, whose type
+        /// has a null: a null leaves the connection never valid, where that of
+        /// any other parameter is published (UNIT-8, TYPE-4, TYPE-5).
+        silent_null: bool,
     },
     /// A connection that never ticks: an omitted temporal input (UNIT-8),
     /// or the result where a graph returns no value (CTRL-14).
@@ -242,6 +256,19 @@ pub enum Wired {
         /// The producer or its refusal, checked after the view itself.
         of: Result<Operand, Unwritten>,
         /// The type through which it is observed.
+        ty: Type,
+    },
+    /// A fixed-size list given to a temporal parameter of an unsized one
+    /// (TYPE-10, GEN-5d): a growing list whose positions are its own, each
+    /// with its own validity and ticks (TIME-9).
+    #[non_exhaustive]
+    Unsized {
+        /// The fixed-size list's connection, or its refusal.
+        of: Result<Operand, Unwritten>,
+        /// What is given: `list<T, N>`, or a `?` of it.
+        from: Type,
+        /// What the parameter takes: `list<T>`, or a `?` of it, to which a
+        /// list that is no null is widened in this step too (TYPE-14).
         ty: Type,
     },
 }
@@ -279,9 +306,29 @@ pub struct Call {
     /// GEN-39e: what the call chooses, where its callee is a dispatch. That
     /// has no code of its own: a target runs one of the arms.
     pub dispatch: Option<Box<Dispatched>>,
+    /// RED-3, RED-5: what the callee combines, where that is core's own fold over a list
+    /// of a fixed size. A target that runs the callee's body does not need it.
+    pub fold: Option<Box<FixedFold>>,
+    /// MAP-7: what the callee does at each position, where that is core's own map over
+    /// lists of a fixed size. A target that runs the callee's body does not need it.
+    pub positions: Option<Box<FixedMap>>,
 }
 
 impl Call {
+    /// FN-17: what this wires where its callee is an anonymous graph, or why that has
+    /// no lowered form. `None` for any other callee.
+    pub fn anonymous(&self) -> Option<Result<AnonymousGraph<'_>, &selection::Unwritten>> {
+        let (Callee::Anonymous(function), Some(lowering)) = (&self.callee, &self.graph) else {
+            return None;
+        };
+        Some(lowering.as_ref().as_ref().map(|graph| AnonymousGraph {
+            at: function.at,
+            signature: anonymous_signature(function),
+            locals: &graph.body(&function.body).locals,
+            graph,
+        }))
+    }
+
     /// EXPR-2: written arguments first, then defaults in parameter order.
     /// Each index addresses the corresponding slot of the runtime call.
     pub fn evaluation_order(&self) -> Vec<(usize, &Input)> {
@@ -290,6 +337,19 @@ impl Call {
         order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
         order
     }
+}
+
+/// The function that a call of an anonymous graph wires (FN-14, FN-17).
+#[derive(Debug)]
+pub struct AnonymousGraph<'a> {
+    /// Where the function is written.
+    pub at: Location,
+    /// Its parameters, and after them what it captures.
+    pub signature: Signature,
+    /// The locals that the graph names.
+    pub locals: &'a [Local],
+    /// The graph.
+    pub graph: &'a GraphBody,
 }
 
 /// An ask of a mesh, as the graph that it stands in has it. One graph can be
@@ -375,7 +435,7 @@ pub struct Unwritten {
     pub at: Location,
     /// The catalogued form.
     pub reason: &'static Reason,
-    /// The missing parameter (UNIT-8) or a guarded operator (OPS-5).
+    /// What the reason's text names: a rule, a type or a guarded operator (OPS-5).
     pub parameter: Option<String>,
     /// A specialization whose limit the target can report (FN-17).
     pub instance: Option<Box<(Callee, Vec<Argument>)>>,
@@ -388,6 +448,17 @@ impl Unwritten {
             reason,
             parameter: None,
             instance: None,
+        }
+    }
+
+    /// A form that a check of `rule` rejects before lowering, so that no
+    /// checked program has it ([`reasons::RULED_OUT`]). It is a refusal and no
+    /// panic: lowering also reads the body of an instance that is rejected as
+    /// it is made (GEN-7), and that rejection is still to be shown.
+    pub(crate) fn ruled_out(at: Location, rule: &str) -> Self {
+        Self {
+            parameter: Some(rule.to_string()),
+            ..Self::new(at, &reasons::RULED_OUT)
         }
     }
 }
@@ -450,6 +521,7 @@ pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
         at: value.at,
         what: Wired::Struct {
             of,
+            input: asked.ty.clone(),
             ty: ty.clone(),
             operation,
         },
@@ -504,7 +576,7 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let root = place.place_root();
+            let root = place.assigned_root();
             let Some(local) = root.local_read() else {
                 return Ok(None);
             };
@@ -523,7 +595,7 @@ pub(crate) fn statement(
         } if !in_value => {
             let result = site
                 .result
-                .ok_or_else(|| Unwritten::new(*at, &reasons::WIRE_RETURN))?;
+                .ok_or_else(|| Unwritten::ruled_out(*at, "FN-7"))?;
             (
                 *at,
                 builder.connection(value, result)?,
@@ -559,7 +631,7 @@ pub(crate) fn statement(
         Stmt::Inject { local, at, .. }
             if site.locals[*local].kind != LocalKind::Inject(Injectable::GlobalState) =>
         {
-            return Err(Unwritten::new(*at, &reasons::WIRE_INJECT));
+            return Err(Unwritten::ruled_out(*at, "FN-9"));
         }
         _ => return Ok(None),
     };
@@ -644,7 +716,10 @@ impl<'a, 'p> Builder<'a, 'p> {
     /// The operand that is the ordinary value `value`.
     fn ordinary(&self, value: &Expr) -> Operand {
         Operand::Value {
-            value: Box::new(statement::ordinary(&self.here(), value)),
+            value: Box::new(Ordinary {
+                after: self.steps.len(),
+                ..statement::ordinary(&self.here(), value)
+            }),
         }
     }
 
@@ -702,12 +777,17 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     /// True where `from` is a connection of `atomic<Child>` given where
-    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3, TYPE-9).
+    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3,
+    /// TYPE-9), or of `atomic<Child?>` where `atomic<Parent?>` is (TYPE-14).
     pub(super) fn widens_atomic_struct(from: &Type, expected: &Type) -> bool {
         let (Type::Atomic(child), Type::Atomic(parent)) =
             (from.omission_removed(), expected.omission_removed())
         else {
             return false;
+        };
+        let (child, parent) = match (&**child, &**parent) {
+            (Type::Nullable(child), Type::Nullable(parent)) => (child, parent),
+            _ => (child, parent),
         };
         matches!(
             (&**child, &**parent),
@@ -733,9 +813,12 @@ impl<'a, 'p> Builder<'a, 'p> {
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
-        // it as it is.
-        if expr.widened
-            && let Type::Nullable(payload) = ty
+        // it as it is. TYPE-3: a connection of a struct that inherits from the T is
+        // one of it, and is taken so too.
+        if let Type::Nullable(payload) = ty
+            && (expr.widened
+                || self.is_connection_expr(expr)
+                    && crate::types::inherits(self.site.program, &expr.ty, payload))
         {
             // FN-3, TYPE-9: an ordinary value given to an `atomic<V>?` is the
             // constant of an `atomic<V>`, not of a structural V.
@@ -802,6 +885,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             Wired::Constant {
                 value,
                 ty: ty.clone(),
+                silent_null: false,
             },
             ty,
             false,
@@ -850,11 +934,12 @@ impl<'a, 'p> Builder<'a, 'p> {
                 } else {
                     StructOp::Cast
                 };
-                let input = self.port(value);
+                let of_value = self.port(value);
                 Ok(self.push(
                     expr.at,
                     Wired::Struct {
-                        of: input,
+                        of: of_value,
+                        input: value.ty.clone(),
                         ty: of.clone(),
                         operation,
                     },
@@ -868,6 +953,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                     expr.at,
                     Wired::Struct {
                         of,
+                        input: value.ty.clone(),
                         ty: expr.ty.clone(),
                         operation: StructOp::Proved,
                     },
@@ -898,7 +984,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Sequence(_)
             | ExprKind::Pairs(_) => self
                 .made(expr)
-                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
+                .ok_or_else(|| Unwritten::ruled_out(expr.at, "EXPR-9")),
             ExprKind::Capture {
                 call,
                 named,
@@ -911,7 +997,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                         Operand::Local { local: id }
                     }
                     ExprKind::Capture { .. } => self.port(capture)?,
-                    _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
+                    _ => return Err(Unwritten::ruled_out(capture.at, "ERR-7")),
                 };
                 Ok(self.push(
                     expr.at,
@@ -926,6 +1012,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } if statements.is_empty() => self.connection(tail, &expr.ty),
             ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
@@ -951,9 +1038,18 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ExprKind::Block {
                         statements,
                         value: Some(tail),
+                        ..
                     } => return Ok(self.block(expr, statements, tail)),
-                    ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
-                    ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
+                    ExprKind::Block { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "CTRL-10")));
+                    }
+                    ExprKind::Call {
+                        callee: Callee::Unread | Callee::UnreadWithConnection,
+                        ..
+                    } => &reasons::UNREAD_CALL,
+                    ExprKind::Call { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "FN-6")));
+                    }
                     ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
                     _ => &reasons::WIRE_CONNECTION,
                 };

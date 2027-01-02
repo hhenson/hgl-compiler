@@ -5,8 +5,8 @@
 //! FN-1: "a `const` parameter takes what is fixed when the graph is
 //! built. In composition that is any ordinary value." hgraph holds a
 //! node's configuration as `hgraph::Scalar<"name", T>`, and needs a scalar
-//! of its type registry for T, with `std::hash` and `==`, which its
-//! interning of identical nodes asks of it. It has one for its own
+//! of its type registry for T, with `std::hash` and `==` for atomic
+//! storage. It has one for its own
 //! scalars and any struct hgraph holds
 //! as a nominal bundle (`hgraph::native_bundle`, `structs::bundled`) that
 //! holds no `result`, which has no `std::hash` (`bundle`); the
@@ -32,19 +32,14 @@
 //! not hold as a bundle or cannot hash, an empty tuple or fixed list and one with an
 //! unsupported part among them, is held as `::hglrt::configured<T>`
 //! (`values.h`): the value whole, an atomic of hgraph's under the name of its
-//! C++ type, with the hash and the
-//! equality of the value. So two nodes whose configurations differ stay two,
-//! and two whose configurations are equal are one, as for any other
-//! configuration. hgraph compares native Float zero signs when interning
-//! nodes, directly and inside nominal bundles, tuples, fixed lists and their
-//! nullables. The compiler uses `nodes::unique` when an opaque HGL
-//! configuration may hide an `f64` from that comparison (NUM-2).
+//! C++ type. These wrappers and their hashes serve SDK transport. FN-3
+//! sharing compares typed arguments in libhglrt before SDK conversion,
+//! including error context, signed zero and NaNs at every depth.
 //!
-//! A value that holds an `error` at any depth is held as
-//! `::hglrt::identified<T>` (`collections.h`), whatever it is otherwise: its
-//! comparison takes in each error's context and place and each zero's sign,
-//! so that equal calls share a node and no other does (FN-3, ERR-4). One that
-//! can also hold an `any` or an abstract struct is wired with `nodes::unique`.
+//! A configuration containing an `error` uses `::hglrt::identified<T>`
+//! for SDK transport unless it also contains an `any` or an abstract struct.
+//! Call lookup compares the full error context and place in either case
+//! (FN-3, ERR-4, ERR-17).
 //!
 //! This is the boundary for configuration only. What the run's store holds
 //! natively is decided by the runtime library (`store_as_container`,
@@ -168,7 +163,7 @@ pub(super) fn bundle(program: &Program, ty: &Type) -> bool {
 /// True where a value of `ty`, a struct hgraph holds as a bundle or a part of
 /// one, holds a result at any depth. `seen` has the structs already walked,
 /// so each is walked once.
-fn holds_result(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+pub(super) fn holds_result(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
     match ty {
         Type::Result { .. } => true,
         Type::Tuple(positions) => positions.iter().any(|ty| holds_result(program, ty, seen)),
@@ -298,11 +293,9 @@ mod tests {
         VISITS_LEFT.set(usize::MAX);
     }
 
-    /// FN-3, ERR-4: hgraph interns a configuration with an error at any depth
-    /// by its identity. One that can also hide it in an `any` keeps its node.
+    /// FN-3, ERR-4: the SDK wrapper depends on whether the type is erased.
     #[test]
-    fn errors_are_interned_by_identity() {
-        use super::super::nodes::unique_configuration;
+    fn error_configuration_wrappers() {
         let program = Program::default();
         let list = |element| Type::List {
             element: Box::new(element),
@@ -317,17 +310,14 @@ mod tests {
             Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::F64)]),
         ] {
             assert_eq!(super::held(&program, &ty, "T"), "::hglrt::identified<T>");
-            assert!(!unique_configuration(&program, &ty));
         }
         let hidden = Type::Tuple(vec![Type::Error, Type::Scalar(Scalar::Any)]);
         assert_eq!(
             super::held(&program, &hidden, "T"),
             "::hglrt::configured<T>"
         );
-        assert!(unique_configuration(&program, &hidden));
         let plain = fixed(tuple(Type::Scalar(Scalar::I64)));
         assert_eq!(super::held(&program, &plain, "T"), "T");
-        assert!(!unique_configuration(&program, &plain));
     }
 
     /// FN-1: a set in an unsized list or a nullable is a scalar the library

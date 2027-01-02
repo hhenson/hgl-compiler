@@ -1,0 +1,14 @@
+module client
+
+use lower::{same}
+use grades::{Grade}
+
+const fn graded(label: str, rank: i64) -> tuple<Grade, i64> => (Grade(label: label, rank: rank), 1)
+
+test through {
+    assert same(graded("a", 1), graded("b", 1))
+    assert !same(graded("a", 1), graded("a", 2))
+}
+test whole { assert same(Grade(label: "a", rank: 1), Grade(label: "b", rank: 1)) }
+
+# eval-run: compiler, 2 tests: a generic function that compares by the `==` of a module it does not import

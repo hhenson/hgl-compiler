@@ -8,9 +8,10 @@
 //! analyser dispatches (pinned Core declares no `setattr_`, `setitem_` or
 //! `iadd_`).
 
-use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode, name_before_label};
 
 use super::super::origin::{TokenRole, TokenSite};
+use super::super::owner::LabelReturn;
 use super::super::terms::{
     Arm, Binder, CollectionMode, Head, Hook, Input, IterationKind, Literal, Match, Operand, Policy,
     Primitive, ReadMode, Role, Term, Use,
@@ -160,6 +161,7 @@ impl Lower<'_> {
         };
         let mut configuration = Vec::new();
         if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
             configuration = self.configuration(&config);
         }
         let after = operator
@@ -213,6 +215,13 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let value = kids.take(|_| true).map(|value| self.lower(&value));
+        if let Some((name, label)) = name_before_label(node) {
+            self.body.label_returns.push(LabelReturn {
+                at: name.span(),
+                name: name.text().to_string(),
+                label,
+            });
+        }
         let target = self.return_scope();
         self.set(id, Term::Leave { target, value });
         self.finish(node, Use { term: id, at: site }, kids)

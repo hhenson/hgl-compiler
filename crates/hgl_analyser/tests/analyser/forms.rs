@@ -394,17 +394,978 @@ fn a_candidate_keeps_the_operators_parameter_modifiers() {
     );
 }
 
-/// FN-15: an operator cannot declare var. That syntax has one
-/// declaration error before any candidate configuration is considered.
+/// GEN-6b.1, GEN-6b.2, GEN-23: a candidate that takes a parameter as another
+/// type than its operator gives it rejects where it is declared, uncalled.
 #[test]
-fn a_public_var_is_reported_only_on_the_operator() {
+fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
+    for (text, at) in [
+        // A type written by the operator, and an `any` that is narrowed.
+        (
+            "operator p(value: i64) -> i64\nimpl fn p(value: str) -> i64 => 1\n",
+            "3:11",
+        ),
+        (
+            "operator pick<R>(value: any) -> R\nimpl fn pick(value: i64) -> i64 => value + 1\n",
+            "3:14",
+        ),
+        (
+            "operator pick<R>(value: any) -> R\nimpl fn pick<T>(value: T) -> T => value\n",
+            "3:17",
+        ),
+        // An operator of core.
+        (
+            "struct Flag { on: bool }\nimpl const fn and_(lhs: Flag, rhs: Flag) -> bool => lhs.on && rhs.on\n",
+            "3:20",
+        ),
+        // The operator's parameters in another order.
+        (
+            "operator solo<R>(f: fn(i64) -> R, a: i64) -> R\nimpl fn solo<R>(a: i64, f: fn(i64) -> R) -> R => f(a + 100)\n",
+            "3:17",
+        ),
+        // TYPE-10: an extent is part of the type, in both directions.
+        (
+            "operator first<const N: i64>(xs: list<i64, N>) -> i64\nimpl const fn first(xs: list<i64>) -> i64 => xs[0]\n",
+            "3:21",
+        ),
+        (
+            "operator first<T>(xs: list<T>) -> T\nimpl const fn first(xs: list<i64, 2>) -> i64 => xs[0]\n",
+            "3:21",
+        ),
+        // One generic parameter bound to two types (#679).
+        (
+            "operator q<T>(a: T, b: T) -> str\nimpl const fn q(a: i64, b: str) -> str => b\n",
+            "3:25",
+        ),
+        (
+            "operator q<T>(a: T, b: T) -> i64 requires T in {i64}\nimpl const fn q(a: i64, b: str) -> i64 => a\n",
+            "3:25",
+        ),
+        (
+            "operator q<T>(a: T, b: T) -> i64\nimpl const fn q<U, V>(a: U, b: V) -> i64 => 1\n",
+            "3:29",
+        ),
+        (
+            "operator q<T>(pair: tuple<T, T>) -> i64\nimpl const fn q(pair: tuple<i64, str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator q<T>(xs: list<T>) -> i64\nimpl const fn q(xs: i64) -> i64 => xs\n",
+            "3:17",
+        ),
+        // GEN-2b: a generic value and an input, or another such value, that
+        // say two types of one generic parameter (#4796).
+        (
+            "operator only<const v: T, T>(x: T) -> i64\nimpl const fn only<const v: f64>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: T, T>(x: T) -> i64\nimpl const fn only<const v: f64, U>(x: U) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: list<T>, T>(x: T) -> i64\nimpl const fn only<const v: list<str>>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: T, const w: T, T>(x: i64) -> i64\nimpl const fn only<const v: i64, const w: f64>(x: i64) -> i64 => 1\n",
+            "3:40",
+        ),
+        // A generic value of a type that the operator writes (#5423).
+        (
+            "operator only<const v: i64>(x: i64) -> i64\nimpl const fn only<const v: f64>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: list<i64>>(x: i64) -> i64\nimpl const fn only<const v: list<str>>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: bool>(x: i64) -> i64\nimpl const fn only<U, const v: U>(x: i64) -> i64 => 1\n",
+            "3:29",
+        ),
+        (
+            "operator only<const v: i64>(x: i64) -> i64\nimpl const fn only<const v: i64?>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        // GEN-3c: the condition says what the pack in the value's type is (#5649).
+        (
+            "operator only<const v: tuple<i64, str>>(x: i64) -> i64\nimpl const fn only<const v: tuple<...Ts>, ...Ts>(x: i64) -> i64 requires tuple<...Ts> == tuple<i64, bool> => 1\n",
+            "3:26",
+        ),
+        // GEN-13b: a condition that states the type of a generic value, by its
+        // name or built, from either side, and of several types none (#5649).
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires str == type(N) => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires U == i64 && type(N) in {str} => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == list<i64> => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: list<i64>>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == list<str> => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) in {str, f64} => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == Mode => 1\nenum Mode { fast, slow }\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: T, T>(x: T) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str => 1\n",
+            "3:20",
+        ),
+        // GEN-3c, GEN-13b: every term holds, in any order, and terms that no
+        // type meets leave no type of the operator's (#5649).
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires U == str && type(N) in {i64, str} && type(N) == U => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires type(N) == U && type(N) in {i64, str} && U == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str && type(N) == bool => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == i64 && type(N) == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64?>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == i64 && type(N) == i64? => 1\n",
+            "3:20",
+        ),
+        // A `U` that is the value's type is one type for the input too.
+        (
+            "operator only<const N: i64>(x: str) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires type(N) == U => 1\n",
+            "3:26",
+        ),
+        // GEN-6b.1: no one type of `T` is among those of both values.
+        (
+            "operator only<const v: T, const w: T, T>(x: i64) -> i64\nimpl const fn only<v, w>(x: i64) -> i64 requires type(v) in {i64, str} && type(w) in {f64, bool} => 1\n",
+            "3:23",
+        ),
+        // A nullable that the operator does not declare.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
+            "3:17",
+        ),
+        // The input and the result of a function type.
+        (
+            "operator act(f: const fn(i64) -> i64) -> i64\nimpl const fn act(f: const fn(str) -> i64) -> i64 => 1\n",
+            "3:19",
+        ),
+        (
+            "operator act(f: const fn(i64) -> i64) -> i64\nimpl const fn act(f: const fn(i64) -> str) -> i64 => 1\n",
+            "3:19",
+        ),
+        // A configuration parameter, and a pack's element.
+        (
+            "operator set_to<T>{to: bool = false}(value: T) -> i64\nimpl const fn set_to{to: i64}(value: i64) -> i64 => to\n",
+            "3:22",
+        ),
+        (
+            "operator total(values: ...i64) -> i64\nimpl const fn total(values: ...str) -> i64 => 1\n",
+            "3:21",
+        ),
+        // GEN-6b.4 names `any`, and an `any?` is another type.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p(value: any?) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-3: a condition makes the candidate's own type another one.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p<U>(value: U) -> i64 requires U == str => 1\n",
+            "3:20",
+        ),
+        // GEN-10: a pack that nothing decides leaves the tuple a tuple.
+        (
+            "operator p<...Ps>(x: tuple<...Ps>) -> i64\nimpl const fn p(x: str) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-17: the candidate's callback says what `Ps[pos_zero]` is.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: str) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-17a: a named input has no position, and a written callback has no
+        // member beyond its inputs, whatever takes it.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\nimpl const fn p(f: const fn(item: i64) -> bool, x: i64) -> i64 => 1\n",
+            "3:49",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_one]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-17: two callbacks that reflect one pack take the same inputs.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p(f: const fn(i64) -> bool, g: const fn(str) -> bool) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-17: a callback that is written whole decides the pack. A pack of
+        // the candidate beside it is another type, as `U` beside `i64` is, in a
+        // callback, with bounds or without, and in a tuple.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 => 1\n",
+            "3:50",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}{2}) -> bool) -> i64 => 1\n",
+            "3:50",
+        ),
+        (
+            "operator p<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> i64 requires Ps[pos_zero] == i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, f: const fn(str) -> bool) -> i64 => 1\n",
+            "3:24",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64, ...{Qs}) -> bool, g: const fn(...{Qs}) -> bool) -> i64 => 1\n",
+            "3:59",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_one]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "3:43",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: tuple<...Ps>) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-17a: the first callback names the entries.
+        (
+            "const label: str = \"b\"\noperator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[label]) -> i64\nimpl const fn p(f: const fn(a: i64) -> bool, g: const fn(b: i64) -> bool, x: i64) -> i64 => 1\n",
+            "4:75",
+        ),
+        // GEN-10: no split gives the `i64` between two packs, and one pack has
+        // one sequence.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\nimpl const fn p(x: tuple<str, bool>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\nimpl const fn p(x: tuple<str, bool, i64, f64>) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-6b.1: one binding of both packs has to fit all the inputs.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, ...Bs>, y: tuple<...As, ...Bs>) -> i64\nimpl const fn p(x: tuple<i64>, y: tuple<str>) -> i64 => 1\n",
+            "3:32",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, ...Bs>, y: list<tuple<...Bs, ...As>>) -> i64\nimpl const fn p(x: tuple<i64, str>, y: list<tuple<i64, i64>>) -> i64 => 1\n",
+            "3:37",
+        ),
+        // GEN-10c: no split gives both packs two types, and a pack alone has
+        // no fewer than its operator admits.
+        (
+            "operator p<...As{2}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As{2}>(x: tuple<...As>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-10c: one pack of the candidate has one width in all its places.
+        (
+            "operator p<...As{1}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> i64\nimpl const fn p<...Qs>(x: tuple<...Qs, ...Qs>) -> i64 => 1\n",
+            "3:24",
+        ),
+        (
+            "operator p<...As{1}, ...Bs{2}>(x: tuple<...As>, y: tuple<...Bs>) -> i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, y: tuple<...Qs>) -> i64 => 1\n",
+            "3:41",
+        ),
+        // GEN-17b: a member of a pack that a tuple gives, whole or by its only
+        // split.
+        (
+            "operator p<...As{1:*}>(x: tuple<...As>, y: As[pos_zero]) -> i64\nimpl const fn p(x: tuple<str>, y: i64) -> i64 => 1\n",
+            "3:32",
+        ),
+        (
+            "operator p<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[pos_zero]) -> i64\nimpl const fn p(x: tuple<str, i64, bool>, y: i64) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-10c: a pack of one width does not hide the entry after it, and
+        // its own member is no other type.
+        (
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_one]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:49",
+        ),
+        (
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:49",
+        ),
+        // The first type of a pack that has at least one.
+        (
+            "operator p<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\nimpl const fn p<...Qs{1:*}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:51",
+        ),
+        // GEN-3c: the candidate's condition says what its callback takes.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<str> => 1\n",
+            "3:50",
+        ),
+        // A parameter that the candidate leaves out.
+        (
+            "operator two(a: i64, b: i64) -> i64\nimpl const fn two(a: i64) -> i64 => a\n",
+            "3:15",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{text}const pos_zero: i64 = 0\nconst pos_one: i64 = 1\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} operator/impl.parameter GEN-6")],
+            "{text}{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b.3, GEN-6b.4, GEN-6c.2, GEN-6d.2: what a candidate may write that
+/// is no other type than its operator's.
+#[test]
+fn a_candidate_binds_the_operators_generic_parameters() {
+    let checked = module(concat!(
+        "operator pick<T, R>(value: T) -> R\n",
+        "impl fn pick(value: i64) -> i64 => value\n",
+        "impl fn pick(value: any) -> i64 => 1\n",
+        "impl fn pick<V>(value: list<V>) -> V => value[0]\n",
+        "operator fixed(value: i64) -> i64\n",
+        "impl const fn fixed(value: any) -> i64 => 2\n",
+        // A nullable taken as required, and two readings of one `T`.
+        "operator choose<T>(value: T, zero: T? = null) -> T\n",
+        "impl const fn choose(value: i64, zero: i64) -> i64 => zero\n",
+        "impl const fn choose(value: f64?, zero: f64?) -> f64? => zero\n",
+        // An `any` beside the type that the other parameter binds.
+        "operator same<T>(a: T, b: T) -> i64\n",
+        "impl const fn same(a: any, b: i64) -> i64 => b\n",
+        "impl const fn same<U, V>(a: U, b: V) -> i64 requires U == str && V == str => 1\n",
+        "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+        "impl fn visit(f: fn(i64), a: i64) { f(a) }\n",
+        // A condition, and a callback, that give the operator's type.
+        "operator plain(value: i64) -> i64\n",
+        "impl const fn plain<U>(value: U) -> i64 requires U == i64 => 1\n",
+        // GEN-17a,b: pack_member takes an identifier even for a position.
+        "const pos_zero: i64 = 0\n",
+        "const pos_one: i64 = 1\n",
+        "const end_one: i64 = -1\n",
+        "const end_two: i64 = -2\n",
+        "operator first<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> i64\n",
+        "impl const fn first(f: const fn(i64) -> bool, x: i64) -> i64 => x\n",
+        "operator both<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> i64) -> i64\n",
+        "impl const fn both(f: const fn(i64) -> bool, g: const fn(i64) -> i64) -> i64 => 1\n",
+        // GEN-17a, FN-17b.2: the first callback names the entries, and the
+        // function given is free to name one that it leaves unnamed.
+        "const label: str = \"a\"\n",
+        "operator named<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, x: Ps[label]) -> i64\n",
+        "impl const fn named(f: const fn(a: i64) -> bool, g: const fn(b: i64) -> bool, x: i64) -> i64 => x\n",
+        "impl const fn named(f: const fn(str) -> bool, g: const fn(str) -> bool, x: str) -> i64 => 1\n",
+        "operator split<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\n",
+        "impl const fn split(x: tuple<str, i64, bool>) -> i64 => 1\n",
+        "operator turned<...As, ...Bs>(x: tuple<...As, ...Bs>, y: list<tuple<...Bs, ...As>>) -> i64\n",
+        "impl const fn turned(x: tuple<i64, str>, y: list<tuple<str, i64>>) -> i64 => 1\n",
+        // One pack of the candidate, in a tuple and in a callback.
+        "operator passed<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\n",
+        "impl const fn passed<...Qs>(x: tuple<...Qs>, f: const fn(...{Qs}) -> bool) -> tuple<...Qs> => x\n",
+        "operator passed_on<...Ps>(x: tuple<...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\n",
+        "impl const fn passed_on<...Qs>(x: tuple<i64, ...Qs>, f: const fn(i64, ...{Qs}) -> bool) -> tuple<i64, ...Qs> => x\n",
+        "operator repeat<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\n",
+        "impl const fn repeat(x: tuple<str, bool, i64, str>) -> i64 => 1\n",
+        // GEN-10c: the bounds of both packs admit one split.
+        "operator pairs<...As{2}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> tuple<...As>\n",
+        "impl const fn pairs(x: tuple<str, i64, bool, f64>) -> tuple<str, i64> => (x[0], x[1])\n",
+        "operator even<...As{1}, ...Bs{1}>(x: tuple<...As, ...Bs>) -> i64\n",
+        "impl const fn even<...Qs>(x: tuple<...Qs, ...Qs>) -> i64 => 1\n",
+        // GEN-17b: a member of a pack that the only split of a tuple gives.
+        "operator beside<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[pos_zero]) -> i64\n",
+        "impl const fn beside(x: tuple<str, i64, bool>, y: str) -> i64 => 1\n",
+        // GEN-10c, GEN-17a: the same members, from the start and from the end.
+        "operator ends<...Ps{2}>(x: tuple<...Ps>, y: Ps[end_two], z: Ps[pos_one], w: Ps[pos_zero]) -> i64\n",
+        "impl const fn ends<...Qs{1}>(x: tuple<...Qs, i64>, y: Qs[pos_zero], z: i64, w: Qs[end_one]) -> i64 => z\n",
+        "operator edges<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[pos_zero], z: list<tuple<...Ps>>) -> i64\n",
+        "impl const fn edges<...Qs{1:*}>(x: tuple<...Qs, i64>, y: Qs[pos_zero], z: list<tuple<...Qs, i64>>) -> i64 => 1\n",
+        "operator last<...Ps{1:*}>(x: tuple<...Ps>, y: Ps[end_one]) -> i64\n",
+        "impl const fn last<...Qs{1:*}>(x: tuple<i64, ...Qs>, y: Qs[end_one]) -> i64 => 1\n",
+        "operator told<...Ps{2}>(x: tuple<...Ps>, y: Ps[pos_zero]) -> i64\n",
+        "impl const fn told<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 requires Qs[pos_zero] == str => 1\n",
+        // GEN-3c: a condition that gives the callback the operator's inputs.
+        "operator agreed<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\n",
+        "impl const fn agreed<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<i64> => 1\n",
+        "operator single(values: ...i64) -> i64\n",
+        "impl const fn single(values: ...i64{1}) -> i64 => values[0]\n",
+        "operator bump<T>(value: T, by: i64) -> i64\n",
+        "impl const fn bump(var value: i64, const by: i64, twice: bool = false) -> i64 {\n",
+        "    value += by\n",
+        "    return value\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-6b.1, GEN-6d (#4796): a generic value binds the type parameter that its
+/// type names, for the result too, and agrees with an input as another input
+/// does.
+#[test]
+fn a_generic_value_binds_the_type_parameter_it_names() {
+    let checked = module(concat!(
+        "operator only<const v: T, T>(x: T) -> i64\n",
+        "impl const fn only<const v: f64>(x: f64) -> i64 => 1\n",
+        "impl const fn only<const v: U, U>(x: list<U>) -> i64 => 1\n",
+        "impl const fn only<const v: str, U>(x: U) -> i64 requires U == str => 1\n",
+        "impl const fn only<const v: bool>(x: any) -> i64 => 1\n",
+        "impl const fn only(x: i64) -> i64 => 1\n",
+        "operator kept<const v: T, T>(x: i64) -> T\n",
+        "impl const fn kept<const v: f64>(x: i64) -> f64 => v\n",
+        "operator held<const v: T, T>(x: i64) -> T\n",
+        "impl const fn held<const v: str>(x: i64) -> i64 => x\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:26 operator/impl.parameter GEN-6",
+            "m.hgl:11:45 operator/impl.result GEN-6",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6b.1, GEN-6b.4, GEN-6e (#5423): a generic value of a type that the
+/// operator writes is taken as that type, as required, or as `any`. An option
+/// of the candidate alone has no other to agree with.
+#[test]
+fn a_generic_value_keeps_the_type_its_operator_writes() {
+    let checked = module(concat!(
+        "operator same<const v: i64, const w: list<str>>(x: i64) -> i64\n",
+        "impl const fn same<const w: list<str>, const v: i64>(x: i64) -> i64 => v\n",
+        "operator required<const v: i64?>(x: i64) -> i64\n",
+        "impl const fn required<const v: i64>(x: i64) -> i64 => v\n",
+        "operator boxed<const v: i64>(x: i64) -> i64\n",
+        "impl const fn boxed<const v: any>(x: i64) -> i64 => 1\n",
+        "operator left_out<const v: i64>(x: i64) -> i64\n",
+        "impl const fn left_out<const own: f64 = 1.0>(x: i64) -> i64 => x\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3c, GEN-6b.1, GEN-13b (#5649): what the candidate's `requires` states
+/// for a pack in the type of a generic value, or for the type of a value
+/// written without one, is read before the value is compared.
+#[test]
+fn a_generic_value_has_the_type_its_requires_states() {
+    let checked = module(concat!(
+        "operator p<const v: tuple<i64, str>>(x: tuple<i64, str>) -> i64\n",
+        "impl const fn p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires tuple<...Ts> == tuple<i64, str> => 1\n",
+        "operator equal<const N: i64>(x: i64) -> i64\n",
+        "impl const fn equal<N>(x: i64) -> i64 requires type(N) == i64 => 1\n",
+        "operator listed<const N: i64>(x: i64) -> i64\n",
+        "impl const fn listed<N>(x: i64) -> i64 requires type(N) in {str, i64} => 1\n",
+        "operator built<const N: list<i64>>(x: i64) -> i64\n",
+        "impl const fn built<N>(x: i64) -> i64 requires type(N) == list<i64> => 1\n",
+        "operator required<const N: i64?>(x: i64) -> i64\n",
+        "impl const fn required<N>(x: i64) -> i64 requires type(N) == i64 => 1\n",
+        "operator stripped<const N: i64>(x: i64) -> i64\n",
+        "impl const fn stripped<N>(x: i64) -> i64 requires type(N) == strip_null(i64?) => 1\n",
+        "operator bound<const N: T, T>(x: T) -> i64\n",
+        "impl const fn bound<N>(x: str) -> i64 requires type(N) == str => 1\n",
+        // A term that need not hold, and one that says nothing of `N`'s type.
+        "operator either<const N: i64>(x: i64) -> i64\n",
+        "impl const fn either<N>(x: i64) -> i64 requires type(N) == str || type(N) == i64 => 1\n",
+        "operator bare<const N: i64>(x: i64) -> i64\n",
+        "impl const fn bare<N>(x: i64) -> i64 requires N == 1 => 1\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-6b.1, GEN-6b.5, GEN-6d, GEN-13b (#5649): of the types that a `requires`
+/// lists for the values of a candidate, one choice has to be its operator's for
+/// the inputs and the operator's `requires`. The result has to be the
+/// operator's for each such choice.
+#[test]
+fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
+    for (operator, candidate, code) in [
+        (
+            "p<const v: T, const w: T, T>(x: i64) -> i64",
+            "p<v, w>(x: i64) -> i64 requires type(v) in {i64, str} && type(w) in {str, f64} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, const w: T, T>(x: T) -> i64",
+            "p<v, w>(x: str) -> i64 requires type(v) in {i64, str} && type(w) in {f64, str} => 1",
+            None,
+        ),
+        (
+            "p<const N: str>(x: str) -> i64",
+            "p<N, U>(x: U) -> i64 requires U == str && type(N) in {i64, str} && type(N) == U => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T requires T in {str, bool}",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: list<T>, T>(x: T) -> T",
+            "p<v>(x: str) -> str requires type(v) in {list<i64>, list<str>} => x",
+            None,
+        ),
+        // The value's type says what `U` is, which the input gives `T`.
+        (
+            "p<const N: T, T>(x: T) -> i64 requires T in {i64, bool}",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && type(N) == str => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const N: T, T>(x: T) -> i64 requires T in {i64, bool}",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && type(N) == bool => 1",
+            None,
+        ),
+        // An input taken as `any`, or a nullable, leaves the value's type open.
+        (
+            "p<const v: T, T>(x: T) -> i64",
+            "p<v>(x: any) -> i64 requires type(v) in {i64, str} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: T?) -> i64",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64?, str} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> f64 requires type(v) in {i64, str} => 1.0",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> i64 requires T in {f64, bool}",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, f64} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> i64 requires T in {f64, bool}",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, str} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        // GEN-3c: the rest of the candidate's `requires` rules out a type.
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} && !(type(v) == i64) => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} && !(type(v) == str) => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {i64, str} && type(v) == U && U in {str, bool} => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: T) -> i64",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, str} && !(type(v) == i64) => 1",
+            Some("operator/impl.parameter GEN-6"),
+        ),
+        // GEN-6d: so it does for a parameter that says the value's type.
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {U, str} && U in {i64, str} && !(type(v) == i64) => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {U, str} && U in {i64, str} && !(type(v) == str) => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> i64",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && U in {i64, str} && !(U == i64) => 1",
+            Some("operator/impl.parameter GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> T",
+            "p<N, U>(x: U) -> str requires type(N) == i64 && U in {i64, str} && !(U == i64) => \"a\"",
+            None,
+        ),
+        // GEN-6b.5: the operator's `requires` asks for the value's type too.
+        (
+            "p<N>(x: i64) -> i64 requires type(N) in {str, bool}",
+            "p<N>(x: i64) -> i64 requires type(N) == i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N>(x: i64) -> i64 requires type(N) in {str, bool}",
+            "p<N>(x: i64) -> i64 requires type(N) in {i64, str} => 1",
+            None,
+        ),
+        (
+            "p<N, T>(x: T) -> i64 requires type(N) == T",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {str, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N, T>(x: T) -> i64 requires type(N) == T",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, bool} => 1",
+            None,
+        ),
+        (
+            "p<const N: i64?>(x: i64) -> i64 requires type(N) == i64?",
+            "p<N>(x: i64) -> i64 requires type(N) == i64 => 1",
+            None,
+        ),
+        // So it does for a type that the candidate writes. An `f64` takes `1`,
+        // and an `i64?` too, which is an `i64` for the operator.
+        (
+            "p<N, M>(x: i64) -> i64 requires type(N) == i64 && type(M) == str",
+            "p<N, const M: bool>(x: i64) -> i64 requires type(N) == i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N, M>(x: i64) -> i64 requires type(N) == i64 && type(M) == str",
+            "p<N, const M: str>(x: i64) -> i64 requires type(N) == i64 => 1",
+            None,
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == str",
+            "p<const M: f64>(x: i64) -> i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == i64",
+            "p<const M: f64>(x: i64) -> i64 => 1",
+            None,
+        ),
+        (
+            "p<M>(x: i64) -> i64 requires type(M) == i64",
+            "p<const M: i64?>(x: i64) -> i64 => 1",
+            None,
+        ),
+        (
+            "p<M, T>(x: T) -> i64 requires type(M) == i64",
+            "p<const M: U, U>(x: U) -> i64 requires U in {f64, bool} => 1",
+            None,
+        ),
+        (
+            "p<M, T>(x: T) -> i64 requires type(M) == str",
+            "p<const M: U, U>(x: U) -> i64 requires U in {f64, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        // GEN-10: the pack in the value's type is the one that `x` gives.
+        (
+            "p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires type(v) == tuple<i64, bool>",
+            "p<v>(x: tuple<i64, str>) -> i64 requires type(v) == tuple<i64, str> => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires type(v) == tuple<i64, str>",
+            "p<v>(x: tuple<i64, str>) -> i64 requires type(v) == tuple<i64, str> => 1",
+            None,
+        ),
+        // GEN-6b.5: what the operator requires is no proof that it is met.
+        (
+            "p<const N: i64, T>(x: T) -> i64 requires T == str",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> i64 requires T == str",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, str} => 1",
+            None,
+        ),
+    ] {
+        let checked = module(&format!("operator {operator}\nimpl const fn {candidate}\n"));
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .filter_map(|line| Some(line.split_once(' ')?.1.to_string()))
+            .collect();
+        let expected: Vec<_> = code.into_iter().collect();
+        assert_eq!(found, expected, "{candidate}: {}", checked.report);
+    }
+}
+
+/// GEN-6b.1, GEN-13 (#5649): the limit on the choices that are compared hides
+/// no value whose types are all others than its operator's, in any order, and
+/// whether the operator writes its type or an input binds it. A nullable input
+/// of another parameter leaves that type as it is.
+#[test]
+fn many_values_of_listed_types_hide_no_other_type() {
+    for (ty, generics, nullable) in [
+        ("i64", "", ["", ""]),
+        ("T", ", T", ["", ""]),
+        ("T", ", T, U", [", y: U?", ", y: i64?"]),
+    ] {
+        let [public_nullable, own_nullable] = nullable;
+        for other in [0, 10, 11] {
+            let values = |write: &dyn Fn(usize) -> String, separator: &str| {
+                (0..11).map(write).collect::<Vec<_>>().join(separator)
+            };
+            let public = values(&|n| format!("const v{n}: {ty}"), ", ");
+            let given = values(&|n| format!("v{n}"), ", ");
+            let listed = |n| {
+                if n == other {
+                    "{str, bool}"
+                } else {
+                    "{i64, str}"
+                }
+            };
+            let requires = values(&|n| format!("type(v{n}) in {}", listed(n)), " && ");
+            let checked = module(&format!(
+                "operator p<{public}{generics}>(x: {ty}{public_nullable}) -> i64\nimpl const fn p<{given}>(x: i64{own_nullable}) -> i64 requires {requires} => 1\n"
+            ));
+            let expected: Vec<_> = (other < 11)
+                .then(|| format!("m.hgl:3:{} operator/impl.parameter GEN-6", 17 + 4 * other))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                checked.summary(),
+                expected,
+                "{ty}{public_nullable}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-3c, GEN-6b.1, GEN-13 (#5649): a condition that leaves one of many values
+/// only another type than its operator's rejects at that value.
+#[test]
+fn a_type_ruled_out_beside_many_values_rejects() {
+    let values = |write: &dyn Fn(usize) -> String, separator: &str| {
+        (0..11).map(write).collect::<Vec<_>>().join(separator)
+    };
+    let public = values(&|n| format!("const v{n}: i64"), ", ");
+    let given = values(&|n| format!("v{n}"), ", ");
+    let listed = values(&|n| format!("type(v{n}) in {{i64, str}}"), " && ");
+    for (excluded, at) in [
+        ("type(v0) == i64", 0),
+        ("type(v10) == i64", 10),
+        ("type(v0) == i64 && type(v10) == i64", 10),
+    ] {
+        let checked = module(&format!(
+            "operator p<{public}>(x: i64) -> i64\nimpl const fn p<{given}>(x: i64) -> i64 requires {listed} && !({excluded}) => 1\n"
+        ));
+        let expected = format!("m.hgl:3:{} operator/impl.parameter GEN-6", 17 + 4 * at);
+        assert_eq!(
+            checked.summary(),
+            [expected],
+            "{excluded}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as
+/// `i64?` binds `T` to `i64?`. UNIT-8 permits either order in braces.
+#[test]
+fn a_nullable_input_never_hides_the_type_of_another() {
+    for nullable_first in [true, false] {
+        let list = |write: &dyn Fn(usize) -> [String; 2]| {
+            (0..7)
+                .flat_map(|n| {
+                    let [nullable, plain] = write(n);
+                    if nullable_first {
+                        [nullable, plain]
+                    } else {
+                        [plain, nullable]
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let generics = (0..7)
+            .map(|n| format!("T{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let public = list(&|n| [format!("a{n}: T{n}?"), format!("b{n}: T{n}")]);
+        let given = list(&|n| [format!("a{n}: i64"), format!("b{n}: i64?")]);
+        let checked = module(&format!(
+            "operator many<{generics}>{{{public}}}() -> i64\nimpl const fn many{{{given}}}() -> i64 => 1\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-10, GEN-13: the number of ways to split a tuple over several packs does
+/// not hide a fixed entry that no split gives.
+#[test]
+fn a_fixed_entry_after_many_packs_is_compared() {
+    let entries = vec!["str"; 40].join(", ");
+    for (generics, pattern) in [
+        (
+            "...As, ...Bs, ...Cs, ...Ds",
+            "...As, ...Bs, ...Cs, ...Ds, i64",
+        ),
+        ("...As, ...Bs, ...Cs", "...As, ...Bs, ...Cs, ...As, i64"),
+    ] {
+        let program = |last: &str| {
+            format!(
+                "operator p<{generics}>(x: tuple<{pattern}>) -> i64\nimpl const fn p(x: tuple<{entries}, {last}>) -> i64 => 1\n"
+            )
+        };
+        let checked = module(&program("str"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:17 operator/impl.parameter GEN-6"],
+            "{pattern}: {}",
+            checked.report
+        );
+        let checked = module(&program("i64"));
+        assert_eq!(checked.summary(), NONE, "{pattern}: {}", checked.report);
+    }
+}
+
+/// GEN-6b.5, GEN-17: the operator's condition is judged with the inputs that
+/// the candidate's callback writes. A name that the callback leaves out is
+/// still free (FN-17b.2).
+#[test]
+fn a_written_callback_honours_the_operators_requires() {
+    for (requires, candidate, rejects) in [
+        ("Ps[pos_zero] == i64", "p(f: const fn(str) -> bool)", true),
+        ("Ps[pos_zero] == i64", "p(f: const fn(i64) -> bool)", false),
+        (
+            "Ps[pos_zero] == i64",
+            "p<...Qs>(f: const fn(str, ...{Qs}) -> bool)",
+            true,
+        ),
+        (
+            "Ps[pos_zero] == i64",
+            "p<...Qs>(f: const fn(i64, ...{Qs}) -> bool)",
+            false,
+        ),
+        (
+            "each T in types(Ps) { T == i64 }",
+            "p(f: const fn(i64, str) -> bool)",
+            true,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(b: i64) -> bool)",
+            true,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(a: i64) -> bool)",
+            false,
+        ),
+        (
+            "\"a\" in arg_keys(Ps)",
+            "p(f: const fn(i64) -> bool)",
+            false,
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator p<...Ps>(f: const fn(...{{Ps}}) -> bool) -> i64 requires {requires}\nimpl const fn {candidate} -> i64 => 1\nconst pos_zero: i64 = 0\n"
+        ));
+        let expected: &[&str] = if rejects {
+            &["m.hgl:3:15 operator/impl.requires GEN-6"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{requires}, {candidate}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b.5, GEN-10: the operator's condition is judged with the packs that the
+/// only split of a tuple gives. Where there are more, none is chosen.
+#[test]
+fn the_only_split_of_a_tuple_honours_the_operators_requires() {
+    for (requires, given, rejects) in [
+        ("tuple<...As> == tuple<i64>", "str, i64, bool", true),
+        ("tuple<...As> == tuple<str>", "str, i64, bool", false),
+        ("tuple<...Bs> == tuple<str>", "str, i64, bool", true),
+        ("tuple<...As> == tuple<i64>", "i64, i64, i64", false),
+    ] {
+        let checked = module(&format!(
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64 requires {requires}\nimpl const fn p(x: tuple<{given}>) -> i64 => 1\n"
+        ));
+        let expected: &[&str] = if rejects {
+            &["m.hgl:3:15 operator/impl.requires GEN-6"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{requires}, {given}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b.4, GEN-6d, GEN-17: the result is judged with the types that the
+/// parameters bind together, an `any` beside an `i64` and the member of a
+/// written callback among them.
+#[test]
+fn an_input_that_binds_a_type_leaves_the_result_checked() {
+    for (text, at) in [
+        (
+            "operator p<T>(a: T, b: T) -> T\nimpl const fn p(a: any, b: i64) -> str => \"bad\"\n",
+            "3:36",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[pos_zero]) -> Ps[pos_zero]\nimpl const fn p(f: const fn(i64) -> bool, x: i64) -> str => \"bad\"\n",
+            "3:54",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nimpl const fn p(f: const fn(i64, i64) -> bool) -> tuple<i64, str> => (1, \"bad\")\n",
+            "3:51",
+        ),
+        // GEN-10: one split of the tuple decides both packs.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> tuple<...As>\nimpl const fn p(x: tuple<str, i64, bool>) -> tuple<bool> => (x[2],)\n",
+            "3:46",
+        ),
+    ] {
+        let checked = module(&format!("{text}const pos_zero: i64 = 0\n"));
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} operator/impl.result GEN-6")],
+            "{text}{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-15, GEN-6c: an operator may declare `var`, and a candidate that
+/// leaves it out is reported where it does.
+#[test]
+fn a_public_var_is_kept_by_the_candidate() {
     let checked = module(concat!(
         "operator store_value(var target: i64, value: i64)\n",
         "impl const fn store_value(target: i64, value: i64) {}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:22 function-kind/parameter.var FN-15"],
+        ["m.hgl:3:27 operator/impl.parameter GEN-6"],
         "{}",
         checked.report
     );
@@ -699,8 +1660,10 @@ fn a_result_contract_checks_repeated_bindings_beside_reflected_packs() {
         checked.summary(),
         [
             "m.hgl:3:70 operator/impl.result GEN-6",
+            "m.hgl:7:38 operator/impl.parameter GEN-6",
             "m.hgl:9:53 operator/impl.result GEN-6",
             "m.hgl:13:89 operator/impl.result GEN-6",
+            "m.hgl:15:42 operator/impl.parameter GEN-6",
         ],
         "{}",
         checked.report
@@ -896,10 +1859,14 @@ fn a_result_contract_leaves_unbound_sizes_open() {
         "operator generic<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn generic<const M: i64>(x: list<i64, M>) -> list<i64> => []\n",
     ));
-    // TYPE-10: M is fixed by the input even though its numeric value is symbolic.
+    // GEN-6b, TYPE-10: a list without an extent is not the operator's.
+    // M is fixed by the input even though its numeric value is symbolic.
     assert_eq!(
         checked.summary(),
-        ["m.hgl:7:57 operator/impl.result GEN-6"],
+        [
+            "m.hgl:3:27 operator/impl.parameter GEN-6",
+            "m.hgl:7:57 operator/impl.result GEN-6",
+        ],
         "{}",
         checked.report
     );
@@ -1859,7 +2826,7 @@ const fn named() -> result<i64, error> => apply_fallible(parse_lots, 5)";
     let plain = module(&source.replacen("result<i64, error>", "i64", 1));
     assert_eq!(
         plain.summary(),
-        ["m.hgl:8:58 type/type.mismatch FN-17"],
+        ["m.hgl:8:58 operator/operator.no_candidate FN-17"],
         "{}",
         plain.report
     );

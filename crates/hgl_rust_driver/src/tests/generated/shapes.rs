@@ -2,7 +2,8 @@
 
 use super::*;
 
-const SOURCE: &str = include_str!("../../../tests/goldens/shapes/shapes.hgl");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shapes/shapes.hgl");
 
 /// TIME-9a.1–2, EXPR-34.8–9: a leaf passes through graph calls with its
 /// fields. A cast and a test ask it as the graph is built, and an eval's trace
@@ -23,7 +24,12 @@ fn a_leaf_keeps_its_fields_through_graph_calls() {
         ("made", &["cell 0 6", "cell 2 8"]),
         ("nested", &["cell 0 10", "cell 1 11"]),
         ("chosen", &["cell 0 2", "cell 0 0"]),
-        ("null_child", &["cell 0 2", "cell 0 6", "cell 1 7"]),
+        (
+            "null_child",
+            &[
+                "cell 0 4", "cell 1 5", "cell 0 8", "cell 0 2", "cell 0 6", "cell 1 7",
+            ],
+        ),
         ("unknown", &["broke struct.unknown"; 2]),
         ("unknown_child", &["broke struct.unknown"]),
     ];

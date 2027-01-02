@@ -1,0 +1,53 @@
+# eval-run: compiler, 1 test: GEN-39g calls a dispatch on an entry of an atomic dictionary, inside the child of a map (#4514).
+module demo.dispatch_basket
+
+# The module `examples.dispatch_basket` of GEN-39g, but for the sum of the legs:
+# `reduce` of a dictionary is not written for hgraph yet (#370).
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Option : Instrument {
+    strike: f64
+    on: atomic<Instrument?> = null
+}
+
+struct Leg {
+    qty: f64
+    of: atomic<Instrument?> = null
+}
+
+struct Basket : Instrument { legs: atomic<dict<str, Leg>> }
+
+const fn ids(legs: dict<str, Leg>) -> dict<str, bool> {
+    var held: dict<str, bool> = {:}
+    for key, leg in legs { held[key] = true }
+    return held
+}
+
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 {
+    return spot
+}
+
+impl fn worth(what: atomic<Option>, spot: f64) -> f64 =>
+    worth(not_null(what.on), spot) - what.strike
+
+impl fn worth(what: atomic<Basket>, spot: f64) -> f64 {
+    let each = map(
+        fn(key: str, held: bool) =>
+            worth(not_null(what.legs[key].of), spot) * what.legs[key].qty,
+        ids(what.legs)
+    )
+    return each["a"] + each["b"]
+}
+
+fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
+
+test basket {
+    let share = Share(id: "a")
+    let option = Option(id: "b", strike: 2.0, on: share)
+    let legs = {"a": Leg(qty: 2.0, of: share), "b": Leg(qty: 1.0, of: option)}
+    let basket = Basket(id: "c", legs: legs)
+    assert eval book(what: [option, basket], spot: [5.0, _]) == [3.0, 13.0]
+}

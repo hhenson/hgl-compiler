@@ -18,10 +18,12 @@ dirs.workspace = true
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
 hgl_driver.workspace = true
+hgl_fetch.workspace = true
 hgl_hgraph.workspace = true
 hgl_lower.workspace = true
 hgl_runner.workspace = true
 hgl_source.workspace = true
+hgl_stamp_and_path.workspace = true
 object.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,6 +37,7 @@ same-file.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nix = { version = "0.32", features = ["fs", "process", "signal"] }
+rustix.workspace = true
 
 [lints]
 workspace = true

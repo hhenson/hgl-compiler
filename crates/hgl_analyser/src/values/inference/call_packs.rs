@@ -2,7 +2,7 @@
 //! result say of them, their defaults, and the entries read once their
 //! types are known (GEN-2, GEN-2b, FN-17). Part of [`super`].
 
-use super::{CallPacks, GivenArguments, Learned, Places, known_arguments};
+use super::{CallPacks, GivenArguments, Learned, Places, Source, known_arguments};
 use crate::body::TokenSite;
 use crate::declared::mentions;
 use crate::hir::{self, Expr};
@@ -11,7 +11,9 @@ use crate::values::fit::{not_null, whole};
 use crate::values::held::{publications, trace_input_type, trace_pack_type};
 use crate::values::operands::{SourceOperands, takes_its_type};
 use crate::values::requirements::Omitted;
-use crate::values::shared_packs::{Reflections, SharedPack};
+use crate::values::shared_packs::{
+    Reflections, SharedPack, entries_by_name, in_entry_order, key_name,
+};
 use crate::values::slots::{Slot, Takes};
 use crate::values::unification::{
     has_tuple_equation, infer, settle_tuple_inputs, tuple_pack_bindings,
@@ -169,14 +171,14 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let value = if matches!(places.patterns[index], Type::Trace { .. }) {
                 let slot = Slot {
-                    ty: trace_input_type(self.env.program, Type::Unknown),
+                    ty: trace_input_type(self.env.program, Type::Hole),
                     ..*slot
                 };
                 let place = Some((&slot, true));
                 self.argument(Some(index), &entry.value, place, Takes::Parameters)
                     .value
             } else if matches!(slot.ty, Type::Endpoint(_)) {
-                let place = Type::Endpoint(Box::new(Type::Unknown));
+                let place = Type::Endpoint(Box::new(Type::Hole));
                 self.read_at_place(places, &entry.value, &place)
             } else {
                 let value = self.read_source(&entry.value, None);
@@ -228,6 +230,11 @@ impl<'a> Typer<'a> {
                     .collect();
                 // GEN-2b: a tuple decides the width with the types.
                 let captured = captured.filter(|types| types.len() == of_pack.len());
+                // FN-8b: a callback gives the pack the order of its inputs.
+                let names = (of_pack.iter())
+                    .map(|(entry, _)| entry.pack.as_ref().and_then(|(_, key)| key_name(key)));
+                let keys = settled.map_or(&[][..], |pack| pack.keys.as_slice());
+                let own = entries_by_name(keys, names);
                 let mut pending_entry = false;
                 let entries: Vec<_> = (of_pack.into_iter().enumerate())
                     .map(|(position, (entry, value))| {
@@ -246,21 +253,24 @@ impl<'a> Typer<'a> {
                             .or_else(|| settled.and_then(|pack| pack.keys.get(position).cloned()))
                             .unwrap_or(hir::PackKey::Position(position));
                         let settled_ty = settled
-                            .and_then(|pack| pack.types.get(position).cloned())
+                            .and_then(|pack| pack.types.get(own[position]).cloned())
                             .filter(whole);
                         // A list written out takes its size from the tuple.
-                        let captured = captured.map(|types| types[position].clone());
+                        let captured = captured.and_then(|types| types.get(own[position]).cloned());
                         let ty = captured
                             .filter(whole)
                             .or(settled_ty)
                             .or_else(given_ty)
-                            .unwrap_or(Type::Unknown);
+                            .unwrap_or(Type::Hole);
                         if !whole(&ty) && !takes_its_type(&entry.value) {
                             pending_entry = true;
                         }
                         (key, ty)
                     })
                     .collect();
+                // GEN-10b.5: an `any` binds from the first match in the pack's
+                // order, not in the order the call writes the names.
+                let entries = in_entry_order(own, entries);
                 let mut pack = hir::TypePackArgument::keyed(index, entries);
                 pack.infer_from_arguments = in_generic_graph
                     && places
@@ -338,16 +348,33 @@ impl<'a> Typer<'a> {
                     &mut trial,
                 )
                 .defaults();
-            let unresolved = Argument::Type(Type::Unknown);
+            let unresolved = Argument::Type(Type::Hole);
             let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
-                (places.slots, &map, &defaulted),
+                places,
+                (&map, &defaulted),
                 (&mut given.assigned, &mut given.values),
             );
             given.rejected_dependent |= rejected;
             packs.bound = bound;
+            // FN-8b, ERR-9: the call reports the input it leaves out, and not
+            // the count or the types that follow. A spread can still give it
+            // until the instance expands its entries.
+            if !rejected
+                && !given.computed
+                && (self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none())
+                && self.leaves_out_fixed_input(
+                    (name, list),
+                    callable,
+                    &given.assigned,
+                    &given.values,
+                )
+            {
+                given.rejected_dependent = true;
+                packs.bound.clear();
+            }
             (packs.deferred_parts, packs.owned_faults) = deferred;
         }
         for (entry, value) in given.assigned.iter().zip(&given.values) {
@@ -362,6 +389,7 @@ impl<'a> Typer<'a> {
                 );
             }
         }
+        learned.record(Source::Argument);
         packs
     }
 
@@ -375,6 +403,7 @@ impl<'a> Typer<'a> {
         given: &GivenArguments,
         learned: &mut Learned,
         packs: &mut CallPacks,
+        takes: Takes,
     ) -> Vec<(hir::TypePackArgument, bool)> {
         let generics = places.generics;
         // GEN-3: later tuple evidence can determine a partition that an
@@ -387,10 +416,7 @@ impl<'a> Typer<'a> {
             .filter_map(|generic| {
                 (matches!(generic.kind, GenericKind::Pack { .. })
                     && learned.late.contains(&generic.at)
-                    && !given
-                        .source_contexts
-                        .iter()
-                        .any(|ty| mentions(ty, &[generic.at])))
+                    && !given.reads_at_source(generic.at))
                 .then_some(generic.at)
             })
             .collect();
@@ -408,12 +434,31 @@ impl<'a> Typer<'a> {
                 matches!(generics[index].kind, GenericKind::Type)
                     && learned.found[index].is_none()
                     && learned.late.contains(&at)
-                    && !given.source_contexts.iter().any(|ty| mentions(ty, &[at]))
+                    && !given.reads_at_source(at)
             })
             .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
         for index in held {
             learned.found[index] = None;
+        }
+        // By field, as `tuple_inputs` still borrows the evidence.
+        learned.sources.record(&learned.found, Source::Tuples);
+        // GEN-1c restricts fields to a bare T. GEN-2b.6 allows
+        // function arguments to widen through a settled tuple.
+        if takes == Takes::Parameters && !tuple_inputs.is_empty() {
+            // A type first decided by a tuple split also came from an
+            // argument. Leave written and expected bindings fixed.
+            let mut by_input = learned.by_argument.clone();
+            for (index, by_input) in by_input.iter_mut().enumerate() {
+                *by_input |= learned.sources.is(index, Source::Tuples);
+            }
+            super::widen_inputs(
+                &tuple_inputs,
+                generics,
+                &by_input,
+                &mut learned.found,
+                &|a, b| self.widens(a, b),
+            );
         }
         let captures =
             tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);

@@ -2,7 +2,7 @@
 //! emissions and refusals (TYPE-1, TYPE-8, TYPE-14, TYPE-16; #1296).
 
 use hgl_diagnostics::{Diagnostics, Severity};
-use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
+use hgl_hgraph::transpile_for;
 
 use super::{emit_with, module, read_bundled_program};
 
@@ -112,6 +112,45 @@ fn boxing_checks_the_whole_type_before_its_parts() {
     }
 }
 
+/// OPS-14, TYPE-8: each singleton tuple contributes one recorded member
+/// comparison on the path to the abstract leaf.
+#[test]
+fn boxing_deeply_nested_tuples_of_abstract_values() {
+    let nested = (0..20).fold("Quote".to_owned(), |ty, _| format!("tuple<{ty}>"));
+    module(&format!(
+        "module m
+abstract struct Quote {{ price: i64 }}
+struct Bid : Quote {{}}
+const fn wrap(x: {nested}) -> any => x
+"
+    ));
+}
+
+/// OPS-14, TYPE-8: a core abstract comparison must leave the declared
+/// comparison in another position of the tuple visible.
+#[test]
+fn boxing_checks_declared_siblings_of_abstract_members() {
+    for ty in ["tuple<Ordered, Quote>", "tuple<Quote, Ordered>"] {
+        let source = format!(
+            "module m
+abstract struct Quote {{ price: i64 }}
+struct Bid : Quote {{}}
+struct Ordered {{ rank: i64 }}
+impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equivalent
+const fn wrap(x: {ty}) -> any => x
+"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `{ty}`");
+        assert_eq!(emitted.reported.len(), 1, "{:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].contains(&expected),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// TYPE-3, TYPE-6, TYPE-8, OPS-2: field and leaf candidates both
 /// matter, and a different application of the parent stays available.
 #[test]
@@ -131,13 +170,19 @@ impl const fn compare_(lhs: Ordered, rhs: Ordered) -> CmpResult => CmpResult.equ
 const fn wrap(x: Base<Grade>) -> any => x
 const fn plain(x: Base<i64>) -> any => x
 const fn other(x: Other) -> any => x
+const fn nested(x: list<Other>) -> any => x
 "#,
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert_eq!(emitted.reported.len(), 2, "{:?}", emitted.reported);
-    for part in ["Grade", "Ordered"] {
-        let expected = format!("with declared equality for `{part}`");
+    // TYPE-8, OPS-14: core compares the list, but Ordered overrides the leaf.
+    assert_eq!(emitted.reported.len(), 3, "{:?}", emitted.reported);
+    for (ty, part) in [
+        ("Base<Grade>", "Grade"),
+        ("Other", "Ordered"),
+        ("list<Other>", "Ordered"),
+    ] {
+        let expected = format!("boxing `{ty}` into `any` with declared equality for `{part}`");
         assert!(
             emitted
                 .reported
@@ -230,18 +275,26 @@ test sequenced {
 #[test]
 fn held_application_configuration_checks_the_default() {
     let emitted = emit_with(
-        &[(
-            "m.hgl",
-            r#"application m
-struct Grade { rank: i64 }
+        &[
+            (
+                "lib.hgl",
+                r#"module lib
+export struct Grade { rank: i64 }
 impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+"#,
+            ),
+            (
+                "m.hgl",
+                r#"application m
+use lib::{Grade}
 fn counted(const n: i64, const p: any = Grade(rank: 1 + 1)) -> i64 {
     return n
 }
 const divisor: i64 = 2
 eval counted(n: 6 // divisor)
 "#,
-        )],
+            ),
+        ],
         &hgl_hgraph::runtime::provides,
     );
     assert!(
@@ -342,53 +395,6 @@ test scoped {
         "{:?}",
         emitted.reported
     );
-}
-
-/// UNIT-13, UNIT-14, TYPE-8: constants have no specialized body. Each
-/// application must still check their boxes against its own candidates.
-#[test]
-fn only_the_application_with_custom_equality_refuses_shared_constants() {
-    let lib = r#"module lib
-export struct Grade { rank: i64 }
-export const low: any = Grade(rank: 1)
-export const high: any = Grade(rank: 2)
-"#;
-    for custom in ["p", "q"] {
-        let app = |name: &str| {
-            let declarations = if custom == name {
-                "use lib::{Grade, low, high}\nimpl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true"
-            } else {
-                "use lib::{low, high}"
-            };
-            format!(
-                "application {name}\n{declarations}\nconst fn same() -> bool => low == high\nfn compared() -> bool => same()\neval compared()\n"
-            )
-        };
-        let emitted = emit_with(
-            &[("lib.hgl", lib), ("p.hgl", &app("p")), ("q.hgl", &app("q"))],
-            &hgl_hgraph::runtime::provides,
-        );
-        for path in ["p", "q"] {
-            let blocked = emitted
-                .output
-                .applications
-                .iter()
-                .find(|app| app.path == path)
-                .unwrap()
-                .blocked
-                .as_ref();
-            if path == custom {
-                assert!(
-                    blocked
-                        .is_some_and(|report| report.message.contains("boxing `Grade` into `any`")),
-                    "{:?}",
-                    emitted.reported
-                );
-            } else {
-                assert!(blocked.is_none(), "{:?}", emitted.reported);
-            }
-        }
-    }
 }
 
 /// TYPE-3, TYPE-6, TYPE-8: substitution alone produces the two parent
@@ -493,8 +499,8 @@ const fn indirect<T>(x: T) -> any => pack(Envelope<T>(item: x))
 }
 
 /// GEN-8, UNIT-14, TYPE-8: the library owns the instance, but only the
-/// requesting application can see Grade and its equality. The run has
-/// no call edge to the instance.
+/// requesting application makes one of Grade, which has an equality. The run
+/// has no call edge to the instance.
 #[test]
 fn imported_standalone_instance_uses_the_requesting_application() {
     let library = r#"module lib
@@ -505,13 +511,14 @@ export const fn wrap<T>(x: T) -> any {
     return value
 }
 "#;
+    let grades = r#"module grades
+export struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+"#;
     for requester in ["p", "q"] {
         let application = |name: &str| {
             let declarations = if requester == name {
-                r#"use lib::{wrap}
-struct Grade { rank: i64 }
-impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-instantiate wrap<Grade>"#
+                "use lib::{wrap}\nuse grades::{Grade}\ninstantiate wrap<Grade>"
             } else {
                 "use lib::{wrap}\ninstantiate wrap<i64>"
             };
@@ -521,6 +528,7 @@ instantiate wrap<Grade>"#
         };
         let emitted = emit_with(
             &[
+                ("grades.hgl", grades),
                 ("lib.hgl", library),
                 ("p.hgl", &application("p")),
                 ("q.hgl", &application("q")),
@@ -783,12 +791,7 @@ fn boxing_does_not_record_structural_equality_in_the_analysed_program() {
         "m.hgl",
         "module m\nstruct Plain { item: i64 }\nconst fn box_plain(x: Plain) -> any => x\n",
     )]);
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let equalities = program.equalities.borrow().clone();
     transpile_for(
         &lowered,
@@ -813,12 +816,7 @@ fn refused_past_null_errors(text: &str) -> Vec<String> {
         );
     }
     let mut reported = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut reported,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut reported);
     transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,
@@ -909,11 +907,10 @@ fn any_and_nullable_any_emit_in_value_code() {
     );
 }
 
-/// TYPE-8, TYPE-14, NUM-2 (#1296): temporal `any` forms stay refused, and a
-/// node taking `const p: any` wraps its configuration in `configured<any>`
-/// without interning across hidden `f64` zero signs.
+/// TYPE-8, TYPE-14, FN-3, NUM-2: temporal `any` forms stay refused. Lookup
+/// receives the complete box so it can distinguish hidden zero signs.
 #[test]
-fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
+fn temporal_any_stays_refused_and_any_config_reaches_call_lookup() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -957,8 +954,11 @@ fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
         "expected const p: any to use hglrt::configured:\n{unit}"
     );
     assert!(
-        unit.contains("wire_unique_") || unit.contains("unique"),
-        "expected const p: any node wiring to disable interning for hidden f64 zero signs:\n{unit}"
+        unit.contains(concat!(
+            "::hglrt::shared_node<::hgl::m_hgl::m_::n_::takes_config_hgl::impl_>",
+            "(wiring_, ::hglrt::configured<::hglrt::any>{p_hgl}, x_hgl)"
+        )),
+        "expected call lookup with the boxed configuration and input:\n{unit}"
     );
 }
 
@@ -1079,6 +1079,8 @@ fn boxed_delta_construction_and_abstract_fields() {
                 "const fn publish_null() -> delta<any?> => delta<any?>(value: null)\n",
                 "const fn publish_opt(p: any?) -> delta<any?> => delta<any?>(value: p)\n",
                 "const fn empty_quotes(xs: list<Quote>) -> set<any> => {xs,}\n",
+                // OPS-14, TYPE-8: a tuple also selects core for its abstract member.
+                "const fn tagged(x: tuple<i64, Quote>) -> any => x\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -1368,33 +1370,41 @@ fn a_compile_time_argument_compares_two_nullable_boxes() {
     assert!(unit.contains(" == "), "{unit}");
 }
 
-/// OPS-2, TYPE-8 (#4510): the lift in such an argument boxes its payload,
-/// and is refused where the box would lose an `==` the program declares.
+/// EXPR-6, GEN-8, GEN-13 (#4571): `&&` and `||` of such comparisons are
+/// written as C++ writes them. What they give, in a graph too, is in the
+/// fixture `audit.joined_box_comparisons`.
+#[test]
+fn a_compile_time_argument_connects_comparisons_of_boxes() {
+    for symbol in ["&&", "||"] {
+        let unit = module(&format!(
+            "module m\n{ARGUMENT_BOXES}\
+             const OTHER: any? = 1\n\
+             test joined {{\n    \
+             let read = flag<(!(LEFT == RIGHT) {symbol} (LEFT != OTHER))>()\n    \
+             assert read\n}}\n"
+        ));
+        assert!(unit.contains(&format!(" {symbol} ")), "{unit}");
+    }
+}
+
+/// OPS-2, TYPE-8, GEN-8 (#4510, #5384): the box in such an argument holds a
+/// struct whose `==` the program declares. The analyser refuses the argument,
+/// so the box does not lose that `==`.
 #[test]
 fn a_compile_time_argument_boxes_no_struct_with_declared_equality() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "module m\n",
-                "struct Grade { rank: i64 }\n",
-                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true\n",
-                "const fn missing<T>() -> T? => null\n",
-                "const GRADE: Grade? = missing<Grade>()\n",
-                "const TEXT: str? = missing<str>()\n",
-                "const LEFT: any? = GRADE\n",
-                "const RIGHT: any? = TEXT\n",
-                "const fn flag<const enabled: bool>() -> bool => enabled\n",
-                "test compared { assert flag<(LEFT == RIGHT)>() }\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
+    let source = concat!(
+        "module m\n",
+        "struct Grade { rank: i64 }\n",
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true\n",
+        "const fn missing<T>() -> T? => null\n",
+        "const GRADE: Grade? = missing<Grade>()\n",
+        "const TEXT: str? = missing<str>()\n",
+        "const LEFT: any? = GRADE\n",
+        "const RIGHT: any? = TEXT\n",
+        "const fn flag<const enabled: bool>() -> bool => enabled\n",
+        "test compared { assert flag<(LEFT == RIGHT)>() }\n",
     );
-    let reason = emitted.blocked("compared").expect("the box is refused");
-    assert!(
-        reason.contains("boxing `Grade` into `any` with declared equality for `Grade`"),
-        "{reason}"
-    );
+    assert_eq!(errors_of(source), unvalued_at(source, "(LEFT == RIGHT)"));
 }
 
 /// Two boxes whose values a generic call leaves to the run, and an instance
@@ -1408,8 +1418,9 @@ const RIGHT: any? = TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
 ";
 
-/// OPS-2, GEN-5, TYPE-14 (#4510): a declared equality for the box, or for
-/// the nullable box alone, is not replaced by the box's own.
+/// OPS-2, GEN-5, GEN-8, TYPE-14 (#4510, #5384): a declared equality for the
+/// box, or for the nullable box alone, is not replaced by the box's own. The
+/// analyser refuses the argument.
 #[test]
 fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
     for ty in ["any", "any?"] {
@@ -1418,17 +1429,96 @@ fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
              impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n\
              test compared {{ assert !flag<(LEFT == RIGHT)>() }}\n"
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        let reason = emitted.blocked("compared").expect("the box is refused");
-        assert!(
-            reason.contains("a comparison of boxes in a compile-time argument"),
-            "{ty}: {reason}"
-        );
+        let expected = unvalued_at(&source, "(LEFT == RIGHT)");
+        assert_eq!(errors_of(&source), expected, "{ty}");
     }
 }
 
-/// TST-1, TYPE-8 (#4510): a test's own equality reaches the comparison
-/// through an ordinary helper. A test that does not call it stays runnable.
+/// Two required boxes whose values a generic call leaves to the run, and
+/// optional boxes of the same two values.
+const REQUIRED_BOXES: &str = "\
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const TEXT: str = given<str>(\"a\")
+const LEFT: any = NUMBER
+const RIGHT: any = TEXT
+const LEFT_OPTIONAL: any? = NUMBER
+const RIGHT_OPTIONAL: any? = TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
+const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+";
+
+/// A module that makes `compared` in the test that declares an equality of two
+/// `ty`, and in another test.
+fn compared_beside_an_equality(compared: &str, ty: &str) -> String {
+    format!(
+        "module m\n{REQUIRED_BOXES}\
+         test scoped {{\n    \
+         impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => true\n    \
+         let read = {compared}\n    \
+         assert read || !read\n}}\n\
+         test plain {{\n    \
+         let read = {compared}\n    \
+         assert read || !read\n}}\n"
+    )
+}
+
+/// OPS-2, TYPE-8, GEN-8 (#4580, #5384): a declared equality for `any` may take
+/// two required boxes, and either one may take a comparison with an `any?`,
+/// however its value was given. The analyser refuses each at the argument, or
+/// at the call that makes the instance. TST-1: what one test declares is a
+/// candidate for every test of the module.
+#[test]
+fn a_compile_time_argument_compares_required_boxes_by_their_own_type() {
+    let (any, either) = (&["any"][..], &["any", "any?"][..]);
+    for (compared, refused, declared) in [
+        ("flag<(LEFT == RIGHT)>()", "(LEFT == RIGHT)", any),
+        ("flag<(LEFT != RIGHT)>()", "(LEFT != RIGHT)", any),
+        ("required<LEFT, RIGHT>()", "required<LEFT, RIGHT>()", any),
+        (
+            "flag<(LEFT_OPTIONAL == RIGHT_OPTIONAL)>()",
+            "(LEFT_OPTIONAL == RIGHT_OPTIONAL)",
+            either,
+        ),
+        (
+            "flag<(LEFT == RIGHT_OPTIONAL)>()",
+            "(LEFT == RIGHT_OPTIONAL)",
+            either,
+        ),
+        ("optional<LEFT, RIGHT>()", "optional<LEFT, RIGHT>()", either),
+    ] {
+        for ty in declared {
+            let source = compared_beside_an_equality(compared, ty);
+            let expected = unvalued_at(&source, refused);
+            assert_eq!(expected.len(), 2, "one in each test");
+            assert_eq!(errors_of(&source), expected, "{compared} {ty}");
+        }
+    }
+}
+
+/// OPS-2, TYPE-8, GEN-8 (#4580, #5766): two required boxes are compared as
+/// `any`, which a declared equality for `any?` alone does not take, as in the
+/// direct comparison. What the comparison gives is in the fixture
+/// `audit.required_box_equality`.
+#[test]
+fn an_equality_of_nullable_boxes_leaves_required_boxes_comparable() {
+    for compared in [
+        "flag<(LEFT == RIGHT)>()",
+        "flag<(LEFT != RIGHT)>()",
+        "required<LEFT, RIGHT>()",
+    ] {
+        let source = compared_beside_an_equality(compared, "any?");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        for name in ["scoped", "plain"] {
+            assert_eq!(emitted.blocked(name), None, "{compared} {name}");
+        }
+    }
+}
+
+/// TST-1, TYPE-8, GEN-8 (#4510, #5384): a test's own equality reaches the
+/// comparison through an ordinary helper, and the analyser refuses the test's
+/// call of it. A test that does not call it has no error.
 #[test]
 fn a_test_equality_reaches_boxes_compared_in_an_argument() {
     for ty in ["any", "any?"] {
@@ -1440,62 +1530,264 @@ fn a_test_equality_reaches_boxes_compared_in_an_argument() {
              assert !same()\n}}\n\
              test plain {{ assert true }}\n"
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert!(
-            emitted.blocked("scoped").is_some_and(
-                |reason| reason.contains("a comparison of boxes in a compile-time argument")
-            ),
-            "{ty}: {:?}",
-            emitted.reported
-        );
-        assert_eq!(emitted.blocked("plain"), None);
+        // Only the call ends its line with `same()`.
+        let call = unvalued_at(&source, "same()\n");
+        assert_eq!(errors_of(&source), call, "{ty}");
     }
 }
 
-/// UNIT-14, TYPE-8 (#4510): the first or the second application's private
-/// equality blocks that application alone, not the shared instance.
+/// TYPE-8, TYPE-14, TYPE-9, TST-5, RUN-1 (#2082): a temporal `any` or `any?`
+/// has no form on the target yet. Each eval and application that needs one is
+/// refused by the type's name, before any C++ is compiled.
 #[test]
-fn only_the_application_with_custom_equality_refuses_compared_boxes() {
-    let library = format!(
-        "module lib\n{ARGUMENT_BOXES}\
-         export const fn same() -> bool => flag<(LEFT == RIGHT)>()\n"
-    );
-    for (custom, ty) in [("p", "any"), ("p", "any?"), ("q", "any"), ("q", "any?")] {
-        let application = |name: &str| {
-            let equality = if custom == name {
-                format!("impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n")
-            } else {
-                String::new()
-            };
-            format!(
-                "application {name}\nuse lib::{{same}}\n{equality}\
-                 fn compared() -> bool => same()\neval compared()\n"
-            )
-        };
-        let emitted = emit_with(
-            &[
-                ("lib.hgl", &library),
-                ("p.hgl", &application("p")),
-                ("q.hgl", &application("q")),
-            ],
-            &hgl_hgraph::runtime::provides,
+fn temporal_boxes_are_refused_at_each_boundary() {
+    for ty in ["any", "any?"] {
+        let reason = format!(" of `{ty}`");
+        let source = format!(
+            "module m\n\
+             fn taken(x: {ty}) -> i64 {{ when {{ return 1 }} }}\n\
+             fn given(x: i64) -> {ty} {{ when {{ return x }} }}\n\
+             fn source() -> {ty} {{ yield 1us: 1 }}\n\
+             const fn seen(x: i64, p: {ty}) -> i64 => x\n\
+             fn plain(x: i64) -> i64 => x\n\
+             test input {{ assert eval taken(x: [1]) == [1] }}\n\
+             test output {{ assert eval given(x: [1]) == [1] }}\n\
+             test yielded {{ assert eval source() == [1us: 1] }}\n\
+             test lifted {{ assert eval seen(x: [1], p: [1]) == [1] }}\n\
+             test other {{ assert eval plain(x: [1]) == [1] }}\n"
         );
-        for path in ["p", "q"] {
-            let application = emitted
-                .output
-                .applications
-                .iter()
-                .find(|application| application.path == path)
-                .unwrap();
-            assert_eq!(
-                application.blocked.as_ref().is_some_and(|report| report
-                    .message
-                    .contains("a comparison of boxes in a compile-time argument")),
-                path == custom,
-                "{custom} {ty} {path}: {:?}",
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        for test in ["input", "output", "yielded", "lifted"] {
+            assert!(
+                emitted
+                    .blocked(test)
+                    .is_some_and(|message| message.contains(&reason)),
+                "{ty} {test}: {:?}",
                 emitted.reported
             );
-            assert_eq!(application.blocked.is_some(), path == custom);
         }
+        assert_eq!(emitted.blocked("other"), None);
+
+        let source =
+            format!("application m\nfn entry() -> {ty} {{ yield 1us: 1 }}\neval entry()\n");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert!(
+            emitted.output.applications[0]
+                .blocked
+                .as_ref()
+                .is_some_and(|report| report.message.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// FN-14, RED-5, TYPE-8, TYPE-14 (#2082): an ordered fold holds a captured
+/// box as the configuration it is. A captured connection of one is refused at
+/// the callback, in a graph that has no such input of its own.
+#[test]
+fn an_ordered_fold_captures_a_box_as_configuration() {
+    for (ty, held) in [
+        ("any", "::hglrt::any"),
+        ("any?", "::std::optional<::hglrt::any>"),
+    ] {
+        let weigh =
+            format!("const fn weigh(acc: i64, member: i64, p: {ty}) -> i64 => acc + member\n");
+        let callback = "fn(acc: i64, member: i64) => weigh(acc, member, p)";
+        let unit = module(&format!(
+            "module m\n{weigh}\
+             fn fold(xs: list<i64>, const p: {ty}) -> i64 => reduce({callback}, xs, 0)\n"
+        ));
+        assert!(
+            unit.contains(&format!("::hglrt::captures<{held}>")),
+            "{unit}"
+        );
+        let source = format!(
+            "module m\n{weigh}\
+             fn made(x: i64) -> {ty} {{ when {{ return x }} }}\n\
+             fn fold(xs: list<i64>, x: i64) -> i64 {{\n    \
+             let p = made(x)\n    \
+             return reduce({callback}, xs, 0)\n}}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let refusal = format!(
+            "{} the hgraph target does not write a temporal value of `{ty}` yet",
+            place_of(&source, callback)
+        );
+        assert!(
+            emitted.reported.contains(&refusal),
+            "{refusal}\n{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// Where `part` first begins in `source`, the file `m.hgl`, as
+/// `file:line:column`. Both are ASCII.
+fn place_of(source: &str, part: &str) -> String {
+    place_at(source, source.find(part).expect("the part is written"))
+}
+
+/// The place of the byte `offset` in `source`, as [`place_of`] gives it.
+fn place_at(source: &str, offset: usize) -> String {
+    let before = &source[..offset];
+    let line = before.matches('\n').count() + 1;
+    let column = before.len() - before.rfind('\n').map_or(0, |end| end + 1) + 1;
+    format!("m.hgl:{line}:{column}")
+}
+
+/// The errors that the front end and the analyser report for `source`, the
+/// file `m.hgl`, each as `file:line:column category/code rule`.
+fn errors_of(source: &str) -> Vec<String> {
+    let (sources, _, diagnostics) = read_bundled_program(&[("m.hgl", source)]);
+    (diagnostics.as_slice().iter())
+        .filter(|report| report.severity == Severity::Error)
+        .map(|report| {
+            let file = sources.file(report.primary.file);
+            format!(
+                "{}:{} {}/{} {}",
+                file.name(),
+                file.line_col(report.primary.span.start),
+                report.category.as_str(),
+                report.code.as_str(),
+                report.rule.unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+/// GEN-8: the error, as [`errors_of`] gives it, of a generic argument with no
+/// value at each place where `part` is written in `source`.
+fn unvalued_at(source: &str, part: &str) -> Vec<String> {
+    (source.match_indices(part))
+        .map(|(offset, _)| {
+            let place = place_at(source, offset);
+            format!("{place} type/generic.argument_constant GEN-8")
+        })
+        .collect()
+}
+
+/// TYPE-8, TYPE-14, GEN-5k, UNIT-8 (#2082): the default of an `any` that a
+/// call leaves out is boxed whole. A graph, an eval and an application are
+/// each a program of its own, whose one call of `g` is given the box.
+#[test]
+fn an_omitted_default_is_boxed_whole() {
+    const BLOCK: &str = "::hglrt::constant_value<::hglrt::any>([&]() -> ::hglrt::any { return ";
+    let node = "fn g(x: i64, const n: any = NONE) -> i64 { when { return x } }\n";
+    let graph = format!("module m\n{node}fn wired(x: i64) -> i64 => g(x)\n");
+    let eval = format!("module m\n{node}test t {{ assert eval g(x: [1]) == [1] }}\n");
+    let application =
+        "application m\nfn g(const n: any = NONE) -> i64 { yield 1s: 1 }\neval g()\n".to_string();
+    // What the call gives before the default: the wiring, and `x` if it has one.
+    for (path, source, before) in [
+        ("graph", graph, 2),
+        ("eval", eval, 2),
+        ("application", application, 1),
+    ] {
+        let source = source.replacen("m\n", "m\nconst NONE: i64? = null\n", 1);
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{path}");
+        let mut calls = 0;
+        for file in &emitted.output.files {
+            for call in file.text.split("::w_::g_hgl(wiring_").skip(1) {
+                calls += 1;
+                let given = call
+                    .splitn(before + 1, ", ")
+                    .nth(before)
+                    .unwrap_or_default();
+                // EXPR-2: a default held first is given by its name.
+                let name = given.split([')', ',']).next().unwrap_or_default();
+                let operand = if name.starts_with("argument_") {
+                    let held = format!("const ::hglrt::any {name} = ");
+                    file.text.split(&held).nth(1).unwrap_or_default()
+                } else {
+                    given
+                };
+                // FN-1: a constant argument is evaluated in one block, which
+                // gives the box itself.
+                let operand = operand.strip_prefix(BLOCK).unwrap_or(operand);
+                assert!(
+                    operand.starts_with("::hglrt::any::box_nullable(::hgl::m_hgl::m_::NONE_hgl())"),
+                    "{path}: {given}\n{}",
+                    file.text
+                );
+            }
+        }
+        assert_eq!(calls, 1, "{path}");
+    }
+}
+
+/// TYPE-8, TYPE-14, EXPR-5, EXPR-20, GEN-5, RUN-6, UNIT-8 (#2082): the
+/// analyser refuses a box where a concrete configuration, a packed `bool` or a
+/// bound of the run is expected, and a `null` where an `any` is. Each program
+/// is accepted with a value of the type its place expects.
+#[test]
+fn boundaries_reject_boxes_during_analysis() {
+    const MISMATCH: &str = "type/type.mismatch EXPR-5";
+    const NULL: &str = "type/type.mismatch TYPE-14";
+    const NO_CANDIDATE: &str = "operator/operator.no_candidate GEN-5";
+    // `@` stands before the place reported, and `VALUE` for what is given.
+    for (text, bad, good, finding) in [
+        (
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => @VALUE && x && y\n",
+            "p",
+            "x",
+            MISMATCH,
+        ),
+        (
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => x && y && @VALUE\n",
+            "p",
+            "x",
+            MISMATCH,
+        ),
+        (
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => @all_(VALUE, x, y)\n",
+            "p",
+            "x",
+            NO_CANDIDATE,
+        ),
+        (
+            "module m\nfn g(x: i64, const n: i64) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: @VALUE) == [1] }\n",
+            "boxed()",
+            "1",
+            MISMATCH,
+        ),
+        (
+            "module m\nfn g(x: i64, const n: any) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: @VALUE) == [1] }\n",
+            "null",
+            "1",
+            NULL,
+        ),
+        (
+            "module m\nfn g(x: i64, const n: any = @VALUE) -> i64 => x\n\
+             test t { assert eval g(x: [1]) == [1] }\n",
+            "null",
+            "1",
+            NULL,
+        ),
+        (
+            "application m\nfn g(const n: i64) -> i64 { yield 1s: n }\neval g(n: @VALUE)\n",
+            "boxed()",
+            "1",
+            MISMATCH,
+        ),
+        (
+            "application m\nfn g() -> i64 { yield 1s: 1 }\n\
+             inject run_config{length: @VALUE}\neval g()\n",
+            "boxed()",
+            "3s",
+            MISMATCH,
+        ),
+    ] {
+        let text = text.replacen("m\n", "m\nconst fn boxed() -> any => 1\n", 1);
+        let place = place_of(&text, "@");
+        let findings = |value: &str| -> Vec<String> {
+            let source = text.replace('@', "").replace("VALUE", value);
+            errors_of(&source)
+        };
+        assert_eq!(findings(bad), [format!("{place} {finding}")], "{text}");
+        assert_eq!(findings(good), Vec::<String>::new(), "{text}");
     }
 }

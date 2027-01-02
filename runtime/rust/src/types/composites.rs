@@ -4,7 +4,8 @@
 use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hasher};
 
-use super::{Compare, ListView, Part, Reader, Value, Writer};
+use super::{Compare, ListView, Part, Reader, Value, Writer, write_nested};
+use crate::Tolerance;
 
 // TYPE-14: a null is a value. OPS-2 gives nullable equality but no
 // compare_ candidate. TYPE-1 allows hashing a nullable part of a key.
@@ -32,9 +33,23 @@ impl<T: Value> Value for Option<T> {
             _ => false,
         }
     }
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        match (self, expected) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.close(b, within),
+            _ => false,
+        }
+    }
     fn write_text(&self, out: &mut String, nested: bool) {
         if let Some(value) = self {
             value.write_text(out, nested);
+        } else {
+            out.push_str("null");
+        }
+    }
+    fn write_literal(&self, out: &mut String) {
+        if let Some(value) = self {
+            value.write_literal(out);
         } else {
             out.push_str("null");
         }
@@ -59,6 +74,18 @@ impl<T: Value> Value for Option<T> {
     fn own(view: Self::View<'_>) -> Self {
         view.map(T::own)
     }
+}
+
+/// `[1, 2]`, each item by `write`.
+fn write_list<T>(items: &[T], out: &mut String, write: fn(&T, &mut String)) {
+    out.push('[');
+    for (index, item) in items.iter().enumerate() {
+        if index != 0 {
+            out.push_str(", ");
+        }
+        write(item, out);
+    }
+    out.push(']');
 }
 
 impl<T: Value> Value for Vec<T> {
@@ -102,15 +129,15 @@ impl<T: Value> Value for Vec<T> {
         }
         self.len() == other.len() && self.iter().zip(other).all(|(x, y)| x.equal(y))
     }
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        let mut pairs = self.iter().zip(expected);
+        self.len() == expected.len() && pairs.all(|(x, y)| x.close(y, within))
+    }
     fn write_text(&self, out: &mut String, _: bool) {
-        out.push('[');
-        for (index, item) in self.iter().enumerate() {
-            if index != 0 {
-                out.push_str(", ");
-            }
-            item.write_text(out, true);
-        }
-        out.push(']');
+        write_list(self, out, write_nested);
+    }
+    fn write_literal(&self, out: &mut String) {
+        write_list(self, out, T::write_literal);
     }
     fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         writer.list(self)
@@ -219,23 +246,17 @@ macro_rules! value_struct {
             }
             true $(&& <$ty as $crate::types::Value>::equal(&self.$field, &other.$field))*
         }
+        fn close(&self, expected: &Self, within: &mut $crate::Tolerance) -> bool {
+            let _ = (expected, &within);
+            true $(&& <$ty as $crate::types::Value>::close(&self.$field, &expected.$field, within))*
+        }
         fn write_text(&self, out: &mut String, _: bool) {
-            if !$tuple { out.push_str(Self::NAME); }
-            out.push('(');
-            // FMT-5. Shadow the separator after each position, even when
-            // the previous conversion appended no characters.
-            let _separator = "";
-            $(
-                out.push_str(_separator);
-                let _separator = ", ";
-                if !$tuple {
-                    out.push_str($label);
-                    out.push_str(": ");
-                }
-                <$ty as $crate::types::Value>::write_text(&self.$field, out, true);
-            )*
-            if $tuple && Self::PARTS.len() == 1 { out.push(','); }
-            out.push(')');
+            $crate::value_struct!(@parts self, out, $tuple, $crate::types::write_nested,
+                $($field => $label),*);
+        }
+        fn write_literal(&self, out: &mut String) {
+            $crate::value_struct!(@parts self, out, $tuple, $crate::types::Value::write_literal,
+                $($field => $label),*);
         }
         fn write(&self, writer: &mut $crate::types::Writer<'_>) -> Option<()> {
             if Self::PARTS.is_empty() { writer.word(0)?; }
@@ -246,6 +267,25 @@ macro_rules! value_struct {
             if Self::PARTS.is_empty() && reader.word()? != 0 { return None; }
             Some(($(<$ty as $crate::types::Value>::read(reader)?,)*))
         }
+    };
+    // The body of both texts. `$write` adds each part.
+    (@parts $this:expr, $out:expr, $tuple:expr, $write:path, $($field:tt => $label:expr),*) => {
+        if !$tuple { $out.push_str(Self::NAME); }
+        $out.push('(');
+        // FMT-5. Shadow the separator after each position, even when
+        // the previous conversion appended no characters.
+        let _separator = "";
+        $(
+            $out.push_str(_separator);
+            let _separator = ", ";
+            if !$tuple {
+                $out.push_str($label);
+                $out.push_str(": ");
+            }
+            $write(&$this.$field, $out);
+        )*
+        if $tuple && Self::PARTS.len() == 1 { $out.push(','); }
+        $out.push(')');
     };
 }
 

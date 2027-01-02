@@ -1142,7 +1142,7 @@ fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
             "    requires add_(T, T)\n",
             "=> scaled(price, value, zero)\n",
             "fn floored<T>(price: T, floor: T) -> T\n",
-            "    requires add_(T, T)\n",
+            "    requires add_(T, T) && T in struct\n",
             "    expect floor + floor == price raises \"order.floor\"\n",
             "{\n",
             "    when all_valid(price) { return price }\n",
@@ -1377,6 +1377,30 @@ fn written_of(program: &hgl_analyser::Program, name: &str) -> Vec<String> {
         .iter()
         .map(|line| line.written.clone())
         .collect()
+}
+
+/// SDOC-9, TST-3, TYPE-12, TYPE-14: a runnable example checks the
+/// local as a test does, without a second report for its nullable type.
+#[test]
+fn an_example_reports_a_non_ordinary_local_once() {
+    let (_, diagnostics) = analyse_clean(
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+/**
+Examples:
+    > ~~~hgl
+    > let v: Recent? = null
+    > assert true
+    > ~~~
+*/
+export const fn helper() -> i64 => 1
+"#,
+    );
+    let [finding] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(finding.code.as_str(), "type.not_ordinary");
+    assert_eq!(finding.rule, Some("TYPE-12"));
 }
 
 /// SDOC-9, FN-20, EXPR-1: a line in a runnable example keeps its condition

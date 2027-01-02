@@ -24,7 +24,6 @@ fn check(text: &str) -> Outcome {
     let file = sources.add("illustration.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
     let tokens: Vec<Token> = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
 
     for diagnostic in diagnostics.as_slice() {
         // Every lexical rejection is a `parse` code of the diagnostic
@@ -190,6 +189,16 @@ fn a_fraction_of_a_microsecond_is_rejected() {
 #[test]
 fn tenor_units_out_of_order_are_rejected() {
     rejected("6M1Y", literal::codes::TENOR_INVALID, "LEX-28");
+}
+
+#[test]
+fn tenor_counts_over_i64_are_rejected_once() {
+    for text in [
+        "const over: tenor = 9223372036854775808B",
+        "const sum: tenor = 768614336404564650Y8M",
+    ] {
+        rejected(text, literal::codes::TENOR_INVALID, "LEX-28");
+    }
 }
 
 #[test]

@@ -4,9 +4,11 @@ use std::fs;
 
 use super::{argument, hgl_in, scratch, text, write};
 
-const SOURCE: &str = include_str!("fixtures/full/places/demo.string_append.hgl");
+const SOURCE: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/places/demo.string_append.hgl"
+);
 const OTHER_PLACES: &str =
-    include_str!("../../../../spec/hgl_core/tests/conformance/runtime/string_append.hgl");
+    hgl_test_paths::fixture!("spec/hgl_core/tests/conformance/runtime/string_append.hgl");
 
 /// TYPE-1 and EXPR-3: the loop appends directly, and safe chains do not
 /// build any concatenation. Other places keep their selected operation.
@@ -56,18 +58,41 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
     }
     assert!(!joined.contains("add__str_str"), "{joined}");
 
-    for place in [
-        "saved_hgl",
-        "held_hgl",
-        "record_hgl.text_hgl",
-        "::hglrt::item(items_hgl, 0)",
+    // ERR-17.3: the operation is called in a lambda that holds its place in
+    // the source, and what the lambda gives is assigned.
+    for (place, read) in [
+        ("saved_hgl", "saved_hgl, ::hglrt::checked_whole(input_hgl)"),
+        ("held_hgl", "held_hgl, ::hglrt::checked_whole(input_hgl)"),
+        (
+            "record_hgl.text_hgl",
+            "record_hgl.text_hgl, ::hgraph::Str{\"f\"}",
+        ),
+        ("    text_hgl", "text_hgl, ::hgraph::Str{\"+\"}"),
     ] {
+        let (_, assigned) = written
+            .split_once(&format!("{place} = [&]() -> decltype(auto) {{"))
+            .unwrap_or_else(|| panic!("{place}"));
+        let (assigned, _) = assigned.split_once("}();").unwrap();
         assert!(
-            written.contains(&format!("{place} = ::hglrt::add__str_str(")),
-            "{place}"
+            assigned.contains(&format!("return ::hglrt::add__str_str({read});")),
+            "{place}: {assigned}"
         );
     }
-    assert!(written.contains("text_hgl = ::hglrt::add__str_str(text_hgl, ::hgraph::Str{\"+\"});"));
+    // EXPR-7, ERR-17.3: a place that may fail is looked up after its operand.
+    let (_, element) = written
+        .split_once("\n    ::hglrt::item(items_hgl, 0, ")
+        .unwrap();
+    let (element, _) = element
+        .split_once("::hglrt::testing::statement();")
+        .unwrap();
+    let (_, element) = element
+        .split_once(" = [&] { const ::hgraph::Str argument_01_ = ::hgraph::Str{\"e\"}; ")
+        .unwrap_or_else(|| panic!("{element}"));
+    assert!(
+        element.starts_with("const ::hgraph::Str& argument_00_ = ::hglrt::item(items_hgl, 0, ")
+            && element.contains("return ::hglrt::add__str_str(argument_00_, argument_01_);"),
+        "{element}"
+    );
 }
 
 /// The only `for` loop of an emitted C++ function: its header (up to the
@@ -183,12 +208,18 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
         assert!(!candidate.contains("text_hgl"), "{candidate}");
         let (header, body, outside) = only_loop(candidate);
         // The gather traversal's one in-place append, of a list
-        // comprehension or of `append(parts, ...)`.
+        // comprehension or of `append(parts, ...)`, which holds the converted
+        // member first (ERR-17.3) and takes `parts` by reference.
         let appends: Vec<&str> = body
             .lines()
             .filter(|line| {
                 line.contains(".emplace_back(")
-                    || line.contains("fn_append<::hgraph::Str>(parts_hgl, ")
+                    || line
+                        .split_once("; auto& ")
+                        .and_then(|(_, place)| place.split_once(" = parts_hgl; "))
+                        .is_some_and(|(place, call)| {
+                            call.contains(&format!("fn_append<::hgraph::Str>({place}, "))
+                        })
             })
             .collect();
         assert_eq!(appends.len(), 1, "{body}");

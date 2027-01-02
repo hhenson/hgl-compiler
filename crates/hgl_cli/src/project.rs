@@ -1,23 +1,21 @@
-//! Selects program roots before source discovery (LIB-12). The CLI reads
-//! local manifests and a lock, and never resolves releases or fetches here.
+//! Selects program roots before source discovery (LIB-12). The CLI reads the
+//! local manifests and a lock, and never resolves releases here. A tree the
+//! lock holds that is not in the cache is fetched at its commit (LIB-11).
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
+pub(super) use hgl_cli::project_roots::own_roots;
+use hgl_cli::project_roots::roots;
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
-use hgl_driver::tree::{SourcePath, Tree, TreeKind};
-use hgl_fetch::Cache;
-use hgl_manifest::{
-    LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Requirement, Source, Warning, check_in_step,
-    compiler_release, find_manifest,
-};
+use hgl_driver::tree::{MISSING_STD, SourcePath};
+use hgl_fetch::{Cache, Event, Missing};
+use hgl_manifest::{MANIFEST_FILE, Manifest, Requirement, find_manifest, manifest_in};
 
 use crate::{Cli, Command};
 
@@ -32,6 +30,11 @@ pub(super) struct ProjectArgs {
     /// Use libraries that require a later compiler release (LIB-13).
     #[arg(long)]
     ignore_library_compiler: bool,
+
+    /// Fetch nothing: stop where a library the lock holds is not in the
+    /// cache (LIB-11).
+    #[arg(long)]
+    offline: bool,
 
     /// The directory of the project's manifest, where the roots came from
     /// one. It is no option: `resolve` sets it.
@@ -58,7 +61,8 @@ pub(super) fn given_root() -> impl TypedValueParser<Value = SourcePath> {
 }
 
 /// LIB-12: explicit roots bypass discovery even beside an invalid manifest.
-pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
+/// `quiet` leaves out the lines of the trees that are fetched.
+pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode> {
     let (name, args) = match command {
         Command::Check(args) => ("check", &mut args.project),
         Command::Doc(args) => ("doc", &mut args.project),
@@ -95,20 +99,35 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
     };
     let hgl_manifest::Parsed {
         manifest: project,
-        mut warnings,
+        warnings,
     } = Manifest::read_project(&file).map_err(failure)?;
-    if prepare && in_cache(&project) {
+    if prepare && in_cache(project.directory()) {
         return Err(failure(format!(
             "{}: a fetched library's tree is never changed (LIB-11)",
             project.directory().display()
         )));
     }
+    let mut warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    let missing = if args.offline {
+        Missing::Refuse
+    } else {
+        Missing::Fetch
+    };
     args.roots = roots(
         &project,
         name == "test",
         args.ignore_library_compiler,
+        missing,
         Cache::from_environment,
         &mut warnings,
+        &mut |event| {
+            if let Event::Library(line) = event
+                && !quiet
+            {
+                // Standard output is the command's own.
+                eprintln!("hgl: {line}");
+            }
+        },
     )
     .map_err(failure)?;
     // LIB-6: report unknown keys even if a selected directory fails to resolve.
@@ -125,165 +144,124 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
     Ok(())
 }
 
-/// Whether `project` is a library's tree in the cache, entered by hand.
-fn in_cache(project: &Manifest) -> bool {
-    let canonical = |path: &Path| path.canonicalize().ok();
-    let cache = Cache::from_environment().ok();
-    cache
-        .and_then(|cache| canonical(cache.root()))
-        .zip(canonical(project.directory()))
-        .is_some_and(|(cache, project)| project.starts_with(cache))
+/// Whether `path` is in the cache, where each library's tree is as it was
+/// fetched (LIB-11). Links are followed.
+pub(super) fn in_cache(path: &Path) -> bool {
+    cache_directory()
+        .zip(path.canonicalize().ok())
+        .is_some_and(|(cache, path)| path.starts_with(cache))
 }
 
-fn failure(message: impl std::fmt::Display) -> ExitCode {
+/// The directory that holds the trees of all fetched libraries (LIB-11), with
+/// its links resolved. `None` where nothing has made it yet.
+pub(super) fn cache_directory() -> Option<PathBuf> {
+    let cache = Cache::from_environment().ok()?;
+    cache.root().canonicalize().ok()
+}
+
+/// Whether `directory`, which has its links resolved, is the root `NAME/COMMIT`
+/// of a fetched tree in the cache (LIB-11). The cache holds an inventory for
+/// it, which a damaged tree no longer matches. Any other directory below the
+/// cache, including a nested directory inside a fetched checkout, is an
+/// ordinary `path` library whose manifest can name local dependencies (LIB-7).
+fn is_fetched_root(directory: &Path) -> bool {
+    let Some(root) = cache_directory() else {
+        return false;
+    };
+    let Ok(relative) = directory.strip_prefix(&root) else {
+        return false;
+    };
+    let mut below = relative.iter();
+    let (Some(name), Some(commit), None) = (below.next(), below.next(), below.next()) else {
+        return false;
+    };
+    let (Some(name), Some(commit)) = (name.to_str(), commit.to_str()) else {
+        return false;
+    };
+    Cache::new(root).placed(name, commit)
+}
+
+/// The directories of the project's `path` libraries, those for its tests and
+/// those that only a library names included (LIB-7, LIB-10). Links are
+/// resolved. No lock is asked for. A directory that is not there is left out.
+/// One with no manifest names no other, and nor does the root of a fetched
+/// tree, unless the project is in that tree too. Any other fault of either is
+/// refused, as the libraries it may name are not known.
+pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
+    // `chain` goes over both tables. A library's own test table is not read:
+    // it is for that library's tests only.
+    let tables = project.dependencies.iter();
+    let mut next = local(
+        project.directory(),
+        tables.chain(&project.test_dependencies),
+    );
+    // LIB-9: a `rev` or a `path` of the project decides its library, and what
+    // a library names for that one does not count.
+    let decided = |name: &str| {
+        project
+            .requirement(name)
+            .is_some_and(|own| !matches!(own, Requirement::Release { .. }))
+    };
+    let own = project.directory().canonicalize();
+    let own = own.map_err(|error| format!("{}: {error}", project.directory().display()))?;
+    let mut found = BTreeSet::new();
+    while let Some(written) = next.pop() {
+        let directory = match written.canonicalize() {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", written.display())),
+        };
+        // `insert` is false for one that was found before, as in a cycle.
+        if !found.insert(directory.clone()) {
+            continue;
+        }
+        // A fetched library's root names no directory (LIB-7), so its manifest
+        // leads to no other library. The tests of a project may name one in its
+        // tree. A nested directory inside a fetched checkout used by `path` is
+        // an ordinary library and may name local directories.
+        if is_fetched_root(&directory) && !own.starts_with(&directory) {
+            continue;
+        }
+        let Some(file) = manifest_in(&directory).map_err(|error| error.to_string())? else {
+            continue;
+        };
+        let library = Manifest::read(&file)
+            .map_err(|error| error.to_string())?
+            .manifest;
+        let named = library.dependencies.iter();
+        next.extend(local(&directory, named.filter(|(name, _)| !decided(name))));
+    }
+    Ok(found)
+}
+
+/// The directories that the `path` entries of the manifest in `base` name.
+fn local<'a>(
+    base: &Path,
+    entries: impl Iterator<Item = (&'a String, &'a Requirement)>,
+) -> Vec<PathBuf> {
+    entries
+        .filter_map(|(_, entry)| match entry {
+            Requirement::Path { path } => Some(base.join(path)),
+            Requirement::Release { .. } | Requirement::Rev { .. } => None,
+        })
+        .collect()
+}
+
+pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("hgl: {message}");
     ExitCode::from(EXIT_FAILED)
 }
 
-/// LIB-12: include test roots and test-only libraries only for `hgl test`.
-/// Each root has the tree of its manifest. `cache` is called only for a
-/// library that is fetched, as a project without one needs no cache.
-fn roots(
-    project: &Manifest,
-    test: bool,
-    ignore_compiler: bool,
-    cache: impl Fn() -> Result<Cache, String>,
-    warnings: &mut Vec<Warning>,
-) -> Result<Vec<SourcePath>, String> {
-    let mine = tree(project, TreeKind::Project, None);
-    let mut roots = source_roots(project, &mine)?;
-    if test && let Some(tests) = &project.tests {
-        let mine = tree(project, TreeKind::Tests, None);
-        roots.extend(tests.iter().map(|path| root(&mine, path)));
-    }
-    let (lock, mut paths) = checked_lock(project, warnings)?;
-    let Some(lock) = lock else { return Ok(roots) };
-
-    let compiler = compiler_release();
-    for library in lock.libraries {
-        if library.test && !test {
-            continue;
-        }
-        let name = &library.name;
-        let release = match &library.source {
-            Source::Path { .. } => None,
-            Source::Release { release, .. } => Some(release.to_string()),
-            Source::Rev { rev, .. } => Some(rev.clone()),
-        };
-        let (manifest, kind) = match library.source {
-            // check_in_step verified the name and path against the project.
-            Source::Path { .. } => (
-                paths.remove(name).expect("checked path manifest"),
-                TreeKind::Path,
-            ),
-            Source::Release { commit, .. } | Source::Rev { commit, .. } => {
-                // LIB-11: use only the commit in the lock, even for a tag.
-                Cache::check_name(name)?;
-                let cache = cache()?;
-                if !cache.has(name, &commit) {
-                    return Err(fetch(format!(
-                        "library `{name}` at {commit} is missing from the cache"
-                    )));
-                }
-                let file = cache.tree(name, &commit).join(MANIFEST_FILE);
-                let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
-                warnings.extend(parsed.warnings);
-                (parsed.manifest, TreeKind::Fetched)
-            }
-        };
-        manifest
-            .check_library_name(name)
-            .map_err(|error| error.to_string())?;
-        // LIB-13, FND-12: the override skips only this comparison.
-        if !ignore_compiler
-            && manifest.needs_later_compiler(&compiler)
-            && let Some(wanted) = manifest.library.as_ref().and_then(|table| table.compiler)
-        {
-            return Err(format!(
-                "library `{name}` needs compiler {wanted}, and this compiler is {compiler}. \
-                 Upgrade or pass --ignore-library-compiler to continue"
-            ));
-        }
-        roots.extend(source_roots(&manifest, &tree(&manifest, kind, release))?);
-    }
-    Ok(roots)
-}
-
-/// LIB-10: preserve the path manifests we checked for later root selection.
-fn checked_lock(
-    project: &Manifest,
-    warnings: &mut Vec<Warning>,
-) -> Result<(Option<Lock>, BTreeMap<String, Manifest>), String> {
-    let file = project.directory().join(LOCK_FILE);
-    let lock = match fs::read_to_string(&file) {
-        Ok(text) => {
-            let (lock, found) = Lock::parse(&file, &text).map_err(|error| error.to_string())?;
-            warnings.extend(found);
-            Some(lock)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("{}: {error}", file.display())),
-    };
-    let mut paths = BTreeMap::new();
-    if lock.is_some() {
-        for (name, entry) in project
-            .dependencies
-            .iter()
-            .chain(&project.test_dependencies)
-        {
-            if let Requirement::Path { path } = entry
-                && !paths.contains_key(name)
-            {
-                let file = project.directory().join(path).join(MANIFEST_FILE);
-                let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
-                warnings.extend(parsed.warnings);
-                paths.insert(name.clone(), parsed.manifest);
-            }
-        }
-    }
-    check_in_step(lock.as_ref(), project, &paths).map_err(fetch)?;
-    Ok((lock, paths))
-}
-
-fn fetch(reason: impl std::fmt::Display) -> String {
-    format!("{reason}. Please run `hgl fetch`")
-}
-
-/// LIB-6: every source directory is relative to its own manifest.
-fn source_roots(manifest: &Manifest, tree: &Arc<Tree>) -> Result<Vec<SourcePath>, String> {
-    let source = manifest
-        .source
-        .as_ref()
-        .ok_or_else(|| format!("{}: missing `source`", manifest.file.display()))?;
-    Ok(source.iter().map(|path| root(tree, path)).collect())
-}
-
-/// The tree `manifest` heads.
-fn tree(manifest: &Manifest, kind: TreeKind, release: Option<String>) -> Arc<Tree> {
-    Arc::new(Tree {
-        directory: manifest.directory().to_path_buf(),
-        manifest: manifest.file.clone(),
-        library: manifest.library.as_ref().map(|table| table.name.clone()),
-        release,
-        kind,
-    })
-}
-
-/// The root a manifest writes as `path`, relative to its directory.
-fn root(tree: &Arc<Tree>, path: &Path) -> SourcePath {
-    SourcePath {
-        path: tree.directory.join(path),
-        tree: Some(Arc::clone(tree)),
-    }
-}
-
 /// LIB-14: UNIT-2 points at the module path of the failed import. Match
-/// its first identifier only, so e.g. `stdout` never gets this advice.
+/// its first identifier only, so e.g. `stdout` never gets this advice. A
+/// `use` refused for want of the project's entry points there too (LIB-12).
 fn missing_std(
     sources: &hgl_source::SourceMap,
     diagnostic: &hgl_diagnostics::Diagnostic,
 ) -> Option<&'static str> {
-    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE {
+    if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE
+        && !diagnostic.project_lacks_entry
+    {
         return None;
     }
     let at = diagnostic.primary;
@@ -291,12 +269,16 @@ fn missing_std(
     let first = path
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next();
-    (first == Some("std")).then_some("`std` is missing from `hgl.toml`. Run `hgl add std`")
+    (first == Some("std")).then_some(MISSING_STD)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
     use hgl_driver::source::discover_sources;
+    use hgl_driver::tree::{Tree, TreeKind};
     use tempfile::tempdir;
 
     use super::*;
@@ -349,6 +331,10 @@ mod tests {
             );
             write(tree.join("lib/m.hgl"), &format!("module {name}\n"));
         }
+        let cache = Cache::new(dir.join("cache"));
+        for name in ["far", "probe"] {
+            cache.index_fixture(name, COMMIT);
+        }
         write(dir.join("src/m.hgl"), "module app\n");
         write(dir.join("cases/m.hgl"), "module cases\n");
         Manifest::read_project(&dir.join("hgl.toml"))
@@ -384,9 +370,32 @@ mod tests {
             ),
         ] {
             let cache = || Ok(Cache::new(dir.join("cache")));
-            let roots = roots(&project, test, false, cache, &mut Vec::new()).unwrap();
+            let roots = roots(
+                &project,
+                test,
+                false,
+                Missing::Refuse,
+                cache,
+                &mut Vec::new(),
+                &mut |_| {},
+            )
+            .unwrap();
             let Ok(mut found) = discover_sources(&roots, |_, _, _| {}) else {
                 panic!("the roots hold sources");
+            };
+            let names: &[&str] = if test {
+                &["far", "local", "probe"]
+            } else {
+                &["far", "local"]
+            };
+            let uses: BTreeSet<String> = names.iter().map(ToString::to_string).collect();
+            let declared = |kind: TreeKind, names: &[&str]| -> BTreeSet<String> {
+                match kind {
+                    TreeKind::Project | TreeKind::Tests => {
+                        names.iter().map(ToString::to_string).collect()
+                    }
+                    TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+                }
             };
             let mut wanted: Vec<_> = wanted
                 .into_iter()
@@ -398,7 +407,22 @@ mod tests {
                         library: Some(name.to_string()),
                         release: (*kind == TreeKind::Fetched).then(|| COMMIT.to_string()),
                         kind: *kind,
+                        uses: match kind {
+                            TreeKind::Project | TreeKind::Tests => uses.clone(),
+                            TreeKind::Path | TreeKind::Fetched => BTreeSet::new(),
+                        },
+                        names: declared(*kind, &["far", "local"]),
+                        test_names: declared(*kind, &["probe"]),
+                        entry: match kind {
+                            TreeKind::Project | TreeKind::Tests => String::new(),
+                            TreeKind::Path => format!("{name} = {{ path = \"{name}\" }}"),
+                            TreeKind::Fetched => format!(
+                                "{name} = {{ git = \"https://example.org/x\", \
+                                 rev = \"{COMMIT}\" }}"
+                            ),
+                        },
                     })),
+                    tests: *kind == TreeKind::Tests,
                 })
                 .collect();
             // The lock orders the libraries.
@@ -421,7 +445,7 @@ mod tests {
             source.as_os_str(),
         ])
         .unwrap_or_else(|error| panic!("{error}"));
-        assert!(resolve(&mut cli.command).is_ok());
+        assert!(resolve(&mut cli.command, false).is_ok());
         let Command::Build(arguments) = cli.command else {
             panic!("`build` was given");
         };

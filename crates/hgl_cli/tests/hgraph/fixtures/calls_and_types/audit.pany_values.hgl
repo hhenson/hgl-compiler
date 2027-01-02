@@ -188,6 +188,45 @@ test issue_2073_programs {
     assert unless_set(true, 1) == null
 }
 
+# TYPE-8, TYPE-11, TYPE-16b: an empty change still belongs to its window type.
+test boxed_window_deltas {
+    let two = delta<list<rolling_window<i64, 2>>>()
+    let three = delta<list<rolling_window<i64, 3>>>()
+    let explicit = delta<list<rolling_window<i64, 2, 2>>>()
+    let early = delta<list<rolling_window<i64, 2, 1>>>()
+    assert type(two) != type(three)
+    assert !eq_any(two, three)
+    assert !eq_any(two, early)
+    assert eq_any(two, explicit)
+    let boxed: any = two
+    assert boxed == explicit
+    assert boxed != three
+    let keys: set<any> = {two, three}
+    let equivalent: set<any> = {three, explicit}
+    assert len(keys) == 2
+    assert keys == equivalent
+
+    # TYPE-8, TYPE-16b: boxing a container keeps the element's type.
+    let xs = [two]
+    let ys = [three]
+    let nested: any = xs
+    assert nested == xs
+    assert nested != ys
+    assert eq_any(xs, [explicit])
+    assert !eq_any(xs, ys)
+
+    # TYPE-8, TYPE-14: any? boxes only the present payload.
+    let present: delta<list<rolling_window<i64, 2>>>? = two
+    let absent: delta<list<rolling_window<i64, 2>>>? = null
+    let lifted: any? = present
+    let direct: any? = two
+    let other: any? = three
+    let missing: any? = absent
+    assert eq_any(lifted, direct)
+    assert !eq_any(lifted, other)
+    assert missing == null
+}
+
 test exact_type_and_equality {
     assert eq_any(1, 1) == true
     assert eq_any(1, 1.0) == false
@@ -426,15 +465,17 @@ test projected_box_identity {
     assert tag_value<VIA_FIELD>(member_tag) == 1
     assert take_box<VIA_ENTRY>() == 3
     assert take_box<VIA_FIELD>() == 3
-    assert raises("value.null") { relay_value<VIA_ABSENT_ENTRY>() }
-    assert raises("value.null") { relay_value<VIA_ABSENT_FIELD>() }
+    # GEN-8c, TST-11: pass the optional constant intact. Only the ordinary
+    # read in box_it can raise value.null during the test.
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_FIELD>()) }
     assert unpack(entry) == CALLED_BOX
     assert unpack(member_tag) == CALLED_BOX
     assert optional_value<ABSENT_ENTRY>() == null
     assert optional_value<ABSENT_FIELD>() == null
     assert take_box<PRESENT_ENTRY>() == 3
-    assert raises("value.null") { relay_value<ABSENT_ENTRY>() }
-    assert raises("value.null") { relay_value<ABSENT_FIELD>() }
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_FIELD>()) }
 }
 
 # TYPE-8, GEN-5k, EXPR-7: projected boxes keep their declaration keys.

@@ -24,6 +24,22 @@ fn cases(text: &str) {
     marked(&[("m.hgl", &format!("{SHARED}{text}"))]);
 }
 
+/// GEN-7d, TYPE-16 (#4823): deciding P alone does not exclude null.
+/// A struct containing T is itself non-null in every instance.
+#[test]
+fn an_atomic_delta_needs_a_non_null_payload() {
+    cases(
+        "const fn bad_delta<P, T>(x: T) -> P requires P == delta<atomic<T?>> => x #! type/type.mismatch EXPR-5
+const fn witness<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64? => x #! type/type.mismatch EXPR-5
+const fn number<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64 => x
+const fn stamped<P, T>(x: Stamp<T>) -> P requires P == delta<atomic<Stamp<T>?>> => x
+const fn tag<T>(x: T) -> delta<atomic<T?>> requires T in enum => x
+const fn bounded<T>(x: T) -> delta<atomic<T?>> requires T in struct => x
+const fn wrap<T>(x: delta<T>) -> delta<atomic<delta<T>?>> requires T in struct => x
+",
+    );
+}
+
 /// GEN-7d, conditions 1 and 2, TYPE-3: an application of T is given where a
 /// parent is expected as each listed type that is left admits.
 #[test]
@@ -300,4 +316,179 @@ test dependent_results {
 }
 ",
     );
+}
+
+/// GEN-3b.5, GEN-7d.1: each written equality of one parameter supplies a
+/// type, in whichever order the condition states them (#4395).
+#[test]
+fn every_equality_of_a_parameter_supplies_a_type() {
+    cases(
+        "const fn first<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? => x
+const fn second<P, T, U>(x: T, y: U) -> P requires P == U? && P == T? => x
+const fn both<P, T, U>(x: T, y: U) -> tuple<P, P> requires P == U? && P == T? => (x, y)
+const fn third<P, T, U, V>(x: T, y: U, z: V) -> P requires P == U? && P == V? && T? == P => x
+const fn alias<P, Q, T, U>(x: T, y: U) -> Q requires P == U? && P == Q && Q == T? => x
+const fn nested<P, R, T, U>(x: T, y: U) -> R requires R == list<P> && P == U? && P == T? => [x]
+const fn list_first<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> => [x]
+const fn list_second<P, T, U>(x: T, y: U) -> P requires P == list<U> && P == list<T> => [x]
+const fn optional_list<P, T, U>(x: T, y: U) -> P requires P == list<U?> && P == list<T?> => [x]
+const fn neither<P, T, U, V>(x: V, y: T, z: U) -> P requires P == U? && P == T? => x #! type/type.mismatch EXPR-5
+test equalities {
+    assert second<i64?, i64, i64>(7, 8) == 7
+    assert both<i64?, i64, i64>(7, 8) == (7, 8)
+    assert list_second<list<i64>, i64, i64>(7, 8) == [7]
+}
+",
+    );
+}
+
+/// GEN-3b.5, GEN-7d: equalities that no type satisfies together leave
+/// nothing, and authorize no conversion in either order (#4395).
+#[test]
+fn equalities_that_exclude_each_other_leave_nothing() {
+    cases(
+        "const fn a<P, T>(x: T) -> P requires P == T? && P == list<T> => null #! type/type.mismatch TYPE-14
+const fn b<P, T>(x: T) -> P requires P == list<T> && P == T? => null #! type/type.mismatch TYPE-14
+const fn c<P, T>(x: T) -> P requires P == list<T> && P == T? => [x] #! type/type.mismatch EXPR-5
+const fn d<P, T>(x: T) -> P requires P == T? && P == list<i64> => null #! type/type.mismatch TYPE-14
+const fn e<P, T>(x: T) -> P requires P == list<i64> && P == T? => null #! type/type.mismatch TYPE-14
+const fn f<P, T>(x: T) -> P requires P == T? && !!(P != T?) => null #! type/type.mismatch TYPE-14
+const fn g<P, T>(x: T) -> P requires P == T? && !(P == T? || P == str) => null #! type/type.mismatch TYPE-14
+const fn h<P, T>(x: T) -> P requires P == T? && (P != T? || !(P in {T?})) => null #! type/type.mismatch TYPE-14
+const fn i<P, T, U>(x: T, y: U) -> P requires P == U? && P == T? && P != T? => null #! type/type.mismatch TYPE-14
+const fn j<P, T, U>(x: T, y: U) -> P requires P == T? && !(P == T? && U == str) => null
+const fn k<P, T, U>(x: T, y: U) -> P requires P == T? && (P != T? || U == str) => null
+const fn l<P, T>(x: T) -> P requires P == T? && P == i64? => null
+const fn m<P, Q, T>(x: T) -> P requires P == T? && Q == list<T> && P == Q => null #! type/type.mismatch TYPE-14
+",
+    );
+}
+
+/// TYPE-3, GEN-3b.5, GEN-7d.1: equal applications have equal arguments, and
+/// a condition that denies it leaves nothing (#4395).
+#[test]
+fn equal_applications_have_equal_arguments() {
+    cases(
+        "const fn a<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> && T != U => [x] #! type/type.mismatch EXPR-5
+const fn b<P, T, U>(x: T, y: U) -> P requires T != U && P == list<U> && P == list<T> => [x] #! type/type.mismatch EXPR-5
+const fn c<P, T, U>(x: T, y: U) -> U requires P == list<T> && P == list<U> => x
+const fn d<P, T, U>(x: T, y: U) -> U requires P == Stamp<T> && P == Stamp<U> => x
+const fn e<P, T, U, V>(x: T, y: U, z: V) -> U requires P == tuple<T, V> && P == tuple<U, i64> => x
+const fn f<P, T, U, V>(x: T, y: U, z: V) -> i64 requires P == tuple<T, V> && P == tuple<U, i64> => z
+const fn g<P, T, U>(x: T, y: U) -> U requires P == T? && P == U? => x #! type/type.mismatch EXPR-5
+const fn h<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? && T != U => x
+const fn i<P, T, U>(x: T, y: U) -> P requires P == T? && P == U? && T? != U? => x #! type/type.mismatch EXPR-5
+const fn j<P, T, U>(x: T, y: U) -> P requires P == list<T> && P == list<U> && T in {i64} && U in {str} => [x] #! type/type.mismatch EXPR-5
+const fn k<P, T>(x: T) -> P requires P == list<T> && P == list<i64> && T != i64 => [x] #! type/type.mismatch EXPR-5
+const fn l<P, T, U>(x: T, y: U) -> P requires P == list<list<T>> && P == list<list<U>> && T != U => [[x]] #! type/type.mismatch EXPR-5
+const fn m<P, T, U, V>(x: T, y: U, z: V) -> P requires P == list<T> && P == list<U> && T != V => [x]
+",
+    );
+}
+
+/// GEN-7d.1: the limit on what is tried counts the equalities that a
+/// conversion rests on, and no others (#4395).
+#[test]
+fn unrelated_equalities_do_not_take_a_proof_away() {
+    let names = |of: &dyn Fn(usize) -> String| (0..13).map(of).collect::<Vec<_>>();
+    let declared = names(&|i| format!("P{i}, T{i}, U{i}")).join(", ");
+    let taken = names(&|i| format!("t{i}: T{i}, u{i}: U{i}")).join(", ");
+    let equal = names(&|i| format!("P{i} == T{i}? && P{i} == U{i}?")).join(" && ");
+    cases(&format!(
+        "const fn a<R, V, {declared}>(x: V, {taken}) -> R requires R == V? && {equal} => x
+const fn b<R, V, {declared}>(x: V, {taken}) -> R requires {equal} && R == V? => x
+const fn c<R, V, {declared}>(x: V, {taken}) -> R requires {equal} && R == T0? => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// TYPE-10, TYPE-11, GEN-13, GEN-3b.5: a size and a value argument are parts of a type,
+/// so equal types have equal ones (#4395).
+#[test]
+fn equal_types_have_equal_sizes_and_value_arguments() {
+    cases(
+        "struct Grid<const K: i64> { cell: i64 }
+struct Scale<const K: f64> { cell: i64 }
+const fn a<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> && N != M => x #! type/type.mismatch EXPR-5
+const fn b<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires N != M && P == list<T, M> && P == list<T, N> => x #! type/type.mismatch EXPR-5
+const fn c<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> => x
+const fn d<P, T, const N: i64, const M: i64>(x: list<T, M>) -> list<T, N> requires P == list<T, N> && P == list<T, M> => x
+const fn e<P, const N: i64, const M: i64>(x: Grid<N>) -> P requires P == Grid<N> && P == Grid<M> && N != M => x #! type/type.mismatch EXPR-5
+const fn f<P, const N: i64, const M: i64>(x: Grid<N>) -> P requires P == Grid<N> && P == Grid<M> && !(N in {M, 7}) => x #! type/type.mismatch EXPR-5
+const fn g<P, T, const N: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, 2> && N != 2 => x #! type/type.mismatch EXPR-5
+const fn h<P, Q, T, const N: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, 2> && Q == Grid<N> && Q == Grid<3> => x #! type/type.mismatch EXPR-5
+const fn i<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && N != M => x
+const fn m<P, R, V, T, const N: i64, const M: i64>(x: V) -> R requires P == rolling_window<T, N> && P == rolling_window<T, M> && N != M && R == V? => x #! type/type.mismatch EXPR-5
+const fn n<P, R, V, T, const N: i64, const M: i64>(x: V) -> R requires P == rolling_window<T, N, N> && P == rolling_window<T, M> && N == M && R == V? => x
+const fn k<P, T, const N: i64, const M: i64>(x: list<T, N>) -> P requires P == list<T, N> && P == list<T, M> && N == 2 && M == 3 => x #! type/type.mismatch EXPR-5
+const fn l<P, Q, T, const N: i64, const M: i64>(x: Q) -> P requires P == list<T, N> && Q == list<T, M> && N == M => x
+const fn j<P, const N: f64, const M: f64>(x: Scale<N>) -> P requires P == Scale<N> && P == Scale<M> && N != M => x
+",
+    );
+}
+
+/// GEN-13d, GEN-3b.5: a type too large to put in place is not known, and
+/// does not show that a condition fails (#4395).
+#[test]
+fn a_type_too_large_to_make_denies_nothing() {
+    let places = vec!["i64"; 5999].join(", ");
+    cases(&format!(
+        "const fn a<P, T, U, V, R>(x: V, u: U) -> R requires T == tuple<U, {places}> && P == list<T> && P != str && R == V? => x
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d, GEN-10: repeated names of a long constant share
+/// storage and still connect both parameters for denial (#4989).
+#[test]
+fn repeated_long_values_still_rule_out_a_conversion() {
+    let text = "x".repeat(700_000);
+    let terms = vec!["S == big && big == T"; 24].join(" && ");
+    cases(&format!(
+        "const big: str = \"{text}\"
+const fn accept<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} => x
+const fn deny<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} && S != T => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d: Tag holds S once. Projecting that one copy fits,
+/// and the denied equality leaves no conversion evidence (#4989).
+#[test]
+fn a_single_long_argument_still_denies_a_conversion() {
+    let text = "x".repeat(400_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, const S: str>(x: V) -> R requires S == big && P == Tag<S> && P != Tag<big> && R == V? => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d: a repeated long argument must not hide the last
+/// admissible type or an empty domain in a connected group (#4989).
+#[test]
+fn a_shared_long_argument_preserves_trial_exclusions() {
+    let text = "x".repeat(350_000);
+    let linked = "P == Tag<big> && T in {i64, str} && P != T";
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, T>(x: V) -> R requires R == V? && {linked} && T != i64 && T != str => x #! type/type.mismatch EXPR-5
+const fn accept<P, T>(x: i64) -> T requires {linked} && T != str => x
+"
+    ));
+}
+
+/// GEN-3e, GEN-7d: independent finite choices leave the same struct
+/// and field available when its arguments name a long text (#4989).
+#[test]
+fn a_struct_with_repeated_text_keeps_its_field_across_trials() {
+    let text = "x".repeat(40_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Quad<const A: str, const B: str, const C: str, const D: str> {{ value: i64 }}
+const fn read_value<P, T, U>(x: P) -> i64 requires P == Quad<big, big, big, big> && T in {{i64, str}} && U in {{i64, str}} => x.value
+"
+    ));
 }

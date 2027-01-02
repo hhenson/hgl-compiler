@@ -2,7 +2,10 @@
 //! definition it takes before a default or a first reading does (GEN-5,
 //! GEN-6g, GEN-7e, GEN-8c, FN-4).
 
-use crate::common::{Checked, body, check, locals, module, selected};
+use crate::common::{
+    Checked, body, call_generics_in_instances, check, locals, module, selected,
+    selected_in_instances,
+};
 use hgl_analyser::call_inputs::{LeftOut, left_out};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, Node, Stmt, Value, walk_statement_nodes};
 use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Detail, Role};
@@ -228,6 +231,50 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// GEN-1c, GEN-5, TYPE-14: a written type gives null its place before
+/// selection among production candidates.
+#[test]
+fn a_written_generic_types_null_before_selection() {
+    let checked = accepted(
+        "operator mk<T>(value: T?) -> i64
+impl const fn mk<T>(value: T?) -> i64 => 0
+impl const fn mk(value: i64?) -> i64 => 1
+const fn chosen() -> i64 => mk<str>(null)",
+    );
+    assert_eq!(selected(&checked, "chosen"), ["mk(T?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "chosen").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics().len(), 1);
+    assert_eq!(callee.generics()[0].to_string(), "str");
+}
+
+/// GEN-1c, GEN-5, TYPE-14: a candidate for a different nullable type
+/// cannot supply a second place for a null whose type is written.
+#[test]
+fn a_written_null_excludes_an_incompatible_candidate() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: i64?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<str>(null)",
+        ),
+        ["operator/operator.no_candidate"],
+    );
+}
+
+/// GEN-1c, GEN-5, TYPE-10, TYPE-14: a null with a written unsized list
+/// type has no entries that could satisfy a candidate's fixed extent.
+#[test]
+fn a_written_null_keeps_its_unsized_list_type() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: list<i64, 2>?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<list<i64>>(null)",
+        ),
+        ["operator/operator.no_candidate"],
+    );
+}
+
 /// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
 /// operand whole, its written type still permits a payload read.
 #[test]
@@ -257,7 +304,7 @@ operator lists<T>(x: T) -> i64
 impl const fn lists<U>(x: U) -> i64 requires U is list<f64> => 2
 operator tuples<T>(x: T) -> i64
 impl const fn tuples<U>(x: U) -> i64 requires U is tuple<f64> => 2
-operator pair<T>(x: T, y: list<f64>) -> i64
+operator pair<T, Y>(x: T, y: Y) -> i64
 impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
 const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
 const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
@@ -383,7 +430,7 @@ fn written_braces_rank_the_operand_not_the_nullable_place() {
 impl const fn pick(xs: dict<str, f64>) -> i64 => 1
 impl const fn pick(xs: dict<str, f64>?) -> i64 => 2
 operator hold<T>(xs: set<T>?) -> i64
-impl const fn hold<U>(xs: U) -> i64 => 1
+impl const fn hold<U>(xs: set<U>) -> i64 => 1
 const fn direct() -> i64 => pick<f64>({"a": 7})
 const fn branch(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { {"b": 8} })
 const fn optional(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { null })
@@ -396,7 +443,7 @@ const fn members() -> i64 => hold<i64>({7,})"#,
     let ExprKind::Call { callee, .. } = &returned(&checked, "members").kind else {
         panic!("expected a call");
     };
-    assert_eq!(callee.generics()[0].to_string(), "set<i64>");
+    assert_eq!(callee.generics()[0].to_string(), "i64");
 }
 
 /// FN-8, GEN-8, CTRL-10: pack entries have no per-parameter brace
@@ -453,33 +500,59 @@ const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
     );
 }
 
-/// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
+/// GEN-2, GEN-8: a prefix fixes T and leaves N to the list literal.
+#[test]
+fn a_written_element_leaves_the_public_size_to_the_argument() {
+    let declarations = "operator sized<T, const N: i64>(xs: list<T, N>) -> i64
+impl const fn sized(xs: list<f64, 2>) -> i64 => 1";
+    let checked = accepted(&format!(
+        "{declarations}
+const fn plain() -> i64 => sized<f64>([1.0, 2.0])
+const fn stated() -> i64 => sized<f64, 2>([1.0, 2.0])"
+    ));
+    for caller in ["plain", "stated"] {
+        assert_eq!(selected(&checked, caller), ["sized(list<f64, 2>)"]);
+    }
+    let checked = module(&format!(
+        "{declarations}
+const fn longer() -> i64 => sized<f64>([1.0, 2.0, 3.0])"
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8, TYPE-10: the written element type types the literal beside its extent.
 #[test]
 fn a_written_element_still_allows_a_fixed_extent() {
     accepted(
-        "operator sized<T>(xs: list<T>) -> i64
+        "operator sized<T, const N: i64>(xs: list<T, N>) -> i64
 impl const fn sized(xs: list<f64, 2>) -> i64 => 1
-const fn probe() -> i64 => sized<f64>([1, 2])",
+const fn probe() -> i64 => sized<f64, 2>([1, 2])",
     );
 }
 
 /// GEN-5l, TYPE-10: taking the candidate's extent is exact at R5.
 /// A widening on the other argument leaves opposite preferences.
 #[test]
-fn a_candidate_extent_beats_nullable_widening_for_a_written_list() {
+fn a_candidate_extent_beats_nullable_widening_for_a_list_literal() {
     let checked = accepted(
-        "operator sized<T>(xs: list<T>) -> i64
+        "operator sized<L>(xs: L) -> i64
 impl const fn sized<U>(xs: list<U, 2>) -> i64 => 1
-impl const fn sized(xs: list<f64>?) -> i64 => 2
-const fn probe() -> i64 => sized<f64>([1, 2])",
+impl const fn sized(xs: list<i64>?) -> i64 => 2
+const fn probe() -> i64 => sized([1, 2])",
     );
     assert_eq!(selected(&checked, "probe"), ["sized(list<U, 2>)"]);
 
     let checked = module(
-        "operator sized<T>(y: i64, xs: list<T>) -> i64
-impl const fn sized(y: any, xs: list<f64, 2>) -> i64 => 1
-impl const fn sized(y: i64, xs: list<f64>?) -> i64 => 2
-const fn probe() -> i64 => sized<f64>(1, [1, 2])",
+        "operator sized<L>(y: i64, xs: L) -> i64
+impl const fn sized(y: any, xs: list<i64, 2>) -> i64 => 1
+impl const fn sized(y: i64, xs: list<i64>?) -> i64 => 2
+const fn probe() -> i64 => sized(1, [1, 2])",
     );
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
     assert_eq!(codes, ["operator/operator.ambiguous"], "{}", checked.report);
@@ -907,13 +980,9 @@ const TURNED: &str = concat!(
     "impl fn turned<X>(value: X) -> X => value\n",
 );
 
-/// The candidates of core's `convert` that build a window, and a reader.
-const WINDOWED: &str = concat!(
-    "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
-    "    when { return value }\n",
-    "}\n",
-    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
-);
+/// A reader of a window built by core's `convert` (OPS-17).
+const WINDOWED: &str =
+    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n";
 
 /// The codes of the errors of `function`, checked beside `declarations` alone.
 fn codes(declarations: &str, function: &str) -> Vec<String> {
@@ -1118,11 +1187,12 @@ fn a_value_function_takes_the_window_a_call_writes() {
 #[test]
 fn a_listed_result_says_the_sizes_of_a_fixed_element_window() {
     let checked = accepted(concat!(
-        "impl fn convert<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
+        "operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "impl fn collect_as<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
         "    when { return value }\n",
         "}\n",
         "fn bound(price: f64) -> i64 {\n",
-        "    let window = convert<rolling_window<f64, 3>>(price)\n",
+        "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
         "    return len(window)\n",
         "}\n",
     ));
@@ -1328,8 +1398,8 @@ fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     ] {
         let checked = accepted(&format!(
             "operator read<T, O>(price: f64) -> O requires O in {{{listed}, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return len(kept)\n}}\n"
         ));
@@ -1369,7 +1439,8 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "windows.hgl",
             concat!(
                 "module windows\n",
-                "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+                "export operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+                "impl fn collect_as<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
                 "    when { return value }\n",
                 "}\n",
             ),
@@ -1378,9 +1449,9 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "use windows as rows\n",
+                "use windows::{collect_as}\n",
                 "fn bound(price: f64) -> i64 {\n",
-                "    let window = convert<rolling_window<f64, 3>>(price)\n",
+                "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
                 "    return len(window)\n",
                 "}\n",
             ),
@@ -1412,8 +1483,8 @@ fn a_struct_with_a_window_cannot_be_a_result_payload() {
     let checked = accepted(concat!(
         "struct Recent { prices: rolling_window<f64, 3> }\n",
         "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
-        "native fn window_of<E>(price: f64) -> E\n",
-        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "native fn make_selected_window<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n",
         "fn bound(price: f64) -> i64 {\n",
         "    let kept = read<Recent>(price)\n    return 0\n}\n",
     ));
@@ -1532,8 +1603,8 @@ fn listed_structs_check_the_positions_of_substituted_fields() {
         let checked = accepted(&format!(
             "struct Boxed<V> {{ item: {field} }}\n\
              operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
         ));
@@ -1559,4 +1630,595 @@ fn a_graph_symbol_reports_both_invalid_operands() {
     let mut codes: Vec<_> = checked.judging().map(|f| f.code.as_str()).collect();
     codes.sort_unstable();
     assert_eq!(codes, ["type/key.unstable", "type/nullable.key"]);
+}
+
+/// GEN-3, GEN-7, GEN-8 (#2475): a call that names a parameter of the generic
+/// body in its written arguments alone is held to the operator's `requires` in
+/// each instance, as the direct call with those arguments is.
+#[test]
+fn an_instance_holds_a_written_argument_to_the_operators_requirement() {
+    let declarations = "operator g<T>() -> i64 requires T == i64\n\
+         impl const fn g<T>() -> i64 => 1\n\
+         operator sized<const N: i64>() -> i64 requires N == 3\n\
+         impl const fn sized() -> i64 => 1\n";
+    let codes = |text: &str| -> Vec<String> {
+        let checked = module(&format!("{declarations}{text}"));
+        checked.findings.iter().map(|f| f.code.clone()).collect()
+    };
+    let none: [&str; 0] = [];
+    let missing = ["operator/operator.no_candidate"];
+    for kind in ["const fn", "fn"] {
+        let direct = |given: &str| codes(&format!("{kind} call() -> i64 => {given}()\n"));
+        let through = |given: &str| {
+            codes(&format!(
+                "{kind} w<T>() -> i64 => g<T>()\n\
+                 {kind} n<const N: i64>() -> i64 => sized<N>()\n\
+                 {kind} call() -> i64 => {given}()\n"
+            ))
+        };
+        for (written, instance) in [("g<i64>", "w<i64>"), ("sized<3>", "n<3>")] {
+            assert_eq!(direct(written), none, "{kind} {written}");
+            assert_eq!(through(instance), none, "{kind} {instance}");
+        }
+        for (written, instance) in [("g<str>", "w<str>"), ("sized<4>", "n<4>")] {
+            assert_eq!(direct(written), missing, "{kind} {written}");
+            assert_eq!(through(instance), missing, "{kind} {instance}");
+        }
+    }
+    // GEN-3: what the body states is judged where it is declared.
+    let stated = |condition: &str| {
+        codes(&format!(
+            "const fn w<T>() -> i64 requires {condition} => g<T>()\n"
+        ))
+    };
+    assert_eq!(stated("T == i64"), none);
+    assert_eq!(stated("T in {i64, str}"), missing);
+}
+
+/// GEN-2b, GEN-2e, GEN-5h.2, GEN-8 (#2924): a constructor that writes no
+/// generic arguments, or a call that takes its type from its place, is what
+/// the written generic arguments make its parameter, at any depth, before a
+/// candidate for the type it has alone is looked for.
+#[test]
+fn a_written_generic_types_a_constructor_before_ranking() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+const fn same<T>(x: T) -> T => x
+const fn boxed<T>(x: T) -> Box<T> => Box(value: x)
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Box<i64>) -> i64 => 1
+impl const fn pick(x: Box<f64>) -> i64 => 2
+operator inside<T>(x: Box<T>) -> i64
+impl const fn inside(x: Box<i64>) -> i64 => 1
+impl const fn inside(x: Box<f64>) -> i64 => 2
+operator other<T>(x: T) -> i64
+impl const fn other(x: Box<f64>) -> i64 => 1
+impl const fn other(x: any) -> i64 => 2
+operator packed<T>(xs: ...T) -> i64
+impl const fn packed(xs: ...Box<i64>) -> i64 => 1
+impl const fn packed(xs: ...Box<f64>) -> i64 => 2
+operator held<T>(x: T?) -> i64
+impl const fn held(x: Box<i64>) -> i64 => 1
+impl const fn held(x: Box<f64>) -> i64 => 2
+operator nested<T>(x: T) -> i64
+impl const fn nested(x: Box<Box<i64>>) -> i64 => 1
+impl const fn nested(x: Box<Box<f64>>) -> i64 => 2
+operator listed<T>(x: T) -> i64
+impl const fn listed(x: Box<list<i64>>) -> i64 => 1
+impl const fn listed(x: Box<list<f64, 2>>) -> i64 => 2
+operator number<T>(x: T) -> i64
+impl const fn number(x: i64) -> i64 => 1
+impl const fn number(x: f64) -> i64 => 2
+const fn whole() -> i64 => pick<Box<f64>>(Box(value: 7))
+const fn integer() -> i64 => pick<Box<i64>>(Box(value: 7))
+const fn unwritten() -> i64 => pick(Box(value: 7))
+const fn argument() -> i64 => inside<f64>(Box(value: 7))
+const fn beside_any() -> i64 => other<Box<f64>>(Box(value: 7))
+const fn in_pack() -> i64 => packed<Box<f64>>(Box(value: 7), Box(value: 8))
+const fn nullable() -> i64 => held<Box<f64>>(Box(value: 7))
+const fn branch(c: bool) -> i64 => pick<Box<f64>>(if c { Box(value: 7) } else { Box(value: 8) })
+const fn inner() -> i64 => nested<Box<Box<f64>>>(Box(value: Box(value: 7)))
+const fn extent() -> i64 => listed<Box<list<f64>>>(Box(value: [7, 8]))
+const fn through() -> i64 => pick<Box<f64>>(boxed(7))
+const fn call() -> i64 => number<f64>(same(7))
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+operator both<T>(x: T) -> i64
+impl const fn both<A>(x: Pair<A, f64>) -> i64 => 1
+impl const fn both(x: any) -> i64 => 2
+const fn generic<U>(x: U) -> i64 => both<Pair<U, f64>>(Pair(a: x, b: 7))
+const fn generic_bool() -> i64 => generic(true)",
+    );
+    for (function, candidate) in [
+        ("whole", "pick(Box<f64>)"),
+        ("integer", "pick(Box<i64>)"),
+        ("unwritten", "pick(Box<i64>)"),
+        ("argument", "inside(Box<f64>)"),
+        ("beside_any", "other(Box<f64>)"),
+        ("in_pack", "packed(Box<f64>)"),
+        ("nullable", "held(Box<f64>)"),
+        ("branch", "pick(Box<f64>)"),
+        ("inner", "nested(Box<Box<f64>>)"),
+        ("extent", "listed(Box<list<f64, 2>>)"),
+        ("through", "pick(Box<f64>)"),
+        ("call", "number(f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    assert_eq!(
+        call_generics_in_instances(&checked, "generic", "both"),
+        [["bool"]]
+    );
+}
+
+/// EXPR-5, GEN-2b, GEN-8 (#2924): a field typed by a written `Box<i64>` is
+/// no `f64`, and one that is no value of the written type is reported there.
+#[test]
+fn a_constructor_typed_by_a_written_generic_fits_no_other_candidate() {
+    let declarations = "struct Box<U> { value: U }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Box<f64>) -> i64 => 2
+";
+    let missing = ["operator/operator.no_candidate"];
+    for (call, expected) in [
+        ("pick<Box<f64>>(Box(value: 7))", &[][..]),
+        ("pick<Box<i64>>(Box(value: 7))", &missing[..]),
+        (
+            "pick<Box<f64>>(Box(value: \"a\"))",
+            &["type/type.mismatch"][..],
+        ),
+    ] {
+        let checked = module(&format!("{declarations}const fn call() -> i64 => {call}"));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, expected, "{call}: {}", checked.report);
+    }
+}
+
+/// EXPR-5, GEN-2b, GEN-8c (#2924): a generic value whose declared type names
+/// a type the call leaves out has the type the arguments give it, after the
+/// name or by name, before a candidate that does not take it is looked for.
+#[test]
+fn a_generic_value_of_an_inferred_type_is_typed_before_ranking() {
+    let checked = accepted(
+        "operator typed<const v: T, T>(x: T) -> i64
+impl const fn typed<const v: T, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+operator fixed<const v: T, T>(x: T) -> i64
+impl const fn fixed<const v: f64>(x: f64) -> i64 => 1
+impl const fn fixed(x: any) -> i64 => 2
+operator listed<const v: list<T>, T>(x: T) -> i64
+impl const fn listed<const v: list<T>, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn listed(x: any) -> i64 => 2
+operator guarded<const v: T, T>(x: T) -> i64 requires v == 1.0
+impl const fn guarded<const v: f64>(x: f64) -> i64 => 1
+const fn after() -> i64 => typed<1>(2.5)
+const fn real() -> i64 => typed<1.0>(2.5)
+const fn by_name() -> i64 => typed(2.5, v: 1)
+const fn negative() -> i64 => typed<-1>(2.5)
+const fn computed() -> i64 => typed<1 + 1>(2.5)
+const fn branch() -> i64 => typed<if true { 1 } else { 2 }>(2.5)
+const fn parameter(x: f64) -> i64 => typed<1>(x)
+fn connection(x: f64) -> i64 => typed<1>(x)
+const fn integer() -> i64 => typed<1>(2)
+const fn text() -> i64 => typed<1>(\"a\")
+const fn declared() -> i64 => fixed<1>(2.5)
+const fn list_after() -> i64 => listed<[1, 2]>(2.5)
+const fn list_by_name() -> i64 => listed(2.5, v: [1, 2])
+const fn condition() -> i64 => guarded<1>(2.5)
+const fn generic<U>(x: U) -> i64 => typed<1>(x)
+const fn generic_f64() -> i64 => generic(2.5)
+fn graph<U>(x: U) -> i64 => typed<1>(x)
+fn graph_f64(x: f64) -> i64 => graph(x)",
+    );
+    for (function, candidate) in [
+        ("after", "typed(T)"),
+        ("real", "typed(T)"),
+        ("by_name", "typed(T)"),
+        ("negative", "typed(T)"),
+        ("computed", "typed(T)"),
+        ("branch", "typed(T)"),
+        ("parameter", "typed(T)"),
+        ("connection", "lifted typed(T)"),
+        ("integer", "typed(any)"),
+        ("text", "typed(any)"),
+        ("declared", "fixed(f64)"),
+        ("list_after", "listed(T)"),
+        ("list_by_name", "listed(T)"),
+        ("condition", "guarded(f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    for function in ["generic", "graph"] {
+        assert_eq!(
+            call_generics_in_instances(&checked, function, "typed"),
+            [["1.0", "f64"]],
+            "{function}"
+        );
+    }
+}
+
+/// FN-4, GEN-2b (#2924): the type the place expects of a generic pair's
+/// result types an operand that has none of its own, so a call of ordinary
+/// values alone takes the value definition, inside another pair too.
+#[test]
+fn the_place_of_a_generic_pair_types_an_operand_of_its_own() {
+    let checked = accepted(
+        "const fn id<T>(x: T) -> T => x
+fn id<T>(x: T) -> T => x
+const fn row<T>(x: T) -> list<T> => [x]
+fn row<T>(x: T) -> list<T> => [x]
+const fn first<T>(x: T, y: T) -> T => x
+fn first<T>(x: T, y: T) -> T => x
+const fn doubled(x: i64) -> i64 => x * 2
+fn doubled(x: i64) -> i64 => x * 3
+operator made<R>() -> R
+impl const fn made() -> i64 => 4
+impl const fn made() -> f64 => 2.5
+operator live<R>() -> R
+impl fn live() -> i64 { when { return 10 } }
+impl fn live() -> f64 { when { return 1.5 } }
+fn returned_value() -> i64 => id(made())
+fn bound() -> i64 {
+    let v: i64 = id(made())
+    return v
+}
+fn in_list() -> list<i64> => row(made())
+fn beside() -> i64 => first(made(), 3)
+fn nested() -> i64 => id(id(made()))
+fn inside(t: i64) -> i64 => t + doubled(id(made()))
+fn connection() -> i64 => id(live())
+fn live_inside() -> i64 => doubled(id(live()))
+fn live_beside(t: i64) -> i64 => first(made(), t)",
+    );
+    for (function, pair, expected) in [
+        ("returned_value", "id", &[Role::Value][..]),
+        ("bound", "id", &[Role::Value]),
+        ("in_list", "row", &[Role::Value]),
+        ("beside", "first", &[Role::Value]),
+        ("nested", "id", &[Role::Value; 2]),
+        ("inside", "id", &[Role::Value]),
+        ("inside", "doubled", &[Role::Value]),
+        ("connection", "id", &[Role::Temporal]),
+        ("live_inside", "id", &[Role::Temporal]),
+        ("live_inside", "doubled", &[Role::Temporal]),
+        ("live_beside", "first", &[Role::Temporal]),
+    ] {
+        assert_eq!(roles(&checked, function, pair), expected, "{function}");
+    }
+}
+
+/// FN-4, GEN-5 (#2924): where the two definitions of a pair declare different
+/// types, an operand is read as the value definition's first, whichever of
+/// the two it is a connection for.
+#[test]
+fn a_pair_of_different_types_asks_the_value_definition_first() {
+    let checked = accepted(
+        "operator made<R>() -> R
+impl fn made() -> i64 { when { return 10 } }
+impl const fn made() -> f64 => 2.5
+const fn whole(value: i64) -> i64 => value + 1
+fn whole(value: f64) -> i64 { when { return 99 } }
+const fn real(value: f64) -> i64 => 1
+fn real(value: i64) -> i64 { when { return 99 } }
+fn integer() -> i64 => whole(made())
+fn float() -> i64 => real(made())",
+    );
+    assert_eq!(roles(&checked, "integer", "whole"), [Role::Value]);
+    assert_eq!(roles(&checked, "float", "real"), [Role::Value]);
+}
+
+/// GEN-2e, GEN-8, GEN-8c, FN-4 (#2924): what a call writes says how each literal
+/// is read, in a tuple, a list, a pack, a constructor and a generic value.
+#[test]
+fn written_generics_select_the_float_candidate_for_each_form() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+operator pick_tup<T>(x: T) -> i64
+impl const fn pick_tup(x: tuple<i64, i64>) -> i64 => 1
+impl const fn pick_tup(x: tuple<f64, f64>) -> i64 => 2
+operator pick_list<T>(xs: list<T>) -> i64
+impl const fn pick_list(xs: list<i64>) -> i64 => 1
+impl const fn pick_list(xs: list<f64>) -> i64 => 2
+operator pick_any_list<T>(xs: T) -> i64
+impl const fn pick_any_list(xs: list<i64>) -> i64 => 1
+impl const fn pick_any_list(xs: list<f64>) -> i64 => 2
+operator pick_pack<T>(xs: ...T) -> i64
+impl const fn pick_pack(xs: ...i64) -> i64 => 1
+impl const fn pick_pack(xs: ...f64) -> i64 => 2
+operator pick_box<T>(x: T) -> i64
+impl const fn pick_box(x: Box<f64>) -> i64 => 2
+operator typed<const v: T, T>(x: T) -> i64
+impl const fn typed<const v: T, T>(x: T) -> i64 requires T == f64 => 1
+impl const fn typed(x: any) -> i64 => 2
+const fn tup() -> i64 => pick_tup<tuple<f64, f64>>((7, 8))
+const fn listed() -> i64 => pick_list<f64>([7, 8])
+const fn whole_list() -> i64 => pick_any_list<list<f64>>([7, 8])
+const fn pack() -> i64 => pick_pack<f64>(7)
+const fn boxed() -> i64 => pick_box<Box<f64>>(Box(value: 7))
+const fn dependent() -> i64 => typed<1>(2.5)",
+    );
+    for (function, candidate) in [
+        ("tup", "pick_tup(tuple<f64, f64>)"),
+        ("listed", "pick_list(list<f64>)"),
+        ("whole_list", "pick_any_list(list<f64>)"),
+        ("pack", "pick_pack(f64)"),
+        ("boxed", "pick_box(Box<f64>)"),
+        ("dependent", "typed(T)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+}
+
+/// GEN-2e, GEN-8, TYPE-7 (#2924): a field that only its place says is read in
+/// the written type, so an enum that the candidates compete for is the one
+/// written.
+#[test]
+fn a_written_generic_says_which_enum_a_member_is_of() {
+    let checked = accepted(
+        "struct Box<U> { value: U }
+enum Side { buy, sell }
+enum Other { buy, rent }
+operator side<T>(x: T) -> i64
+impl const fn side(x: Box<Side>) -> i64 => 1
+impl const fn side(x: Box<Other>) -> i64 => 2
+operator either<T>(x: T) -> i64
+impl const fn either(x: Box<Side>) -> i64 => 1
+impl const fn either(x: any) -> i64 => 2
+const fn first() -> i64 => side<Box<Side>>(Box(value: .buy))
+const fn second() -> i64 => side<Box<Other>>(Box(value: .buy))
+const fn beside_any() -> i64 => either<Box<Side>>(Box(value: .buy))
+fn graph() -> i64 => side<Box<Other>>(Box(value: .buy))
+fn wired(x: i64) -> i64 => x + side<Box<Other>>(Box(value: .buy))",
+    );
+    for (function, candidate) in [
+        ("first", "side(Box<Side>)"),
+        ("second", "side(Box<Other>)"),
+        ("beside_any", "either(Box<Side>)"),
+        ("graph", "side(Box<Other>)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    assert!(selected(&checked, "wired").contains(&"side(Box<Other>)".to_string()));
+    let checked = module(
+        "struct Box<U> { value: U }
+enum Side { buy, sell }
+operator side<T>(x: T) -> i64
+impl const fn side(x: Box<Side>) -> i64 => 1
+const fn call() -> i64 => side<Box<Side>>(Box(value: .rent))",
+    );
+    assert!(checked.rejected);
+}
+
+/// GEN-2b, GEN-8c, FN-8 (#2924): the entries of a homogeneous pack say what
+/// the type of a generic value is, the first of them first.
+#[test]
+fn a_packs_entries_type_a_generic_value_before_ranking() {
+    let checked = accepted(
+        "operator typed<const v: T, T>(xs: ...T) -> i64
+impl const fn typed<const v: f64>(xs: ...f64) -> i64 => 1
+impl const fn typed(xs: ...any) -> i64 => 2
+operator after<const v: T, T>(name: str, xs: ...T) -> i64
+impl const fn after<const v: f64>(name: str, xs: ...f64) -> i64 => 1
+impl const fn after(name: str, xs: ...any) -> i64 => 2
+const fn one() -> i64 => typed<1>(2.5)
+const fn by_name() -> i64 => typed(2.5, v: 1)
+const fn more() -> i64 => typed<1>(2.5, 3.5)
+const fn beside() -> i64 => after<1>(\"a\", 2.5)
+const fn beside_by_name() -> i64 => after(\"a\", 2.5, v: 1)
+const fn relay(xs: ...f64) -> i64 => typed<1>(...xs)
+const fn relay_by_name(xs: ...f64) -> i64 => typed(...xs, v: 1)
+const fn relay_after(xs: ...f64) -> i64 => after<1>(\"a\", ...xs)
+const fn relayed() -> i64 => relay(2.5) + relay_by_name(2.5, 3.5) + relay_after(2.5)
+fn graph_relay(xs: ...f64) -> i64 => typed<1>(...xs)
+fn graph_relayed(x: f64) -> i64 => graph_relay(x)",
+    );
+    for (function, candidate) in [
+        ("one", "typed(f64)"),
+        ("by_name", "typed(f64)"),
+        ("more", "typed(f64)"),
+        ("beside", "after(str, f64)"),
+        ("beside_by_name", "after(str, f64)"),
+    ] {
+        assert_eq!(selected(&checked, function), [candidate], "{function}");
+    }
+    // FN-19: the entries that a spread gives are known in each instance.
+    for (function, candidate) in [
+        ("relay", "value typed<1.0>(f64)"),
+        ("relay_by_name", "value typed<1.0>(f64)"),
+        ("relay_after", "value after<1.0>(str, f64)"),
+        ("graph_relay", "value typed<1.0>(f64)"),
+    ] {
+        let found = selected_in_instances(&checked, function);
+        assert_eq!(found, [candidate], "{function}");
+    }
+}
+
+/// GEN-2b, GEN-5h, GEN-8c (#2924): a generic value is an `f64` only where its
+/// type is one: not beside an input that the candidate takes as an `i64`. A
+/// candidate that takes the literals of both as an `f64` is still admitted.
+#[test]
+fn a_generic_value_widens_only_with_the_input_that_types_it() {
+    let missing = ["operator/operator.no_candidate"];
+    // The declaration gives `T` two types (GEN-6b.1, #4796).
+    let rejected = ["operator/impl.parameter", "operator/operator.no_candidate"];
+    let none: [&str; 0] = [];
+    for (declared, candidate, calls, expected) in [
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: i64)",
+            &[
+                "typed<1>(2)",
+                "typed(2, v: 1)",
+                "typed<1>(n)",
+                "typed(n, v: 1)",
+            ][..],
+            &rejected[..],
+        ),
+        // A `1.0` is no literal that widens: the declaration alone rejects.
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: i64)",
+            &["typed<1.0>(2)", "typed(2, v: 1.0)", "typed<1.0>(n)"][..],
+            &rejected[..1],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: f64)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(2.5)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: i64>(x: i64)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(n)"][..],
+            &none[..],
+        ),
+        (
+            "const v: list<T>, T>(x: T)",
+            "const v: list<f64>>(x: i64)",
+            &["typed<[1, 2]>(2)", "typed(n, v: [1, 2])"][..],
+            &rejected[..],
+        ),
+        (
+            "const v: T, T>(xs: ...T)",
+            "const v: f64>(xs: ...i64)",
+            &["typed<1>(2)", "typed(2, 3, v: 1)"][..],
+            &rejected[..],
+        ),
+        (
+            "const v: T, T>(xs: ...T)",
+            "const v: f64>(xs: ...f64)",
+            &["typed<1>(2)", "typed(2, 3, v: 1)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: i64)",
+            "const v: f64>(x: i64)",
+            &["typed<1, f64>(2)"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: i64)",
+            "const v: f64>(x: i64)",
+            &["typed<1, i64>(2)"][..],
+            &missing[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: str)",
+            &["typed<1>(\"a\")", "typed(\"a\", v: 1)"][..],
+            &rejected[..],
+        ),
+        (
+            "const v: list<T>, T>(x: T)",
+            "const v: list<f64>>(x: str)",
+            &["typed<[1, 2]>(\"a\")", "typed(\"a\", v: [1, 2])"][..],
+            &rejected[..],
+        ),
+        (
+            "const v: tuple<A, B>, A, B>(a: A, b: B)",
+            "const v: tuple<i64, f64>>(a: i64, b: str)",
+            &["typed<(1, 2)>(3, \"a\")", "typed(3, \"a\", v: (1, 2))"][..],
+            &rejected[..],
+        ),
+        (
+            "const v: tuple<A, B>, A, B>(a: A, b: B)",
+            "const v: tuple<i64, f64>>(a: i64, b: f64)",
+            &["typed<(1, 2)>(n, 4)", "typed(n, 4, v: (1, 2))"][..],
+            &none[..],
+        ),
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: f64?)",
+            &["typed<1>(2)", "typed(2, v: 1)", "typed<1>(real)"][..],
+            &none[..],
+        ),
+    ] {
+        for call in calls {
+            let checked = module(&format!(
+                "operator typed<{declared} -> i64
+impl const fn typed<{candidate} -> i64 => 1
+const fn call(n: i64, real: f64?) -> i64 => {call}"
+            ));
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{candidate} {call}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-5, GEN-6 (#2902): a call that no candidate admits names the setting
+/// that each otherwise fitting candidate requires and the call leaves out. A
+/// candidate that its argument, its result or its `requires` drops is not
+/// named, whatever setting it lacks.
+#[test]
+fn a_missing_setting_is_named_for_each_candidate_it_alone_excludes() {
+    const THINGS: &str = r#"operator thing<O, T>(value: T) -> O
+impl const fn thing{size: i64}(value: i64) -> str => "size"
+impl const fn thing{width: i64}(value: f64) -> str => "width"
+impl const fn thing{height: i64}(value: str) -> str => "height"
+impl const fn thing{depth: i64}(value: i64) -> bool => true
+impl const fn thing<T>{length: i64}(value: list<T>) -> str requires T == i64 => "length"
+"#;
+    let missing = |call: &str, named: &[&str]| {
+        let checked = module(&format!("{THINGS}const fn lacks() -> str => {call}\n"));
+        let errors: Vec<_> = checked
+            .findings
+            .iter()
+            .filter(|finding| !finding.code.contains("warning/"))
+            .collect();
+        assert_eq!(errors.len(), 1, "{}", checked.report);
+        assert_eq!(errors[0].code, "operator/operator.no_candidate");
+        assert_eq!(errors[0].primary, "thing");
+        for setting in ["size", "width", "height", "depth", "length"] {
+            assert_eq!(
+                checked
+                    .report
+                    .contains(&format!("its required setting `{setting}`")),
+                named.contains(&setting),
+                "{call} {setting}: {}",
+                checked.report
+            );
+        }
+    };
+    missing("thing<str>(258)", &["size", "width"]);
+    missing("thing<str>(\"a\")", &["height"]);
+    missing("thing<str>([1])", &["length"]);
+    missing("thing<str>([\"a\"])", &[]);
+    missing("thing<str>(true)", &[]);
+
+    let checked = accepted(&format!(
+        "{THINGS}const fn given() -> str => thing<str>{{size: 2}}(258)\n"
+    ));
+    assert_eq!(selected(&checked, "given").len(), 1, "{}", checked.report);
+}
+
+/// GEN-2d, GEN-5 (#2902): a candidate that lacks a setting is not named where
+/// a default it takes fails too: the setting alone would not save the call.
+#[test]
+fn a_missing_setting_is_not_named_beside_a_failing_default() {
+    for (divisor, named) in [(2, true), (0, false)] {
+        let checked = module(&format!(
+            "operator op(x: i64) -> i64
+impl const fn op<const a: i64, const b: i64 = 10 // a>{{size: i64}}(x: i64) -> i64 => x + b
+const fn lacks(x: i64) -> i64 => op{{a: {divisor}}}(x)\n"
+        ));
+        let errors: Vec<_> = (checked.findings.iter())
+            .filter(|finding| !finding.code.contains("warning/"))
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            ["operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+        assert_eq!(
+            checked.report.contains("its required setting `size`"),
+            named,
+            "{divisor}: {}",
+            checked.report
+        );
+    }
 }

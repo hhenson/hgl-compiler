@@ -1,0 +1,45 @@
+module audit.joined_box_comparisons
+
+# eval-run: compiler, 3 tests: a generic instance keeps the connectives of its Boolean argument, in value code and in a graph (#4571)
+
+# EXPR-6, GEN-8, GEN-13: a generic call leaves each value to the run.
+const fn missing<T>() -> T? => null
+const fn make_items<const N: i64>() -> list<any> => [N]
+const NUMBER: i64? = missing<i64>()
+const TEXT: str? = missing<str>()
+const LEFT: any? = NUMBER
+const RIGHT: any? = TEXT
+const OTHER: any? = 1
+const ITEMS: list<any> = make_items<1>()
+const fn given<T>(value: T) -> T => value
+const ONE: i64 = given<i64>(1)
+const WORD: str = given<str>("a")
+const FIRST: any = ONE
+const SECOND: any = WORD
+const fn flag<const enabled: bool>() -> bool => enabled
+
+fn live() -> bool => flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
+fn live_or() -> bool => flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
+
+test joined_values {
+    assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
+    assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
+    assert flag<((LEFT == RIGHT) && (ITEMS[0] == 1))>()
+    # TYPE-8, OPS-2 (#5766): two required boxes, by the equality of `any`.
+    assert flag<(!(FIRST == SECOND) && (FIRST == FIRST))>()
+    assert !flag<((FIRST == SECOND) || (FIRST != FIRST))>()
+}
+
+test joined_in_a_graph {
+    assert eval live() == [false]
+    assert eval live_or() == [true]
+}
+
+# EXPR-6, EXPR-7: the read of `ITEMS[5]` fails, but only where the left
+# comparison does not settle the result.
+test a_settled_result_skips_the_right_comparison {
+    assert !flag<(!(LEFT == RIGHT) && (ITEMS[5] == 1))>()
+    assert flag<((LEFT == RIGHT) || (ITEMS[5] == 1))>()
+    assert raises("value.index_out_of_range") { flag<((LEFT == RIGHT) && (ITEMS[5] == 1))>() }
+    assert raises("value.index_out_of_range") { flag<(!(LEFT == RIGHT) || (ITEMS[5] == 1))>() }
+}

@@ -1,0 +1,7 @@
+# eval-run: compiler, 1 test: GEN-39d-f has no child without a selector value.
+module demo.dispatch_empty
+
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+
+test quiet { assert eval amount(x: [_], tick: [1]) == [] }

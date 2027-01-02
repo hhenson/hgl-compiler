@@ -14,7 +14,7 @@ use petgraph::{
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{Expr, ExprKind, TypePackArgument, Value, ValueCategory, dictionary_entries};
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
@@ -177,12 +177,10 @@ impl<'a, P> Selector<'a, P> {
         *found
     }
 
-    /// Collect the operator's candidates visible at this call (GEN-5, TST-1),
-    /// which `caller` makes.
+    /// Collect the operator's candidates visible at this call (GEN-5, TST-1).
     pub(super) fn candidates(
         &mut self,
         program: &'a Program,
-        caller: &Declaration,
         operator: OperatorRef,
         all: bool,
         test_candidates: Option<crate::TestCandidateScope>,
@@ -202,10 +200,6 @@ impl<'a, P> Selector<'a, P> {
             let declared = &program.modules[module];
             // TST-1: a test-declared candidate is visible to every test
             // of its module and to the bodies those tests call.
-            // UNIT-14: an application's is visible to it alone.
-            if declared.application || candidate.test_owner.is_some() {
-                program.record_private_operator_use(caller);
-            }
             if !crate::TestCandidateScope::sees(program, test_candidates, module, candidate) {
                 continue;
             }
@@ -516,8 +510,12 @@ struct Witness<'a> {
 impl<'a> Supplied<'a> {
     /// GEN-41: a written null or empty collection supplies no struct to
     /// widen, even when the call gives the literal a complete type.
-    pub(super) fn of(ty: &'a Type, value: &'a Expr) -> Option<Self> {
-        Some(Self(vec![Witness::of(Some(ty), value)?]))
+    /// Keep every pack entry until descent reveals which ones supply a struct.
+    pub(super) fn of(entries: impl Iterator<Item = (&'a Type, &'a Expr)>) -> Option<Self> {
+        let witnesses: Vec<_> = entries
+            .filter_map(|(ty, value)| Witness::of(Some(ty), value))
+            .collect();
+        (!witnesses.is_empty()).then_some(Self(witnesses))
     }
 
     /// The type and any original expression at a component of the
@@ -550,7 +548,7 @@ impl<'a> Witness<'a> {
         let ty = self
             .ty
             .and_then(|ty| type_part(supplied_as(ty, shape)?, index))
-            .filter(|ty| !matches!(ty, Type::Unknown));
+            .filter(|ty| !matches!(ty, Type::Unknown | Type::Hole));
         let written = self.value.map(|value| (value, &value.kind));
         let entries: Vec<&'a Expr> = match (shape, written) {
             // ERR-2, GEN-41: a written tag supplies a value on just one side.
@@ -599,6 +597,16 @@ impl<'a> Witness<'a> {
                 return;
             }
         };
+        // GEN-41: mixed entries may have no common type yet, and brackets
+        // read alone as a list can be admitted here as a set (EXPR-9).
+        if ty.is_none() && matches!(shape, Type::List { .. } | Type::Set(_)) {
+            parts.extend(
+                entries
+                    .into_iter()
+                    .filter_map(|entry| Self::of(Some(&entry.ty), entry)),
+            );
+            return;
+        }
         // One entry stands for the type they share. The others tell only what
         // is under a tag, which the type of the whole does not: in
         // `[err(e), ok(leaf)]` the second alone supplies a success.
@@ -1143,6 +1151,9 @@ fn compare_patterns(
     // values, not two ways to take one argument: neither is preferred.
     if occurrences.other_types.get() {
         Specific::Neither
+    } else if order == Specific::Same {
+        // GEN-39c.3, GEN-5n, GEN-12b: only sharing can break a shape tie.
+        sharing(&occurrences.variables.borrow())
     } else {
         order
     }

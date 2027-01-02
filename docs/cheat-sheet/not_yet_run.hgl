@@ -10,39 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
-}
-fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return held }
-}
-fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last_two(price))
-
-test a_window_given_whole {
-    let seen = eval relayed(price: [1, 2])
-}
-
-# TYPE-9, TYPE-11: the window is written alone, and not as a struct's field.
-struct Asks { prices: rolling_window<f64?, 3, 1> }
-fn asked(price: f64?) -> Asks {
-    when { return delta<Asks>(prices: delta_value(price)) }
-}
-fn count_asked(asks: Asks) -> i64 {
-    when modified(asks) && valid(asks.prices) { return len(asks.prices) }
-}
-fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
-
-test a_nullable_window_in_a_struct {
-    assert eval asked_count(price: [1.0, null]) == [1, 2]
-}
-
-fn first_price(prices: list<f64>) -> f64 => prices[0]
-fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
-
-test a_fixed_list_at_an_unsized_input {
-    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
-}
-
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).
 fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
     [for item in xs: {
@@ -71,4 +38,31 @@ test the_first_rate_stays {
     assert low != high
     let held: set<Bond with key {type, .id}> = {low, high}
     assert held_rate(held) == 1.0
+}
+
+# TYPE-1: hgraph has no hash of a result, so none of a key that holds one.
+struct Outcome {
+    id: i64
+    status: result<i64, error>
+}
+
+fn outcome_count(outcomes: set<Outcome>) -> i64 {
+    when modified(outcomes) { return len(outcomes) }
+}
+
+test a_key_with_a_result {
+    assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
+}
+
+# TYPE-14, GEN-10d, GEN-17: `Split` declares two packs; `Ps[0]` exposes the
+# given atomic, so `?` marks omission. hgraph has no form of a second struct
+# pack.
+struct Split<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+fn split_arrives(xs: Split<0, i64, atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_second_pack_gives_an_atomic {
+    assert eval split_arrives(xs: null) == []
 }

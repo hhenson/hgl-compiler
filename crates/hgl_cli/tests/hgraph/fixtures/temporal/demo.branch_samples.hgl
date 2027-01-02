@@ -11,6 +11,14 @@ test a_change_of_branch_samples_a_shared_bid {
     assert eval same([true, false, false], [7, 7, _]) == [7, 7, _]
 }
 
+# TIME-3, CTRL-2. The held bid counts as modified on each entry.
+fn idle(bid: i64) -> bool { when { return modified([]) } }
+fn inside(open: bool, bid: i64) -> bool => if open { idle(bid) }
+
+test entry_counts {
+    assert eval inside([false, true, false, true], [7, _, _, _]) == [_, false, _, false]
+}
+
 # The two replays are one input where they are alike, and a 9 past the end
 # makes them two.
 test two_equal_replays_give_the_same_prices_as_two_apart {
@@ -154,6 +162,31 @@ test a_sample_passes_through_an_outer_if_once {
     assert eval beside([true, false, _], [true, _, false], [7]) == [7, 7, _]
 }
 
+# CTRL-13, TIME-3 (#5358): entering the empty inner branch wakes the reader
+# without a tick. Starting empty and staying empty give no wake.
+fn copy_value(x: i64) -> i64 { when { return x } }
+fn seen(x: i64) -> i64 { when valid([]) { return if valid(x) { x } else { -1 } } }
+fn none(x: i64, c: bool) -> i64 => if x > 3 { copy_value(x) } else { if c { copy_value(x) } }
+fn seen_none(x: i64, c: bool) -> i64 => seen(none(x, c))
+fn visits_none(x: i64, c: bool) -> bool => visit(none(x, c))
+fn empty_arms(open: bool, c: bool, x: i64) -> bool =>
+    visit(if open { if c { copy_value(x) } } else { if c { copy_value(x) } })
+
+# CTRL-13, TIME-3: the new branch has dictionary storage but no publication.
+fn copy_book(book: dict<i64, list<i64>>) -> dict<i64, list<i64>> { when { return book } }
+fn book_visit(book: dict<i64, list<i64>>) -> bool { when valid([]) { return valid(book) } }
+fn nested_book(open: bool, c: bool, book: dict<i64, list<i64>>) -> bool =>
+    book_visit(if open { copy_book(book) } else { if c { copy_book(book) } })
+
+test none {
+    assert eval seen_none([6, 2, 6], [false, _, _]) == [6, -1, 6]
+    assert eval visits_none([2, 6, 2, 1, 6], [false, _, _, _, _]) == [_, true, false, _, true]
+    assert eval empty_arms([true, false, true, false], [true, false, _, _], [6]) == [true, false, _, _]
+    # A later publication in an already selected branch can be lost again.
+    assert eval empty_arms([true, false, _, true], [true, false, true, false], [6]) == [true, false, true, false]
+    assert eval nested_book([true, false, _, true], [false], [{1: [6]}]) == [true, false, _, true]
+}
+
 # A branch with ordinary work of its own gives the inner result on alike (FN-3).
 const fn checked(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
@@ -268,7 +301,8 @@ test the_sample_has_a_whole_delta {
         [true, false, false],
         [[1, 2], delta<list<i64>>(updated: {1: 21}), delta<list<i64>>(updated: {0: 3})],
     ) == [[1, 2], [1, 21], delta<list<i64>>(updated: {0: 3})]
-    assert eval same_set([true, false, false], [{1, 2}]) == [true, true, _]
+    # CTRL-13.3: the second sample adds nothing to a set that the reader holds.
+    assert eval same_set([true, false, false], [{1, 2}]) == [true, false, _]
     assert eval same_dict(
         [true, false, false],
         [{"a": 7, "b": 9}, delta<dict<str, i64>>(updated: {"a": 8})],
@@ -396,7 +430,7 @@ test a_part_of_an_inner_result_takes_the_other_routes {
     assert eval bids([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], [{"a": 1}])
         == [{"a": 7}, {"a": 7}, _, {"a": 1}]
 }
-# eval-run: compiler, 19 tests: how hgraph selections sample through references and nested children, and restart when a lost condition or selector returns (#2276, #3524, #3834)
+# eval-run: compiler, 21 tests: how hgraph selections sample through references and nested children, wake readers on loss and restart when a lost condition or selector returns (#2276, #3524, #3834, #5358)
 
 # CTRL-2, CTRL-13 (#3524): losing the condition stops the counter. When the
 # same condition returns, the fresh counter sees the held x as modified.

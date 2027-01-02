@@ -9,8 +9,8 @@
 //! indentation removed and lines joined (LEX-25).
 //!
 //! Each `decode_*` function takes the token's text and is pure: no source
-//! map, no diagnostics sink. [`validate_literals`] runs them over a token
-//! list and reports what they reject.
+//! map, no diagnostics sink. [`lex`](crate::lex) runs them over the
+//! tokens of a file and reports what they reject.
 //!
 //! The functions read a literal's shape through the same private `shape`
 //! module the lexer cuts tokens with, so text the lexer accepts as a
@@ -552,13 +552,13 @@ fn fraction_microseconds(text: &str, fraction: &str, unit: i128) -> Result<i128,
             format!("duration `{text}` is not a whole number of microseconds"),
         )
     };
-    // The largest unit is under 10^11 microseconds, so more than 11
-    // significant fraction digits can never scale exactly. Bounding the
-    // digit count also keeps the arithmetic below within i128.
-    if digits.len() > 11 {
+    // LEX-13: after trimming zeros the numerator lacks either a factor
+    // of 2 or a factor of 5. The unit must supply all copies of that
+    // factor in 10^n. The maximum is 13 (the twos in a day).
+    if digits.len() > 13 {
         return inexact();
     }
-    let numerator: i128 = digits.parse::<i128>().expect("at most 11 digits") * unit;
+    let numerator = digits.parse::<i128>().expect("at most 13 digits") * unit;
     let denominator = 10_i128.pow(digits.len() as u32);
     if numerator % denominator == 0 {
         Ok(numerator / denominator)
@@ -917,13 +917,14 @@ impl<'a> FieldReader<'a> {
 // ---- Validation over a token list -----------------------------------------
 
 /// Decodes every literal token and reports each value-rule violation.
+/// [`lex`](crate::lex) runs it over each file it reads.
 ///
 /// This is the check half of decoding: it discards the values. A stage that
 /// needs a value calls the matching `decode_*` function on the token's
 /// text. Tokens the lexer already reported as malformed are skipped, so a
 /// problem is reported once. A file that is not UTF-8 was rejected whole by
 /// the lexer (LEX-16) and is skipped too.
-pub fn validate_literals(
+pub(crate) fn validate_literals(
     sources: &SourceMap,
     file: FileId,
     tokens: &[Token],
@@ -1282,6 +1283,8 @@ mod tests {
             "1.5M",
             "9223372036854775807Y",
             "9223372036854775808D",
+            "9223372036854775808B",
+            "768614336404564650Y8M",
         ] {
             assert_eq!(
                 invalid_code(decode_tenor, text),
@@ -1289,7 +1292,18 @@ mod tests {
                 "{text}"
             );
         }
-        // The largest counts that fit.
+        // LEX-28: the business-day count and the combined month count.
+        assert_eq!(
+            decode_tenor("9223372036854775807B"),
+            Ok(Tenor::BusinessDays(i64::MAX))
+        );
+        assert_eq!(
+            decode_tenor("768614336404564650Y7M"),
+            Ok(Tenor::Moves {
+                months: i64::MAX,
+                days: 0
+            })
+        );
         assert_eq!(
             decode_tenor("9223372036854775807D"),
             Ok(Tenor::Moves {
@@ -1334,7 +1348,14 @@ mod tests {
         assert_eq!(decode_duration("1.0us"), Ok(1));
         // 0.25 of a day is six hours exactly.
         assert_eq!(decode_duration("0.25d"), Ok(6 * 3_600_000_000));
-        for text in ["0.5us", "0.0000001s", "0.3333333333333333333333d"] {
+        assert_eq!(decode_duration("0.0000000003125d"), Ok(27));
+        assert_eq!(decode_duration("0.000000000312500d"), Ok(27));
+        for text in [
+            "0.5us",
+            "0.0000001s",
+            "0.0000000003126d",
+            "0.3333333333333333333333d",
+        ] {
             let code = invalid_code(decode_duration, text);
             assert_eq!(code, codes::DURATION_INVALID, "{text}");
         }

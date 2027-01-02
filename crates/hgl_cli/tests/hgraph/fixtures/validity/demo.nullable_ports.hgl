@@ -1,0 +1,37 @@
+module demo.nullable_ports
+
+# eval-run: compiler, 7 tests: wiring a part of a nullable with no node
+# TYPE-9, TIME-9 (#3935): a child of a nullable connection is wired from that
+# connection, so an update of one leaves its siblings silent.
+
+struct Quote {
+    bid: i64
+    name: str
+}
+
+fn field(quote: Quote?) -> str => quote.name
+fn plain(quote: Quote) -> str => quote.name
+fn direct(row: tuple<i64, str, i64>?) -> str => row[1]
+fn sliced(row: tuple<i64, str, i64>?) -> tuple<str, i64> => row[1:]
+
+test plain_sibling {
+    assert eval plain(quote: [Quote(bid: 1, name: "a"), delta<Quote>(bid: 2)]) == ["a", _]
+}
+test nullable_sibling {
+    assert eval field(quote: [Quote(bid: 1, name: "a"), delta<Quote>(bid: 2)]) == ["a", _]
+}
+test nullable_whole {
+    assert eval field(quote: [Quote(bid: 1, name: "a"), Quote(bid: 2, name: "a")]) == ["a", "a"]
+}
+test equal_write {
+    assert eval field(quote: [Quote(bid: 1, name: "a"), delta<Quote>(bid: 2), delta<Quote>(name: "a"), Quote(bid: 3, name: "a")]) == ["a", _, "a", "a"]
+}
+test after_null {
+    assert eval field(quote: [Quote(bid: 1, name: "a"), null, delta<Quote>(bid: 2), delta<Quote>(name: "a")]) == ["a", _, _, "a"]
+}
+test position {
+    assert eval direct(row: [(1, "a", 5), (2, null, null), (null, "a", null), null, (3, "a", 6)]) == ["a", _, "a", _, "a"]
+}
+test slice {
+    assert eval sliced(row: [(1, "a", 5), (2, null, null), (null, "a", null), null, (null, null, 7)]) == [("a", 5), _, ("a", null), _, (null, 7)]
+}

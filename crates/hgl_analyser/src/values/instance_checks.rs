@@ -6,11 +6,22 @@ use hgl_diagnostics::Diagnostics;
 use crate::Program;
 use crate::const_inputs;
 use crate::store_keys::KeyUses;
+use crate::types::InstantiationRequest;
 
-use super::{application_views, forwarding_walk, operator_defaults, requirements, sizes};
+use super::{forwarding_walk, instance_walk, omitted_defaults, sizes};
 
-/// Collects const demands, checks instances and applications, and returns
-/// the store key uses found in instances for the whole-program key check.
+/// Checks the instances that the admitted `instantiate` `requests` make
+/// (GEN-7, GEN-8), adding their store key uses to `store_keys`.
+pub(crate) fn check_requests(
+    program: &Program,
+    requests: Vec<InstantiationRequest>,
+    store_keys: &mut KeyUses,
+    diagnostics: &mut Diagnostics,
+) {
+    instance_walk::check_requests(program, requests, store_keys, diagnostics);
+}
+
+/// Collects const demands, checks instances, and returns the store key uses found in instances for the whole-program key check.
 pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> KeyUses {
     let (
         const_demands,
@@ -26,9 +37,9 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         generic_payload_bodies,
         changing_store_slots,
     );
-    let source = requirements::independent_source_bodies(program);
+    let source = instance_walk::independent_source_bodies(program);
     let read = diagnostics.len();
-    let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
+    let mut instance_calls = omitted_defaults::check(program, &source, diagnostics);
     let mut store_keys = KeyUses::default();
     forwarding_walk::check_instances(
         program,
@@ -37,7 +48,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         &mut store_keys,
         diagnostics,
     );
-    requirements::instances_hold(
+    instance_walk::instances_hold(
         program,
         instance_calls,
         &source,
@@ -45,8 +56,7 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         read,
         diagnostics,
     );
-    requirements::check_constant_calls(program, &source, diagnostics);
-    application_views::check(program, diagnostics);
+    instance_walk::check_constant_calls(program, &source, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);

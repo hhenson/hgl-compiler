@@ -155,6 +155,15 @@ fn earlier_argument<T>(const value: T) -> f64 {
     return copied
 }
 
+# GEN-2, EXPR-5: the settled type reaches an operand of a later argument.
+const fn second_of<U>(a: U, b: U) -> U => b
+const fn unchanged<U>(a: U) -> U => a
+
+fn operand_argument<T>(const value: T) -> f64 {
+    let chosen = if live_helper(value) > 0 { 2.5 }
+    return second_of(chosen, unchanged(1) + 2)
+}
+
 # ERR-15: a nullable argument can determine the result's success type.
 const fn first_result<U>(a: U, b: U) -> result<U, error> => ok(a)
 const fn no_sample() -> f64? => null
@@ -645,6 +654,7 @@ test an_instance_settles_its_graph_conditions {
     assert eval inferred_list(value: "s") == [-1]
     assert eval earlier_argument(value: 3) == [2.5]
     assert eval earlier_argument(value: 0) == []
+    assert eval operand_argument(value: 3) == [3.0]
     assert eval nullable_argument_result(value: "s") == [true]
     assert eval widened_list(value: "s") == [6.5]
     assert eval indexed_elements(value: 3) == [5]
@@ -958,4 +968,32 @@ fn deferred_store_value<T>(const value: T) -> i64 {
 test a_store_argument_can_settle_to_an_ordinary_value {
     assert eval deferred_store_value(value: "s") == [5]
 }
-# eval-run: compiler, 19 tests: baseline 2026-12-06
+# eval-run: compiler, 21 tests: baseline 2026-12-06
+
+# OPS-2, GEN-3, GEN-8 (#5642): a comparison of struct constants in a written
+# type argument chooses the candidate, which takes the type by its name.
+struct Written { x: i64 }
+struct Flagged<const b: bool> { z: i64 = 0 }
+const ONE: Written = Written(x: 1)
+const SAME: Written = Written(x: 1)
+const OTHER: Written = Written(x: 2)
+
+operator pick_written<U>(x: i64) -> i64
+impl const fn pick_written<U>(x: i64) -> i64 requires !(U == Flagged<true>) => x
+impl const fn pick_written<U>(x: i64) -> i64 requires U == Flagged<true> => x + 1
+
+const fn written_true() -> i64 => pick_written<Flagged<true>>(1)
+const fn compared_unequal() -> i64 => pick_written<Flagged<(ONE == OTHER)>>(1)
+const fn compared_equal() -> i64 => pick_written<Flagged<(ONE == SAME)>>(1)
+const fn picked_for<U>() -> i64 requires U in {Flagged<true>, Flagged<false>} => pick_written<U>(1)
+
+test written_type_chooses_the_candidate {
+    assert written_true() == 2
+    assert compared_unequal() == 1
+    assert compared_equal() == 2
+}
+
+test instance_passes_its_type_on {
+    assert picked_for<Flagged<true>>() == 2
+    assert picked_for<Flagged<false>>() == 1
+}

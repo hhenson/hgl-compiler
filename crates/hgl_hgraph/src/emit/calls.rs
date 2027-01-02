@@ -7,10 +7,9 @@
 //! `hgl_lower::code::Call` says what a call calls, what each parameter is
 //! given and how, in the order it is evaluated, and what one left out is
 //! given (UNIT-7, UNIT-8). This module writes that. A `var` parameter is
-//! given the place its argument names (FN-15), and a call that assigns
-//! places stands as a statement of its own. Two kinds of place are copied
-//! back for what C++ can refer to: an element of a `list<bool>`, and a
-//! field of an abstract struct that another argument reads.
+//! given the place its argument names (FN-15), including in an expression.
+//! Shared places, elements of a `list<bool>` and abstract fields read by
+//! another argument use copies written back in parameter order.
 //!
 //! An inline computed spread supplies the arguments selected by the
 //! analyser's passes (FN-19, CTRL-16). A skipped entry leaves the
@@ -34,7 +33,10 @@
 //! use the selected binding in the same way.
 //! So does core's `compare_<S>` of two values typed as one abstract
 //! struct (OPS-14): `compare__S_S<Leg>`, which compares at run time the
-//! structs the two hold.
+//! structs the two hold, given the `compare_` that the program declares for
+//! each type it reaches (`equality`).
+//! `len`, `has`, `in` and `keys` of a set or a dictionary input ask the
+//! input, and make no value of it (COLL-1 to COLL-3, COLL-6, SET-1).
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!
@@ -46,16 +48,17 @@ use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Argument, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, NamedKind, OperatorRef,
-    Program, Role, Signature, Type,
+    Program, Role, Scalar, Signature, Type,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
-pub(super) use hgl_lower::calls::{changes, may_fail};
+pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::code::{
     Argument as Given, Call, Endpoint, Hold, Instance, Open, Pass, Scoped, Source, Stop, Target,
     Value as Code, entries_list,
 };
 use hgl_lower::instances::CallableLimit;
+use hgl_lower::reasons::Reason;
 use hgl_lower::types::{fixed_list_size, inherited};
 
 use crate::runtime;
@@ -65,6 +68,7 @@ use super::anonymous::anonymous_signature;
 use super::equality::{Written, from_entries};
 use super::expressions::integer_literal;
 use super::names;
+use super::nodes::{Kind, Role as Place};
 use super::reasons;
 use super::statements::Scope;
 use super::types::enum_member;
@@ -98,10 +102,10 @@ impl Emitter<'_> {
         at: Location,
         callee: &Callee,
         arguments: &[Argument],
-        otherwise: &str,
+        otherwise: &Reason,
     ) -> String {
         self.callable_refusal(at, callee, arguments)
-            .unwrap_or_else(|| self.missing(at, otherwise))
+            .unwrap_or_else(|| self.missing_reason(at, otherwise))
     }
 
     /// Reports a specialization limit if this call reached one.
@@ -142,6 +146,8 @@ impl Emitter<'_> {
     }
 
     /// The call `call`, written at `at`, as C++ (FN-5, NATIVE-7).
+    /// EXPR-21, COLL-6: membership calls the selected `in_` implementation
+    /// in entry, collection order, including for dictionary entries.
     pub(super) fn call(&mut self, scope: &mut Scope, call: &Call, at: Location) -> String {
         if let Some(refused) = self.refuses_own_window(scope, call, at) {
             return refused;
@@ -149,12 +155,13 @@ impl Emitter<'_> {
         if !self.converts(call) {
             return "0".to_string();
         }
-        // True for the call that is the whole of a statement.
-        let statement = std::mem::take(&mut scope.statement_call);
         let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
-        let written = self.value_call(scope, call, &called, statement, at);
+        let Some(described) = self.given_descriptions(call, at) else {
+            return "0".to_string();
+        };
+        let written = self.value_call(scope, call, (&called, described), at);
         self.lent(call, written)
     }
 
@@ -241,7 +248,23 @@ impl Emitter<'_> {
                         Written::Refused => return None,
                     }
                 }
-                self.native_candidate((module, declaration), signature, operator, generics, at)
+                let name = self.native_candidate(
+                    (module, declaration),
+                    signature,
+                    operator,
+                    generics,
+                    at,
+                )?;
+                // OPS-14: core's comparison of two values of an abstract
+                // struct is given what the program declares for their parts.
+                if Some(module) == program.core()
+                    && declared.name == "compare_"
+                    && let [GenericArgument::Type(parent)] = generics
+                {
+                    self.parent_order(name, parent, call.tests, at)
+                } else {
+                    Some(name)
+                }
             }
             // NATIVE-7: a native of the program's own is called in its
             // module's provider.
@@ -291,22 +314,122 @@ impl Emitter<'_> {
         }
     }
 
+    /// COLL-2, TIME-9a.3: only core's dictionary membership operation
+    /// can use a checked dictionary view in place of its first argument.
+    fn is_structural_book_call(&self, call: &Call) -> bool {
+        let Some((module, index)) = call.declaration else {
+            return false;
+        };
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "has_dict_K__V__K")
+    }
+
+    /// COLL-2, TIME-9a.3, EXPR-2: checked dictionary view for the `store`
+    /// argument of core's `has`, evaluated at its turn in argument order.
+    fn structural_book(&mut self, scope: &mut Scope, book: &Code) -> Option<String> {
+        if !matches!(book.ty, Type::Dict { .. }) {
+            return None;
+        }
+        if let Some(local) = book.local() {
+            self.structure_read_view(scope, &super::given::local_leaf(book, local))
+        } else {
+            self.structure_read_view(scope, book.expression()?)
+        }
+    }
+
+    /// TIME-1, COLL-1 to COLL-3, COLL-6, SET-1: a call of core's `len`, `has`,
+    /// `in` or `keys` with a set or a dictionary input of the node needs no copy of
+    /// it. Gives the parameter that takes the input, the input checked as a whole
+    /// read is, and the library's function that asks it. A key other than a scalar
+    /// or an enum is still looked up in a copy, whose `==` its type can declare
+    /// (COLL-11).
+    fn input_question(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+    ) -> Option<(usize, String, &'static str)> {
+        if !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) || call.stop.is_some() {
+            return None;
+        }
+        let program = self.program;
+        let (module, index) = call.declaration?;
+        if Some(module) != program.core() {
+            return None;
+        }
+        let declared = &program.modules[module].declarations[index];
+        let (parameter, asked, looks_up) = if matches!(
+            declared.kind,
+            DeclarationKind::Implementation(Role::Value, _)
+        ) {
+            let Some(Detail::Callable(signature)) = program.modules[module].details.get(index)
+            else {
+                return None;
+            };
+            // COLL-6: an entry of a dictionary, a key with its value, is
+            // compared with the value held.
+            if declared.name != "in_" || matches!(signature.parameters[0].ty, Type::Tuple(_)) {
+                return None;
+            }
+            (1, "::hglrt::in_input", true)
+        } else {
+            let (name, _) = names::provider(program, self.operations, module, index)?;
+            match name.as_str() {
+                "len_set_T_" | "len_dict_K__V_" => (0, "::hglrt::len_input", false),
+                "has_set_T__T" | "has_dict_K__V__K" => (0, "::hglrt::has_input", true),
+                "keys_dict_K__V_" => (0, "::hglrt::keys_input", false),
+                _ => return None,
+            }
+        };
+        let mut arguments = call.arguments.iter();
+        let argument = arguments.find(|argument| argument.parameter == parameter)?;
+        if !matches!(argument.source, Source::Written)
+            || !matches!(argument.pass, Pass::Value | Pass::Refer)
+        {
+            return None;
+        }
+        let local = argument.value.local()?;
+        if self.role(local) != Place::Input || self.input_reader(local).is_some() {
+            return None;
+        }
+        let ty = &scope.body.locals[local].ty;
+        let (Type::Set(key) | Type::Dict { key, .. }) = ty else {
+            return None;
+        };
+        let plain = match &**key {
+            Type::Scalar(scalar) => *scalar != Scalar::Any,
+            Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            } => true,
+            _ => false,
+        };
+        // TIME-9a.3: one with no whole value has a reader of its own (`given`).
+        if (looks_up && !plain) || self.keeps_given(ty) || self.temporal_schema_of(ty).is_none() {
+            return None;
+        }
+        let view = self.view(&scope.body.locals, local)?;
+        Some((parameter, format!("::hglrt::readable_input({view})"), asked))
+    }
+
     /// The call of `called` with the arguments of `call`, in the order that
-    /// lowering gives (EXPR-2). `statement` is true where the call is the
-    /// whole of one: FN-15, a call that assigns places is written with what
-    /// it assigns where it stands, which only a statement has room for.
+    /// lowering gives (EXPR-2), after the descriptions of types that a
+    /// generic native function takes (`described`). FN-15: the lambda completes
+    /// any writebacks before the surrounding expression receives the result.
     fn value_call(
         &mut self,
         scope: &mut Scope,
         call: &Call,
-        called: &str,
-        statement: bool,
+        (called, described): (&str, Vec<String>),
         at: Location,
     ) -> String {
-        if call.assigns && !statement {
-            return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
-        }
         let mut borrowed = self.borrowed_arguments(scope, call);
+        let mut called = called;
+        if let Some((parameter, input, asked)) = self.input_question(scope, call) {
+            borrowed.insert(parameter, input);
+            called = asked;
+        }
+        let structural_book = call.stop.is_none() && self.is_structural_book_call(call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -314,10 +437,19 @@ impl Emitter<'_> {
             .as_ref()
             .map_or(call.arguments.len(), |stop| stop.0);
         for (argument, copied) in call.arguments[..bound].iter().zip(&mut copied) {
-            if let Some(samples) = borrowed.remove(&argument.parameter) {
+            if let Some(view) = borrowed.remove(&argument.parameter) {
                 scope.read = true;
                 scope.acted = true;
-                written.push(Held::new(samples, "auto"));
+                written.push(Held::new(view, "auto"));
+                continue;
+            }
+            if structural_book
+                && argument.parameter == 0
+                && matches!(argument.source, Source::Written)
+                && let Some(view) = self.structural_book(scope, &argument.value)
+            {
+                called = "::hglrt::structural_has";
+                written.push(Held::new(view, "auto"));
                 continue;
             }
             *copied = self.copies_place(argument);
@@ -344,10 +476,15 @@ impl Emitter<'_> {
         scope.acted = true;
         // ERR-17.3: finish even a single fallible argument before entering
         // the callee's location. Preserve lowering's copy and ordering rules.
+        let placed = self.position.is_some() && call.arguments.iter().any(|arg| arg.fails());
+        // FN-15: the view of a part is a temporary, which the `E&` of a native
+        // that writes it does not take. The whole output is a variable.
+        let lends_part = call.arguments.iter().any(|argument| {
+            matches!(argument.pass, Pass::Endpoint(lent)
+                if lent.native && lent.writes && !matches!(lent.of, Endpoint::Whole(_)))
+        });
         let hold = match call.hold(copied.contains(&true)) {
-            Hold::No if self.position.is_some() && call.arguments.iter().any(|arg| arg.fails()) => {
-                Hold::InTurn
-            }
+            Hold::No if placed || lends_part => Hold::InTurn,
             hold => hold,
         };
         // FN-18: each argument stands in its parameter's slot, those of the
@@ -362,7 +499,9 @@ impl Emitter<'_> {
                     given[index].clone()
                 }
             });
-            given.collect::<Vec<_>>().join(", ")
+            (described.iter().cloned().chain(given))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();
@@ -379,6 +518,12 @@ impl Emitter<'_> {
         // held as its own type, never as `auto` of what was read: an
         // element of a `list<bool>` is read as the vector's reference to
         // its bit, which a later argument could change.
+        //
+        // FN-15: an endpoint that a native writes is held by `auto&&`, which is
+        // not `const`: it refers to the result, or to the evaluation that holds
+        // its writes, and keeps the view of a part, a temporary. One that the
+        // native only reads has a `const` reference (TIME-9). Both stand in the
+        // order written (EXPR-2).
         //
         // FN-15: every place is looked up after the last argument. A copied
         // one is a mutable local of its own, passed to the callee, and
@@ -397,6 +542,8 @@ impl Emitter<'_> {
                 if copied {
                     writebacks.push((argument.parameter, text, name.clone()));
                 }
+            } else if matches!(argument.pass, Pass::Endpoint(lent) if lent.native && lent.writes) {
+                steps.push_str(&format!("{ty}&& {name} = {text}; "));
             } else if argument.last {
                 places.push_str(&format!("const {ty}& {name} = {text}; "));
             } else if hold == Hold::AsValue
@@ -516,7 +663,7 @@ impl Emitter<'_> {
             None => self.held_type(&argument.held, at)?,
         };
         let text = match argument.pass {
-            Pass::Entries => from_entries(&ty, &text),
+            Pass::Entries => from_entries(&ty, &text, &value.ty),
             Pass::Copy => format!("{ty}({text})"),
             Pass::Constant => in_one_block(&ty, &text),
             _ => text,
@@ -569,7 +716,7 @@ impl Emitter<'_> {
             "auto&".to_string()
         };
         let written = if copied || matches!(argument.pass, Pass::Place { indexed: true, .. }) {
-            self.held_place(scope, place)
+            self.held_place(scope, place, copied)
         } else {
             self.place(scope, place).map(|place| (String::new(), place))
         };
@@ -814,7 +961,7 @@ impl Emitter<'_> {
     }
 
     /// What `write` writes of a default at `at` whose scope is `body`.
-    fn alone(
+    pub(super) fn alone(
         &mut self,
         body: &Body,
         at: Location,

@@ -6,7 +6,10 @@
 //! Core's fixed-size `map` bodies give each child one entry per
 //! argument: `at_position<Ps[arg]>(args[arg], i)` (MAP-2). An argument
 //! whose type is the matched parameter's type, `P`, is given whole; one
-//! of type `list<P, N>` gives its entry at `i`. FN-17 lets that selection
+//! of type `list<P, N>` gives its entry at `i`. Where `P` is a `T?`, a `T`
+//! and a `list<T, N>` are taken alike, each as the `T` it is (TYPE-14): the
+//! child's call widens it, as it does an argument written there, and a value
+//! function then waits for the parts of a connection of T (FN-11). FN-17 lets that selection
 //! pass on a whole function argument to its matched parameter
 //! (hgl_spec#406), which no candidate can do: a candidate would take the
 //! function as a value and return it. So the selection is built in. It is
@@ -50,8 +53,10 @@ impl Typer<'_> {
     /// `P` and the argument's type are known. An argument of type `P` is
     /// the selection, whole: a function stays the function the call site
     /// fixed, and the parameter it reaches checks it (FN-17). One of type
-    /// `list<P, N>` is read at `at`, as `arg[at]` is (EXPR-7). Anything
-    /// else is `None`: the ordinary candidates judge the call.
+    /// `list<P, N>` is read at `at`, as `arg[at]` is (EXPR-7). Where `P` is a
+    /// `T?`, a `T` or a `list<T, N>` is selected as a `T`, and the parameter
+    /// it reaches widens it (TYPE-14). Anything else is `None`: the ordinary
+    /// candidates judge the call.
     pub(super) fn select_position(
         &mut self,
         operator: OperatorRef,
@@ -86,17 +91,32 @@ impl Typer<'_> {
             return None;
         }
         let ty = given[argument].value.ty.clone();
-        let is_whole = match (part, &ty) {
+        let is_whole = |part: &Type| match (part, &ty) {
             (Type::Function(expected), Type::Function(actual)) => {
                 matches_template(program, expected, actual)
             }
             (part, ty) => part == ty,
         };
-        let split = matches!(
-            &ty,
-            Type::List { element, size: Some(_) } if element.as_ref() == part
-        );
-        if !is_whole && !split {
+        let is_split = |part: &Type| {
+            matches!(
+                &ty,
+                Type::List { element, size: Some(_) } if element.as_ref() == part
+            )
+        };
+        // MAP-2: "a parameter of `T?` also takes a `T` whole and a collection
+        // of `T` split". The part selected is then the `T`.
+        let part = match part {
+            Type::Nullable(payload)
+                if !is_whole(part)
+                    && !is_split(part)
+                    && (is_whole(payload) || is_split(payload)) =>
+            {
+                payload.as_ref()
+            }
+            _ => part,
+        };
+        let is_whole = is_whole(part);
+        if !is_whole && !is_split(part) {
             return None;
         }
         // An entry is read at an `i64`. A whole argument reads none, so its

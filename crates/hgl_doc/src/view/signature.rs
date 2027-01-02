@@ -28,7 +28,7 @@ pub(crate) enum SignaturePart {
 pub(super) fn read<'a>(
     item: &Item,
     slice: impl Fn(Span) -> &'a str + Copy,
-    resolve: impl Fn(&str) -> Option<Location>,
+    resolve: impl Fn(&str, Span) -> Option<Location>,
 ) -> WrittenSignature {
     let mut parts = Vec::new();
     let mut from = item.header.start;
@@ -46,7 +46,10 @@ pub(super) fn read<'a>(
             parts.push(SignaturePart::Text(line_endings(plain)));
         }
         parts.push(SignaturePart::Reference {
-            target: resolve(&name.parts.iter().copied().map(slice).collect::<String>()),
+            target: resolve(
+                &name.parts.iter().copied().map(slice).collect::<String>(),
+                name.span,
+            ),
             text: line_endings(slice(name.span)),
         });
         from = name.span.end;

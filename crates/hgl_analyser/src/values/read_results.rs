@@ -382,6 +382,11 @@ impl<'a> Results<'a> {
         self.nested_query_selects
     }
 
+    /// Adds a copy of each of `reports` to the diagnostics.
+    pub(super) fn report_all(&mut self, reports: &[Diagnostic]) {
+        self.diagnostics.extend(reports.iter().cloned());
+    }
+
     /// Drops each diagnostic from the `from`th on.
     pub(super) fn drop_diagnostics(&mut self, from: usize) {
         self.diagnostics.truncate(from);
@@ -1078,6 +1083,7 @@ mod tests {
             kind: crate::program::LocalKind::Let,
             ty: Type::TypeValue,
             category: hir::ValueCategory::Value,
+            holds: None,
         };
         results.record_direct_body(later, &[], &[local]);
         results.record_dropped(later);

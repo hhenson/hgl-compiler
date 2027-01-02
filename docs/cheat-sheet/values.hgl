@@ -1,11 +1,23 @@
 module sheet.values
 
 struct Quote {
+    /** Best bid. */
     bid: i64
     ask: i64
 }
 
 struct Order { lots: i64 }
+
+# TYPE-5, EXPR-9, EXPR-19. Only the Order candidate takes field entries.
+impl const fn add_(lhs: Order, rhs: Order) -> Order => Order(lots: lhs.lots + rhs.lots)
+impl const fn add_(lhs: Order, rhs: list<i64>) -> list<i64> => [lhs.lots] + rhs
+
+# LEX-5, LEX-9
+struct Flags {
+    x: i64 = 1
+    is
+    : i64 = 2
+}
 
 # GEN-2d: each default uses the value of the parameter it names.
 struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }
@@ -14,6 +26,151 @@ const fn resolved_width(w: W) -> W<3, 2, 2> => w
 
 test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
+}
+
+# GEN-2d, OPS-12: the program's own comparison decides the default.
+enum Session { day, night }
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+struct Close<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> { v: i64 }
+
+const fn resolved_close(c: Close) -> Close<true, Session.night> => c
+
+test compared_defaults {
+    assert resolved_close(Close<true, Session.night>(v: 7)).v == 7
+}
+
+# GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => "x"
+const fn pass<T>(v: T) -> T => v
+const fn boxed_default<T, const x: Boxed<T> = Boxed(value: make())>() -> T => x.value
+const fn passed_default<T, const x: T = pass<T>(make())>() -> T => x
+
+test defaults_chosen_by_their_result {
+    assert boxed_default<i64>() == 1 && boxed_default<str>() == "x"
+    assert passed_default<i64>() == 1 && passed_default<str>() == "x"
+}
+
+# UNIT-8, GEN-8d, EXPR-6. The skipped call still needs a candidate.
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn enabled<T, const on: bool = true || probe(nothing<T>())>() -> bool => on
+
+test defaults_chosen_by_their_operand {
+    assert enabled<i64>()
+    assert !enabled<str, false>()
+}
+
+# GEN-2d: a fixed constructor, an ordinary call and arithmetic.
+const fn three() -> i64 => 3
+const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value
+const fn called<const x: i64 = three()>() -> i64 => x
+const fn summed<const x: i64 = 1 + 2>() -> i64 => x
+
+test a_constructor { assert fixed(1) == 1 }
+test a_call { assert called() == 3 && called<three()>() == 3 }
+test arithmetic { assert summed() == 3 }
+
+# NUM-1, NUM-2
+const fn diff(n: i64) -> f64 => n - 9007199254740992.0
+
+test mixed_arithmetic {
+    let n: i64 = 9007199254740993
+    assert diff(n) == 1.0
+    assert 9007199254740992.0 - n == -1.0
+    assert n + 1.0 == 9007199254740994.0
+    assert 1.0 + n == 9007199254740994.0
+    assert n * 3.0 == 27021597764222980.0
+    assert 3.0 * n == 27021597764222980.0
+    assert n / 3.0 == 3002399751580331.0
+    assert 9007199254740992.0 / n == 0.9999999999999999
+}
+
+# FN-17d.3–4, GEN-2d.1: the template cannot decide x on a bare reference.
+const fn run_callback(f: const fn() -> i64) -> i64 => f()
+const fn wrapped_default() -> i64 => called()
+
+# expect-error(type, "generic.unresolved")
+const fn unresolved_callback() -> i64 => run_callback(called)
+
+test explicit_callback_arguments {
+    assert run_callback(called<three()>) == 3
+    assert run_callback(wrapped_default) == 3
+}
+
+# FN-17d.3–5: the same requirement applies to an operator's public arguments.
+operator callback_pick<const n: i64 = 3>(v: i64) -> i64
+impl const fn callback_pick<const n: i64>(v: i64) -> i64 => n
+const fn run_picker(f: const fn(i64) -> i64) -> i64 => f(1)
+
+# expect-error(type, "generic.unresolved")
+const fn unresolved_picker() -> i64 => run_picker(callback_pick)
+
+test explicit_operator_callback_arguments {
+    assert run_picker(callback_pick<3>) == 3
+}
+
+# GEN-6g, GEN-2d: the operator supplies the implementation's default.
+operator pick<const x: i64 = three()>(v: i64) -> i64
+impl const fn pick<const x: i64>(v: i64) -> i64 => x
+
+# GEN-2d.3: a list can take its element from either side of its slot.
+const fn earlier<const x: i64 = three(), const xs: list<i64> = [x]>() -> i64 => xs[0]
+const fn later<const xs: list<i64> = [x], const x: i64 = three()>() -> i64 => xs[0]
+const fn outer<const y: i64 = called()>() -> i64 => y
+
+test calls_in_generic_defaults {
+    assert pick(0) == 3
+    assert earlier() == 3 && later() == 3
+    assert outer() == 3
+}
+
+# GEN-2d, TYPE-7, TYPE-8, EXPR-9: keep enum fields, boxes and dictionary entries.
+const fn default_tag<const tag: any = three()>() -> any => tag
+const fn default_side<const x: Boxed<Side> = Boxed(value: .buy)>() -> Side => x.value
+const fn default_book() -> dict<str, i64> => {"bid": 3}
+const fn default_bid<const book: dict<str, i64> = default_book()>() -> i64 => book["bid"]
+
+test composite_generic_defaults {
+    assert default_tag() == 3 && default_tag<3>() == 3
+    assert default_side() == Side.buy
+    assert default_bid() == 3
+}
+
+# GEN-2d, GEN-5k, TYPE-8, TYPE-14: a present box can hold a null.
+const fn maybe_number() -> i64? => null
+const fn whole_number() -> any => maybe_number()
+const fn tag_present<const x: any? = whole_number()>() -> bool => x != null
+
+test a_boxed_null_in_a_default {
+    assert tag_present()
+    assert !tag_present<null>()
+}
+
+struct WeekRow { marks: list<i64, 5> }
+
+# GEN-10b: the field that fits binds the size before its default.
+struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }
+
+const fn resolved_size(s: Sized) -> Sized<5> => s
+
+test a_size_from_a_field {
+    assert resolved_size(Sized<5>(v: 7)).v == 7
+}
+
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+# UNIT-8: an omitted argument keeps the default pair's null.
+const NO_BATCH: list<i64, 2>? = null
+const fn missing_batch(xs: list<i64>? = NO_BATCH) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
+test optional_pairs {
+    assert missing_batch()
+    assert missing_pair(null)
+    assert !missing_pair([1, 2])
 }
 
 struct LimitsByRule {
@@ -27,11 +184,29 @@ test a_reserved_field {
     assert limits_by_rule().if == 1
 }
 
+# EXPR-19, GEN-5d: the comparison sees the Order held by the connection.
+fn three_lots(order: atomic<Order>) -> bool => order == ({lots: 3})
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
+    assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
+    assert (order + ({lots: 2})).lots == 5
+    assert add_(order, {lots: 2}).lots == 5
+}
+
+# GEN-2b, TYPE-5: `order` gives the braces their type, and the candidate types `[]`.
+operator fills<T, R, U>(f: const fn(T) -> bool, row: tuple<T, R, U>, prices: T, order: R) -> bool
+impl const fn fills<T>(f: const fn(T) -> bool, row: tuple<T, Order, list<str>>, prices: T, order: Order) -> bool
+    requires T == list<f64, 2> => f(prices) && row[1].lots == 3
+
+const fn filled(prices: list<f64, 2>, order: Order) -> bool =>
+    fills(fn(a) => true, ([1, 2], {lots: 3}, []), prices, order)
+
+test braces_in_a_mixed_tuple {
+    assert filled([1.5, 2.5], Order(lots: 1))
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -63,6 +238,34 @@ const fn spread<T>(levels: set<T>) -> i64 {
     return count
 }
 struct Limits<K, T> { sizes: dict<K, T> }
+
+const fn no_rungs<T>() -> list<T> => []
+
+# EXPR-9, GEN-8: an entry with a type gives it to the call beside it.
+const fn venue_ladders(lots: i64) -> list<list<i64>> {
+    let ladders = [no_rungs(), [lots]]
+    return ladders
+}
+const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
+    let ladders = {"a": no_rungs(), "b": [lots]}
+    return ladders
+}
+
+# CTRL-10, TYPE-14: an `if` with a null arm gives its type too, as a `T?`.
+const fn open_ladders(lots: i64, trading: bool) -> list<list<i64>?> {
+    let ladders = [no_rungs(), if trading { [lots] } else { null }]
+    return ladders
+}
+
+test a_null_arm_gives_a_call_its_type {
+    assert open_ladders(3, true) == [[], [3]]
+    assert open_ladders(3, false) == [[], null]
+}
+
+test an_entry_gives_a_call_its_type {
+    assert venue_ladders(3) == [[], [3]]
+    assert named_ladders(3) == {"a": [], "b": [3]}
+}
 
 test brackets_say_the_types {
     assert spread({1, 2}) == 2
@@ -98,6 +301,20 @@ test an_empty_literal_beside_nested_collections {
     assert maybe_levels(false)
 }
 
+# EXPR-9, TYPE-14: the nullable tuple position supplies the block's place.
+test a_null_block_in_a_list_of_tuples {
+    let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]
+    assert rows[0][1] == null
+}
+
+# EXPR-9, TYPE-14, GEN-7: a sibling that waits for the instance places no null.
+const fn takes_rows<...Ps>(rows: list<tuple<...Ps>>) -> bool => true
+fn unplaced_null<T>(const input: T) -> bool {
+    let lots = if picks_shape(input) { 1 }
+    # expect-error(type, "null.context_type")
+    return takes_rows([(lots, null), (lots, 1)])
+}
+
 # GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
 const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
@@ -105,14 +322,61 @@ test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
 }
 
+# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[SECOND]>
+}
+const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
+
+test a_window_in_a_delta_position {
+    assert !has_change<rolling_window<f64, 3>>(null)
+}
+
+# GEN-17: a negative index counts from the end of the pack.
+const LAST: i64 = -1
+struct Ending<...Ts> { change: delta<Ts[LAST]> }
+
+test a_member_from_the_end {
+    let ending = Ending<i64, rolling_window<f64, 3>>(change: 2.5)
+    assert ending.change == 2.5
+}
+
+# TYPE-11, TYPE-16: the samples of a window beside its newest arrival.
+struct Sampled<T> {
+    samples: T
+    newest: delta<T>
+}
+const fn newest_sample(change: delta<Sampled<rolling_window<f64, 3>>>) -> f64? => change.newest
+
+test samples_beside_an_arrival {
+    assert newest_sample(delta<Sampled<rolling_window<f64, 3>>>(samples: 1.5, newest: 2.5)) == 2.5
+}
+
 # TYPE-16a: a generic field takes the delta type of its argument.
 struct Slot<T> { value: delta<T> }
 
 test a_stored_change {
     let number = Slot<i64>(value: 1)
-    let names = Slot<set<str>>(value: delta<set<str>>(added: ["a"]))
+    let names = Slot<set<str>>(value: delta<set<str>>(added: {"a",}))
     assert number.value == 1
     assert names.value.added == {"a",}
+}
+
+# TYPE-16b: a delta as the type argument travels whole.
+struct Kept<T> { value: T }
+# GEN-2e, TYPE-16
+const fn kept_change() -> delta<atomic<Kept<f64>?>> => Kept(value: 1)
+
+fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
+    when all_valid(kept) { return kept.value.added }
+}
+
+test a_delta_argument {
+    assert kept_change().value != null
+    assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
 }
 
 # TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
@@ -188,10 +452,23 @@ fn started(quote: Quote) -> bool {
 fn complete(quote: Quote) -> bool {
     when valid([]) { return all_valid(quote) }
 }
+fn all_there<T>(value: T) -> bool requires T in struct {
+    when valid([]) { return all_valid(value) }
+}
+fn quote_there(quote: Quote) -> bool => all_there(quote)
+
+# GEN-3b.5, GEN-7q, TIME-9: V is i64 in the first arm, so U is Order.
+struct BidOf<T> { bid: T }
+struct Bids { bid: list<i64, 2> }
+fn bids_there<T, U, V>(q: T, other: U, third: V) -> bool
+    requires (T == BidOf<U> && U in {i64, Order} && V in {i64, Quote} && V != Quote && U != V) || T == Bids {
+    when valid([]) { return all_valid(q.bid) }
+}
 
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+    assert eval quote_there(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
 }
 
 fn kept(quote: Quote) -> Quote => quote
@@ -213,6 +490,52 @@ test a_removed_part {
     assert eval first_change(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (null, 5)), delta<tuple<i64, i64>>(updated: (1, null))]) == [3, _, 1]
 }
 
+# TYPE-16f: a computed position, looked up when the change is published.
+fn side_size(side: i64, size: i64?) -> list<i64, 2> {
+    when {
+        let latest = size
+        if latest == null { return delta<list<i64, 2>>(removed: {side,}) }
+        return delta<list<i64, 2>>(updated: {side: latest})
+    }
+}
+
+test a_computed_position {
+    assert eval side_size(side: [0, 1, 0], size: [7, 11, null]) == [delta<list<i64, 2>>(updated: {0: 7}), [7, 11], delta<list<i64, 2>>(removed: {0,})]
+    assert raises("value.index_out_of_range") { eval side_size(side: [2], size: [7]) }
+}
+
+# SOURCE-3, TYPE-16f: for a `yield` the position is looked up at its time, or never.
+fn later_size(const side: i64) -> list<i64, 2> {
+    yield 2us: delta<list<i64, 2>>(updated: {side: 7})
+}
+
+test a_computed_position_that_waits {
+    assert eval{length: 1us} later_size(side: 2) == []
+    assert raises("value.index_out_of_range") { eval later_size(side: 2) }
+}
+
+# TYPE-14, TYPE-16g: the null of an `i64?` is no change, and a null that was published is one.
+struct Tally {
+    count: i64?
+    seen: i64
+}
+const fn count_change(count: i64?) -> delta<i64?>? => count
+const fn published_count(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn published_change(count: i64?) -> delta<i64?>? => published_count(count)
+const fn same_count(change: delta<i64?>?, count: i64?) -> bool => change == count
+fn tally(seen: i64, count: i64?) -> Tally {
+    when { return delta<Tally>(count: count, seen: seen) }
+}
+
+test a_null_and_no_change {
+    assert count_change(null) == null
+    assert count_change(4) != null
+    assert published_change(null) != null
+    assert same_count(null, null)
+    assert !same_count(delta<i64?>(), null)
+    assert eval tally(seen: [1, 2], count: [3, null]) == [Tally(count: 3, seen: 1), delta<Tally>(seen: 2)]
+}
+
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
 
@@ -226,19 +549,259 @@ const fn count_one<T>(x: T) -> i64 => 1
 # expect-error(type, "type.not_ordinary")
 fn count_recent(r: RecentPrices) -> i64 => count_one(r)
 fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
+const fn is_present<T>(x: T?) -> bool => x != null
+# expect-error(type, "type.not_ordinary")
+const fn no_recent() -> bool => is_present<RecentPrices>(null)
+
+# TYPE-12, TST-3: the test local needs the whole value of Rows.
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+test hidden_window {
+    # expect-error(type, "type.not_ordinary")
+    let b: Base = Rows(n: 7, rows: [])
+    assert b.n == 7
+}
+
+# TYPE-10: a node or a graph takes a fixed list as the growing one it declares.
+fn first_price(prices: list<f64>) -> f64 => prices[0]
+fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
+
+test a_fixed_list_at_an_unsized_input {
+    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
+}
+
+# TYPE-9, TIME-9: a null withdraws each child until it publishes again.
+fn optional_first(rows: list<i64>?) -> i64 => rows[0]
+fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]
+# TYPE-10, TYPE-14: a fixed list, null or not, is taken as the growing one.
+fn optional_opening(maybe_pair: list<i64, 2>?) -> i64 => optional_first(maybe_pair)
+
+test nullable_collection_children {
+    assert eval optional_first(rows: [[3], null, [7]]) == [3, _, 7]
+    assert eval optional_opening(maybe_pair: [[3, 4], null, [7, 8]]) == [3, _, 7]
+    assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
+}
+
+# TYPE-9, TIME-9: each position of a list of optional quotes has its own null.
+fn first_ask(quotes: list<Quote?>) -> i64 => quotes[0].ask
+fn first_of_two(quotes: list<Quote?, 2>) -> i64 => quotes[0].ask
+fn quotes_complete(quotes: list<Quote?>) -> bool { when { return all_valid(quotes) } }
+
+test optional_quotes_in_a_list {
+    let quote = Quote(bid: 1, ask: 3)
+    assert eval first_ask(quotes: [[quote, null], [null, quote], [quote]]) == [3, _, 3]
+    assert eval first_of_two(quotes: [[quote, null], [null, quote], [quote, quote]]) == [3, _, 3]
+    assert eval quotes_complete(quotes: [[], [null], [quote, null]]) == [true, true, true]
+}
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+# GEN-21c, GEN-21g
+fn rebid(price: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    next.bid = price
+    return next
+}
+# TYPE-14: a plain quote is taken where an optional one is expected.
+fn bid_as_optional(quote: Quote) -> i64 => optional_bid(quote)
+fn optional_ask(q: Quote?) -> i64 {
+    when valid(q.ask) { return q.ask }
+}
+fn optional_spread(q: Quote?) -> i64 {
+    when all_valid(q) && q != null {
+        let known: Quote = q
+        return known.ask - known.bid
+    }
+}
+
+# OPS-2, FN-11, TIME-9: a quote with one side waits, and a null is compared as null.
+fn quotes_match(a: Quote?, b: Quote?) -> bool => a == b
+fn quotes_differ(a: Quote?, b: Quote?) -> bool => a != b
+
+test two_optional_quotes {
+    let whole = Quote(bid: 1, ask: 3)
+    assert eval quotes_match(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
+        [_, true, false, true]
+    assert eval quotes_differ(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
+        [_, false, true, false]
+}
 
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
-    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2)]) == [_, 1]
+    assert eval rebid(quote: [Quote(bid: 1, ask: 2)], price: [9]) == [Quote(bid: 9, ask: 2)]
+    assert eval rebid(quote: [null], price: [_, 9]) == [null, delta<Quote>(bid: 9)]
+    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
+    assert eval bid_as_optional(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
+    assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
+    assert eval optional_spread(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 2, _]
 }
 
 fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]
 fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
+
+fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lots
+
+abstract struct Venue { code: str }
+struct Exchange : Venue {}
+
+# TYPE-8, OPS-14: a list of abstract values is boxed whole.
+const fn boxed_venues(xs: list<Venue>) -> any => xs
+test boxed_exchanges {
+    let venues: list<Venue> = [Exchange(code: "X")]
+    let others: list<Venue> = [Exchange(code: "Y")]
+    assert boxed_venues(venues) != boxed_venues(others)
+}
+
+struct Routed {
+    lots: i64
+    via: atomic<Venue?> = null
+    after: atomic<Order>?
+}
+fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
+    let order = lots[name]
+    return order.lots
+}
+
+test a_kept_entry_of_an_atomic {
+    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2, after: Order(lots: 3))}
+    assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
+}
+
+# TYPE-5, TYPE-9, TYPE-14: written null publishes levels and leaves sizes out.
+struct Depth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+    sizes: atomic<list<i64>?>?
+}
+fn has_levels(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.levels) } }
+fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn null_levels(bid: i64) -> bool => has_levels(Depth<i64>(bid: bid, levels: null))
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, levels: null, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool =>
+    has_sizes(Depth<i64>(bid: bid, levels: null, sizes: sizes))
+
+test a_field_left_out {
+    assert eval null_levels(bid: [1]) == [true]
+    assert eval no_sizes(bid: [1]) == [false]
+    assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a supplied link carries the whole remaining chain.
+struct Chain {
+    lots: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn copy_chains(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+fn has_next(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+
+test a_chain_connection {
+    let last = Chain(lots: 2)
+    let first = Chain(lots: 1, next: last)
+    assert eval echo([last, first]) == [last, first]
+    assert eval has_next([last, first]) == [false, true]
+    assert eval copy_chains([{"a": first}]) == [{"a": first}]
+}
+
+# TYPE-10: both spellings give the same growing list inside Boxed.
+struct Boxed<T> { value: T }
+const fn growing_sizes(xs: Boxed<list<i64, unbounded>>) -> Boxed<list<i64>> => xs
+
+# TYPE-9: a tuple field holds a whole order in a generic struct.
+struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }
+fn entered(order: atomic<Order>) -> Entry {
+    when { return Entry(part: (1, Boxed<Order>(value: order))) }
+}
+fn entered_lots(order: atomic<Order>) -> i64 => entered(order).part[1].value.lots
+
+test a_whole_order_in_a_tuple_field {
+    assert eval entered_lots(order: [Order(lots: 1), Order(lots: 2)]) == [1, 2]
+}
+
+# TYPE-5, TYPE-6, TYPE-9
+struct Node<T> {
+    value: T
+    next: atomic<Node<T>?> = null
+}
+fn copy_node(n: Node<i64>) -> Node<i64> => n
+
+test a_nullable_link {
+    let end = Node<i64>(value: 2)
+    # LEX-10: `start` is reserved for the lifecycle hook.
+    let head = Node<i64>(value: 1, next: end)
+    assert eval copy_node([end, head, end]) == [end, head, end]
+}
+
+# TYPE-6: a struct holds its own kind through an atomic.
+struct Step {
+    lots: i64
+    next: atomic<Step?> = null
+}
+# TYPE-5, TYPE-6, TYPE-9: both lists travel whole.
+struct BidLevels<T> { levels: atomic<list<T>> }
+fn copy_bids(bids: BidLevels<i64>) -> BidLevels<i64> => bids
+struct Desks<T> {
+    name: T
+    parts: atomic<list<Desks<T>>> = []
+}
+fn copy_desks(desks: Desks<str>) -> Desks<str> => desks
+
+test a_struct_of_its_own_kind {
+    let next = Step(lots: 1, next: Step(lots: 2)).next
+    assert next != null && next.lots == 2
+    let empty = BidLevels<i64>(levels: [])
+    let full = BidLevels<i64>(levels: [102, 101])
+    assert eval copy_bids([empty, full]) == [empty, full]
+    let desk = Desks<str>(name: "rates")
+    let group = Desks<str>(name: "London", parts: [desk])
+    assert eval copy_desks([desk, group]) == [desk, group]
+}
+
+test an_entry_of_an_atomic {
+    let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
+    assert eval named_lots(lots: [lots, _, lots], name: ["a", "b", _]) == [1, 2, 2]
+    assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
+}
+
+# GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
+const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
+
+# GEN-7b, GEN-10, GEN-19. Every entry is a list of lots.
+const fn opening_lot<...As{1:*}>(xs: tuple<...As>) -> i64
+    requires each A in types(As) { !(A != list<i64>) } => xs[0][0]
+
+struct Depot { code: str }
+const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+# GEN-3, GEN-7b, GEN-19. Denying both exclusions leaves the same two choices.
+const fn routing_code<T>(x: T) -> str requires !(T != Exchange && T != Depot) => x.code
+
+# GEN-3b, GEN-7b, GEN-19. Order has no code, but the last condition excludes it.
+const fn depot_code<T>(x: T) -> str
+    requires !(T != Depot && T != Order) && T != Order => x.code
+
+# GEN-7, GEN-20. Each listed type has a place at the index.
+const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
+    var next = xs
+    next[0] = lot
+    return next
+}
+
+test a_part_of_a_generic_value {
+    assert with_first([4, 5], 7) == [7, 5]
+    assert with_first((6, "a"), 7) == (7, "a")
+    assert first_lot([4, 5]) == 4
+    assert first_lot((6, "a")) == 6
+    assert opening_lot(([4, 5], [6])) == 4
+    assert code_of(Exchange(code: "X")) == "X"
+    assert code_of(Depot(code: "V")) == "V"
+    assert routing_code(Exchange(code: "X")) == "X"
+    assert routing_code(Depot(code: "V")) == "V"
+    assert depot_code(Depot(code: "V")) == "V"
+}
 
 test a_position_of_an_atomic {
     impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
@@ -294,9 +857,22 @@ fn from_a_connection() -> str => selected_letter<f64>()
 
 const fn after(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 const fn turned(row: tuple<i64, str, f64>) -> tuple<f64, str, i64> => row[::-1]
-const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:1]
+const fn one() -> i64 => 1
+# EXPR-7, GEN-33: the call selects the second position.
+const fn second_cell(row: tuple<i64, str>) -> str => row[one()]
+# expect-error(type, "list.index")
+const fn past_end(xs: list<i64, 1>) -> i64 => xs[one()]
+# EXPR-9: a call and a literal give the same key or member.
+# expect-error(type, "dict.duplicate_key")
+const fn duplicate_book() -> dict<i64, i64> => {one(): 7, 1: 9}
+# expect-error(type, "set.duplicate_member")
+const fn duplicate_bag() -> set<i64> => {1, one()}
+
+const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:one()]
 const fn first_by_name(pair: list<i64, 2>) -> list<i64, 1> => (slice)(pair, 0, 1)
 const fn initial(word: str) -> str => word[:2]
+# FMT-5, TEN-9: `settling(13D)` is "settles in 1W6D".
+const fn settling(by: tenor) -> str => format("settles in {}", by)
 const fn middle(data: bytes) -> bytes => data[1:3]
 const fn latest(sizes: list<i64>) -> list<i64> => sizes[-2:]
 const fn every(sizes: list<i64>, first: i64, by: i64) -> list<i64> => sizes[first::by]
@@ -307,12 +883,26 @@ fn last_of(sizes: list<i64>) -> list<i64> {
 fn name_of(row: tuple<i64, str>) -> str {
     when all_valid(row) { return row[1:][0] }
 }
+# GEN-21, EXPR-35: a graph has no children of an atomic that can be null.
+# expect-error(type, "type.mismatch")
+fn rest_of(entry: atomic<tuple<i64, str>?>) -> tuple<str> => entry[1:]
+# expect-error(type, "type.mismatch")
+fn rest_by_name(entry: atomic<tuple<i64, str>?>) -> tuple<str> => slice(entry, 1)
+fn rest_or_none(entry: atomic<tuple<i64, str>?>) -> str {
+    when {
+        if entry == null { return "none" }
+        return entry[1:][0]
+    }
+}
 fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+# GEN-21h, TIME-9: the selected position has no value during null.
+fn optional_tail(pair: list<i64, 2>?) -> list<i64, 1> => pair[1:]
 fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
 fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
 fn top_of(levels: list<i64, 3>, const depth: i64) -> list<i64> => levels[:depth]
 
 test slices {
+    assert second_cell((7, "x")) == "x"
     assert after((1, "a", 2.0)) == ("a", 2.0)
     assert turned((1, "a", 2.0)) == (2.0, "a", 1)
     assert first_of_pair([1, 2]) == [1]
@@ -325,7 +915,9 @@ test slices {
     assert with_both([0, 1, 2, 3, 4]) == [1, 2, 3]
     assert eval last_of(sizes: [[1, 2], [3]]) == [[2], [3]]
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
+    assert eval rest_or_none(entry: [(1, "a"), null]) == ["a", "none"]
     assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval optional_tail(pair: [[1, 2], null, [3, 4]]) == [[2], _, [4]]
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
     # The third level is not taken, so its tick is none of the slice's.
@@ -350,6 +942,9 @@ fn listed(bid: i64, ask: i64) -> list<i64> => [bid, ask]
 fn by_name(bid: i64) -> dict<str, i64> => {"bid": bid}
 fn members(bid: i64, ask: i64) -> set<i64> => {bid, ask}
 fn under(name: str, bid: i64) -> dict<str, i64> => {name: bid}
+fn order_set(first: atomic<Order>, second: atomic<Order>) -> set<Order> => {first, second}
+fn recent_bids(bid: i64) -> rolling_window<i64, 2> { when { return bid } }
+fn recent_under(name: str, bid: i64) -> dict<str, list<i64>> => {name: recent_bids(bid)}
 fn side_of(n: i64) -> Side => Side(n)
 fn side_named(name: str) -> Side => Side(name)
 const fn side_from_optional(n: i64?) -> Side => Side(n)
@@ -358,6 +953,12 @@ fn last_level(levels: list<i64>) -> i64 => levels[-1]
 fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] = ask
+    return next
+}
+# GEN-21g: the write moves with the index.
+fn replaced_at(pair: list<i64, 2>, at: i64, ask: i64) -> list<i64, 2> {
+    var next = pair
+    next[at] = ask
     return next
 }
 fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
@@ -369,6 +970,11 @@ fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
 test enum_payload {
     assert side_from_optional(1) == Side.sell
     assert raises("value.null") { let ignored = side_from_optional(null) }
+}
+
+test a_connected_entry_is_its_value {
+    assert eval order_set(first: [Order(lots: 1)], second: [Order(lots: 2)]) == [{Order(lots: 1), Order(lots: 2)}]
+    assert eval recent_under(name: ["a"], bid: [1, 2]) == [_, {"a": [1, 2]}]
 }
 
 test of_connections {
@@ -383,6 +989,7 @@ test of_connections {
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]
+    assert eval replaced_at(pair: [[1, 2]], at: [0, 1], ask: [9]) == [[9, 2], [1, 9]]
     assert eval raised(pair: [[1, 2]], ask: [3]) == [[1, 5]]
 }
 
@@ -439,6 +1046,11 @@ fn or_null(quantity: i64) -> i64? {
     return p
 }
 fn present(p: i64?) -> i64 => not_null(p)
+# FILT-5: a nullable collection passes on what changed.
+fn present_pair(rows: list<i64, 2>?) -> list<i64, 2> => not_null(rows)
+fn present_list(rows: list<i64>?) -> list<i64> => not_null(rows)
+fn present_set(rows: set<i64>?) -> set<i64> => not_null(rows)
+fn present_rows(rows: dict<str, i64>?) -> dict<str, i64> => not_null(rows)
 
 fn entry_listed(prices: dict<str, i64>) -> bool {
     when all_valid(prices) {
@@ -474,6 +1086,10 @@ test connections {
     assert eval failed(quantity: [300, 250]) == [false, true]
     assert eval or_null(quantity: [300, 250]) == [3, null]
     assert eval present(p: [1, null, 2]) == [1, _, 2]
+    assert eval present_pair(rows: [[1, 2], null]) == [[1, 2], _]
+    assert eval present_list(rows: [[1], null]) == [[1], _]
+    assert eval present_set(rows: [{1,}, null]) == [{1,}, _]
+    assert eval present_rows(rows: [{"a": 1}, null, {"b": 2}]) == [{"a": 1}, _, {"b": 2}]
 }
 
 test value_code {
@@ -496,11 +1112,28 @@ test value_code {
 
 enum Side { buy, sell }
 
+# TYPE-7, NUM-12, OPS-1. A named policy must fit integer division.
+const policy: ZeroPolicy = .nan
+# expect-error(operator, "operator.no_candidate")
+enum Code { first = 6 //{zero: policy} 2 }
+
 test a_program_member {
     impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
     let side: Side = Side.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# GEN-19. A program's own type has the brackets that its candidate gives.
+struct BidStack { bids: list<i64> }
+impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]
+fn best_bid(stack: atomic<BidStack>) -> i64 => stack[0]
+
+test a_program_element {
+    let stack = BidStack(bids: [7, 5])
+    assert stack[0] == 7
+    assert getitem_(stack, 0) == 7
+    assert eval best_bid(stack: [stack]) == [7]
 }
 struct Level {
     side: Side
@@ -508,9 +1141,29 @@ struct Level {
 }
 
 fn bought(book: dict<Side, i64>) -> i64 => book[Side.buy]
+fn rate_of(rates: dict<set<str>, i64>, pair: set<str>) -> i64 => rates[pair]
 const fn at_ten(book: dict<Level, i64>) -> i64 => book[Level(side: Side.buy, price: 10)]
 fn resting(book: dict<Level, i64>) -> i64 {
     when { return at_ten(book) }
+}
+
+# GEN-21a, GEN-21e. One whole level is the key, in a read and in a write.
+struct Queue {
+    lots: i64
+    orders: i64
+}
+fn lots_resting(resting: dict<Level, i64>, level: atomic<Level>) -> i64 => resting[level]
+fn lots_and_orders(depth: dict<Level, Queue>, level: atomic<Level>, lots: i64) -> i64 {
+    var next = depth
+    next[level].lots = lots
+    return next[level].lots + next[level].orders
+}
+
+test a_whole_struct_as_the_key {
+    let low = Level(side: Side.buy, price: 10)
+    let high = Level(side: Side.buy, price: 11)
+    assert eval lots_resting(resting: [{low: 7, high: 8}], level: [low, high]) == [7, 8]
+    assert eval lots_and_orders(depth: [{low: Queue(lots: 7, orders: 2)}], level: [low], lots: [9]) == [11]
 }
 
 abstract struct Asset { symbol: str }
@@ -524,6 +1177,7 @@ const fn asset_count(asset: Asset) -> i64 {
 
 test keys_with_parts {
     assert eval bought(book: [{Side.buy: 1, Side.sell: 2}]) == [1]
+    assert eval rate_of(rates: [{{"EUR", "USD"}: 2}], pair: [{"USD", "EUR"}]) == [2]
     assert eval resting(book: [{Level(side: Side.buy, price: 10): 7}]) == [7]
     assert asset_count(ListedAsset(symbol: "GBP")) == 1
     assert raises("key.unstable") {
@@ -531,15 +1185,73 @@ test keys_with_parts {
     }
 }
 
+# OPS-2, OPS-12, OPS-14
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+
+test paired_fees_compare_by_amount {
+    let a = Fee(cost: Money(amount: 1, note: "x"))
+    let b = Fee(cost: Money(amount: 1, note: "y"))
+    assert paired(a, b)
+}
+
+# GEN-3, OPS-12: the condition compares two amounts as `==` does elsewhere.
+const NET: Money = Money(amount: 1, note: "net")
+const GROSS: Money = Money(amount: 1, note: "gross")
+const DOUBLED: Money = Money(amount: 2, note: "net")
+const fn same_amount<const a: Money, const b: Money>() -> bool requires a == b => true
+# expect-error(constraint, "requires.unmet")
+const fn other_amount() -> bool => same_amount<NET, DOUBLED>()
+
+test a_condition_compares_by_amount {
+    assert same_amount<NET, GROSS>()
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
+
+# TYPE-3, GEN-13: a child given for its parent is read through the parent.
+const DISC: Round = Round(area: 4.0, radius: 2.0)
+const fn shape_area<const s: Shape>() -> f64 => s.area
+
+test a_child_given_for_its_parent {
+    assert shape_area<DISC>() == 4.0
+}
 
 # TYPE-3, TYPE-9
 fn current_area(shape: atomic<Shape>) -> f64 {
     when { return shape.area }
 }
 
+# GEN-1c, GEN-2e. Both fields carry a whole shape.
+struct ShapePair<T> {
+    a: atomic<T>
+    b: atomic<T>
+}
+fn paired_area(circle: atomic<Round>, shape: atomic<Shape>) -> f64 {
+    let pair = ShapePair(a: circle, b: shape)
+    return current_area(pair.a)
+}
+
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
+
+# TYPE-3, TYPE-14
+fn area_or_zero(shape: atomic<Shape?>) -> f64 {
+    when { return if shape != null { shape.area } else { 0.0 } }
+}
+fn round_or_zero(circle: atomic<Round?>) -> f64 => area_or_zero(circle)
+
+# TYPE-3, EXPR-9, FN-12
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+fn shape_count(circle: atomic<Round>, shape: atomic<Shape>) -> i64 =>
+    count_shapes([circle, shape])
 
 # TYPE-3, TYPE-9
 struct ShapeSample {
@@ -564,15 +1276,74 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval round_or_zero(circle: [dot, null, circle]) == [0.75, 0.0, 12.5]
+    assert eval shape_count(circle: [dot], shape: [circle]) == [2]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }
 
+# GEN-1c, GEN-7, CTRL-10. The type of `later` settles in each instance. It widens
+# the trio to a parent of both branches, as the written result type checks.
+operator picks_shape<T>(input: T) -> bool
+impl const fn picks_shape<T>(input: T) -> bool => false
+impl fn picks_shape(input: i64) -> bool { when { return input > 0 } }
+struct ShapeTrio<T> {
+    first: T
+    second: T
+    third: T
+}
+const fn any_shape() -> Shape => Square(area: 9.0, side: 3.0)
+fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
+    let disc = Round(area: 3.0, radius: 1.0)
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(first: disc, second: if squared { Square(area: 4.0, side: 2.0) } else { disc }, third: later)
+    return trio
+}
+fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
+
+# GEN-1c, ERR-2: the last field widens what stands in the tag too.
+struct ShapeCheck<T> {
+    first: T
+    checked: result<T, error>
+    last: T
+}
+const fn shape_check(disc: Round) -> ShapeCheck<Shape> {
+    let check = ShapeCheck(first: disc, checked: ok(disc), last: any_shape())
+    return check
+}
+
+test a_tagged_shape_is_widened {
+    assert is_ok(shape_check(Round(area: 3.0, radius: 1.0)).checked)
+}
+
+struct Tagged<T> : Shape { tag: T }
+fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(
+        first: Tagged(area: 1.0, tag: 0.5),
+        second: {
+            let side = 3.0
+            Tagged(
+                area: {
+                    let half = side * side / 2.0
+                    half + half
+                },
+                tag: 1,
+            )
+        },
+        third: later,
+    )
+    return trio
+}
+fn whole_tag_trio() -> ShapeTrio<Shape> => tagged_trio(1)
+
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
 test one_branch_for_each_type {
     assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
     assert radius_of(7) == 0.0
+    assert is_round(Round(area: 12.5, radius: 2.0)) && !is_round(7)
 }
 
 # EXPR-34: of a value, whatever type its place has.
@@ -581,12 +1352,41 @@ const fn as_round(shape: Shape) -> Round? => shape as Round
 
 struct Square : Shape { side: f64 }
 
+# EXPR-34, TYPE-14, FN-12: omission leaves the held shape intact.
+fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape {
+    when valid(shape) {
+        let held: Shape? = shape
+        if held is Round { return held.radius }
+        return 0.0
+    }
+}
+
+fn feed_radius(shape: atomic<Shape>) -> f64 => hook_radius<Shape>(shape)
+
+# TYPE-18, ERR-14: the alias supplies the held type for candidate selection.
+operator tag_of<K, X, R>(key: K, value: X) -> R
+impl const fn tag_of<K, X>(key: K, value: X) -> X => value
+impl const fn tag_of(key: i64, value: Round) -> i64 => 42
+
+fn tag_is_integer<T, K>(const key: K, shape: atomic<T>?) -> bool
+    requires T in {Round} && K in {i64}
+{
+    when valid(shape) {
+        let seen = shape
+        return type(tag_of(key, seen)) == type(0)
+    }
+}
+
+fn circle_tag(circle: atomic<Round>) -> bool => tag_is_integer<Round, i64>(1, circle)
+
 test the_struct_a_value_holds {
     let circle = Round(area: 12.5, radius: 2.0)
     let square = Square(area: 9.0, side: 3.0)
     assert [held_radius(circle), held_radius(square)] == [2.0, 0.0]
     assert as_round(circle) == circle
     assert as_round(square) == null
+    assert eval feed_radius(shape: [circle, square]) == [2.0, 0.0]
+    assert eval circle_tag(circle: [circle]) == [true]
 }
 
 # TIME-9a: a graph keeps the struct it is given.
@@ -599,11 +1399,165 @@ fn tested_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else
 fn round_radius(circle: Round) -> f64 => radius(circle)
 fn round_tested(circle: Round) -> f64 => tested_radius(circle)
 fn square_radius(square: Square) -> f64 => radius(square)
+fn round_or_null(shape: Shape) -> Round? => shape as Round
+fn cast_round(circle: Round) -> Round? => round_or_null(circle)
+fn cast_square(square: Square) -> Round? => round_or_null(square)
+fn both_radii(left: Round, right: Round) -> dict<str, f64> {
+    let rounds: dict<str, Shape> = {"left": left, "right": right}
+    return map(radius, rounds)
+}
+fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
+
+fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
+fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
+
+# TIME-9a, TYPE-14: a nullable struct or tuple field leaves it one of its parent's.
+struct Corner { x: f64 }
+struct Tile : Shape { corner: Corner? }
+struct Grid : Shape { origin: tuple<f64, f64>? }
+fn is_tile(shape: Shape) -> bool => shape is Tile
+fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn grid_known(grid: Grid) -> bool => is_tile(grid)
+fn grid_area(grid: Grid) -> f64 => grid.area
+fn round_known(circle: Round) -> bool => is_tile(circle)
+
+# TIME-9a, CTRL-14: each result keeps its concrete fields.
+fn chosen_radius(side: bool, a: Round, b: Round) -> f64 {
+    let xs: list<Shape, 1> = [a]
+    let ys: list<Shape, 1> = [b]
+    let chosen = if side { xs } else { ys }
+    return radius(chosen[0])
+}
+fn radius_difference(side: bool, a: Round, b: Round) -> f64 {
+    var x: Shape = a
+    var y: Shape = b
+    if side {
+        x = b
+        y = a
+    }
+    return radius(x) - radius(y)
+}
+
+# RED-5, TIME-9a: all members and the seed are rounds.
+fn take_shape(total: Shape, item: Shape) -> Shape => item
+fn last_radius(a: Round, b: Round) -> f64 {
+    let row: list<Shape> = [a, b]
+    let seed: Shape = a
+    return radius(reduce(take_shape, row, seed))
+}
+
+# TIME-9a, TYPE-9: a `Shape?` keeps its struct through a capture and a fold, and into a dispatch.
+const fn optional_radius(shape: Shape?) -> f64 {
+    if shape is Round { return shape.radius }
+    return 0.0
+}
+fn pass_optional(shape: Shape?) -> Shape? => shape
+fn captured_optional(shape: Shape?) -> f64 => optional_radius(capture(pass_optional, shape).value)
+fn captured_round(circle: Round) -> f64 => captured_optional(circle as Shape)
+
+fn take_optional(total: Shape?, item: Shape?) -> Shape? => item
+fn last_optional(a: Round, b: Round) -> f64 {
+    let row: list<Shape?> = [a as Shape, b as Shape]
+    let nothing: Shape? = null
+    return optional_radius(reduce<Shape?, Shape?, list<Shape?>>(take_optional, row, nothing))
+}
+
+abstract struct Job { id: str }
+struct Paint : Job {}
+struct Cut : Job {}
+dispatch job_size(what: atomic<Job>, shape: Shape?) -> f64
+impl fn job_size(what: atomic<Paint>, shape: Shape?) -> f64 => 2.0 * optional_radius(shape)
+impl fn job_size(what: atomic<Cut>, shape: Shape?) -> f64 => optional_radius(shape)
+fn round_job(what: atomic<Job>, circle: Round) -> f64 => job_size(what, circle as Shape)
+
+# IDX-7, FN-11: a moving write extends a list of plain shapes.
+const fn sum_radii(row: list<Shape>) -> f64 => held_radius(row[0]) + held_radius(row[1])
+fn extended_radius(i: i64, a: Round, b: Round) -> f64 {
+    var row: list<Shape> = [a]
+    row[i] = b
+    return sum_radii(row)
+}
+
+# TIME-9a.1, IDX-7: either producer of the first position is a round.
+fn first_radius(side: bool, again: bool, i: i64, a: Round, b: Round) -> f64 {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    let final_row = if again { chosen } else { original }
+    return radius(final_row[0])
+}
+
+# FN-3, FN-11: a constant and a lifted whole argument.
+fn sample_radius(sample: ShapeSample) -> f64 => radius(sample.shape)
+fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)
+const fn measure(sample: ShapeSample) -> f64 => held_radius(sample.shape)
+fn lifted_radius(circle: Round) -> f64 => measure(ShapeSample(label: "a", shape: circle))
+
+# EXPR-34.9, TYPE-9: a connection cast to its abstract parent has the parent's fields.
+fn has_shape(shape: Shape?) -> bool => shape != null
+fn cast_parent(circle: Round) -> bool => has_shape(circle as Shape)
+# TYPE-3, TYPE-14: a round is taken where the nullable of its parent is.
+fn given_parent(circle: Round) -> bool => has_shape(circle)
+
+# EXPR-34.9, FN-19: the struct of a pack's entry is known as the graph is built.
+const fn count_if(const counted: bool) -> i64 => if counted { 1 } else { 0 }
+fn first_rounds(shapes: ...Shape{2}) -> i64 {
+    let round = shapes[0] as Round
+    return count_if(round != null)
+}
+fn round_first(circle: Round, square: Square) -> i64 => first_rounds(circle, square)
+fn square_first(circle: Round, square: Square) -> i64 => first_rounds(square, circle)
+
+# EXPR-34.8, EXPR-34.9: a cast proved present is tested for a further struct.
+abstract struct Cornered : Shape { corners: i64 }
+struct Plate : Cornered { depth: f64 }
+fn plate_area(shape: Shape) -> f64 {
+    let cornered = shape as Cornered
+    if cornered != null {
+        if cornered is Plate { return shape.area }
+    }
+    return 0.0
+}
+fn known_plate(plate: Plate) -> f64 => plate_area(plate)
+fn no_plate(circle: Round) -> f64 => plate_area(circle)
+
+test a_present_cast {
+    assert eval known_plate(plate: [Plate(area: 6.0, corners: 4, depth: 1.0)]) == [6.0]
+    assert eval no_plate(circle: [Round(area: 12.5, radius: 2.0)]) == [0.0]
+}
 
 test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+    assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
+    assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
+    assert eval grid_known(grid: [Grid(area: 4.0, origin: (0.0, 1.0))]) == [false]
+    assert eval grid_area(grid: [Grid(area: 4.0, origin: null)]) == [4.0]
+    let circle = Round(area: 12.5, radius: 2.0)
+    assert eval cast_round(circle: [circle]) == [circle]
+    assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
+    assert eval both_radii(left: [circle], right: [Round(area: 3.0, radius: 1.0)]) == [{"left": 2.0, "right": 1.0}]
+    assert eval fixed_radius(shape: circle) == [2.0]
+    assert eval checked_circle(circle: [circle]) == [2.0]
+    let dot = Round(area: 3.0, radius: 1.0)
+    assert eval chosen_radius(side: [true, false], a: [circle], b: [dot]) == [2.0, 1.0]
+    assert eval radius_difference(side: [true, false], a: [circle], b: [dot]) == [-1.0, 1.0]
+    assert eval first_radius(side: [true], again: [true, false, true], i: [0], a: [circle], b: [dot]) == [1.0, 2.0, 1.0]
+    assert eval extended_radius(i: [1], a: [circle], b: [dot]) == [3.0]
+    assert eval last_radius(a: [circle], b: [dot]) == [1.0]
+    assert eval captured_round(circle: [circle]) == [2.0]
+    assert eval last_optional(a: [circle], b: [dot]) == [1.0]
+    assert eval round_job(what: [Cut(id: "a")], circle: [circle]) == [2.0]
+    assert eval fixed_sample(sample: ShapeSample(label: "a", shape: circle)) == [2.0]
+    assert eval lifted_radius(circle: [circle]) == [2.0]
+    assert eval cast_parent(circle: [circle]) == [true]
+    assert eval given_parent(circle: [circle]) == [true]
+    assert eval round_first(circle: [circle], square: [Square(area: 9.0, side: 3.0)]) == [1]
+    assert eval square_first(circle: [circle], square: [Square(area: 9.0, side: 3.0)]) == [0]
+    assert eval cast_parent(circle: [delta<Round>(radius: 2.0), delta<Round>(area: 12.5)]) == [_, true]
+    assert eval given_parent(circle: [delta<Round>(radius: 2.0), delta<Round>(area: 12.5)]) == [_, true]
 }
 
 const BID: str = "bid"
@@ -624,20 +1578,46 @@ test the_bid_is_used_only_when_omitted {
 
 operator priced<const rate: f64>(lots: f64) -> f64
 impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
+# GEN-6b. A candidate keeps the type of `rate`.
+# expect-error(operator, "impl.parameter")
+impl const fn priced<const rate: str>(lots: f64) -> f64 => lots
+
+operator scaled<const by: T, T>(x: T) -> T
+impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
+# GEN-2b, GEN-6b. `by` and `x` give T two types.
+# expect-error(operator, "impl.parameter")
+impl const fn scaled<const by: f64>(x: i64) -> i64 => x
 
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0
     assert priced(5, rate: 3) == 15.0
+    assert scaled<3>(2.5) == 7.5
+    assert scaled(2.5, by: 3) == 7.5
 }
 
 # GEN-8, FN-1, UNIT-13: what constants compute stands where one is needed.
 const RUNGS: i64 = 2
 const fn twice_of(n: i64) -> i64 => n * 2
+const fn kept_count<T>(n: i64) -> i64 => n
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
+# FN-1, ERR-2: the tag takes its type from the fixed parameter.
+const fn fixed_success(const r: result<i64, error>) -> bool => is_ok(r)
+const fn fixed_tag() -> bool => fixed_success(ok(1))
+
+# FN-1, GEN-16b: the requirement supplies a value operation.
+operator advance<T>(x: T) -> T
+impl const fn advance(x: i64) -> i64 => x + 1
+const fn keep_fixed<T>(const x: T) -> T => x
+const fn next_fixed<T>(const a: T) -> T requires advance(T) -> T => keep_fixed(advance(a))
+
 test a_computed_constant {
+    assert next_fixed(3) == 4
+    assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
+    assert sized_by<kept_count<i64>(4)>(3) == 12
+    assert sized_by<(fn(n: i64) => n + 1)(RUNGS)>(3) == 9
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 
@@ -652,6 +1632,42 @@ const fn flag<const enabled: bool>() -> bool => enabled
 test a_negated_generic_comparison {
     assert flag<(LEFT == RIGHT)>()
     assert !flag<(!(LEFT == RIGHT))>()
+    assert !flag<(LEFT == OTHER)>()
+}
+
+# EXPR-6, GEN-8: join comparisons of boxes in a Boolean generic argument.
+const OTHER: any? = 1
+
+test a_joined_generic_comparison {
+    assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()
+    assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
+}
+
+# GEN-6f, GEN-8: a plain `==` gives no `forced`, so it skips this `eq_`.
+# branches.hgl has one with a default, which a plain `==` calls.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool) -> bool => forced
+const TICKET: Ticket = Ticket(id: 1)
+const SAME_TICKET: Ticket = Ticket(id: 1)
+const OTHER_TICKET: Ticket = Ticket(id: 2)
+
+test a_comparison_that_gives_no_option {
+    assert flag<(TICKET == SAME_TICKET)>()
+    assert !flag<(TICKET == OTHER_TICKET)>()
+    assert eq_(TICKET, OTHER_TICKET, forced: true)
+}
+
+# GEN-6f, GEN-8: nor does a plain `==` give the generic option `strict`.
+struct Voucher { id: i64 }
+impl const fn eq_<const strict: bool>(lhs: Voucher, rhs: Voucher) -> bool => strict
+const VOUCHER: Voucher = Voucher(id: 1)
+const SAME_VOUCHER: Voucher = Voucher(id: 1)
+const OTHER_VOUCHER: Voucher = Voucher(id: 2)
+
+test a_comparison_that_gives_no_generic_option {
+    assert flag<(VOUCHER == SAME_VOUCHER)>()
+    assert !flag<(VOUCHER == OTHER_VOUCHER)>()
+    assert eq_(VOUCHER, OTHER_VOUCHER, strict: true)
 }
 
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
@@ -662,15 +1678,33 @@ test a_nullable_generic_value {
     assert has_limit<null>() == false
 }
 
-# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+# GEN-14c: the first `>` closes the argument list, so the `<` compares.
+const TIGHT: i64 = 2
+const fn is_on<const on: bool>() -> bool => on
+
+const fn flag_count<const on: bool>() -> i64 => if on { 1 } else { 0 }
+
+test a_comparison_as_a_generic_argument {
+    assert flag_count<TIGHT<3>() >(0)
+    assert flag_count<TIGHT<3>() + 1 >(1)
+    assert is_on<TIGHT<3>()
+    assert is_on<(TIGHT > 3)>() == false
+    assert is_on<((TIGHT <=> 3) == .less)>()
+}
+
+# GEN-8, EXPR-9: a generic value parameter takes a dictionary, a set or a list.
 const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
 const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+const fn best_of<const prices: list<i64>>() -> i64 => prices[0]
 
 test braces_as_generic_values {
     assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
     assert price_of("bid", book: {"bid": 3}) == 3
     assert levels<{1, 2}>() == 2
     assert levels<{1,}>() == 1
+    assert levels{sizes: {1,}}() == 1 && levels{sizes: {1, 2}}() == 2
+    assert price_of{book: {"bid": 3, "ask": 4}}("ask") == 4
+    assert best_of{prices: [102, 101]}() == 102
 }
 
 test collections_in_value_code {
@@ -696,6 +1730,22 @@ test collections_in_value_code {
     var next = book
     remove(next, "a")
     assert next == {"b": 2}
+    var lots = {1: "a", 2: "b"}
+    remove(lots, len(lots))
+    assert lots == {1: "a"}
+}
+
+# TIME-1, COLL-1, COLL-2. Both questions read the whole dictionary in a node.
+fn quote_count(book: dict<str, Quote>) -> i64 { when { return len(book) } }
+fn has_quoted_key(book: dict<str, Quote>) -> bool { when { return has(book, "a") } }
+
+test incomplete_quotes {
+    assert raises("value.unset_read") {
+        eval quote_count(book: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 7)})])
+    }
+    assert raises("value.unset_read") {
+        eval has_quoted_key(book: [delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 7)})])
+    }
 }
 
 const fn nullable_sum(a: i64?, b: i64?) -> i64? {
@@ -789,4 +1839,228 @@ fn recent_count(price: i64) -> i64 => len(recent(price))
 
 test a_window_sized_by_a_constant_that_a_call_gives {
     assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
+}
+
+# OPS-2, UNIT-13: two structs are compared field by field, the collections in them too.
+struct Ladder {
+    top: i64
+    sizes: list<i64>
+    notes: dict<str, i64>
+}
+const fn ladder_of(top: i64) -> Ladder => Ladder(top: top, sizes: [top, top * 2], notes: {"a": 1, "b": 2})
+const FIRST_LADDER: Ladder = ladder_of(2 + 3)
+
+test a_struct_compared_with_a_computed_constant {
+    assert ladder_of(5) == FIRST_LADDER
+    assert ladder_of(6) != FIRST_LADDER
+    assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
+}
+
+# TYPE-10, GEN-13
+const ORDERS: list<Order> = [Order(lots: 1)]
+const fn one_order<const X: list<Order, 1>>() -> list<Order, 1> => X
+const fn opening_lots() -> i64 => one_order<ORDERS>()[0].lots
+
+# MESH-1, EXPR-3. Only a mutable binding can be assigned.
+mesh quotes(symbol: str) -> result<i64, error> => ok(1)
+const fn write_quotes() -> i64 {
+    # expect-error(name, "binding.immutable")
+    quotes = 2
+    # expect-error(name, "binding.immutable")
+    quotes += 3
+    return 0
+}
+
+# EXPR-18. A connection needs the old binding before the right operand.
+fn late_count(input: i64) -> i64 {
+    var count: i64
+    # expect-error(name, "binding.unassigned")
+    count += {
+        count = input
+        2
+    }
+    return count
+}
+
+# EXPR-18, FN-14. Selection determines whether the captured seed is live.
+operator count_seed<T>(input: T) -> i64
+impl const fn count_seed<T>(input: T) -> i64 => 1
+impl fn count_seed(input: i64) -> i64 { when { return input } }
+fn nested_count<T>(const input: T, x: i64) -> i64 {
+    let seed = count_seed(input)
+    return (fn(y: i64) -> i64 {
+        var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count
+    })(x)
+}
+fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
+# expect-error(name, "binding.unassigned")
+fn live_count(x: i64) -> i64 => nested_count(1, x)
+
+# EXPR-21, COLL-6, GEN-5
+const fn on_list(n: i64) -> bool => n in [1, 2]
+const fn in_set(n: i64) -> bool => n in {1, 2}
+const fn known(limits: dict<str, i64>, key: str) -> bool => key in limits
+const fn exact_limit(limits: dict<str, i64>, key: str, n: i64) -> bool => (key, n) in limits
+
+test collection_membership {
+    assert on_list(1)
+    assert !on_list(3)
+    assert in_set(2)
+    assert !in_set(0)
+    let limits: dict<str, i64> = {"bid": 10}
+    assert known(limits, "bid")
+    assert !known(limits, "ask")
+    assert exact_limit(limits, "bid", 10)
+    assert !exact_limit(limits, "bid", 11)
+}
+
+# EXPR-21, FN-6: the date changes first, then the calendar.
+fn open_today(day: date, closed: set<date>) -> bool => !(day in closed)
+
+test membership_on_either_tick {
+    assert eval open_today(
+        day: [@2026-12-25, @2026-12-28, _],
+        closed: [{@2026-12-25,}, _, delta<set<date>>(added: {@2026-12-28,})],
+    ) == [false, true, false]
+}
+
+# GEN-44, GEN-45, OPS-12: an account has identity without an order.
+struct Account { id: i64 }
+
+impl const fn compare_{ordered: false}(a: Account, b: Account) -> CmpResult =>
+    if a.id == b.id { .equivalent } else { .unordered }
+
+struct OrderedPart<T> { value: T }
+
+impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => a.value <=> b.value
+
+const fn account_match<const Matches: bool>() -> bool => Matches
+
+test comparison_order {
+    assert account_match<(Account(id: 7) == Account(id: 7))>()
+    assert Account(id: 7) == Account(id: 7)
+    assert Account(id: 7) != Account(id: 9)
+    assert (Account(id: 7) <=> Account(id: 9)) == .unordered
+    assert OrderedPart(value: 1) < OrderedPart(value: 2)
+    assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
+}
+
+# GEN-44, GEN-46: neither type supplies an ordering candidate.
+# expect-error(operator, "operator.unordered")
+const fn account_before(a: Account, b: Account) -> bool => a < b
+
+# expect-error(operator, "operator.unordered")
+const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool => a < b
+
+# GEN-2d, GEN-8: a call computes the size that the bare type has.
+struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
+const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
+
+# GEN-2a, GEN-10c, GEN-10d: among structs declaring packs, only one whose
+# sole parameter is a pack admitting none stands bare (all-defaulted structs
+# also stand bare); a flat list gives each later pack one argument.
+struct SinglePack<...Ts> { entry: i64 }
+const fn bare_single_pack(x: SinglePack) -> i64 => x.entry
+struct Columns<...As, ...Bs> { entry: i64 }
+# expect-error(type, "generic.argument_count")
+const fn bare_columns(x: Columns) -> i64 => x.entry
+const fn applied_columns(x: Columns<i64>) -> i64 => x.entry
+struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }
+const fn capped_fits(x: Capped<i64, str>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_over(x: Capped<i64, str, bool>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_spread<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry
+
+# TYPE-9, UNIT-13: a part behind an atomic is a constant too.
+struct LegBook { legs: list<atomic<Order>> }
+const BOOK: LegBook = LegBook(legs: [Order(lots: 4)])
+
+# NUM-1, GEN-8: the two counts stay whole numbers beside the weight.
+const fn weight_is<const by: f64>() -> f64 => by
+const fn weighted_lots<const wide: bool, const weight: f64>() -> f64 =>
+    weight_is<(weight * (if wide { BOOK.legs[0].lots } else { RUNGS }))>()
+
+# OPS-2, UNIT-13: the fields of the two constants say what the flag is.
+struct LotSize { size: i64 }
+struct SameLots<const same: bool> { v: i64 }
+const ROUND_LOT: LotSize = LotSize(size: 100)
+const ODD_LOT: LotSize = LotSize(size: 7)
+const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
+
+# GEN-8, UNIT-13: a struct constant and its fields written out name one type.
+struct SizedLots<const size: LotSize> { v: i64 }
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+# GEN-2, GEN-13a: the rate has the type that T is given.
+struct RatedLots<T, const rate: T> { lots: T }
+const fn rated_lots(x: RatedLots<f64, 1>) -> RatedLots<f64, 1.0> => x
+
+# GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
+const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
+const fn lot_step<const Lot: LotSize>() -> i64 =>
+    sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
+
+# GEN-8c, OPS-2: the fields of the two constants say which size is taken.
+const fn chosen_lots() -> i64 => sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)
+
+test constants_in_types {
+    assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
+    assert sized_by<BOOK.legs[0].lots>(3) == 12
+    assert weighted_lots<true, 0.5>() == 2.0
+    assert weighted_lots<false, 0.5>() == 1.0
+    assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+    assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
+    assert lot_step<ROUND_LOT>() == 10
+    assert lot_step<ODD_LOT>() == 1
+    assert chosen_lots() == 2
+}
+
+# GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
+enum Pool { north, south }
+enum Floor { north, south }
+
+# The two pools clear together. The two floors keep the enum's own equality.
+impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
+
+struct Cleared<const together: bool> { lots: i64 }
+
+const fn cleared<const together: bool>(lots: i64) -> Cleared<together> => Cleared(lots: lots)
+
+const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =>
+    cleared<([P] == [Pool.north])>(lots)
+
+const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
+    cleared<([F] == [Floor.north])>(lots)
+
+# GEN-7: the instance says which enum the two are of too.
+const fn from_each<T, const A: T, const B: T>(lots: i64) -> Cleared<([A] == [B])>
+    requires T in {Pool, Floor} => cleared<([A] == [B])>(lots)
+
+test a_type_compares_lists_by_their_parts {
+    let pools: Cleared<true> = from_pool<(Pool.south)>(3)
+    let floors: Cleared<false> = from_floor<(Floor.south)>(3)
+    assert pools.lots == floors.lots
+    let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
+    let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
+    assert each_pool.lots == each_floor.lots
+}
+
+# TYPE-5: a field left out has its default, or is null.
+struct Slip {
+    id: i64
+    lots: i64 = 1
+    note: str?
+}
+
+test a_field_left_out_has_its_default {
+    assert Slip(id: 7).lots == 1 && Slip(id: 7).note == null
+    assert Slip(lots: 2, id: 7).lots == 2
 }

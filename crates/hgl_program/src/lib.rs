@@ -1,19 +1,23 @@
-//! What a program says, before it is typed: the ground, the body tree, the model
-//! and the names.
+//! What a program says: the ground, the body tree, the model and the names.
 //!
 //! ```text
 //! (parser) --> syntax trees --[hgl_program: body tree, names]--> [hgl_analyser: types, checks]
 //! ```
 //!
 //! These are layers 1 to 4 of the analyser (`docs/architecture/analyser-layers.md`),
-//! a crate of their own so that Cargo refuses a call up from them (#3748). Nothing
-//! here reads a type or decides what an expression means; `hgl_analyser` does, and
-//! runs the passes. The stages after the analyser depend on it, not on this crate.
+//! a crate of their own so that Cargo refuses a call up from them (#3748). No pass
+//! here types an expression: `hgl_analyser` does, and runs the passes. The model that
+//! it fills is here all the same: a [`Program`] holds what is declared and what typing
+//! finds, and [`program`] names the owner of each field. The stages after the analyser
+//! depend on it, not on this crate.
 //!
-//! * ground: the diagnostic [`codes`], their constructors and the limits, in this file;
+//! * ground: the diagnostic [`codes`], their constructors in this file, and the [`limits`];
 //! * body tree: [`body`], what was written and where;
-//! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
-//!   ([`program_tables`]), and instance identity ([`instance_set`]);
+//! * model: [`types`], a `requires` clause as a tree ([`requires`]), the typed
+//!   tree [`hir`], [`Program`] and its tables
+//!   ([`program_tables`]), what undoes a tentative reading ([`apart`]),
+//!   instance identity ([`instance_set`]), and the table of the capabilities
+//!   ([`capability`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
 //!   each declares (UNIT-5, UNIT-12), [`imports`] finds what each `use` names
 //!   (UNIT-2, UNIT-3), and [`resolve`] the one binding of each name (UNIT-10).
@@ -21,18 +25,24 @@
 //! An item is `pub` where the analyser or its tests name it, or where a `pub` field or
 //! result has its type. Every other is `pub(crate)` or less.
 
+pub mod apart;
 pub mod assemble;
 pub mod body;
+pub mod candidate_options;
 pub mod canonical;
+pub mod capability;
 pub mod declare;
 pub mod error_codes;
 pub mod hir;
 pub mod imports;
 pub mod instance_set;
+pub mod limits;
 pub mod lookup;
+pub mod near_names;
 pub mod octets;
 pub mod program;
 pub mod program_tables;
+pub mod requires;
 pub mod resolve;
 pub mod selections;
 pub mod signals;
@@ -43,12 +53,15 @@ pub mod types;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
+use limits::{Limit, Limits};
+
 pub use body::input::*;
+pub use capability::Injectable;
 pub use instance_set::{ConstInput, Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
-    INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
-    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
+    INTERFACE_PATH, Import, ImportKind, InterfaceKind, LocalKind, Module, ModuleFile, NameUse,
+    OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use program_tables::ConstInputFault;
 pub use test_candidates::TestCandidateScope;
@@ -72,7 +85,19 @@ pub use types::{
 /// the generic arguments of no more; a target makes no more from one call
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
-pub const INSTANCES: usize = 4096;
+///
+/// This is the default. A check that counts the instances of one declaration
+/// reads what the program has, [`Program::most_instances`]. The bounds of
+/// `hgl_analyser` on other work, such as trials, passes, entries and walks over
+/// several declarations, take this number until each has its row.
+pub const INSTANCES: usize = Limits::DEFAULT.of(Limit::Instances);
+
+/// The most a type may weigh once arguments stand for its parameters
+/// (GEN-13). A type weighs one for itself and for each type inside it.
+///
+/// This is the default, and every check still reads it. What is passed over
+/// here has to be what the analyser refuses, so they move together.
+pub const WEIGHT: usize = Limits::DEFAULT.of(Limit::TypeWeight);
 
 /// The time limit of an integration test that writes none: one minute.
 /// TST-17: an integration test "is time-bound: it runs within a time
@@ -343,6 +368,12 @@ pub mod codes {
     /// store, or that follows the run statement or precedes a
     /// declaration; and either of those in a module (UNIT-14).
     pub const APPLICATION_STATEMENT: &str = "application.statement";
+    /// A candidate of an operator, a dispatch or a mesh is declared in an
+    /// application's file (UNIT-14, UNIT-16).
+    pub const APPLICATION_IMPLEMENTATION: &str = "application.implementation";
+    /// An application's file declares an operator, a dispatch or a mesh
+    /// (UNIT-17).
+    pub const APPLICATION_OPERATOR: &str = "application.operator";
     /// An application's path is a module's or another application's
     /// (UNIT-14).
     pub const APPLICATION_DUPLICATE_PATH: &str = "application.duplicate_path";
@@ -418,6 +449,8 @@ pub mod codes {
     /// constant nonnegative `size_modified` of the same delta gives
     /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
+    /// TYPE-10, TYPE-16e, ERR-18: a constant change to a fixed list's size.
+    pub const DELTA_SIZE_MISMATCH: &str = "delta.size_mismatch";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
     pub const SIGNAL_POSITION: &str = "signal.position";
@@ -586,6 +619,8 @@ pub mod codes {
     /// admits (GEN-5: "No match rejects"; OPS-1, OPS-2 for a symbol's
     /// operands).
     pub const OPERATOR_NO_CANDIDATE: &str = "operator.no_candidate";
+    /// GEN-46: the comparison operands have no order.
+    pub const OPERATOR_UNORDERED: &str = "operator.unordered";
     /// A call of an operator that two candidates admit equally (GEN-5:
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";
@@ -615,6 +650,9 @@ pub mod codes {
     pub const RETURN_MISSING: &str = "return.missing";
     /// A `switch` label has the value of an earlier label (CTRL-6).
     pub const SWITCH_DUPLICATE_LABEL: &str = "switch.duplicate_label";
+    /// A `return` takes a name as its value, with a label behind it on the
+    /// same line (CTRL-6).
+    pub const SWITCH_RETURN_VALUE: &str = "switch.return_value";
     /// A `switch` label that is no compile-time constant (CTRL-12,
     /// UNIT-13). The catalogue row is proposed.
     pub const SWITCH_LABEL_CONSTANT: &str = "switch.label_constant";
@@ -671,6 +709,10 @@ pub mod codes {
         /// (EXPR-9, GEN-5g, #4062, #4064).
         pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
 
+        /// Brackets are read as a set or a dictionary, which braces write
+        /// (EXPR-9). A warning until brackets are always a list (#4062, #4064).
+        pub const SEQUENCE_BRACES_EXPECTED: &str = "sequence.braces_expected";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -685,11 +727,6 @@ pub mod codes {
         /// arguments stopped before it could tell whether the list fits
         /// (GEN-10).
         pub const LENGTH_LIMIT: &str = "generic.length_limit";
-
-        /// A module's constant or default selects another candidate in one
-        /// application of the program than in another (UNIT-14, GEN-5).
-        /// This compiler keeps one value of it.
-        pub const APPLICATION_VALUE: &str = "application.value";
 
         /// An interface declared in a form its kind does not have
         /// (SVC-2, SVC-3, SVC-7, SVC-51).
@@ -725,8 +762,8 @@ pub mod codes {
         /// written with (SVC-43).
         pub const ADAPTOR_HIDES_SERVED: &str = "adaptor.hides_served";
 
-        /// A node-only construct or a `return` in an adaptor's body
-        /// (SVC-10).
+        /// A `return` or a `yield` in an adaptor's body (SVC-10). A node-only
+        /// construct there is `node.in_composition`.
         pub const ADAPTOR_BODY: &str = "adaptor.body";
 
         /// The output of a served interface assigned other than once, by
@@ -775,20 +812,16 @@ pub mod codes {
         /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
-        /// A trace comparison requests a tolerance this compiler cannot apply (TST-4).
-        pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 30] = [
-            TRACE_TOLERANCE_UNSUPPORTED,
+        pub const ALL: [&str; 29] = [
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
+            SEQUENCE_BRACES_EXPECTED,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
-            APPLICATION_VALUE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
             SERVICE_PATH,
@@ -876,10 +909,15 @@ pub fn local_warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 25] = [
+pub const CORE_FILES: [(&str, &str); 27] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
+    ),
+    // OPS-14
+    (
+        "<core>/core/collection_order.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/collection_order.hgl"),
     ),
     (
         "<core>/core/collection_text.hgl",
@@ -935,6 +973,11 @@ pub const CORE_FILES: [(&str, &str); 25] = [
     (
         "<core>/core/slices.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/slices.hgl"),
+    ),
+    // OPS-17
+    (
+        "<core>/core/windows.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/windows.hgl"),
     ),
     (
         "<core>/native/capabilities.hgl",
@@ -995,6 +1038,58 @@ pub const CORE_FILES: [(&str, &str); 25] = [
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
 
+/// A name that no declaration of some kinds takes, as a form of the language
+/// has it ([`RESERVED_NAMES`]).
+pub(crate) struct ReservedName {
+    /// The name.
+    pub(crate) name: &'static str,
+    /// True for the kinds of declaration that may not take it.
+    pub(crate) refuses: fn(DeclarationKind) -> bool,
+    /// What the rejection says of the name it is given.
+    pub(crate) message: fn(&str) -> String,
+    /// The rule that reserves it.
+    pub(crate) rule: &'static str,
+}
+
+/// The names reserved on declarations of some kinds (`name.reserved`). Those
+/// of [`RESULT_FORMS`] are refused to every declaration, with a code of their
+/// own.
+pub(crate) const RESERVED_NAMES: [ReservedName; 3] = [
+    ReservedName {
+        name: "Type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+            )
+        },
+        message: |name| format!("the type name `{name}` is reserved for the descriptor type"),
+        rule: "TYPE-18",
+    },
+    // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
+    ReservedName {
+        name: "type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Function(_)
+                    | DeclarationKind::NativeFunction(_)
+                    | DeclarationKind::Operator
+            )
+        },
+        message: |name| format!("the name `{name}` is reserved for the type query `{name}(x)`"),
+        rule: "UNIT-10",
+    },
+    ReservedName {
+        name: hir::EndpointOperation::Scheduled.name(),
+        refuses: |kind| kind.binding_role().is_some(),
+        message: |name| {
+            format!("the function name `{name}` is reserved for the activation form `{name}()`")
+        },
+        rule: "UNIT-10",
+    },
+];
+
 /// The name of the view of a struct's field types, a form of the
 /// language (GEN-10).
 pub const FIELD_TYPES: &str = "field_types";
@@ -1002,16 +1097,18 @@ pub const FIELD_TYPES: &str = "field_types";
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
 /// `run_config`, and `buffer_pool`; `inject` names no other."
-pub const INJECTABLES: [&str; 8] = [
-    "out",
-    "logger",
-    "clock",
-    "scheduler",
-    "alarm",
-    "global_state",
-    RUN_CONFIG,
-    BUFFER_POOL,
-];
+///
+/// A view of [`Injectable::ALL`].
+pub const INJECTABLES: [&str; Injectable::ALL.len()] = {
+    let mut names = [""; Injectable::ALL.len()];
+    let mut index = 0;
+    // A constant is worked out by the compiler, which runs no `for` there.
+    while index < names.len() {
+        names[index] = Injectable::ALL[index].name();
+        index += 1;
+    }
+    names
+};
 
 /// The capability that is a run's own buffer pool (TIME-13).
 pub const BUFFER_POOL: &str = "buffer_pool";

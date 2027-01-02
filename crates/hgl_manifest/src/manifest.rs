@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
+use hgl_lexer::is_identifier;
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
@@ -19,8 +21,11 @@ pub const LOCK_FILE: &str = "hgl.lock";
 /// (LIB-14). It is the address in the page's example lock.
 pub const STD_ADDRESS: &str = "https://github.com/hhenson/hgl_std";
 
+/// The widths `[format]` and `hgl format --width` may give, in columns.
+pub const WIDTHS: RangeInclusive<i64> = 40..=400;
+
 /// The one library that is found by name (LIB-4).
-const STD: &str = "std";
+pub(crate) const STD: &str = "std";
 
 /// A table of entries, by library name: ordered, so two tables are equal
 /// whatever order their entries were written in.
@@ -79,15 +84,121 @@ impl Requirement {
             other => other.clone(),
         }
     }
+
+    /// The release named, for an entry that names one.
+    pub(crate) fn release(&self) -> Option<Release> {
+        match self {
+            Requirement::Release { release, .. } => Some(*release),
+            _ => None,
+        }
+    }
+
+    /// Whether one library's tree can serve both entries for `name` (LIB-3,
+    /// LIB-9): two releases at one address, of which the greater is used, one
+    /// commit, or one directory. Relative directories are taken from
+    /// `project`, the project's directory.
+    pub(crate) fn agrees(&self, other: &Requirement, name: &str, project: &Path) -> bool {
+        let same_address = || match (self.address(name), other.address(name)) {
+            (Some(a), Some(b)) => {
+                a == b
+                    || (!is_remote(a)
+                        && !is_remote(b)
+                        && same_directory(&project.join(a), &project.join(b)))
+            }
+            _ => false,
+        };
+        match (self, other) {
+            (Requirement::Release { .. }, Requirement::Release { .. }) => same_address(),
+            (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
+                a == b && same_address()
+            }
+            (Requirement::Path { path: a }, Requirement::Path { path: b }) => {
+                same_directory(&project.join(a), &project.join(b))
+            }
+            _ => false,
+        }
+    }
+
+    /// This entry of the `path` library at `library`, as the project's own
+    /// manifest would write it: a relative directory starts at the manifest
+    /// that names it (LIB-7), and the lock's start at the project (LIB-10).
+    pub(crate) fn rebased(&self, library: &Path) -> Requirement {
+        let moved = |text: &str| {
+            let base = library.to_string_lossy();
+            if Path::new(text).has_root() || base.is_empty() {
+                return text.to_owned();
+            }
+            // `/` on every system, so a lock is the same text on each.
+            let moved = format!("{}/{text}", base.trim_end_matches('/'));
+            // It is still a directory: the lock's reader takes a `-` in front
+            // for an option, and `a:b/c` for a host.
+            if moved.starts_with('-') || is_remote(&moved) {
+                format!("./{moved}")
+            } else {
+                moved
+            }
+        };
+        let mut entry = self.clone();
+        match &mut entry {
+            Requirement::Path { path } => *path = moved(&path.to_string_lossy()).into(),
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. }
+                if !is_remote(git) =>
+            {
+                *git = moved(git);
+            }
+            _ => {}
+        }
+        entry
+    }
+
+    /// Whether the entry means another tree in another checkout: a `path`, or
+    /// an address that is a relative directory.
+    pub(crate) fn is_local(&self) -> bool {
+        match self {
+            Requirement::Path { .. } => true,
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. } => {
+                !is_remote(git) && !Path::new(git).has_root()
+            }
+            Requirement::Release { git: None, .. } => false,
+        }
+    }
+}
+
+/// Whether `address` is an `https` or `ssh` address, a URL or git's
+/// `host:path` form, rather than a directory (LIB-7). On Windows a colon
+/// after one letter is a drive, so `C:\libs\x` is a directory there; on
+/// other systems `g:team/pricing` is the host `g`, as git reads it. A colon
+/// after a slash, `://` too, is in a directory's name: `./libs://a`.
+pub fn is_remote(address: &str) -> bool {
+    match address.split_once(':') {
+        Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
+        Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
+        None => false,
+    }
+}
+
+/// Whether two paths are one directory, whatever links or `..` each goes
+/// through. Paths that cannot be resolved are compared as written.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The `[library]` table (LIB-6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryTable {
-    /// The name others list the library under (LIB-16 owns its form).
+    /// The name others list the library under: one identifier, as its
+    /// modules begin with it (LIB-16).
     pub name: String,
     /// The earliest compiler release that can use the library (FND-12).
     pub compiler: Option<Release>,
+}
+
+/// The `[format]` table: what the project sets of its layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormatTable {
+    /// `width`: the columns a line may take, one of [`WIDTHS`]. `None` where
+    /// it is not set; the formatter has the default.
+    pub width: Option<u16>,
 }
 
 /// A manifest read from `hgl.toml`.
@@ -102,6 +213,8 @@ pub struct Manifest {
     pub tests: Option<Vec<PathBuf>>,
     /// `[library]`, present in a library's manifest.
     pub library: Option<LibraryTable>,
+    /// `[format]`, empty where it is left out.
+    pub format: FormatTable,
     /// `[dependencies]`.
     pub dependencies: Entries,
     /// `[test-dependencies]`.
@@ -137,6 +250,7 @@ impl Manifest {
             source: None,
             tests: None,
             library: None,
+            format: FormatTable::default(),
             dependencies: Entries::new(),
             test_dependencies: Entries::new(),
         };
@@ -145,6 +259,7 @@ impl Manifest {
                 "source" => manifest.source = Some(directories(&reader, key, value)?),
                 "tests" => manifest.tests = Some(directories(&reader, key, value)?),
                 "library" => manifest.library = Some(library_table(&mut reader, value)?),
+                "format" => manifest.format = format_table(&mut reader, value)?,
                 "dependencies" => manifest.dependencies = entries(&mut reader, key, value)?,
                 "test-dependencies" => {
                     manifest.test_dependencies = entries(&mut reader, key, value)?;
@@ -194,9 +309,14 @@ impl Manifest {
             .is_some_and(|wanted| wanted > *compiler)
     }
 
+    /// Whether this is the manifest of the library `name`.
+    pub(crate) fn is_library(&self, name: &str) -> bool {
+        self.library.as_ref().is_some_and(|own| own.name == name)
+    }
+
     /// LIB-9, for the project's own manifest only: where both tables name one
-    /// library, the entries are the same, or two releases at one address (the
-    /// greater is used). Any other pair is refused, naming both keys. A
+    /// library, one tree can serve both entries: two releases at one address
+    /// (the greater is used), one commit or one directory. Any other pair is refused, naming both keys. A
     /// library's `[test-dependencies]` are for its own tests and are not
     /// compared. [`resolve`](crate::resolve) calls this too.
     pub fn check_project_tables(&self) -> Result<(), Error> {
@@ -204,16 +324,7 @@ impl Manifest {
             let Some(test) = self.test_dependencies.get(name) else {
                 continue;
             };
-            let same_address = ordinary.address(name) == test.address(name);
-            let agree = match (ordinary, test) {
-                (Requirement::Release { .. }, Requirement::Release { .. }) => same_address,
-                (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
-                    a == b && same_address
-                }
-                (Requirement::Path { path: a }, Requirement::Path { path: b }) => a == b,
-                _ => false,
-            };
-            if !agree {
+            if !ordinary.agrees(test, name, self.directory()) {
                 return Err(Error::new(
                     &self.file,
                     Some(&format!("dependencies.{name}")),
@@ -227,9 +338,26 @@ impl Manifest {
         Ok(())
     }
 
+    /// The project's own entry that counts for the library `name`. Where both
+    /// tables name it, [`Manifest::check_project_tables`] has made sure they
+    /// agree, so the greater release is the one to use (LIB-3).
+    pub fn requirement(&self, name: &str) -> Option<&Requirement> {
+        self.counting(name).map(|(_, requirement)| requirement)
+    }
+
+    /// [`Manifest::requirement`] with the table that holds it.
+    fn counting(&self, name: &str) -> Option<(&'static str, &Requirement)> {
+        let ordinary = self.dependencies.get(name);
+        let test = self.test_dependencies.get(name);
+        match (ordinary, test) {
+            (Some(a), Some(b)) if b.release() > a.release() => Some(("test-dependencies", b)),
+            (Some(a), _) => Some(("dependencies", a)),
+            (None, Some(b)) => Some(("test-dependencies", b)),
+            (None, None) => None,
+        }
+    }
+
     /// The entry that counts for each library the two tables name, by name.
-    /// Where both name one library, [`Manifest::check_project_tables`] has
-    /// made sure they agree, so the greater release is the one to use (LIB-3).
     pub(crate) fn requirements(&self) -> BTreeMap<String, Wanted> {
         let names: BTreeSet<&String> = self
             .dependencies
@@ -238,26 +366,15 @@ impl Manifest {
             .collect();
         let mut wanted = BTreeMap::new();
         for name in names {
-            let ordinary = self.dependencies.get(name);
-            let test = self.test_dependencies.get(name);
-            let (table, requirement) = match (ordinary, test) {
-                (Some(a), Some(b)) => match (a, b) {
-                    (
-                        Requirement::Release { release: x, .. },
-                        Requirement::Release { release: y, .. },
-                    ) if y > x => ("test-dependencies", b),
-                    _ => ("dependencies", a),
-                },
-                (Some(a), None) => ("dependencies", a),
-                (None, Some(b)) => ("test-dependencies", b),
-                (None, None) => continue,
+            let Some((table, requirement)) = self.counting(name) else {
+                continue;
             };
             wanted.insert(
                 name.clone(),
                 Wanted {
                     requirement: requirement.clone(),
                     table,
-                    test_only: ordinary.is_none(),
+                    test_only: !self.dependencies.contains_key(name),
                 },
             );
         }
@@ -275,9 +392,41 @@ pub(crate) struct Wanted {
     pub test_only: bool,
 }
 
+impl Wanted {
+    /// Whether the project's entry decides the library whatever its libraries
+    /// name (LIB-9): a `rev` or a `path` does, and a release is a minimum
+    /// (LIB-3).
+    pub(crate) fn decides(&self) -> bool {
+        self.requirement.release().is_none()
+    }
+}
+
 /// The text of `file`.
 fn read_text(file: &Path) -> Result<String, Error> {
     fs::read_to_string(file).map_err(|e| Error::new(file, None, format!("cannot be read: {e}")))
+}
+
+/// The `hgl.toml` of `directory` itself (LIB-2): a file, or a link to one.
+/// `None` where it has no entry of that name, or one that is something else,
+/// such as a directory or a pipe. Nothing is opened, so a pipe that no one
+/// writes to holds nobody up.
+///
+/// It fails where the entry cannot be inspected, including a symbolic link
+/// whose target cannot be resolved.
+pub fn manifest_in(directory: &Path) -> Result<Option<PathBuf>, io::Error> {
+    let candidate = directory.join(MANIFEST_FILE);
+    let failed = |error: io::Error| {
+        io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
+    };
+    // LIB-12: a missing link target is a lookup failure. Only a missing
+    // directory entry is no manifest.
+    let metadata = match fs::symlink_metadata(&candidate) {
+        Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    Ok(metadata.is_file().then_some(candidate))
 }
 
 /// The first `hgl.toml` from `start` upward: in `start` itself, then in each
@@ -299,20 +448,8 @@ pub(crate) fn find_manifest_from(
 ) -> Result<Option<PathBuf>, io::Error> {
     let dir = fs::canonicalize(current.join(start))?;
     for parent in dir.ancestors() {
-        let candidate = parent.join(MANIFEST_FILE);
-        let failed = |error: io::Error| {
-            io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
-        };
-        // LIB-12: a missing link target is a lookup failure. Only a missing
-        // directory entry lets us skip a NotFound error and search higher.
-        let metadata = match fs::symlink_metadata(&candidate) {
-            Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
-            Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(error)),
-        };
-        if metadata.is_file() {
-            return Ok(Some(candidate));
+        if let Some(found) = manifest_in(parent)? {
+            return Ok(Some(found));
         }
     }
     Ok(None)
@@ -374,7 +511,16 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     for (key, value) in table {
         let full = format!("library.{}", toml_key(key));
         match (key.as_str(), value) {
-            ("name", Value::String(text)) if !text.is_empty() => name = Some(text.clone()),
+            ("name", Value::String(text)) if is_identifier(text) => name = Some(text.clone()),
+            ("name", Value::String(text)) if !text.is_empty() => {
+                return Err(reader.refuse(
+                    &full,
+                    format!(
+                        "is `{text}`, which is not one name of a module path: ASCII letters, \
+                         digits and `_`, not beginning with a digit, and no reserved word"
+                    ),
+                ));
+            }
             ("name", _) => return Err(reader.refuse(&full, "must be a non-empty string")),
             ("compiler", Value::String(text)) => {
                 compiler = Some(Release::parse(text).map_err(|m| reader.refuse(&full, m))?);
@@ -385,6 +531,32 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     }
     let name = name.ok_or_else(|| reader.refuse("library.name", "is missing"))?;
     Ok(LibraryTable { name, compiler })
+}
+
+/// The `[format]` table.
+fn format_table(reader: &mut Reader, value: &Value) -> Result<FormatTable, Error> {
+    let Value::Table(table) = value else {
+        return Err(reader.refuse("format", "must be a table"));
+    };
+    let mut format = FormatTable::default();
+    for (key, value) in table {
+        let full = format!("format.{}", toml_key(key));
+        if key != "width" {
+            reader.unknown(full);
+            continue;
+        }
+        let width = value.as_integer().filter(|width| WIDTHS.contains(width));
+        // Each of `WIDTHS` fits, so only a wrong value gives `None`.
+        format.width = width.and_then(|width| u16::try_from(width).ok());
+        if format.width.is_none() {
+            let (least, most) = (WIDTHS.start(), WIDTHS.end());
+            return Err(reader.refuse(
+                &full,
+                format!("must be a whole number from {least} to {most}"),
+            ));
+        }
+    }
+    Ok(format)
 }
 
 /// One table of entries: `[dependencies]`, `[test-dependencies]`, or a

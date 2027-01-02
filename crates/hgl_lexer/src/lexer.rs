@@ -20,6 +20,7 @@
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, SourceMap, Span, line_break_length};
 
+use crate::literal::validate_literals;
 use crate::shape::{self, NumberForm, TextBlockError, is_zone_character};
 use crate::token::{Token, TokenKind};
 
@@ -61,13 +62,21 @@ const ESCAPES_NOTE: &str = r#"the escapes are \" \\ \n \r \t \u{...}"#;
 /// source order. Lexical errors are appended to `diagnostics`; the returned
 /// tokens are complete either way.
 ///
-/// The lexer checks the *shape* of literals only. Whether `@2026-02-30` is a
-/// real date or `30m1h` orders its units correctly is decided by
-/// [`crate::literal`], which also produces the literal's value.
+/// The values of literals are checked too, after the whole file is cut:
+/// `@2026-02-30` has the shape of a date, and [`crate::literal`] decides that
+/// it is none. That module also gives a later stage the literal's value.
 ///
 /// A file whose bytes are not UTF-8 (LEX-16) gets that one diagnostic and
 /// no other. Its tokens cover the text before the first offending byte.
 pub fn lex(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Vec<Token> {
+    let tokens = cut(sources, file, diagnostics);
+    validate_literals(sources, file, &tokens, diagnostics);
+    tokens
+}
+
+/// Splits one source file into tokens, and checks the *shape* of its
+/// literals but not their values.
+fn cut(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Vec<Token> {
     let source = sources.file(file);
     // `let ... else` binds the pattern or runs the `else` block, which must
     // leave the function. Here: the usual case, a well-formed file.
@@ -100,18 +109,19 @@ fn scan(file: FileId, text: &str, diagnostics: &mut Diagnostics) -> Vec<Token> {
         text,
         bytes: text.as_bytes(),
         pos: 0,
+        malformed: false,
         diagnostics,
     };
     let mut tokens = Vec::new();
     while lexer.pos < lexer.bytes.len() {
         let start = lexer.pos;
-        let reports_before = lexer.diagnostics.len();
+        lexer.malformed = false;
         let kind = lexer.next_kind();
         debug_assert!(lexer.pos > start, "every token consumes at least one byte");
         tokens.push(Token {
             kind,
             span: span(start, lexer.pos),
-            malformed: lexer.diagnostics.len() > reports_before,
+            malformed: lexer.malformed,
         });
     }
     tokens
@@ -167,6 +177,9 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     /// Offset of the next unread byte.
     pos: usize,
+    /// True once an error is found in the token being read. The sink cannot
+    /// say so: it refuses an error that an earlier scan reported (ERR-9).
+    malformed: bool,
     /// Where problems are reported.
     diagnostics: &'a mut Diagnostics,
 }
@@ -221,6 +234,12 @@ impl<'a> Lexer<'a> {
             Location::new(self.file, span(start, end)),
             message,
         )
+    }
+
+    /// Reports an error in the token being read, and marks the token.
+    fn report(&mut self, diagnostic: Diagnostic) {
+        self.malformed = true;
+        self.diagnostics.emit(diagnostic);
     }
 
     // ---- Dispatch -------------------------------------------------------
@@ -284,7 +303,7 @@ impl<'a> Lexer<'a> {
                         "comment has no closing `*/`",
                     )
                     .with_rule("LEX-2");
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
         let comment = &self.text[start..self.pos];
@@ -316,7 +335,7 @@ impl<'a> Lexer<'a> {
                         .with_rule("LEX-2")
                         .with_note("a string must close on the line it opens on")
                         .with_note(r#"text over several lines goes in a text block: """ ... """"#);
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                     break;
                 }
                 Some(b'"') => {
@@ -359,7 +378,7 @@ impl<'a> Lexer<'a> {
                             r#"text block has no closing `"""`"#,
                         )
                         .with_rule("LEX-2");
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                     return TokenKind::Str;
                 }
                 Some(b'"') if self.at_triple_quote() => break,
@@ -409,7 +428,7 @@ impl<'a> Lexer<'a> {
                     r#"the spaces and tabs before the closing `"""` are removed from every line, so each line with text must start with exactly them"#,
                 ),
         };
-        self.diagnostics.emit(diagnostic.with_rule("LEX-25"));
+        self.report(diagnostic.with_rule("LEX-25"));
         TokenKind::Str
     }
 
@@ -438,7 +457,7 @@ impl<'a> Lexer<'a> {
                         )
                         .with_rule("LEX-2")
                         .with_note(ESCAPES_NOTE);
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                 }
             }
             Some(_) => {
@@ -458,7 +477,7 @@ impl<'a> Lexer<'a> {
                     )
                     .with_rule("LEX-2")
                     .with_note(ESCAPES_NOTE);
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
     }
@@ -487,7 +506,7 @@ impl<'a> Lexer<'a> {
                     .with_note(
                         "a scalar value is 0 to 10FFFF except the surrogates D800 to DFFF, written with one to six hexadecimal digits",
                     );
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
             None => {
                 self.pos += 2;
@@ -500,7 +519,7 @@ impl<'a> Lexer<'a> {
                     )
                     .with_rule("LEX-2")
                     .with_note(ESCAPES_NOTE);
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
     }
@@ -671,7 +690,7 @@ impl<'a> Lexer<'a> {
             .error(start, self.pos, codes::NUMBER_MALFORMED, message)
             .with_rule(rule)
             .with_note(note);
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         kind
     }
 
@@ -718,7 +737,7 @@ impl<'a> Lexer<'a> {
             )
             .with_rule("LEX-18")
             .with_note("write `@[Area/Location]`: components of letters, digits and `_ - + .` separated by `/`");
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
     }
 
     /// Takes a `[` that begins no zone annotation, with the cursor on it,
@@ -822,7 +841,7 @@ impl<'a> Lexer<'a> {
                 .with_note("forms: @YYYY-MM-DD, @YYYY-MM-DDTHH:MM[:SS[.ffffff]] with optional Z or +HH[:MM], @HH:MM[:SS[.ffffff]]")
                 .with_note("a zone, `[Area/Location]`, may follow a time directly, or its offset")
                 .with_note("`T` and `Z` are uppercase; fields have exactly the digits shown");
-            self.diagnostics.emit(diagnostic);
+            self.report(diagnostic);
         }
     }
 
@@ -993,7 +1012,7 @@ impl<'a> Lexer<'a> {
             .with_note(
                 "`\\` continues a line when only spaces or tabs stand between it and the line break",
             );
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         TokenKind::Unknown
     }
 
@@ -1013,7 +1032,7 @@ impl<'a> Lexer<'a> {
         let diagnostic = self
             .error(start, self.pos, codes::SYNTAX_UNEXPECTED_CHARACTER, message)
             .with_rule("LEX-16");
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         TokenKind::Unknown
     }
 }
@@ -1023,12 +1042,13 @@ mod tests {
     use super::*;
     use TokenKind::*;
 
-    /// Lexes `text` and returns the tokens with the diagnostics.
+    /// Cuts `text` into tokens, and returns them with the diagnostics. The
+    /// tests here are of shape: `30m1h` is one token, whatever its value.
     fn lex_all(text: &str) -> (Vec<Token>, Diagnostics) {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();
         let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
+        let tokens = cut(&sources, file, &mut diagnostics);
         (tokens, diagnostics)
     }
 
@@ -1983,6 +2003,28 @@ mod tests {
             assert_eq!(codes[0], codes::DATE_TIME_MALFORMED, "{text}");
             assert_eq!(tokens[0].0, Temporal, "{text}");
             assert_eq!(reports(text)[0].1, "LEX-18", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_dictionary_separator_can_follow_a_complete_offset() {
+        // LEX-11, LEX-18, EXPR-9: minutes are optional, and a colon
+        // after a complete literal can separate a key from its value.
+        for (key, value) in [
+            ("@2026-09-03T09:30+01:05", "30"),
+            ("@2026-09-03T09:30+01", "5"),
+        ] {
+            let text = format!("[{key}:{value}]");
+            assert_eq!(
+                tokens_of(&text),
+                [
+                    (LBracket, "["),
+                    (Temporal, key),
+                    (Colon, ":"),
+                    (Int, value),
+                    (RBracket, "]")
+                ]
+            );
         }
     }
 

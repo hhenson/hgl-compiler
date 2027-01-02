@@ -3,16 +3,18 @@
 //! A const parameter can also be read at run time. Only a check that
 //! needs its value during analysis adds its slot to the instance inputs.
 
-use crate::instance::InstanceDefaults;
 use crate::instance::InstanceReads;
+use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::known_constants::KnownBindings;
 use crate::layout_queries::LayoutChecks;
+use crate::program::{Home, Typed};
 use crate::program_tables::{
     ChangingSlots, ConstInputFault, Demand, Demands, InstanceSlot, ReadInputs, SelectedDemand,
     StoreRoute,
 };
 use crate::store_keys::StoreKeys;
 use crate::values::CallPackInputs;
+use crate::values::OperatorDefaultReads;
 use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::cell::RefCell;
@@ -31,7 +33,8 @@ use crate::hir::{
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
-    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, key_value, known_store_key_in,
+    Declaration, INPUT_BUDGET, INPUT_DEPTH, Limits, Reader, immediate_value, input_key, key_value,
+    known_store_key_in,
 };
 use crate::{
     Argument as GenericArgument, Binding, Detail, Phase, Program, Role, Scalar, Signature, Type,
@@ -48,6 +51,18 @@ type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
 /// A slot followed into an instance: its key, the index of the slot whose
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
+
+/// What a `map` hands on to its named callback at compile time (MAP-2).
+pub(crate) struct MappedInputs<'e> {
+    /// Where the callback is named.
+    pub at: Location,
+    /// The callback.
+    pub callee: &'e Callee,
+    /// The constants the call gives it, in its own parameter slots.
+    pub arguments: Vec<Argument>,
+    /// The const inputs those make.
+    pub constants: ReadInputs,
+}
 
 /// Read a string for a source check without requiring the target to know it.
 pub(crate) fn known_store_key(program: &Program, expression: &Expr) -> Option<String> {
@@ -152,6 +167,37 @@ impl Program {
             }
             _ => None,
         }
+    }
+
+    /// The instance of its callback that a `map` hands constants on to, where
+    /// `expression` is one and a check reads some of them (FN-1, MAP-2). The
+    /// reference itself, visited apart, makes the instance given none.
+    pub(crate) fn mapped_const_inputs<'e>(&self, expression: &'e Expr) -> Option<MappedInputs<'e>> {
+        let (callback, callee, arguments) = mapped_constants(self, expression)?;
+        let constants = self.known_const_inputs(callee, &arguments);
+        (!constants.values.is_empty() || constants.limit.is_some() || constants.outgrown).then_some(
+            MappedInputs {
+                at: callback.at,
+                callee,
+                arguments,
+                constants,
+            },
+        )
+    }
+
+    /// [`Self::made_const_inputs`] of `expression`, then its
+    /// [`Self::mapped_const_inputs`], each with its place.
+    pub(crate) fn all_made_const_inputs<'e>(
+        &self,
+        expression: &'e Expr,
+    ) -> Vec<(Location, &'e Callee, ReadInputs)> {
+        let own = self
+            .made_const_inputs(expression)
+            .map(|(callee, constants)| (expression.at, callee, constants));
+        let mapped = self
+            .mapped_const_inputs(expression)
+            .map(|made| (made.at, made.callee, made.constants));
+        own.into_iter().chain(mapped).collect()
     }
 
     pub(crate) fn read_const_inputs(
@@ -267,22 +313,35 @@ impl Program {
                         return Err(Unread);
                     }
                     reader.read_input(&given.value, INPUT_DEPTH, &[])?
-                } else if let Some(default) = self.inherited_default(
-                    callee,
-                    slot,
-                    &crate::types::Parameter {
+                } else if let Some((taken, default)) = {
+                    let taken = crate::types::Parameter {
                         ty: self.checked_layout_type(&parameter.ty, &generics),
                         ..parameter.clone()
-                    },
-                ) {
+                    };
+                    self.inherited_default(callee, slot, &taken)
+                        .map(|default| (taken, default))
+                } {
+                    let mut in_tests = None;
                     if let Callee::Candidate {
                         operator,
                         operator_generics,
+                        operator_type_packs,
                         ..
                     } = callee
                         && let Some(Detail::Callable(public)) =
                             self.modules[operator.0].details.get(operator.1)
                     {
+                        let packs = self.operator_default_packs(
+                            *operator,
+                            operator_generics,
+                            operator_type_packs,
+                        );
+                        let given = DefaultInputs {
+                            generics: operator_generics,
+                            type_packs: &packs,
+                            test_candidates: callee.test_candidates(),
+                        };
+                        in_tests = self.default_in_tests(default, *operator, given, &taken)?;
                         generics = public
                             .generics
                             .iter()
@@ -290,7 +349,8 @@ impl Program {
                             .map(|(parameter, value)| (parameter.at, value))
                             .collect();
                     }
-                    reader.read_input(&default.value, INPUT_DEPTH, &generics)?
+                    let value = in_tests.as_ref().unwrap_or(&default.value);
+                    reader.read_input(value, INPUT_DEPTH, &generics)?
                 } else if let Some(default) = owner
                     .defaults
                     .get(declaration)
@@ -298,7 +358,20 @@ impl Program {
                     .and_then(Option::as_ref)
                 {
                     let selected;
-                    let value = if demand != Demand::StoreKey
+                    let given = DefaultInputs {
+                        generics: callee.generics(),
+                        type_packs: callee.type_packs(),
+                        test_candidates: callee.test_candidates(),
+                    };
+                    let taken = crate::Parameter {
+                        ty: self.checked_layout_type(&parameter.ty, &generics),
+                        ..parameter.clone()
+                    };
+                    let in_tests =
+                        self.default_in_tests(default, (module, declaration), given, &taken)?;
+                    let value = if let Some(value) = &in_tests {
+                        value
+                    } else if demand != Demand::StoreKey
                         && !callee.type_packs().is_empty()
                         && default.needs_pack_specialization()
                     {
@@ -320,15 +393,7 @@ impl Program {
                 } else {
                     return Err(Unread);
                 };
-                let mut key = String::new();
-                key_value(&value, &mut key)?;
-                // A string already spent its text budget before key framing.
-                // Keep a separate bound on composite and scalar key metadata.
-                if key.len() > INPUT_BUDGET
-                    && !matches!(value.kind, ExprKind::Literal(Value::Str(_)))
-                {
-                    return Err(ReaderLimit);
-                }
+                let mut key = input_key(&value)?;
                 // TIME-12: an input the call's text fixes keeps its proof
                 // even where no route proof was needed; one at a location
                 // a cycle changes is the run's on this route.
@@ -367,6 +432,28 @@ impl Program {
         known
     }
 
+    /// TST-1: `default`, which `owner` writes, as a call in a test's view
+    /// takes it for `parameter`. `None` where it is the same in every view.
+    pub(crate) fn default_in_tests(
+        &self,
+        default: &crate::hir::DefaultExpr,
+        owner: (usize, usize),
+        given: DefaultInputs<'_>,
+        parameter: &crate::Parameter,
+    ) -> Result<Option<Expr>, ConstInputFault> {
+        if given.tests_view(self, owner, default).is_none() {
+            return Ok(None);
+        }
+        let mut reports = Diagnostics::new();
+        let read =
+            self.specialize_parameter_default(default, owner, given, parameter, &mut reports);
+        // The omitted-default check reports failures at the call.
+        if reports.has_errors() {
+            return Err(ConstInputFault::Unread);
+        }
+        Ok(Some(read.value))
+    }
+
     /// UNIT-8, CTRL-16, FMT-3: the declaration holds a deferred guard.
     /// Select its arm with this call's keys before the bounded input read.
     pub(crate) fn pack_format_default(
@@ -387,8 +474,11 @@ impl Program {
         let selected = self.specialize_parameter_default(
             default,
             callee.declaration().ok_or(Unread)?,
-            callee.generics(),
-            packs,
+            DefaultInputs {
+                generics: callee.generics(),
+                type_packs: packs,
+                test_candidates: callee.test_candidates(),
+            },
             &crate::Parameter {
                 ty: self.checked_layout_type(&parameter.ty, generics),
                 ..parameter.clone()
@@ -437,6 +527,7 @@ impl Program {
             };
             let declaration = (*module, *declaration);
             let Some(key) = crate::values::bounded_instance_key(
+                &self.limits,
                 declaration,
                 callee.generics(),
                 callee.type_packs(),
@@ -475,12 +566,10 @@ impl Program {
             }
             let count = followed.entry(declaration).or_default();
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > self.most_instances() {
                 // Only the root used this traversal's full budget.
                 let (root, _, _) = &paths[0];
-                self.selected_const_demands
-                    .borrow_mut()
-                    .insert(root.clone(), SelectedDemand::Read(true));
+                self.keep_demand(root.clone(), SelectedDemand::Read(true));
                 return true;
             }
             let direct = cached.unwrap_or_else(|| {
@@ -491,9 +580,7 @@ impl Program {
                     pack_inputs.as_deref(),
                     slot,
                 );
-                self.selected_const_demands
-                    .borrow_mut()
-                    .insert(key.clone(), direct.clone());
+                self.keep_demand(key.clone(), direct.clone());
                 direct
             });
             match direct {
@@ -515,19 +602,16 @@ impl Program {
             }
         }
         // No path reached a read, including paths that only cycle.
-        self.selected_const_demands.borrow_mut().extend(
-            paths
-                .into_iter()
-                .map(|(key, _, _)| (key, SelectedDemand::Read(false))),
-        );
+        for (key, _, _) in paths {
+            self.keep_demand(key, SelectedDemand::Read(false));
+        }
         false
     }
 
     pub(crate) fn remember_read(&self, mut parent: Option<usize>, paths: &[FollowedSlot]) {
-        let mut cache = self.selected_const_demands.borrow_mut();
         while let Some(index) = parent {
             let (key, earlier, _) = &paths[index];
-            cache.insert(key.clone(), SelectedDemand::Read(true));
+            self.keep_demand(key.clone(), SelectedDemand::Read(true));
             parent = *earlier;
         }
     }
@@ -597,9 +681,14 @@ impl Program {
                 required = true;
                 return;
             }
-            for argument in arguments
-                .iter()
-                .filter(|argument| reads_parameter(&argument.value))
+            let mapped = mapped_constants(self, call);
+            let reached = arguments.iter().map(|argument| (callee, argument)).chain(
+                mapped
+                    .iter()
+                    .flat_map(|(_, target, given)| given.iter().map(|given| (*target, given))),
+            );
+            for (callee, argument) in
+                reached.filter(|(_, argument)| reads_parameter(&argument.value))
             {
                 // FN-17: what a function parameter is given goes to a plain
                 // parameter of its template, read when the function runs.
@@ -687,6 +776,7 @@ pub(crate) fn demands(
         }
     }
     for (module_index, module) in program.modules.iter().enumerate() {
+        let direct_at = crate::values::direct_index(module);
         for (declaration, body) in module.bodies.iter().enumerate() {
             let (Some(body), Some(Detail::Callable(signature))) =
                 (body, module.details.get(declaration))
@@ -706,6 +796,18 @@ pub(crate) fn demands(
             let uses_store = borrows_store(signature) || is_graph(caller);
             if slots.is_empty() && !uses_store && signature.generics.is_empty() {
                 continue;
+            }
+            // FN-19a.3: the declaration leaves computed spreads unread.
+            if !slots.is_empty() {
+                crate::values::pack_guard_inputs(
+                    program,
+                    &module.declarations[declaration],
+                    |at| {
+                        if let Some(&slot) = slots.get(&at) {
+                            pending.push_back(((caller, slot), Demand::Always));
+                        }
+                    },
+                );
             }
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
@@ -843,26 +945,6 @@ pub(crate) fn demands(
                 let Some(called) = callee.declaration() else {
                     return;
                 };
-                if uses_store
-                    && let Some(Detail::Callable(target)) =
-                        program.modules[called.0].details.get(called.1)
-                    && (borrows_store(target) || is_graph(called))
-                {
-                    let argument_for = |slot: usize| {
-                        arguments
-                            .iter()
-                            .find(|argument| argument.parameter == Some(slot))
-                            .map(|argument| &argument.value)
-                    };
-                    store_calls.record(program, caller, signature, called, target, argument_for);
-                    for argument in arguments {
-                        if let Some(key) = program.term_key_at(owner, argument.value.at) {
-                            slots_read(&argument.value, scope, &slots, |slot| {
-                                store_arguments.entry(key).or_default().push((caller, slot));
-                            });
-                        }
-                    }
-                }
                 if let Some(renderer) = formatting::renderer(program, callee)
                     && let Some(pattern) =
                         formatting::argument(renderer.signature, arguments, "fmt_str")
@@ -877,27 +959,84 @@ pub(crate) fn demands(
                         generic_payloads.insert(caller);
                     }
                 }
-                for argument in arguments {
-                    let Some(position) = argument.parameter else {
-                        continue;
-                    };
-                    if !signature.generics.is_empty() && names_generic_value(&argument.value) {
-                        generic_uses
-                            .entry((called, position))
-                            .or_default()
-                            .push(caller);
+                // MAP-2: a `map` hands constants on to its callback too.
+                let mapped = mapped_constants(program, call)
+                    .and_then(|(_, target, given)| Some((target.declaration()?, given)));
+                let reached = std::iter::once((called, arguments))
+                    .chain(mapped.iter().map(|(target, given)| (*target, given)));
+                for (called, arguments) in reached {
+                    if uses_store
+                        && let Some(Detail::Callable(target)) =
+                            program.modules[called.0].details.get(called.1)
+                        && (borrows_store(target) || is_graph(called))
+                    {
+                        let argument_for = |slot: usize| {
+                            arguments
+                                .iter()
+                                .find(|argument| argument.parameter == Some(slot))
+                                .map(|argument| &argument.value)
+                        };
+                        store_calls.record(
+                            program,
+                            caller,
+                            signature,
+                            called,
+                            target,
+                            argument_for,
+                        );
+                        for argument in arguments {
+                            if let Some(key) = program.term_key_at(owner, argument.value.at) {
+                                slots_read(&argument.value, scope, &slots, |slot| {
+                                    store_arguments.entry(key).or_default().push((caller, slot));
+                                });
+                            }
+                        }
                     }
-                    slots_read(&argument.value, scope, &slots, |slot| {
-                        dependents
-                            .entry((called, position))
-                            .or_default()
-                            .push(((caller, slot), Demand::Always));
-                    });
+                    for argument in arguments {
+                        let Some(position) = argument.parameter else {
+                            continue;
+                        };
+                        if !signature.generics.is_empty() && names_generic_value(&argument.value) {
+                            generic_uses
+                                .entry((called, position))
+                                .or_default()
+                                .push(caller);
+                        }
+                        slots_read(&argument.value, scope, &slots, |slot| {
+                            dependents
+                                .entry((called, position))
+                                .or_default()
+                                .push(((caller, slot), Demand::Always));
+                        });
+                    }
                 }
             };
             crate::instance_set::walk_body_calls(body, &mut visit_call);
             if let Some(lines) = &lines {
                 crate::instance_set::walk_body_calls(lines, &mut visit_call);
+            }
+            // TIME-12, FN-7: a fixed key in a separately kept body can
+            // be the only reason to visit each instance of its caller.
+            // Its locals belong to the anonymous function, so do not
+            // treat them as const inputs of the enclosing declaration.
+            if !signature.generics.is_empty() {
+                crate::values::walk_direct_calls(
+                    module,
+                    &direct_at,
+                    body,
+                    module.expectations.get(declaration),
+                    &mut |call| {
+                        if let ExprKind::Call {
+                            callee, arguments, ..
+                        } = &call.kind
+                            && let Some(key) = program.store_key_argument(callee, arguments)
+                            && binds_generic_type(callee, signature)
+                            && known_store_key_in(program, None, key).is_some()
+                        {
+                            generic_payloads.insert(caller);
+                        }
+                    },
+                );
             }
             // FN-19 and GEN-7: pack calls and named requirements are read
             // in each instance, where the selected callee
@@ -962,6 +1101,27 @@ pub(crate) fn demands(
             );
         }
     }
+    let runtime_slots = runtime_store_slots(&changing, &dependents);
+    let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
+    let runtime_store_keys = store_reads
+        .into_iter()
+        .chain(store_arguments)
+        .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
+        .collect();
+    (
+        required,
+        runtime_store_keys,
+        generic_reads,
+        generic_payloads,
+        changing,
+    )
+}
+
+/// TIME-12: follow changing store keys from a recursive cycle into its callees.
+fn runtime_store_slots(
+    changing: &ChangingSlots,
+    dependents: &StoreUses<Declaration>,
+) -> ChangingSlots {
     // A recursive helper can calculate the actual key before using it.
     // A separate compile-time check can still need the initial input:
     // an instance made for it is given no key a cycle changes, at an
@@ -973,7 +1133,7 @@ pub(crate) fn demands(
     let mut runtime_slots = changing.clone();
     loop {
         let mut grew = false;
-        for (&(called, position), callers) in &dependents {
+        for (&(called, position), callers) in dependents {
             if runtime_slots.contains(&(called, position)) {
                 continue;
             }
@@ -989,19 +1149,51 @@ pub(crate) fn demands(
             break;
         }
     }
-    let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
-    let runtime_store_keys = store_reads
-        .into_iter()
-        .chain(store_arguments)
-        .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
+    runtime_slots
+}
+
+use crate::values::{collection_callback, map_bindings};
+
+/// FN-1, FN-17, MAP-2: the named callback of a checked core `map`, with what
+/// the call gives its `const` parameters, in the callback's own slots. Its
+/// other parameters take what each child is given, which is no constant. A
+/// parameter left out keeps its default. `None` for a callback with a pack,
+/// whose entries only the child's own call has (FN-19).
+fn mapped_constants<'a>(
+    program: &Program,
+    value: &'a Expr,
+) -> Option<(&'a Expr, &'a Callee, Vec<Argument>)> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    let (map, callback, target) =
+        collection_callback(program, callee.declaration()?, arguments, "map")?;
+    let (module, declaration) = target.declaration()?;
+    let (Detail::Callable(own), Type::Function(function)) =
+        (&program.modules[module].details[declaration], &callback.ty)
+    else {
+        return None;
+    };
+    if own.parameters.iter().any(|item| item.pack.is_some()) {
+        return None;
+    }
+    // FN-18: configuration takes a slot of the declaration, and no argument.
+    let slots = (0..own.parameters.len()).filter(|&slot| !own.parameters[slot].configuration);
+    let given = map_bindings(map, &function.parameters, arguments)?
+        .iter()
+        .zip(slots)
+        .filter_map(|(binding, slot)| {
+            let (_, argument) = binding.configuration()?;
+            Some(Argument {
+                parameter: Some(slot),
+                ..argument
+            })
+        })
         .collect();
-    (
-        required,
-        runtime_store_keys,
-        generic_reads,
-        generic_payloads,
-        changing,
-    )
+    Some((callback, target, given))
 }
 
 /// Whether a call in the body of `caller` is given a type that names a
@@ -1044,6 +1236,7 @@ impl Program {
             _ => return None,
         };
         let mut key = crate::values::bounded_instance_key(
+            &self.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1074,9 +1267,7 @@ impl Program {
         if let Some(cached) = self.selected_store_routes.borrow().get(&key) {
             return cached.clone();
         }
-        self.selected_store_routes
-            .borrow_mut()
-            .insert(key.clone(), None);
+        self.keep_store_route(key.clone(), None);
         let proof = (|| {
             let relevant = self
                 .modules
@@ -1147,9 +1338,7 @@ impl Program {
                     .collect(),
             })
         })();
-        self.selected_store_routes
-            .borrow_mut()
-            .insert(key, proof.clone());
+        self.keep_store_route(key, proof.clone());
         proof
     }
 }
@@ -1357,8 +1546,11 @@ fn same_known_store_entry(
     depth: usize,
     remaining: &mut usize,
 ) -> Option<bool> {
-    let mut reader = Reader::new(program);
-    reader.steps_left = *remaining;
+    let limits = Limits {
+        steps: *remaining,
+        ..Limits::default()
+    };
+    let mut reader = Reader::with_limits(program, limits);
     reader.read_string_helpers = false;
     let left = reader.read(first, depth - 1, &[]);
     let right = reader.read(second, depth - 1, &[]);
@@ -1422,8 +1614,13 @@ fn declaration_callers(
             }
             if let Some(body) = unit.bodies.get(declaration).and_then(Option::as_ref) {
                 crate::instance_set::walk_body_calls(body, &mut |call| {
-                    if let ExprKind::Call { callee, .. } = &call.kind
-                        && let Some(called) = callee.declaration()
+                    let ExprKind::Call { callee, .. } = &call.kind else {
+                        return;
+                    };
+                    let mapped = mapped_constants(program, call);
+                    for called in std::iter::once(callee)
+                        .chain(mapped.iter().map(|(_, target, _)| *target))
+                        .filter_map(Callee::declaration)
                     {
                         incoming
                             .entry(called)
@@ -1514,25 +1711,27 @@ fn resolved_store_changes(
             // Borrowed-store helpers get their input aliases from actual
             // callers. Nodes, tests and applications provide entry routes.
             for (module, unit) in program.modules.iter().enumerate() {
-                for (declaration, body) in unit.bodies.iter().enumerate() {
-                    let (Some(body), Some(Detail::Callable(signature))) =
-                        (body, unit.details.get(declaration))
-                    else {
-                        continue;
-                    };
-                    if signature.generics.is_empty() && !borrows_store(signature) {
-                        read.root(Some((module, declaration)), signature, body)?;
+                for (home, typed) in unit.typed() {
+                    match (home, typed) {
+                        (Home::Declaration(declaration), Typed::Body(body)) => {
+                            let Some(Detail::Callable(signature)) = unit.details.get(declaration)
+                            else {
+                                continue;
+                            };
+                            if signature.generics.is_empty() && !borrows_store(signature) {
+                                read.root(Some((module, declaration)), signature, body)?;
+                            }
+                        }
+                        (_, Typed::Body(body)) => read.root(None, &empty, body)?,
+                        (_, Typed::Run(run)) => {
+                            let body = crate::hir::Body {
+                                locals: run.locals.clone(),
+                                statements: vec![Stmt::Expr(run.call.clone())],
+                            };
+                            read.root(None, &empty, &body)?;
+                        }
+                        (_, Typed::Value(_) | Typed::Expectations(_)) => {}
                     }
-                }
-                for body in unit.statement_bodies() {
-                    read.root(None, &empty, body)?;
-                }
-                if let Some(run) = &unit.run_body {
-                    let body = crate::hir::Body {
-                        locals: run.locals.clone(),
-                        statements: vec![Stmt::Expr(run.call.clone())],
-                    };
-                    read.root(None, &empty, &body)?;
                 }
             }
             while let Some((node, body)) = read.pending.pop_front() {
@@ -1594,9 +1793,11 @@ impl StoreInstances<'_> {
         let mut needed = false;
         crate::instance_set::walk_body_calls(body, &mut |call| {
             if let ExprKind::Call { callee, .. } = &call.kind {
-                needed |= callee
-                    .declaration()
-                    .is_some_and(|called| self.relevant.contains(&called));
+                let mapped = mapped_constants(self.program, call);
+                needed |= std::iter::once(callee)
+                    .chain(mapped.iter().map(|(_, target, _)| *target))
+                    .filter_map(Callee::declaration)
+                    .any(|called| self.relevant.contains(&called));
             }
         });
         if needed {
@@ -1621,6 +1822,7 @@ impl StoreInstances<'_> {
         };
         let entries = pack_inputs_of(self.program, callee, signature, arguments);
         let mut key = crate::values::bounded_instance_key(
+            &self.program.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1638,7 +1840,7 @@ impl StoreInstances<'_> {
         }
         let count = self.counts.entry(declaration).or_default();
         *count += 1;
-        if *count > crate::INSTANCES || self.nodes.len() >= INPUT_BUDGET {
+        if *count > self.program.most_instances() || self.nodes.len() >= INPUT_BUDGET {
             return None;
         }
         let (taken, body) = if unit
@@ -1735,6 +1937,13 @@ impl StoreInstances<'_> {
                     .is_some_and(|called| self.relevant.contains(&called))
                 {
                     calls.push((callee.clone(), arguments.clone()));
+                }
+                if let Some((_, target, given)) = mapped_constants(self.program, call)
+                    && target
+                        .declaration()
+                        .is_some_and(|called| self.relevant.contains(&called))
+                {
+                    calls.push((target.clone(), given));
                 }
             }
         });
@@ -2069,7 +2278,7 @@ fn pack_inputs_of(
         .parameters
         .iter()
         .any(|parameter| parameter.pack.is_some())
-        .then(|| program.call_pack_inputs(callee, signature, arguments))
+        .then(|| program.call_pack_inputs(callee, callee.generics(), signature, arguments))
 }
 
 /// Use lexical bindings so a captured parameter keeps its original slot.

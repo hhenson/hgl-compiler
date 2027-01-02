@@ -12,14 +12,30 @@ const fn branch_rate(a: bool, b: bool) -> f64 {
     let rate = if a { 1.5 } else if b { 2 } else { 3 }
     return rate
 }
+# CTRL-10, TYPE-14. The null path survives widening.
+const fn optional_rate(a: bool, b: bool) -> f64? {
+    let rate = if a { 1.5 } else if b { 2 } else { null }
+    return rate
+}
 const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
+}
+# CTRL-5, CTRL-10: a block that stands as a statement.
+const fn with_fee(size: i64) -> i64 {
+    var total = size
+    {
+        let fee = 2
+        if size < 0 { return fee }
+        total += fee
+    }
+    return total
 }
 const fn sign(side: Side) -> i64 {
     switch side {
         case .buy: { return 1 }
         case .sell: { return -1 }
+        default: {}
     }
 }
 const fn checked_flag_sign(b: result<bool, error>) -> i64 {
@@ -35,7 +51,36 @@ const fn flag_sign(b: bool?) -> i64 {
     }
 }
 
+# LEX-10, CTRL-6
+const fn selected_case() -> i64 {
+    var case = 0
+    switch true { case true: case = 1 }
+    return case
+}
+
+# CTRL-6, UNIT-13, EXPR-13
+const FIRST: bool = 0 =={forced: true} 0
+const fn rank(b: bool) -> i64 {
+    switch b {
+        case FIRST: return 1
+        case false: return 2
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+
+# GEN-6f: `forced` has a default, so a plain `==` calls this `eq_`.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool = true) -> bool => forced
+
+test a_plain_comparison_takes_the_default {
+    assert Ticket(id: 1) == Ticket(id: 2)
+    assert !eq_(Ticket(id: 1), Ticket(id: 1), forced: false)
+}
+
 test in_value_code {
+    assert rank(true) == 1
+    assert rank(false) == 2
+    assert selected_case() == 1
     assert price(true) == 100
     assert maybe(false) == null
     assert fee(2) == 20
@@ -43,8 +88,12 @@ test in_value_code {
     assert branch_rate(true, false) == 1.5
     assert branch_rate(false, true) == 2.0
     assert branch_rate(false, false) == 3.0
+    assert optional_rate(false, true) == 2.0
+    assert optional_rate(false, false) == null
     assert doubled(-1) == 0
     assert doubled(2) == 4
+    assert with_fee(5) == 7
+    assert with_fee(-1) == 2
     assert sign(.sell) == -1
     assert flag_sign(true) == 1
     assert flag_sign(false) == -1
@@ -72,6 +121,15 @@ fn after_block(cond: bool, x: i64, y: i64) -> i64 {
     }
     return z + 1
 }
+# CTRL-5, CTRL-14: both continuing paths give the same fallback.
+fn guarded(key: bool, other: bool) -> i64 {
+    if key { if other { return 1 } }
+    return 0
+}
+test guarded_return {
+    assert eval guarded(key: [false, true, true], other: [true, false, true]) == [0, 0, 1]
+}
+
 fn gated_return(open: bool, x: i64) -> i64 {
     if open { return }
     return x
@@ -85,6 +143,21 @@ fn live_flag(b: bool, a: i64, c: i64) -> i64 {
         case false: return c
     }
 }
+# FN-3, CTRL-6. Every temporal arm is wired before the first tick.
+fn wired_default(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: {}
+        case false: {}
+        default: switch choice { case 1: return x }
+    }
+    return x
+}
+
+test a_covered_default_is_wired {
+    assert eval wired_default(b: [true], x: [7], choice: 1) == [7]
+    assert raises("switch.unmatched") { eval wired_default(b: [true], x: [7], choice: 2) }
+}
+
 fn routed(side: Side, a: i64, b: i64) -> i64 {
     switch side {
         case .buy: { return a }
@@ -160,6 +233,10 @@ fn ack(x: tuple<>?) -> bool => x != null
 fn compound_null(gate: bool) -> bool {
     when { return (if gate { null } else { null }) == null }
 }
+# A graph chooses by a constant `gate`. A temporal one makes a connection with no type.
+fn configured_null(const gate: bool) -> bool => (if gate { null } else { null }) == null
+# expect-error(type, "null.context_type")
+fn connected_null(gate: bool) -> bool => (if gate { null } else { null }) == null
 
 test of_a_nullable {
     assert eval bid_or_none(q: [Quote(bid: 3, ask: 4), null]) == [3, 0]
@@ -169,6 +246,7 @@ test of_a_nullable {
     assert eval high_bid([null, Quote(bid: 5, ask: 6)]) == [false, true]
     assert eval ack(x: [(), null, ()]) == [true, false, true]
     assert eval compound_null([true, false]) == [true, true]
+    assert eval configured_null(gate: true) == [true]
 }
 
 # ERR-12, TYPE-9: on the non-null path the leg is still atomic.
@@ -187,7 +265,14 @@ fn tested(what: atomic<Held>, spot: f64) -> f64 {
     return 0.0
 }
 
+# ERR-12, TYPE-9: the hook reads the held Leg after the guard.
+fn has_id(leg: atomic<Leg?>) -> bool {
+    when { return leg != null && leg.id != "" }
+}
+fn identified(what: atomic<Held>) -> bool => has_id(what.leg)
+
 test an_atomic_leg {
+    assert eval identified(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)]) == [true, false]
     assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
                        spot: [2.0, 3.0]) == [2.0, 0.0]
 }

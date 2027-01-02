@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_analyser::hir::{Answer, Argument, Body, Callee, Expectations, ExprKind, PackKey};
+use hgl_analyser::instance_set::TypeKey;
 use hgl_analyser::monomorphise::{Chosen, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, Program, Role,
@@ -260,6 +261,17 @@ impl Instances {
         self.made.instanced_call(program, callee)
     }
 
+    /// OPS-14: what the program declares for the types that core's `compare_`
+    /// of two values typed as the abstract struct `parent` reaches, with the
+    /// candidates of `scope` in view ([`Monomorphised::part_orders`]).
+    pub fn part_orders(
+        &self,
+        parent: &Type,
+        scope: Option<hgl_analyser::TestCandidateScope>,
+    ) -> &[hgl_analyser::PartOrder] {
+        self.made.part_orders(parent, scope)
+    }
+
     /// The bodies that a target writes of `declaration` of `module`: its own,
     /// or those of its instances where it is written by instance (GEN-2).
     /// None for a declaration with no body.
@@ -412,7 +424,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
         .filter_map(|argument| argument.text())
         .collect();
     if let Some(scope) = key.scope {
-        parts.push(scope.text());
+        parts.push(scope.text(program));
     }
     if signature
         .parameters
@@ -425,10 +437,16 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
                 PackKey::Position(index) => index.to_string(),
                 PackKey::Name(name) => name.clone(),
             };
-            parts.push(format!(
-                "{parameter}[{captured}]:{}",
-                ty.whole().unwrap_or_default()
-            ));
+            // FN-17: a function given whole is named by what it is.
+            let function = match ty {
+                TypeKey::Function(_, function) => function.text(program),
+                _ => None,
+            };
+            parts.push(match function {
+                Some((_, true)) => format!("{CONST_FUNCTION_PREFIX}{parameter}[{captured}]]"),
+                Some((target, false)) => format!("function[{parameter}[{captured}]]:{target}"),
+                None => format!("{parameter}[{captured}]:{}", ty.whole().unwrap_or_default()),
+            });
         }
     }
     for (slot, parameter) in signature.parameters.iter().enumerate() {
@@ -439,7 +457,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
             .functions
             .iter()
             .find(|(given, _)| *given == slot)
-            .and_then(|(_, target)| target.text())
+            .and_then(|(_, target)| target.text(program))
         else {
             continue;
         };
@@ -455,7 +473,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
         .any(|answer| uses_test_candidate(program, answer))
     {
         parts.push("test requirements".to_string());
-        parts.extend(key.answers.iter().filter_map(|answer| answer.text()));
+        parts.extend(key.answers.iter().filter_map(|answer| answer.text(program)));
     }
     let mut plain: String = parts
         .join("_")

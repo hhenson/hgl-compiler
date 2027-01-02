@@ -32,21 +32,15 @@ use crate::hir::{
     Answer, Body, Callee, Expectations, Expr, ExprKind, PackInput, PackKey, TypePackArgument,
     Value, needs_pack_inputs, walk_statements,
 };
+use crate::limits::{Limit, Limits};
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 
-/// How long, written out, an instance's generic arguments may grow: `S +
-/// S` in `doubled<const S: str>` doubles a string at each instance. One
-/// past it is not made, and is reported as [`crate::INSTANCES`] is.
-pub const ARGUMENTS: usize = 1 << 16;
-
-/// How deep a type an instance's generic arguments may hold: `list<T>`
-/// in `nest<T>` nests a list in a list at each instance. One past it is
-/// not made, and is reported as [`crate::INSTANCES`] is: the instances of a
-/// type that grows so never end (GEN-13), and a type that deep is not
-/// read further.
-pub const NESTING: usize = 256;
+/// The default of [`Limit::TypeNesting`]. The analyser takes the number to
+/// bound work that is no instance's argument: nested comparison orders and
+/// rounds of equal types. [`bounded_instance_key`] reads the program's limit.
+pub const NESTING: usize = Limits::DEFAULT.of(Limit::TypeNesting);
 
 /// How deep `ty` nests one type in another: one for a type that holds
 /// none. It is counted with a list of what is still to look at, and not
@@ -99,31 +93,42 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
     }
     deepest
 }
 
-/// The generic part of an instance's identity, within the GEN-13 walk's bounds.
+/// The generic part of an instance's identity. `None` where the arguments are
+/// past a limit of the program (GEN-13): the instance is not made, and is
+/// reported as one past [`Limit::Instances`] is.
+///
+/// [`Limit::ArgumentText`] is how long they may be, written out: `S + S` in
+/// `doubled<const S: str>` doubles a string at each instance.
+/// [`Limit::TypeNesting`] is how deep a type in them may be: `list<T>` in
+/// `nest<T>` nests a list in a list at each instance, and a type that deep is
+/// not read further.
 pub fn bounded_instance_key(
+    limits: &Limits,
     callee: (usize, usize),
     generics: &[Argument],
     type_packs: &[TypePackArgument],
     answers: &[Answer],
 ) -> Option<String> {
+    let deepest = limits.of(Limit::TypeNesting);
     if generics
         .iter()
-        .any(|argument| matches!(argument, Argument::Type(ty) if nesting(ty) > NESTING))
+        .any(|argument| matches!(argument, Argument::Type(ty) if nesting(ty) > deepest))
         || type_packs
             .iter()
             .flat_map(TypePackArgument::types_with_prefix)
-            .any(|ty| nesting(ty) > NESTING)
+            .any(|ty| nesting(ty) > deepest)
     {
         return None;
     }
     let key = generic_instance_key(callee, generics, type_packs, answers);
-    (key.len() <= ARGUMENTS).then_some(key)
+    (key.len() <= limits.of(Limit::ArgumentText)).then_some(key)
 }
 
 fn generic_instance_key(
@@ -149,7 +154,7 @@ fn generic_instance_key(
                     .iter()
                     .map(|(key, ty)| (key, by_value(ty)))
                     .collect::<Vec<_>>();
-                (inputs.fixed, prefix)
+                (inputs.fixed, prefix, inputs.numbered_by_place)
             });
             (
                 pack.parameter,
@@ -368,7 +373,7 @@ pub fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(
 /// complete canonical arguments. Until the analyser compares types
 /// structurally (hgl-compiler#1041) a whole type is its canonical text
 /// ([`canonical`]). A type that is not whole, one that names a generic
-/// parameter, a function type or an unknown type, is its written-out
+/// parameter or an unknown type, is its written-out
 /// structure with each constant held by its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKey {
@@ -376,6 +381,11 @@ pub enum TypeKey {
     Whole(String),
     /// The structure of a type that is not whole.
     Open(String),
+    /// FN-17: a pack's entry that is a function given whole: the canonical
+    /// text of its type, and which function it is.
+    Function(String, Box<FunctionKey>),
+    /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -393,11 +403,40 @@ impl TypeKey {
         TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
     }
 
+    /// The key of an entry that a call gives a pack parameter (FN-8). A type
+    /// alone does not say which function an entry of function type is.
+    fn of_entry(program: &Program, entry: &PackInput) -> TypeKey {
+        match (TypeKey::of(program, &entry.ty), &entry.function) {
+            (TypeKey::Whole(text), Some(function)) => {
+                TypeKey::Function(text, Box::new(FunctionKey::of(program, function)))
+            }
+            (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
+                TypeKey::Open(text)
+            }
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
+            (key, _) => key,
+        }
+    }
+
     /// The canonical text of a whole type.
     pub fn whole(&self) -> Option<&str> {
         match self {
-            TypeKey::Whole(text) => Some(text),
+            TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+            TypeKey::Ordinary(key, _) => key.whole(),
+        }
+    }
+
+    /// Whether a target can write what it stands for.
+    fn is_whole(&self) -> bool {
+        match self {
+            TypeKey::Whole(_) => true,
+            TypeKey::Open(_) => false,
+            TypeKey::Function(_, function) => function.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -431,6 +470,104 @@ impl ConstantValue {
             Self::Field(_, _, source) | Self::Entry(_, _, source) => source.boxed,
             _ => false,
         }
+    }
+
+    /// TYPE-8, TYPE-14: whether this box is known to be present before its
+    /// contents are evaluated, so that a required read of it checks nothing.
+    pub fn is_present_box(&self) -> bool {
+        match self {
+            Self::Named { nullable, .. } => !nullable,
+            Self::Entry(_, _, source) | Self::Field(_, _, source) => {
+                source.boxed && !source.nullable
+            }
+            Self::Boxed(_, _, lifted) => !lifted,
+            _ => false,
+        }
+    }
+
+    /// TYPE-8, OPS-2: this deferred comparison, marked as one of two `any`.
+    /// A value does not say whether a present box was declared `any` or
+    /// `any?`, and the equality a program declares may be for one alone. The
+    /// mark is a further required read around each operand, which the
+    /// analyser's `box_read` never leaves around a present box or another
+    /// read. A comparison without it is of two `any?`. Any other value is
+    /// unchanged.
+    pub fn with_required_boxes(self) -> Self {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let takes_mark =
+            |value: &Self| matches!(value, Self::BoxRead(true, _)) || value.is_present_box();
+        match self {
+            Self::Binary(op @ (Equal | NotEqual), left, right)
+                if takes_mark(&left) && takes_mark(&right) =>
+            {
+                Self::Binary(
+                    op,
+                    Box::new(Self::BoxRead(true, left)),
+                    Box::new(Self::BoxRead(true, right)),
+                )
+            }
+            value => value,
+        }
+    }
+
+    /// What the mark of [`Self::with_required_boxes`] is around.
+    pub fn marked_box(&self) -> Option<&Self> {
+        match self {
+            Self::BoxRead(true, inner)
+                if matches!(**inner, Self::BoxRead(..)) || inner.is_present_box() =>
+            {
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// GEN-5, OPS-12: this operand of a comparison, marked to wait for the
+    /// candidate that is selected in scope ([`Self::Compared`]). One with no
+    /// value gives none to the comparison either, and is not marked. TST-1:
+    /// `tests` is the position of the module whose test wrote the comparison.
+    pub fn compared_operand(self, tests: Option<usize>) -> Self {
+        match self {
+            Self::Unevaluated | Self::Unknown | Self::Compared(..) => self,
+            value => Self::Compared(Box::new(value), tests),
+        }
+    }
+
+    /// TST-1: of a comparison that [`Self::compared_operand`] marked, the
+    /// position of the module whose test wrote it. `None` inside for one that
+    /// a module wrote, and for any other value.
+    pub fn compared_in_tests(&self) -> Option<usize> {
+        match self {
+            Self::Binary(_, left, _) => match &**left {
+                Self::Compared(_, tests) => *tests,
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The operator and the operands, without their marks, of a comparison
+    /// that [`Self::compared_operand`] marked.
+    pub fn scoped_comparison(&self) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        match self {
+            Self::Binary(operator, left, right) => match (&**left, &**right) {
+                (Self::Compared(left, _), Self::Compared(right, _)) => {
+                    Some((*operator, left, right))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The operands of a comparison that [`Self::with_required_boxes`]
+    /// marked, without their marks.
+    pub fn required_boxes(&self) -> Option<(&Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(Equal | NotEqual, left, right) = self else {
+            return None;
+        };
+        left.marked_box().zip(right.marked_box())
     }
 
     /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
@@ -491,12 +628,17 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
         ConstantValue::Unary(hir::UnaryOperator::Not, operand) => {
             Some(format!("not({})", declared_text(program, operand)?))
         }
-        ConstantValue::Binary(..) => {
-            let (operator, left, right) = value.boxed_comparison(program)?;
-            let operation = if operator == hir::BinaryOperator::Equal {
-                "eq"
-            } else {
-                "ne"
+        // EXPR-6, GEN-8, GEN-13: and each connective and comparison of boxes,
+        // its operands in the order they are evaluated.
+        ConstantValue::Binary(operator, left, right) => {
+            use hir::BinaryOperator as Op;
+            let compares_boxes = || value.boxed_comparison(program).is_some();
+            let operation = match operator {
+                Op::And => "and",
+                Op::Or => "or",
+                Op::Equal if compares_boxes() => "eq",
+                Op::NotEqual if compares_boxes() => "ne",
+                _ => return None,
             };
             Some(format!(
                 "{operation}({}, {})",
@@ -530,6 +672,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
@@ -604,13 +759,16 @@ pub struct PackArg {
     pub keys: Vec<PackKey>,
     /// Each entry's type, in binding order.
     pub types: Vec<TypeKey>,
-    /// A reflected pack's fixed inputs: how many, and each one's key and type.
+    /// A reflected pack's fixed inputs: how many, each one's key and type,
+    /// and how the positions among the keys count.
     pub reflected: Option<Reflected>,
 }
 
 /// A reflected pack's fixed inputs: how many, and each one's key, where
-/// it has one, and type (GEN-17).
-pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>);
+/// it has one, and type (GEN-17). The last part says how positions count
+/// ([`ReflectedInputs::numbered_by_place`](crate::hir::ReflectedInputs)):
+/// a function given on with the same keys can have others there (GEN-17a).
+pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>, bool);
 
 impl PackArg {
     fn of(program: &Program, pack: &TypePackArgument) -> PackArg {
@@ -629,6 +787,7 @@ impl PackArg {
                         .iter()
                         .map(|(key, ty)| (key.clone(), TypeKey::in_pack(program, ty)))
                         .collect(),
+                    inputs.numbered_by_place,
                 )
             }),
         }
@@ -695,20 +854,25 @@ impl AnswerKey {
     }
 
     /// The written-out form a target names an instance with. `None`
-    /// where it is not whole.
-    pub fn text(&self) -> Option<String> {
-        self.text_with(None)
+    /// where it is not whole. FN-17: it names each declaration by what it
+    /// is, so an unrelated one changes nothing.
+    pub fn text(&self, program: &Program) -> Option<String> {
+        self.text_with(&|id| stable_declaration(program, id))
     }
 
-    fn text_with(&self, program: Option<&Program>) -> Option<String> {
+    fn text_with(&self, name: &dyn Fn((usize, usize)) -> Option<String>) -> Option<String> {
         let mut text = String::new();
-        self.write_text(program, &mut text)?;
+        self.write_text(name, &mut text)?;
         Some(text)
     }
 
     // GEN-13, GEN-16: write each answer once. Quoting the entire child
     // text at every level doubles its escapes at every forwarding step.
-    fn write_text(&self, program: Option<&Program>, text: &mut String) -> Option<()> {
+    fn write_text(
+        &self,
+        name: &dyn Fn((usize, usize)) -> Option<String>,
+        text: &mut String,
+    ) -> Option<()> {
         match self {
             AnswerKey::Candidate {
                 operator,
@@ -720,16 +884,7 @@ impl AnswerKey {
                     .iter()
                     .map(GenericArg::text)
                     .collect::<Option<Vec<_>>>()?;
-                let (operator, declaration) = match program {
-                    Some(program) => (
-                        stable_declaration(program, *operator)?,
-                        stable_declaration(program, *declaration)?,
-                    ),
-                    None => (
-                        format!("{operator:?}"),
-                        format!("{}:{}", declaration.0, declaration.1),
-                    ),
-                };
+                let (operator, declaration) = (name(*operator)?, name(*declaration)?);
                 // Frame nested headers by byte length. Even a source file
                 // name containing brackets cannot change the tree shape.
                 let header = format!("{operator}:{declaration}:{generics:?}");
@@ -739,7 +894,7 @@ impl AnswerKey {
                 text.push_str(&header);
                 text.push_str(":[");
                 for answer in requirements {
-                    answer.write_text(program, text)?;
+                    answer.write_text(name, text)?;
                 }
                 text.push(']');
                 Some(())
@@ -821,11 +976,8 @@ impl FunctionKey {
 
     /// The written-out form a target names an instance with, and
     /// whether it holds a const input. `None` where it is not whole.
-    pub fn text(&self) -> Option<(String, bool)> {
-        self.text_with(None)
-    }
-
-    fn text_with(&self, program: Option<&Program>) -> Option<(String, bool)> {
+    /// FN-17: an unrelated declaration changes nothing in it.
+    pub fn text(&self, program: &Program) -> Option<(String, bool)> {
         match self {
             FunctionKey::Declared {
                 declaration,
@@ -840,20 +992,13 @@ impl FunctionKey {
                     .collect::<Option<Vec<_>>>()?;
                 let requirements = answers
                     .iter()
-                    .map(|answer| answer.text_with(program))
+                    .map(|answer| answer.text(program))
                     .collect::<Option<Vec<_>>>()?;
-                let declaration = match program {
-                    Some(program) => stable_declaration(program, *declaration)?,
-                    None => format!("{declaration:?}"),
-                };
+                let declaration = stable_declaration(program, *declaration)?;
                 let mut key = format!("{declaration}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
-                    let scope = match program {
-                        Some(program) => scope.source_text(program),
-                        None => scope.text(),
-                    };
                     key.push(':');
-                    key.push_str(&scope);
+                    key.push_str(&scope.text(program));
                 }
                 if let Some(OptionsKey {
                     path,
@@ -928,8 +1073,9 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
     }
 }
 
-/// A target called by an anonymous function. Unrelated declarations
-/// must not change its identity or the anonymous function's instance name.
+/// A declaration as the name of an instance gives it: of a function or a
+/// requirement's answer, or of a target an anonymous function calls. FN-17:
+/// unrelated declarations must not change it.
 fn stable_declaration(program: &Program, (module, declaration): (usize, usize)) -> Option<String> {
     let module = program.modules.get(module)?;
     let declared = module.declarations.get(declaration)?;
@@ -1000,14 +1146,23 @@ fn anonymous_key(
                     .flat_map(|inputs| &inputs.prefix)
                     .map(|(key, ty)| Some((key, payload(ty)?)))
                     .collect::<Option<Vec<_>>>()?;
-                Some((pack.parameter, &pack.keys, types, prefix))
+                let by_place = (pack.reflected.as_ref()).map(|inputs| inputs.numbered_by_place);
+                Some((pack.parameter, &pack.keys, types, prefix, by_place))
             })
             .collect::<Option<Vec<_>>>()?;
         let pack_inputs = function
             .specialization
             .pack_inputs
             .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .map(|entry| {
+                Some((
+                    entry.parameter,
+                    &entry.key,
+                    canonical(program, &entry.ty)?,
+                    entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         // The same source lambda may close over different static
         // functions when its enclosing function is specialized.
@@ -1026,7 +1181,7 @@ fn anonymous_key(
             {
                 let key = anonymous_key(program, target, Some(targets.len()))
                     .unwrap_or_else(|| declared_key(program, target));
-                targets.push(key.text_with(Some(program)));
+                targets.push(key.text(program));
             }
         });
         // A nested key is already encoded. Quoting it again would escape
@@ -1267,7 +1422,7 @@ impl Request<'_> {
                     (
                         entry.parameter,
                         entry.key.clone(),
-                        TypeKey::of(program, &entry.ty),
+                        TypeKey::of_entry(program, entry),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1301,11 +1456,9 @@ impl Request<'_> {
                         .any(|(given, key)| *given == slot && key.is_whole())
                 })
         });
-        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
-            entries
-                .iter()
-                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
-        });
+        let entries_whole = pack_entries
+            .as_ref()
+            .is_none_or(|entries| entries.iter().all(|(_, _, entry)| entry.is_whole()));
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
             && functions_given
@@ -1471,6 +1624,19 @@ impl InstanceSet {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Takes back what was entered for `key`, the last one entered.
+    pub(crate) fn forget(&mut self, declaration: (usize, usize), key: &InstanceKey) {
+        if let Some(Some(id)) = self.by_key.remove(key) {
+            self.instances.truncate(id.0);
+            if let Some(made) = self.by_declaration.get_mut(&declaration) {
+                made.pop();
+                if made.is_empty() {
+                    self.by_declaration.remove(&declaration);
+                }
+            }
+        }
+    }
+
     /// Whether analysis made `id`. One made later was made by the
     /// monomorphisation pass for a target (`monomorphise`).
     pub fn analysed(&self, id: InstanceId) -> bool {
@@ -1515,10 +1681,11 @@ impl Program {
         key: InstanceKey,
         made: Option<(CheckedInstance, Faults)>,
     ) -> Option<InstanceId> {
-        let mut set = self.instance_set.borrow_mut();
-        if let Some(found) = set.by_key.get(&key) {
-            return *found;
+        if let Some(found) = self.asked_instance(&key) {
+            return found;
         }
+        self.note_instance(declaration, &key);
+        let mut set = self.instance_set.borrow_mut();
         let id = made.map(|(checked, faults)| {
             let id = InstanceId(set.instances.len());
             set.instances.push(Arc::new(Instance {
@@ -1547,7 +1714,11 @@ impl Program {
     /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
     pub fn close_instances(&self) {
         let mut set = self.instance_set.borrow_mut();
-        set.analysed = Some(set.instances.len());
+        let made = set.instances.len();
+        let before = set.analysed.replace(made);
+        self.note_undo(|| {
+            move |program: &Program| program.instance_set.borrow_mut().analysed = before
+        });
     }
 
     /// The inputs that decide an instance: pack entries count only for a
@@ -1687,7 +1858,13 @@ impl CheckedInstance {
 #[cfg(test)]
 mod tests {
     use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
+    use crate::hir::{PackKey, ReflectedInputs, TypePackArgument};
+    use crate::limits::{Limit, Limits};
     use crate::types::{Argument, Constant, ConstantValue, Type};
+
+    fn named(id: (usize, usize)) -> Option<String> {
+        Some(format!("{id:?}"))
+    }
 
     fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
         AnswerKey::Candidate {
@@ -1703,14 +1880,33 @@ mod tests {
     #[test]
     fn forwarding_adds_a_constant_amount_of_answer_text() {
         let mut answer = candidate(vec![]);
-        let leaf = answer.text().unwrap().len();
+        let leaf = answer.text_with(&named).unwrap().len();
         answer = candidate(vec![answer]);
-        let step = answer.text().unwrap().len() - leaf;
+        let step = answer.text_with(&named).unwrap().len() - leaf;
         for depth in 2..=30 {
             answer = candidate(vec![answer]);
-            assert_eq!(answer.text().unwrap().len(), leaf + depth * step);
+            assert_eq!(answer.text_with(&named).unwrap().len(), leaf + depth * step);
             assert!(answer.is_whole());
         }
+    }
+
+    // GEN-17a (#5283): `scale, 0` of a function's own pack and of an input
+    // with no name are given on with different keys, so they are two instances.
+    #[test]
+    fn instance_keys_tell_how_a_reflected_position_counts() {
+        let key = |numbered_by_place: bool| {
+            let real = || Type::Scalar(crate::Scalar::F64);
+            let mut pack = TypePackArgument::positional(0, vec![real()]);
+            pack.reflected = Some(ReflectedInputs {
+                fixed: 1,
+                prefix: vec![(Some(PackKey::Name("scale".to_string())), real())],
+                numbered_by_place,
+                forwarded: None,
+            });
+            bounded_instance_key(&Limits::DEFAULT, (0, 2), &[], &[pack], &[]).unwrap()
+        };
+        assert_eq!(key(true), key(true));
+        assert_ne!(key(true), key(false));
     }
 
     // GEN-16: sibling answers and a candidate's own answers are distinct.
@@ -1718,11 +1914,40 @@ mod tests {
     fn nested_answers_keep_their_shape_and_require_whole_inputs() {
         let siblings = candidate(vec![candidate(vec![]), AnswerKey::Unread]);
         let nested = candidate(vec![candidate(vec![AnswerKey::Unread])]);
-        assert_ne!(siblings.text(), nested.text());
+        assert_ne!(siblings.text_with(&named), nested.text_with(&named));
         assert!(nested.is_whole());
         let open = candidate(vec![candidate(vec![AnswerKey::Stated(0)])]);
         assert!(!open.is_whole());
-        assert_eq!(open.text(), None);
+        assert_eq!(open.text_with(&named), None);
+    }
+
+    /// GEN-13: the key is bounded by the limits that the program has, for an
+    /// argument and for a type of a pack.
+    #[test]
+    fn a_program_gives_its_limits_to_the_key_of_an_instance() {
+        let integer = || Type::Scalar(crate::Scalar::I64);
+        let list = || Type::List {
+            element: Box::new(integer()),
+            size: None,
+        };
+        let admits = |limits: Limits, ty: Type| {
+            let packs = [TypePackArgument::positional(0, vec![ty.clone()])];
+            let generics = [Argument::Type(ty)];
+            let program = crate::Program {
+                limits,
+                ..Default::default()
+            };
+            [
+                bounded_instance_key(&program.limits, (0, 2), &generics, &[], &[]).is_some(),
+                bounded_instance_key(&program.limits, (0, 2), &[], &packs, &[]).is_some(),
+            ]
+        };
+        let flat = Limits::DEFAULT.with(Limit::TypeNesting, 1);
+        assert_eq!(admits(flat, integer()), [true, true]);
+        assert_eq!(admits(flat, list()), [false, false]);
+        assert_eq!(admits(Limits::DEFAULT, list()), [true, true]);
+        let short = Limits::DEFAULT.with(Limit::ArgumentText, 1);
+        assert_eq!(admits(short, integer()), [false, false]);
     }
 
     /// TYPE-25.6 preserves selector identity. GEN-13 and UNIT-13 compare
@@ -1742,7 +1967,8 @@ mod tests {
                 kind: crate::types::NamedKind::Struct,
             };
             let argument = Type::Keyed(Box::new(tag), vec![selector.to_string()]);
-            bounded_instance_key((0, 2), &[Argument::Type(argument)], &[], &[]).unwrap()
+            let arguments = [Argument::Type(argument)];
+            bounded_instance_key(&Limits::DEFAULT, (0, 2), &arguments, &[], &[]).unwrap()
         };
         assert_eq!(key("2", ".id"), key("1 + 1", ".id"));
         assert_ne!(key("2", ".id"), key("2", "type"));

@@ -3,10 +3,13 @@
 
 use super::*;
 use crate::common::START;
+use crate::common::keys::play;
 use crate::common::members::Act::{Remove, Set as Put};
 use crate::common::members::{MAP, dict, drive, gives};
 use crate::common::refs::{Item, keyed, row, shows};
+use crate::composite::Moved;
 use crate::table::set::KeyChange;
+use crate::types::Str;
 use crate::{Join, trial};
 
 /// SVC-4, CTRL-2. A late reader and a replacement sample the shared feed.
@@ -54,11 +57,16 @@ fn follows_only_the_current_endpoint() {
 
 /// CSVC-6, CSVC-24, CSVC-29. Each publication carries the exact net delta.
 fn changes(w: Wiring) -> Vec<(Time, Vec<i64>, Vec<i64>)> {
+    changes_by(w, |key: &i64| *key)
+}
+
+/// The same for keys of any type, each as `show` gives it.
+fn changes_by<K: Key, S: Ord>(w: Wiring, show: impl Fn(&K) -> S) -> Vec<(Time, Vec<S>, Vec<S>)> {
     let mut ticks = Vec::new();
     drive(
         w,
         |_| {},
-        |time, input: In<'_, Set<i64>>| {
+        |time, input: In<'_, Set<K>>| {
             let keys = input.value().unwrap().keys(START + time);
             assert!(keys.valid());
             assert_eq!(keys.modified(), input.modified());
@@ -67,8 +75,8 @@ fn changes(w: Wiring) -> Vec<(Time, Vec<i64>, Vec<i64>)> {
                 let mut removed = Vec::new();
                 for change in delta {
                     match change {
-                        KeyChange::Added(&key) => added.push(key),
-                        KeyChange::Removed(&key) => removed.push(key),
+                        KeyChange::Added(key) => added.push(show(key)),
+                        KeyChange::Removed(key) => removed.push(show(key)),
                     }
                 }
                 added.sort_unstable();
@@ -303,4 +311,70 @@ fn books_are_separate_even_with_one_assigned_dictionary() {
     });
     w.result(keys);
     assert_eq!(changes(w), [(0, vec![3], vec![]), (1, vec![], vec![3])]);
+}
+
+/// A key that is longer than a `Str` keeps in its own bytes.
+const LONG: &str = "a name too long for the inline text of a key";
+
+/// What the adaptor gives for two keys of text.
+fn by_text(w: &mut Wiring) -> Wire<Dict<Str, i64>> {
+    let [short, long] = ["a", LONG].map(Str::from);
+    play(
+        w,
+        vec![
+            (0, vec![(short.clone(), Some(1)), (long.clone(), Some(2))]),
+            (3, vec![(long, Some(3)), (short, Some(4))]),
+        ],
+    )
+}
+
+/// A client in the graph, whose result it gives, and one in each member of a `map`.
+fn text_clients(w: &mut Wiring, service: Subscription<'_, Str, i64>) -> Wire<i64> {
+    let [short, long] = ["a", LONG].map(Str::from);
+    let key = w.replay_moves(vec![
+        (0, Moved::Given(short.clone())),
+        (1, Moved::Given(long.clone())),
+        (4, Moved::Lost),
+        (5, Moved::Given(short.clone())),
+    ]);
+    let who = play(
+        w,
+        vec![
+            (1, vec![(short.clone(), Some(1))]),
+            (2, vec![(short, None), (long.clone(), Some(1))]),
+            (6, vec![(long, None)]),
+        ],
+    );
+    w.map(MAP, Join::Inner, (who,), |child, _| {
+        let key = child.key();
+        service.in_member(child).call(child, key)
+    });
+    service.call(w, key)
+}
+
+/// SVC-9, SVC-37, CSVC-6. A key may be a text, short or long. Each client follows its
+/// own key, a handover between the graph and a member tells of nothing, and the last
+/// leave of a key does.
+#[test]
+fn text_keys_are_counted_and_followed() {
+    shows("1 2 _ 3 - 4 _", |w| {
+        let d = by_text(w);
+        w.subscription(d, text_clients).0
+    });
+
+    let mut w = Wiring::new();
+    let d = by_text(&mut w);
+    let (_, keys) = w.subscription(d, text_clients);
+    w.result(keys);
+    let text = |text: &str| vec![text.to_owned()];
+    assert_eq!(
+        changes_by(w, |key: &Str| key.as_str().to_owned()),
+        [
+            (0, text("a"), vec![]),
+            (1, text(LONG), vec![]),
+            (2, vec![], text("a")),
+            (5, text("a"), vec![]),
+            (6, vec![], text(LONG)),
+        ]
+    );
 }

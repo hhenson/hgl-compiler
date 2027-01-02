@@ -76,6 +76,7 @@ pub fn assemble(
                 file: header.file,
                 part: line.part.as_ref().map(|token| token.text.to_string()),
                 imports: Vec::new(),
+                import_indices: Default::default(),
                 path_at,
                 header: index,
             },
@@ -157,10 +158,17 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         program.module_by_header[entry.file.header] = Some(module_index);
     }
     let application = entries.first().is_some_and(|entry| entry.application);
-    program.modules.push(Module {
+    let files = entries.into_iter().map(|entry| entry.file).collect();
+    (program.modules).push(new_module(path, application, files));
+}
+
+/// A module of `files` with nothing read of them yet: each later pass fills
+/// its own tables. A test that builds its program by hand starts from it too.
+pub fn new_module(path: String, application: bool, files: Vec<ModuleFile>) -> Module {
+    Module {
         path,
         application,
-        files: entries.into_iter().map(|entry| entry.file).collect(),
+        files,
         declarations: Vec::new(),
         tests: Vec::new(),
         prelude_names: Vec::new(),
@@ -170,6 +178,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         paired_default_names: Default::default(),
         pass_types: Default::default(),
         field_name_arguments: Default::default(),
+        folded_structs: Default::default(),
         hidden_callables: Default::default(),
         hidden_callable_sites: Default::default(),
         hidden_declarations: Default::default(),
@@ -179,6 +188,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         decided: Default::default(),
         details: Vec::new(),
         dependent_packs: Default::default(),
+        requires: Vec::new(),
         bodies: Vec::new(),
         test_bodies: Vec::new(),
         constants: Vec::new(),
@@ -215,7 +225,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         direct_anonymous: Vec::new(),
         warning_reads: Default::default(),
         graph_return_checks: Vec::new(),
-    });
+    }
 }
 
 /// UNIT-14: "An application's path is no module's and no other

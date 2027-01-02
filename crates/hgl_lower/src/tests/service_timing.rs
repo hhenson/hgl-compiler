@@ -7,7 +7,7 @@ use hgl_analyser::{Detail, InterfaceKind};
 use hgl_diagnostics::Diagnostics;
 
 use super::PASSES;
-use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
+use super::support::services::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
 use crate::work::{Work, counted};
 
@@ -289,6 +289,38 @@ adaptor x serves s1 {{
         fed_back(&adaptor(&value), &["s1.keys"]);
     }
     fed_back(&adaptor("wire(if enabled() { n } else { one() })"), &[]);
+    // SVC-23 item 1: the condition counts as the argument does.
+    fed_back(
+        "fn wanted(n: i64) -> bool { when valid(n) { return n > 0 } }
+adaptor x serves s1 {
+    s1 = known(if wanted(count_of(s1.keys)) { wire(1) } else { one() })
+}",
+        &["s1.keys"],
+    );
+    // The `status` of the channel is the adaptor's graph's, and no child's.
+    fed_back(
+        "fn enabled() -> bool { yield 0s: true }
+fn told(s: channel_status) -> i64 { when valid(s) { return 1 } }
+adaptor x serves s1 {
+    let n = count_of(s1.keys)
+    let got = if enabled() { wire(n) } else { one() }
+    s1 = known(told(wire.status))
+}",
+        &[],
+    );
+    // SVC-24: of a `request`, the response crosses a feedback too.
+    for sent in ["n", "n + 1"] {
+        fed_back(
+            &format!(
+                "fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves ask {{
+    let n = total_of(ask.requests)
+    ask = acks(if enabled() {{ wire({sent}) }} else {{ one() }})
+}}"
+            ),
+            &["ask.requests", "ask.response"],
+        );
+    }
 }
 
 /// SVC-39 item 5: "The output depends on `steps.requests` through those
@@ -627,10 +659,7 @@ impl fn send(what: atomic<Note>, n: i64) -> i64 {
 /// an arm that reads n. Both calls have an abstract selector, so even
 /// the default alone is a temporal switch taking n (TIME-2, SVC-23).
 #[test]
-fn dispatch_arms_vary_by_test_but_the_switch_takes_every_argument() {
-    use crate::services::BodyId;
-    use crate::services::flow::{Children, Flows, Source};
-
+fn a_dispatch_switch_takes_every_argument_in_each_test() {
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
@@ -658,21 +687,11 @@ test more {
     let mut diagnostics = Diagnostics::new();
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let mut followed = Flows::new(&program, &lowered.instances, Children::Followed);
-    let mut reads = Vec::new();
-    for (module, test, plan) in lowered.services.plans() {
-        followed.set_view((module, test));
-        let graph = &plan.graphs[0];
-        let served = &graph.serves[0];
-        let body = graph
-            .body
-            .unwrap_or(BodyId::Declared(plan.bindings[graph.binding].adaptor));
-        let summary = followed.graph(body, &[]).unwrap();
-        let output = &summary.outputs[&served.interface];
-        reads.push(output.depends(Source::Input(served.interface)).is_some());
-        assert_eq!(served.arrives, Some(Delivery::FedBack));
-    }
-    assert_eq!(reads, [false, true]);
+    let plans = lowered.services.plans();
+    let arrives: Vec<_> = plans
+        .map(|(_, _, plan)| plan.graphs[0].serves[0].arrives)
+        .collect();
+    assert_eq!(arrives, [Some(Delivery::FedBack); 2]);
 }
 
 /// GEN-39e.5, SVC-23: the same unused argument on a concrete call
@@ -874,12 +893,12 @@ fn recursive_calls_keep_their_outer_depth() {
 /// entries retained to answer reachability queries.
 fn work(client: &str, helpers: &str) -> (usize, usize, usize) {
     use crate::services::BodyId;
-    use crate::services::flow::{Children, Flows};
+    use crate::services::flow::Flows;
 
     let source = spied(client) + helpers;
     let program = super::program(&[("m.hgl", &source)]);
     let instances = super::typed(&program, LIMITS);
-    let mut flows = Flows::new(&program, &instances, Children::Followed);
+    let mut flows = Flows::new(&program, &instances);
     let module = program.modules.iter().position(|m| m.path == "m").unwrap();
     let client = super::declaration(&program.modules[module], "client");
     flows
@@ -1566,18 +1585,16 @@ adaptor x serves audit { wire(events_of(audit.event)) }";
     let found = failures(&[("m.hgl", &published(&given, "x, spy", "echoing([1])"))]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with(CYCLE), "{found:?}");
-    // A child that sends to a direct dictionary and reads what is made of it
-    // in that cycle is one node to a target: no failure, and not written yet.
+    // SVC-39 item 6: a child that publishes to a direct dictionary and reads
+    // what is made of it in that cycle is one node.
     let child = through_wire.replace(
         "    audit(echo_sent())\n    return y",
         "    if y > 0 {\n        audit(y)\n        return echo_sent()\n    }\n    return y",
     );
-    let files = [("m.hgl", &*published(&child, "x, spy", "echoing([1])"))];
-    assert!(failures(&files).is_empty(), "admitted");
-    let found = reports(&files);
+    let found = failures(&[("m.hgl", &published(&child, "x, spy", "echoing([1])"))]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
-        found[0].starts_with("services.child_cycle SVC-39"),
+        found[0].starts_with(CYCLE) && found[0].contains("All that an `if` reads"),
         "{found:?}"
     );
     let unbound = published("adaptor x serves seen { seen = one() }", "x", "noted([1])");
@@ -1751,46 +1768,180 @@ fn an_undecided_feedback_can_break_a_certain_cycle() {
     assert_eq!(request.response, Some(Delivery::Wiring));
 }
 
-/// A target ranks a temporal child as one node: where that alone closes a
-/// cycle the run is admitted (SVC-39), and not written yet
-/// (hgl-compiler#2601).
+/// Where the admission of the one run that `source` has names a place beside
+/// the first of a cycle: what is written there, and what is said of it.
+fn places(source: &str) -> Vec<(String, String)> {
+    let (sources, program) = super::analysed(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    crate::admit(&program, LIMITS, &mut diagnostics);
+    let related = diagnostics.as_slice().iter().flat_map(|one| &one.related);
+    related
+        .map(|one| {
+            let written = sources.file(one.location.file).slice(one.location.span);
+            (written.to_string(), one.message.clone())
+        })
+        .collect()
+}
+
+/// SVC-39 item 6: a temporal child is one node, so one that sends and reads
+/// what its sending leads to closes a cycle, and the report names it. Two
+/// children, one after the other, are two nodes.
 #[test]
-fn a_cycle_through_a_child_as_one_node_is_not_written_yet() {
-    let one_child = spied(
+fn a_cycle_through_a_child_as_one_node_fails() {
+    for body in [
         "    if on(y) { return ask(y).request + echo_sent() }
     return 0",
-    );
-    let files = [("m.hgl", &*one_child)];
-    assert_eq!(
-        reports(&files),
-        [
-            "services.child_cycle SVC-39 `ask(y)`: a part of this run that is built while it runs, a \
-          branch of an `if` or a member of a `map` say, both sends and reads on a cycle: what \
-          `echo_sent` gives, the requests of `ask`, what is sent on `wire`, and back to what \
-          `echo_sent` gives. The compiler does not write such a run yet (#2601)"
-        ]
-    );
-    assert!(failures(&files).is_empty(), "admitted");
-    // Two children, one after the other, are two nodes.
-    let two_children = spied(
+        "    return if on(y) { ask(y).request + echo_sent() } else { 0 }",
+    ] {
+        let one_child = spied(body);
+        let files = [("m.hgl", &*one_child)];
+        let expected = [format!(
+            "{CYCLE} `ask(y)`: {FORM}: what `echo_sent` gives, the requests of `ask`, what is \
+             sent on `wire`, and back to what `echo_sent` gives. All that an `if` reads comes \
+             before all that it sends, as it is one node of the graph. Sending in one `if` and \
+             reading in another is accepted, where no such node holds both and no other cycle \
+             is left"
+        )];
+        assert_eq!(failures(&files), expected);
+        assert_eq!(reports(&files), expected);
+        let places = places(&one_child);
+        assert!(
+            places.iter().any(|(written, said)| {
+                written.starts_with("if on(y)") && said == "an `if` is one node of the graph"
+            }),
+            "{places:#?}"
+        );
+    }
+    for body in [
         "    var sent = one()
     var read = one()
     if on(y) { sent = ask(y).request }
     if on(y) { read = echo_sent() }
     return sent + read",
-    );
-    assert!(reports(&[("m.hgl", &two_children)]).is_empty());
+        "    let sent = if on(y) { ask(y).request } else { 0 }
+    let seen = if on(y) { echo_sent() } else { 0 }
+    return sent + seen",
+    ] {
+        check_client(body, "", false);
+    }
+    // The other constructs that make a child are named as they are written.
+    for (body, name) in [
+        (
+            "    var got = y
+    switch y {
+        case 1: got = ask(y).request + echo_sent()
+        default: got = y
+    }
+    return got",
+            "a `switch`",
+        ),
+        ("    return capture(both, y).value", "a `capture`"),
+    ] {
+        let source = spied(body) + "fn both(y: i64) -> i64 => ask(y).request + echo_sent()\n";
+        let found = failures(&[("m.hgl", &source)]);
+        assert!(
+            matches!(&found[..], [one] if one.starts_with(CYCLE)
+                && one.contains(&format!("All that {name} reads"))),
+            "{body}: {found:#?}"
+        );
+    }
 }
 
-/// The target puts the send of a channel call beside the child it stands
-/// in, where its argument is made outside the child.
+/// SVC-39 item 6: two children inside one are in one node, so parting them
+/// there leaves the cycle.
 #[test]
-fn a_send_from_outside_a_child_closes_no_cycle_through_it() {
-    let run = |sent: &str| {
+fn two_children_in_one_are_one_node() {
+    let body = "    if on(y) {
+        let sent = if on(y) { ask(y).request } else { 0 }
+        let seen = if on(y) { echo_sent() } else { 0 }
+        return sent + seen
+    }
+    return 0";
+    let found = failures(&[("m.hgl", &spied(body))]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)
+            && one.contains("where no such node holds both")),
+        "{found:#?}"
+    );
+}
+
+/// SVC-39: a cycle that a child makes is reported beside one apart from it
+/// that no child makes. Where the two share their services, the one that no
+/// child makes is told.
+#[test]
+fn cycles_with_and_without_a_child_are_each_told() {
+    let child = "    if on(y) { return ask(y).request + echo_sent() }
+    return 0";
+    let apart = spied(child).replace("    bind spy\n", "    bind spy\n    bind p\n    bind q\n")
+        + "channel line(send: i64) -> i64
+adaptor p serves s1 { s1 = known(line(count_of(s1.keys))) }
+adaptor q serves line { line = s1(line.send) }
+";
+    let found = failures(&[("m.hgl", &apart)]);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found.iter().all(|one| one.starts_with(CYCLE)), "{found:#?}");
+    let of = |text: &str| found.iter().filter(|one| one.contains(text)).count();
+    assert_eq!(
+        (of("All that an `if` reads"), of("the keys of `s1`")),
+        (1, 1),
+        "{found:#?}"
+    );
+    let shared = spied(
+        "    let plain = ask(echo_sent()).request
+    if on(y) { return ask(y).request + echo_sent() }
+    return plain",
+    );
+    let found = failures(&[("m.hgl", &shared)]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE) && !one.contains("All that")),
+        "{found:#?}"
+    );
+}
+
+/// SVC-39 item 6, CTRL-5: what follows a branch that returns is one child,
+/// though no `if` is written around it. The report names the `return`.
+#[test]
+fn a_cycle_through_what_follows_a_return_fails() {
+    let source = spied(
+        "    if on(y) { return 0 }
+    return ask(y).request + echo_sent()",
+    );
+    let found = failures(&[("m.hgl", &source)]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)
+            && one.contains("All that what follows a `return` in a branch reads")
+            && one.contains("with no such `return` before them, is accepted")),
+        "{found:#?}"
+    );
+    let places = places(&source);
+    assert!(
+        places.iter().any(|(written, said)| {
+            written.starts_with("return") && said.starts_with("what follows a `return`")
+        }),
+        "{places:#?}"
+    );
+    // The graph with the `return` sends alone, and its caller reads.
+    check_client(
+        "    return later(y) + echo_sent()",
+        "fn later(y: i64) -> i64 {
+    if on(y) { return 0 }
+    return ask(y).request
+}
+",
+        false,
+    );
+}
+
+/// SVC-40 item 6, SVC-39 item 6: what a channel call in a child sends, the
+/// child sends, wherever the argument is made. So reading there what the send
+/// leads to closes a cycle, and reading it outside the `if` does not.
+#[test]
+fn a_child_sends_an_argument_made_outside_it() {
+    let run = |assigned: &str| {
         let adaptors = format!(
             "adaptor x serves a {{
     let y = one()
-    a = if y > 0 {{ wire({sent}) + b() }} else {{ 0 }}
+    {assigned}
 }}
 adaptor stub serves wire, b {{
     wire = 0
@@ -1799,10 +1950,20 @@ adaptor stub serves wire, b {{
         );
         reports(&[("m.hgl", &text(&adaptors, "x, stub", "one()"))])
     };
-    assert!(run("y").is_empty());
-    let inside = run("y + 1");
-    assert_eq!(inside.len(), 1, "{inside:#?}");
-    assert!(inside[0].starts_with("services.child_cycle"), "{inside:#?}");
+    for sent in ["y", "y + 1"] {
+        let within = run(&format!(
+            "a = if y > 0 {{ wire({sent}) + b() }} else {{ 0 }}"
+        ));
+        assert!(
+            matches!(&within[..], [one] if one.starts_with(CYCLE) && one.contains("an `if`")),
+            "{within:#?}"
+        );
+        let apart = run(&format!(
+            "let got = if y > 0 {{ wire({sent}) }} else {{ 0 }}
+    a = got + b()"
+        ));
+        assert!(apart.is_empty(), "{apart:#?}");
+    }
 }
 
 /// What the bodies below assign into and call.
@@ -2532,7 +2693,7 @@ fn a_run_with_a_cycle_is_not_ordered() {
         matches!(&found[..], [one] if one.starts_with(CYCLE)),
         "{found:#?}"
     );
-    // Nor for one whose cycle is there only where a child is one node.
+    // Nor for one whose cycle a child makes, as one node.
     let child = source(
         "    if on(y) { return ask(y).request + echo_sent() }
     return 0",
@@ -2540,7 +2701,7 @@ fn a_run_with_a_cycle_is_not_ordered() {
     let (found, tried) = counted(Work::OrderCandidate, || reports(&[("m.hgl", &child)]));
     assert_eq!(tried, 0);
     assert!(
-        matches!(&found[..], [one] if one.starts_with("services.child_cycle")),
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
         "{found:#?}"
     );
     let open = source("    return ask(y).request + echo_sent()");
@@ -2673,10 +2834,10 @@ fn entry(y: i64) -> i64 => read(first(y))";
     );
 }
 
-/// MESH-10, SVC-39. Treating a temporal child as one node prevents
-/// writing this application, but does not prevent its admission.
+/// MESH-10, SVC-39 item 6: a run that a temporal child fails is told that
+/// alone, by `hgl check` and by the build alike.
 #[test]
-fn a_build_only_child_cycle_keeps_the_mesh_warning() {
+fn a_child_cycle_is_told_without_the_mesh_warning() {
     let source = spied(
         "    if on(y) { return ask(y).request + echo_sent() }
     return 0",
@@ -2695,16 +2856,11 @@ eval entry()
     let prices = "module prices\nexport mesh price(id: str) -> result<i64, error> => ok(1)\n";
     let files = [("prices.hgl", prices), ("app.hgl", app.as_str())];
     let checked = failures(&files);
-    assert_eq!(checked.len(), 1, "{checked:?}");
-    assert!(checked[0].starts_with("mesh.no_ask MESH-10"), "{checked:?}");
-    let built = reports(&files);
     assert!(
-        built
-            .iter()
-            .any(|line| line.starts_with("services.child_cycle")),
-        "{built:?}"
+        matches!(&checked[..], [one] if one.starts_with(CYCLE)),
+        "{checked:?}"
     );
-    assert!(built.contains(&checked[0]), "{built:?}");
+    assert_eq!(reports(&files), checked);
 }
 
 /// ERR-8, SVC-39: the request in restart can close a parent connection cycle.

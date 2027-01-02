@@ -235,6 +235,7 @@ fn a_librarys_tree_is_not_written() {
             &format!("module {name}\nnative const fn one() -> i64\nnative fn two() -> i64\n"),
         );
     }
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("far", COMMIT);
     let before = tree(dir);
     let output = prepare(dir, &[], 0);
     assert_eq!(text(&output.stdout), "nothing to prepare for hgraph\n");
@@ -506,6 +507,22 @@ fn a_cache_link_that_needs_a_directory_does_not_lead_to_a_file() {
             assert!(!dir.join("native").exists());
         }
     }
+    // #4425: the same endings written in the cache's own name.
+    for cache in [
+        "hgl.toml/",
+        "hgl.toml/.",
+        "hgl.toml/.//",
+        "src/../hgl.toml/.",
+    ] {
+        let output = prepare_with(dir, Path::new(cache), &[], 2);
+        assert!(
+            text(&output.stderr).contains("cannot resolve the library cache"),
+            "{cache}: {output:?}"
+        );
+        assert!(!dir.join("native").exists());
+    }
+    prepare_with(dir, Path::new("elsewhere/."), &[], 0);
+    fs::remove_dir_all(dir.join("native")).unwrap();
     symlink("elsewhere/.", dir.join("missing")).unwrap();
     prepare_with(dir, Path::new("missing"), &[], 0);
     assert!(dir.join(HEADER).is_file() && dir.join(STUB).is_file());
@@ -590,6 +607,13 @@ fn a_denied_cache_lookup_does_not_hide_old_headers() {
         assert!(
             text(&dot.stderr).contains("cannot resolve the library cache"),
             "{target}: {dot:?}"
+        );
+        // #4425: the name itself can end so, with no link.
+        let named = prepare_with(dir, Path::new(target), &[], 2);
+        assert!(!dir.join(HEADER).exists() && !dir.join(STUB).exists());
+        assert!(
+            text(&named.stderr).contains("cannot resolve the library cache"),
+            "{target}: {named:?}"
         );
     }
     fs::set_permissions(&locked, permissions).unwrap();

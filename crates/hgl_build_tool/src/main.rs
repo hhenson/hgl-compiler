@@ -7,18 +7,36 @@ use std::process::{Command, ExitCode, Output};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod accepted;
 mod analyser_layers;
+mod conformance;
 mod core_gate;
 mod core_target;
+#[cfg(all(test, unix))]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 mod file_length;
+#[cfg(unix)]
+mod includes;
+mod judge;
 mod launch;
 mod list_checks;
 mod packed;
+mod pr_steps;
 mod records;
 mod release;
-mod sdk_stamp;
+// `words` is for `hgl explain` and the tests of `hgl_cli`.
+#[allow(dead_code)]
+#[path = "../../hgl_cli/tests/common/rule_head.rs"]
+mod rule_head;
+mod rule_heads;
+#[cfg(unix)]
+mod run_output;
 #[cfg(unix)]
 mod test_pack;
+mod unique;
+#[cfg(unix)]
+mod workspace;
 
 use core_target::CoreTarget;
 
@@ -50,6 +68,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Generate the native gate paths and any active pull-request pack steps.
+    GeneratePrSteps,
     /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
     #[cfg(unix)]
     TestWorkspace {
@@ -60,12 +80,18 @@ enum Mode {
     #[cfg(unix)]
     PackTests {
         archive: PathBuf,
+        /// Select the programs used by the pull-request checks.
+        #[arg(long)]
+        pull_request: bool,
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
     },
     /// Relocate an unpacked test archive and run a command from it.
     #[cfg(unix)]
     Packed {
+        /// Accept a reduced archive for a pull-request check.
+        #[arg(long)]
+        pull_request: bool,
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
@@ -76,8 +102,51 @@ enum Mode {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
+    /// Compare a packed gate with the preceding group’s saved step logs.
+    #[cfg(unix)]
+    ComparePackedObjects {
+        previous: PathBuf,
+        current: PathBuf,
+        /// Include keys requested by the other gate in the preceding group.
+        #[arg(long)]
+        other_gate: Option<PathBuf>,
+    },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
+    /// Check each selected native case and both of its output streams.
+    #[cfg(unix)]
+    CheckRunOutput(run_output::Options),
+    /// Check accepted Markdown examples against a scope and diagnostics manifest.
+    CheckSpecAccepted {
+        chapters: PathBuf,
+        manifest: PathBuf,
+        #[arg(long)]
+        core_dir: PathBuf,
+        #[arg(long, default_value = "hgl")]
+        hgl: PathBuf,
+    },
+    /// Validate case metadata and pack placement against chapter rules.
+    CheckConformance {
+        /// Root against which the layout paths are resolved.
+        root: PathBuf,
+        /// TOML describing source roots, suite modules and chapter directories.
+        layout: PathBuf,
+        /// Write the derived JSON map here, or to stdout for "-".
+        #[arg(long, conflicts_with = "check_map")]
+        map: Option<PathBuf>,
+        /// Compare an existing JSON map with the derived map.
+        #[arg(long)]
+        check_map: Option<PathBuf>,
+    },
+    /// Check raw Markdown rule heads, including those hidden in code.
+    CheckRuleHeads {
+        /// Only descend into this subdirectory of each repository.
+        #[arg(long)]
+        nested_dir: PathBuf,
+        /// Markdown files or directories to check together.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
     CheckCore {
         hgl: PathBuf,
@@ -106,6 +175,12 @@ enum Mode {
         #[arg(long, value_name = "FILE")]
         accepted: Option<PathBuf>,
     },
+    /// Run the conformance pack on a target and hold its records to the
+    /// expected ones.
+    ///
+    /// Exits 0 when every case passes as expected or is listed as pending, 1
+    /// when one does not, and 2 for unreadable or invalid input.
+    Judge(judge::command::Options),
     /// Run every check of a hand-kept count or list (#2694).
     CheckLists {
         /// Only the checks of the lists that follow the spec pins.
@@ -221,18 +296,52 @@ fn check_status(passed: bool) -> u8 {
 
 fn run(mode: Mode) -> Result<u8> {
     match mode {
+        Mode::GeneratePrSteps => pr_steps::write()?,
         #[cfg(unix)]
         Mode::TestWorkspace { cargo_options } => return test_pack::cargo_workspace(&cargo_options),
         #[cfg(unix)]
         Mode::PackTests {
             archive,
+            pull_request,
             cargo_options,
-        } => test_pack::create(&archive, &cargo_options)?,
+        } => test_pack::create(&archive, &cargo_options, pull_request)?,
         #[cfg(unix)]
-        Mode::Packed { command } => return test_pack::run(command),
+        Mode::Packed {
+            command,
+            pull_request,
+        } => return test_pack::run(command, pull_request),
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
+        #[cfg(unix)]
+        Mode::ComparePackedObjects {
+            previous,
+            current,
+            other_gate,
+        } => {
+            packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
+        }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
+        #[cfg(unix)]
+        Mode::CheckRunOutput(options) => return options.check(),
+        Mode::CheckSpecAccepted {
+            chapters,
+            manifest,
+            core_dir,
+            hgl,
+        } => {
+            return Ok(accepted::check(&chapters, &manifest, &core_dir, &hgl));
+        }
+        Mode::CheckConformance {
+            root,
+            layout,
+            map,
+            check_map,
+        } => {
+            return conformance::check(&root, &layout, map.as_deref(), check_map.as_deref());
+        }
+        Mode::CheckRuleHeads { nested_dir, paths } => {
+            return Ok(rule_heads::check(&paths, &nested_dir));
+        }
         Mode::CheckCore {
             hgl,
             core,
@@ -256,6 +365,7 @@ fn run(mode: Mode) -> Result<u8> {
             right,
             accepted,
         } => return records::check(&left, &right, accepted.as_deref()).map(check_status),
+        Mode::Judge(options) => return options.check().map(check_status),
         Mode::CheckLists {
             pins,
             no_pins,

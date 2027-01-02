@@ -37,7 +37,7 @@ pub(in crate::values) fn over_fields(node: &SourceUse) -> bool {
 /// is not known.
 pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Option<Vec<Type>>> {
     match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
         Type::Named {
             module,
             declaration,
@@ -176,7 +176,7 @@ pub(in crate::values) fn tests_its_body(
 /// Where the loops of a body bind their names. A type parameter declared at
 /// one is the field value of a loop over an `S` (GEN-10h), which stands for
 /// a type of its own until an instance reads the loop.
-pub(super) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
+pub(in crate::values) fn field_values(program: &Program, owner: (usize, usize)) -> Vec<Location> {
     if !program.generic_field_loops.contains(&owner) {
         return Vec::new();
     }
@@ -275,7 +275,7 @@ impl Typer<'_> {
             return None;
         };
         let program = self.env.program;
-        let condition = self.env.declaration.written_condition(program)?;
+        let condition = self.env.declaration.stated_condition(program)?;
         let mut facts = Vec::new();
         for fact in self.field_conditions(&condition, *subject) {
             let subject = CategorySubject::Parameter(fact.at());

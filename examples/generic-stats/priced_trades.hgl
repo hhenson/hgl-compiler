@@ -1,0 +1,470 @@
+/** Quotes and trades whose price is an amount of money. */
+module examples.generic_stats.priced_trades
+
+use examples.generic_stats::{Money}
+
+/** A price as one venue quotes it. */
+export struct Quote {
+    venue: str
+    price: Money
+}
+
+/** Two quotes match on their price, whichever venue sent them. */
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
+
+const fn no_quote<Q>() -> Q
+    requires Q == Quote?
+    => null
+
+/** The quotes that two venues open with. */
+const NORTH_OPEN: Quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+
+const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", minor: 150))
+
+/** Lots to trade between two venues: none where their prices agree. */
+const fn lots_between<const agree: bool>(lots: i64) -> i64 => if agree { 0 } else { lots }
+
+/** A trade whose type says whether its quote agrees with the south's. */
+struct VenueTrade<const agrees: bool> { lots: i64 }
+
+const fn venue_trade<const agrees: bool>(lots: i64) -> VenueTrade<agrees> => VenueTrade(lots: lots)
+
+/** A trade at `opening`, whichever venue sent that quote. */
+const fn trade_at<const opening: Quote>(lots: i64) -> VenueTrade<([opening] == [SOUTH_OPEN])> =>
+    venue_trade<([opening] == [SOUTH_OPEN])>(lots)
+
+test quotes_compare_by_their_own_equality_inside_values {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert (first, 1) == (second, 1)
+    assert [first, dearer] == [second, dearer]
+    assert ["best": first] != ["best": dearer]
+    let held: Quote? = first
+    assert held == second
+    assert no_quote() == null
+    assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
+    assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
+    let agreed: VenueTrade<true> = trade_at<NORTH_OPEN>(10)
+    assert agreed.lots == 10
+}
+
+# GEN-8, UNIT-13: a whole quote is part of the trade's type.
+/** A trade done at an opening quote, which its type holds. */
+struct OpeningTrade<const opening: Quote> { lots: i64 }
+
+/** What a trade at an opening quote costs, in minor units. */
+const fn opening_cost<const opening: Quote>(trade: OpeningTrade<opening>) -> i64 =>
+    opening.price.minor * trade.lots
+
+# GEN-2, GEN-13a: the fee has the type that T is given.
+/** Lots that carry a fee for each, in the number type of the lots. */
+struct FeeTrade<T, const fee: T> { lots: T }
+
+/** The fee due on fractional lots. */
+const fn fee_due<const fee: f64>(trade: FeeTrade<f64, fee>) -> f64 => trade.lots * fee
+
+test the_type_of_a_trade_fixes_its_quote_and_its_fee {
+    let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
+    assert opening_cost(trade) == 1500
+    assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
+}
+
+/** The session in which a closing price is taken. */
+enum Session { day, night }
+
+/** The desk accepts the close of either session for the other's. */
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+/** A closing price, and whether it counts as the day's. */
+struct ClosingPrice<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> {
+    price: Money
+}
+
+/** The price to report, in minor units: none for a close that does not count. */
+const fn reported_minor<const Official: bool, const Taken: Session>(close: ClosingPrice<Official, Taken>) -> i64? =>
+    if Official { close.price.minor } else { null }
+
+/** The bare type is `ClosingPrice<true, Session.night>`. */
+const fn nightly_minor(close: ClosingPrice) -> i64? => reported_minor<true, Session.night>(close)
+
+test a_night_close_counts_as_the_days {
+    let price = Money(currency: "GBP", minor: 150)
+    assert nightly_minor(ClosingPrice<true, Session.night>(price: price)) == 150
+    assert reported_minor(ClosingPrice<false, Session.night>(price: price)) == null
+}
+
+/** Apply a calculation to prices given by the names of its inputs. */
+operator from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64
+
+impl const fn from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64 => calculate(...prices)
+
+const fn price_gap(bid: Money, ask: Money) -> i64 => ask.minor - bid.minor
+
+test the_gap_keeps_its_sign_in_either_order {
+    let bid = Money(currency: "GBP", minor: 150)
+    let ask = Money(currency: "GBP", minor: 175)
+    assert from_prices(price_gap, bid: bid, ask: ask) == 25
+    assert from_prices(price_gap, ask: ask, bid: bid) == 25
+}
+
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
+}
+
+struct IndicativeOffer : Offer {}
+
+/** Whether an order can be sent against an offer: only a firm one takes it. */
+fn tradable(offer: Offer) -> bool => offer is FirmOffer
+
+/** The venue to show for a quote, or a dash once the quote is withdrawn. */
+fn shown_venue(quote: Quote?) -> str {
+    when modified(quote) {
+        if quote == null { return "-" }
+        if valid(quote.venue) { return quote.venue }
+    }
+}
+
+/** The venue to show for an offer of either kind. */
+fn offer_venue(offer: Offer) -> str => shown_venue(offer.quote)
+
+fn firm_tradable(offer: FirmOffer) -> bool => tradable(offer)
+fn indicative_tradable(offer: IndicativeOffer) -> bool => tradable(offer)
+fn firm_venue(offer: FirmOffer) -> str => offer_venue(offer)
+
+test a_live_offer_keeps_its_kind_and_its_quote {
+    let quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+    let firm = FirmOffer(quote: quote)
+    assert eval firm_tradable(offer: [firm]) == [true]
+    assert eval indicative_tradable(offer: [IndicativeOffer(quote: quote)]) == [false]
+    assert eval firm_venue(offer: [firm, delta<FirmOffer>(quote: delta<Quote?>())]) == ["north", "-"]
+}
+
+/** Whether two values of any type that has `==` are equal. */
+const fn same<U>(a: U, b: U) -> bool
+    requires eq_(U, U) -> bool
+    => a == b
+
+/** Whether two lots match: an equal quote and the same quantity. */
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
+
+/** Compare fills in whole or fractional units. */
+const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
+    requires T in {i64, f64}
+    => (a, held) == (b, wanted)
+
+test wrapped_lots_compare_by_quote_and_quantity {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert same_lot(first, second, 10, 10)
+    assert !same_lot(first, second, 10, 20)
+    assert !same_lot(first, dearer, 10, 10)
+    assert same_fill(first, second, 10, 10)
+    assert same_fill(first, second, 0.5, 0.5)
+    assert !same_fill(first, second, 0.5, 0.25)
+    assert !same_fill(first, dearer, 0.5, 0.5)
+}
+
+# GEN-10, GEN-16: the tags are a pack, and only the lot needs `==`.
+/** Whether two tagged lots match, whatever their tags say. */
+const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
+    requires eq_(U, U) -> bool
+    => a[0] == b[0]
+
+test tagged_lots_compare_without_their_tags {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    assert same_tagged_lot(((first, 10), "hedge", 1), ((second, 10), "client", 2))
+    assert !same_tagged_lot(((first, 10), "hedge", 1), ((second, 20), "hedge", 1))
+    assert same_tagged_lot((first, "hedge"), (second, "client"))
+}
+
+/** What every trade has, whatever was traded. */
+export abstract struct Trade {
+    book: str
+    quantity: i64
+}
+
+/** A trade settled now, at a price. */
+export struct SpotTrade : Trade {
+    price: Money
+}
+
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
+    months: i64
+}
+
+/** The size of a trade of any kind. */
+const fn size_of<T>(trade: T) -> i64
+    requires T is Trade
+    => if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+
+/** The larger of two trades of one kind, as that kind. */
+export const fn larger_trade<T>(a: T, b: T) -> T
+    requires T is Trade
+    => if size_of(a) < size_of(b) { b } else { a }
+
+test the_larger_trade_keeps_its_own_type {
+    let bought = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let sold = SpotTrade(book: "rates", quantity: -20, price: Money(currency: "GBP", minor: 250))
+    assert larger_trade(bought, sold).price.minor == 250
+    let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
+    let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
+    assert larger_trade(near, far).months == 1
+}
+
+operator booking_desk<T>(trade: T) -> str
+impl const fn booking_desk(trade: Trade) -> str => "general"
+impl const fn booking_desk(trade: DeferredTrade) -> str => "forwards"
+
+operator batch_desk<T>(trades: T) -> str
+impl const fn batch_desk(trades: set<Trade>) -> str => "general"
+impl const fn batch_desk(trades: set<DeferredTrade>) -> str => "forwards"
+
+# EXPR-9, GEN-41: ForwardTrade takes the candidate for its nearer parent.
+test forward_trades_go_to_the_forwards_desk {
+    let trade = ForwardTrade(book: "metals", quantity: 5, months: 1)
+    assert batch_desk({trade,}) == "forwards"
+    assert booking_desk(trade) == "forwards"
+}
+
+operator reference_queue<T>(reference: T?) -> str
+impl const fn reference_queue<T>(reference: T?) -> str => "general"
+impl const fn reference_queue(reference: i64?) -> str => "numbered"
+
+# GEN-1c, GEN-5, TYPE-14: a missing text reference still belongs to the text type.
+test a_missing_text_reference_goes_to_the_general_queue {
+    assert reference_queue<str>(null) == "general"
+}
+
+/** A one-lot trade of the kind that a new book starts with. */
+const FIRST_TRADE: SpotTrade = SpotTrade(book: "new", quantity: 1, price: Money(currency: "GBP", minor: 100))
+
+/** A book and its desk: the one that takes its first trade, unless another is given. */
+const fn book_and_desk(book: str, desk: str = booking_desk(FIRST_TRADE)) -> tuple<str, str> => (book, desk)
+
+# TST-26: the omitted `desk` keeps the module's choice. TST-1: the test's own call has its candidate.
+test a_new_book_can_try_another_desk {
+    impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
+    assert book_and_desk("rates") == ("rates", "general")
+    assert book_and_desk("rates", booking_desk(FIRST_TRADE)) == ("rates", "spot")
+    assert book_and_desk("metals", "forwards") == ("metals", "forwards")
+}
+
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64
+    requires T is Trade
+{
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(trade: T, later: bool = T is DeferredTrade) -> str
+    requires T is Trade
+    => if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
+}
+
+# TYPE-5, TYPE-9: a price feed may omit sizes or publish an unknown size list.
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(
+        bid: [1.0, 2.0, 3.0],
+        sizes: [[10], _, _],
+        stale: [false, true, false],
+    ) == [true, false, true]
+}
+
+# TYPE-5, TYPE-9, TYPE-14: levels must be supplied and can publish null.
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+
+# TYPE-9, TYPE-16: a bid update carries the entire list.
+struct Bids<T> { levels: atomic<list<T>> }
+
+fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
+    when modified(bids.levels) { return delta_value(bids.levels) }
+}
+
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+
+fn opening_book() -> i64 => opening_depth([102, 101])
+
+test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
+    let full = Bids<i64>(levels: [102, 101])
+    let empty = Bids<i64>(levels: [])
+    assert eval bid_levels([full, empty]) == [[102, 101], []]
+}
+
+# GEN-2, CTRL-13. The live bid fixes the price type on both ask branches.
+operator quoting<T>(input: T) -> bool
+impl const fn quoting<T>(input: T) -> bool => true
+impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+
+/** Whether the desk quotes now: it does while it has lots to offer. */
+fn desk_is_quoting(lots: i64) -> bool => quoting(lots)
+
+test a_desk_quotes_while_it_has_lots {
+    assert eval desk_is_quoting(lots: [3, 0, _, 5]) == [true, false, _, true]
+}
+
+struct Level<T> { price: T }
+const fn level<T>(price: T) -> Level<T> => Level(price: price)
+
+struct Market<T> {
+    bid: T
+    ask: T
+}
+
+fn quoted_spread<T>(const input: T, const tight: bool) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: level(bid), ask: if tight { level(99.75) } else { level(100) })
+    return book.ask.price - book.bid.price
+}
+
+fn opening_spread() -> f64 => quoted_spread(1, false)
+
+# GEN-2, EXPR-5. The live bid also fixes the type of an operand of the ask.
+/** A price written as a whole number, in the number type its place has. */
+const fn whole_price<T>(price: T) -> T => price
+
+fn stepped_spread<T>(const input: T) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: bid, ask: whole_price(100) + 1)
+    return book.ask - book.bid
+}
+
+fn next_spread() -> f64 => stepped_spread(1)
+
+# GEN-1c, GEN-7, CTRL-10. The late trade is of any kind, so the hedge can be too.
+struct TradeSet<T> {
+    opening: T
+    hedge: T
+    late: T
+}
+
+const fn late_trade() -> Trade => ForwardTrade(book: "metals", quantity: 3, months: 6)
+
+fn hedge_size<T>(const input: T, const deferred: bool) -> i64 {
+    let price = Money(currency: "GBP", minor: 150)
+    let late = if quoting(input) { late_trade() }
+    let trades = TradeSet(
+        opening: SpotTrade(book: "metals", quantity: 10, price: price),
+        hedge: {
+            let lots = -10
+            if deferred {
+                ForwardTrade(book: "metals", quantity: lots, months: 3)
+            } else {
+                SpotTrade(book: "metals", quantity: lots, price: price)
+            }
+        },
+        late: late,
+    )
+    return trades.hedge.quantity
+}
+
+fn forward_hedge() -> i64 => hedge_size(1, true)
+
+/** A trade valued at a mark: a fraction, or a whole number. */
+struct MarkedTrade<M> : Trade {
+    mark: M
+}
+
+# GEN-2e, EXPR-5, CTRL-10. The hedge's whole mark stays whole beside a fractional one.
+fn marked_hedge_size<T>(const input: T) -> i64 {
+    let late = if quoting(input) { late_trade() }
+    let trades = TradeSet(
+        opening: MarkedTrade(book: "metals", quantity: 10, mark: 99.5),
+        hedge: {
+            let lots = 5
+            MarkedTrade(
+                book: "metals",
+                quantity: {
+                    let sold = lots + lots
+                    (-sold)
+                },
+                mark: 100,
+            )
+        },
+        late: late,
+    )
+    return trades.hedge.quantity
+}
+
+fn marked_hedge() -> i64 => marked_hedge_size(1)

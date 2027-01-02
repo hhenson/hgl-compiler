@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::declaration_has_error;
-use crate::declared::{mentions, names_parameter, same_type, substitute_within};
+use crate::declared::{mentions, names_parameter, same_type, substitute_within, symbolic_argument};
 use crate::hir::{Expr, ExprKind, Local, TypePackArgument, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, ImportKind, LocalKind, OperatorRef, Program, Role,
@@ -26,12 +26,14 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 use crate::values::call_terms::Wanted;
-use crate::values::candidates::{Chosen, Given, Key};
+use crate::values::candidates::{Chosen, Given, Key, in_instance, named_alone, taken_by_name_with};
 use crate::values::fit::{open, whole};
-use crate::values::operands::default_at;
 use crate::values::operands::written_null;
-use crate::values::requests::{from_place, public_inputs};
-use crate::values::requirements::{intersect_results, named_operator};
+use crate::values::operands::{default_at, generic_default};
+use crate::values::requests::{from_place, ordinary_arguments, public_inputs};
+use crate::values::requirements::{
+    ArmTerm, intersect_results, named_operator, proposal_arms, trial_arguments,
+};
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
@@ -260,7 +262,10 @@ impl CoreTies {
 }
 
 /// Look for a concrete call that leaves multiple candidates equally preferred.
-pub(super) fn check(
+/// It reports only warnings, so an analysis for errors alone leaves it out
+/// (`pipeline::View`). No error may come to depend on it: the tests of
+/// `hgl_runner` compare the errors with and without it.
+pub(crate) fn warn_ties(
     program: &Program,
     diagnostics: &mut Diagnostics,
     tests: bool,
@@ -275,7 +280,7 @@ pub(super) fn check(
         .filter(|module| tests && declares_test_candidates(module))
         .filter_map(|module| TestCandidateScope::of(program, module, true))
         .map(|scope| (Some(scope), Some(test_body_uses(program, scope.module()))));
-    // UNIT-14: the candidates of two applications are never in one call.
+    // UNIT-14: a tie can need a type that only one application declares.
     let applications = TestCandidateScope::applications(program).map(|scope| (Some(scope), None));
     let core = program.core();
     let views: Vec<_> = std::iter::once((None, None))
@@ -301,6 +306,14 @@ pub(super) fn check(
             if let (Some(test), Some(uses)) = (scope, uses)
                 && !test_sees_operator(program, test.module(), module, core, operator)
                 && !uses.contains(&key)
+            {
+                continue;
+            }
+            // UNIT-14: an application adds only its types to what the
+            // ordinary view has. Without one to try, the answer is the same.
+            if let (Some(view), None) = (scope, uses)
+                && !visible_named_declarations(program, search.operator, scope)
+                    .any(|(module, _, _)| module == view.module())
             {
                 continue;
             }
@@ -468,6 +481,11 @@ type Ties = BTreeMap<(usize, usize), BTreeSet<(usize, usize)>>;
 const MAX_CONFIG_TRIALS: usize = 256;
 /// Maximum number of DPLL branching steps per subset search query.
 const MAX_DPLL_STEPS: usize = 4096;
+
+/// Maximum number of lists of written types tried for one witness (GEN-8d),
+/// the one with the operator's own parameters among them, and the one that
+/// writes nothing where the defaults have to be told ([`Told::probes`]).
+const MAX_WRITINGS: usize = 64;
 
 #[derive(PartialEq)]
 struct Witness<'a> {
@@ -646,28 +664,50 @@ fn witness_ties<'a>(
     }
 }
 
+/// The scalars that stand for a type that no condition names.
+const WITNESS_SCALARS: [Scalar; 4] = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str];
+
+/// Adds to `types` those of `more` that it does not hold.
+fn add_types(types: &mut Vec<Type>, more: impl IntoIterator<Item = Type>) {
+    for ty in more {
+        if !types.contains(&ty) {
+            types.push(ty);
+        }
+    }
+}
+
+/// The whole types that the `requires` of `declaration` names, with `given` in
+/// place of its generic parameters and without those that name another, in
+/// written order.
+fn guard_types(
+    program: &Program,
+    declaration: &Declaration,
+    given: &[(Location, &Argument)],
+) -> Vec<Type> {
+    let mut types = Vec::new();
+    if let Some(condition) = declaration.written_condition(program) {
+        for node in condition.operations() {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && let ty = substitute_within(&read.ty, given)
+                && whole(&ty)
+                && !names_parameter(&ty)
+            {
+                add_types(&mut types, [ty]);
+            }
+        }
+    }
+    types
+}
+
 /// GEN-6h: named members of a finite set can witness an overlap
 /// just as a scalar can. The call matcher judges the actual conditions.
 fn witness_types(program: &Program, pair: [Candidate<'_>; 2]) -> Vec<Type> {
-    let mut types = [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str]
-        .map(Type::Scalar)
-        .to_vec();
+    let mut types = WITNESS_SCALARS.map(Type::Scalar).to_vec();
     for (module, index, _) in pair {
-        let Some(condition) =
-            program.modules[module].declarations[index].written_condition(program)
-        else {
-            continue;
-        };
-        for node in condition.operations() {
-            if let Some(read) = program.written_of(node.owner, node.used)
-                && matches!(read.ty, Type::Named { .. })
-                && whole(&read.ty)
-                && !names_parameter(&read.ty)
-                && !types.contains(&read.ty)
-            {
-                types.push(read.ty.clone());
-            }
-        }
+        let named = guard_types(program, &program.modules[module].declarations[index], &[])
+            .into_iter()
+            .filter(|ty| matches!(ty, Type::Named { .. }));
+        add_types(&mut types, named);
     }
     types
 }
@@ -1374,15 +1414,12 @@ fn evaluate_witness<'a, 'b, 't>(
     &tried.last().expect("witness outcome just pushed").1
 }
 
-/// Ask the same request, admission and ranking used by a named operator call.
-fn record_tied_call<'t>(
-    typer: &mut Typer<'t>,
-    operator: OperatorRef,
-    public: &Signature,
-    candidates: &[Candidate<'t>],
+/// GEN-6h, FN-15: install the witness locals and return their call operands.
+fn witness_inputs(
+    typer: &mut Typer<'_>,
+    candidates: &[Candidate<'_>],
     witness: &Witness<'_>,
-    ties: &mut Ties,
-) -> CachedOutcome {
+) -> Vec<Given> {
     let declaration = typer.env.declaration;
     let graph = typer.modes.graph();
     let inputs = witness
@@ -1420,6 +1457,7 @@ fn record_tied_call<'t>(
                     LocalKind::Var
                 },
                 category,
+                holds: None,
             };
             let mut input = Given::witness(
                 key,
@@ -1438,20 +1476,118 @@ fn record_tied_call<'t>(
         })
         .unzip();
     typer.use_instance_locals(locals);
-    let mut given = given;
+    given
+}
+
+/// Ask the same request, admission and ranking used by a named operator call.
+fn record_tied_call<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    candidates: &[Candidate<'t>],
+    witness: &Witness<'_>,
+    ties: &mut Ties,
+) -> CachedOutcome {
+    let declaration = typer.env.declaration;
+    let mut given = witness_inputs(typer, candidates, witness);
     let outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
     // GEN-6e: only a generic value option can be read by a guard.
     // Keep the omitted call's outcome for the configuration search.
+    let mut readings = Vec::new();
+    let mut seen = BTreeSet::new();
+    let base = given.len();
+    let mut judge = |typer: &mut Typer<'t>, extras: &[Given]| {
+        if seen.len() == MAX_CONFIG_TRIALS {
+            return false;
+        }
+        // GEN-6h.2: charge a named call once across all schedules.
+        // Give each typed option a small ID and sort only the cache key.
+        let mut call = Vec::with_capacity(extras.len());
+        for input in extras {
+            let id = readings
+                .iter()
+                .position(|known| known == input)
+                .unwrap_or_else(|| {
+                    readings.push(input.clone());
+                    readings.len() - 1
+                });
+            call.push(id);
+        }
+        call.sort_unstable();
+        if !seen.insert(call) {
+            return true;
+        }
+        given.extend_from_slice(extras);
+        judge_witness(typer, operator, public, candidates, witness, &given, ties);
+        given.truncate(base);
+        true
+    };
+    let mut fallbacks = Vec::new();
+    let mut overrides = Vec::new();
+    let mut guards = Vec::new();
+    let mut individual = Vec::new();
+    let mut proposals = Vec::new();
+    let mut try_guard =
+        |typer: &mut Typer<'t>,
+         owner: usize,
+         required: &[OptionDomain<'_>],
+         optional: &[OptionDomain<'_>],
+         guard: (&SourceUse, Option<&[ArmTerm]>),
+         judge: &mut dyn FnMut(&mut Typer<'t>, &[Given]) -> bool| {
+            if let Some(probes) = guarded_options(
+                typer,
+                operator,
+                candidates[owner],
+                candidates,
+                required,
+                optional,
+                guard,
+            ) {
+                for inputs in probes {
+                    if !judge(typer, &inputs) {
+                        return false;
+                    }
+                    let proposal = (owner, inputs);
+                    if !proposals.contains(&proposal) {
+                        proposals.push(proposal);
+                    }
+                }
+            }
+            true
+        };
+    let mut equality_seeds: Vec<EqualitySeed<'_>> = Vec::new();
+    let mut joint_products = Vec::new();
+    let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
     let mut tried = Vec::new();
-    let mut budget = MAX_CONFIG_TRIALS;
-    for (_, _, signature) in candidates {
-        for generic in &signature.generics {
+    for (owner, &(module, index, signature)) in candidates.iter().enumerate() {
+        let program = typer.env.program;
+        let candidate = &program.modules[module].declarations[index];
+        // GEN-6e, GEN-6h.2: seed the shared required options together.
+        // Keep sets separate so another overload's keys cannot spoil a call.
+        let mut optional = Vec::new();
+        let mut required = Vec::new();
+        let mut fixed = Vec::new();
+        // GEN-3c, GEN-6h.2: omitting an equality-bound option lets
+        // each candidate infer its own value. Seed only the remaining
+        // inputs, keeping the inferred ones available as overrides.
+        let inferred = std::cell::LazyCell::new(|| {
+            let mut found = vec![None; signature.generics.len()];
+            typer.close_equalities(
+                candidate,
+                &signature.generics,
+                &[],
+                &[],
+                &mut found,
+                &mut |_, _| {},
+            );
+            found
+        });
+        for (slot, generic) in signature.generics.iter().enumerate() {
             let GenericKind::Value(ty) = &generic.kind else {
                 continue;
             };
             let key = Key::Generic(generic.name.clone());
-            if tried.contains(&(&generic.name, ty))
-                || !whole(ty)
+            if !whole(ty)
                 || names_parameter(ty)
                 || candidates
                     .iter()
@@ -1462,30 +1598,486 @@ fn record_tied_call<'t>(
             {
                 continue;
             }
-            tried.push((&generic.name, ty));
-            for value in witness_constants(typer, candidates, &key, ty) {
-                if budget == 0 {
+            let values = witness_constants(typer, candidates, &key, ty);
+            if !values.is_empty() && generic_default(program, candidate, generic).is_none() {
+                match &inferred[slot] {
+                    None => {
+                        required.push((key, ty, values));
+                        continue;
+                    }
+                    Some(Argument::Constant(value)) => {
+                        fixed.push((key.clone(), ty, vec![value.clone()]));
+                    }
+                    Some(_) => {}
+                }
+            }
+            optional.push((key, ty, values));
+        }
+        if (!optional.is_empty() || !required.is_empty())
+            && let Some(condition) = candidate.written_condition(program)
+        {
+            // GEN-6h.2: give the whole guard its turn before single
+            // changes, even if one key has many possible values.
+            if !try_guard(
+                typer,
+                owner,
+                &required,
+                &optional,
+                (&condition, None),
+                &mut judge,
+            ) {
+                return outcome;
+            }
+            let arms = proposal_arms(&condition);
+            if arms.len() > 1 {
+                guards.push((
+                    owner,
+                    condition,
+                    required.clone(),
+                    optional.clone(),
+                    arms.into_iter(),
+                ));
+            }
+        }
+        let seeds = option_seed(declaration.at, &required);
+        // GEN-3c, GEN-6h.2: each candidate may require a key the
+        // other infers. Try their union before either product exhausts
+        // the budget. Keys inferred by both stay omitted.
+        if !fixed.is_empty() && !required.is_empty() {
+            let seed = EqualitySeed {
+                required: required.clone(),
+                fixed,
+            };
+            for prior in &equality_seeds {
+                if let Some(product) = prior.joint_product(&seed)
+                    && !joint_products.contains(&product)
+                {
+                    if !judge(typer, &option_seed(declaration.at, &product)) {
+                        return outcome;
+                    }
+                    joint_products.push(product);
+                }
+            }
+            equality_seeds.push(seed);
+        }
+        // GEN-6e: compare options by name, type and values without
+        // changing which option varies first in the bounded traversal.
+        let new_product = required.len() > 1
+            && !products.iter().any(|prior| {
+                prior.len() == required.len()
+                    && required.iter().all(|option| prior.contains(option))
+            });
+        if new_product && !judge(typer, &seeds) {
+            return outcome;
+        }
+        // A guard or an input may already supply the siblings. Keep
+        // those single-option probes for after the complete calls.
+        let mut singles = Vec::new();
+        for option @ (key, ty, values) in required.iter().chain(&optional) {
+            if tried.contains(&(key.clone(), *ty)) {
+                continue;
+            }
+            tried.push((key.clone(), *ty));
+            if required.len() <= 1 {
+                if !values.is_empty() {
+                    individual.push(vec![option.clone()]);
+                }
+                continue;
+            }
+            for value in values {
+                if singles.len() == MAX_CONFIG_TRIALS {
+                    break;
+                }
+                singles.push(generic_input(
+                    declaration.at,
+                    key.clone(),
+                    ty,
+                    value.clone(),
+                ));
+            }
+        }
+        // GEN-6h.2: different guards can require different overrides
+        // in the same call. Keep small products for the remaining budget
+        // after calls that let each candidate use its own defaults.
+        if !optional.is_empty() {
+            let product = required.iter().chain(&optional);
+            // GEN-6f.3: omitting an option lets the candidates use
+            // different defaults. Keep the explicit product if adding
+            // omissions would take it beyond the trial limit.
+            let explicit = required.len() + optional.len();
+            if let Some(count) = [required.len(), explicit]
+                .into_iter()
+                .find(|&count| product_fits(product.clone(), count))
+            {
+                let schedule = (product.cloned().collect::<Vec<_>>(), count);
+                if !overrides.contains(&schedule) {
+                    overrides.push(schedule);
+                }
+            }
+        }
+        if !singles.is_empty() || (!seeds.is_empty() && !optional.is_empty()) {
+            fallbacks.push((singles, seeds, optional));
+        }
+        if new_product {
+            products.push(required);
+        }
+    }
+    // GEN-6h.2: give each guard and each set of single-key changes
+    // one turn per round. Neither a large domain nor a long disjunction
+    // should consume every trial before the other gets a turn.
+    let mut changes = products
+        .iter()
+        .chain(&individual)
+        .map(|product| {
+            // Multi-key seeds were already judged with their siblings supplied.
+            let skip = usize::from(product.len() > 1);
+            let values = product
+                .iter()
+                .enumerate()
+                .flat_map(move |(slot, (_, _, values))| {
+                    values.iter().skip(skip).map(move |value| (slot, value))
+                });
+            (option_seed(declaration.at, product), values)
+        })
+        .collect::<Vec<_>>();
+    loop {
+        let mut active = false;
+        for (owner, condition, required, optional, arms) in &mut guards {
+            if let Some(arm) = arms.next() {
+                active = true;
+                if !try_guard(
+                    typer,
+                    *owner,
+                    required,
+                    optional,
+                    (condition, Some(&arm)),
+                    &mut judge,
+                ) {
                     return outcome;
                 }
-                budget -= 1;
-                let mut input = Given::witness(
-                    key.clone(),
-                    Expr {
-                        kind: ExprKind::Unread,
-                        ty: ty.clone(),
-                        at: declaration.at,
-                        category: ValueCategory::Value,
-                        widened: false,
-                    },
-                );
-                supply_constant(&mut input, value);
-                given.push(input);
-                judge_witness(typer, operator, public, candidates, witness, &given, ties);
-                given.pop();
+            }
+        }
+        for (seed, values) in &mut changes {
+            if let Some((slot, value)) = values.next() {
+                active = true;
+                let previous = seed[slot].constant.take();
+                supply_constant(&mut seed[slot], value.clone());
+                if !judge(typer, seed) {
+                    return outcome;
+                }
+                seed[slot].constant = previous;
+            }
+        }
+        if !active {
+            break;
+        }
+    }
+    // GEN-6h.2: finish products that fit before spending trials on
+    // incomplete calls. Large products still get the remaining budget.
+    let (mut complete, large): (Vec<_>, Vec<_>) = joint_products
+        .into_iter()
+        .chain(products)
+        .partition(|product| product_fits(product.iter(), product.len()));
+    // A joint product can spend the entire budget. Try smaller products
+    // first, counting fixed keys as one choice. These sizes already fit.
+    complete.sort_by_cached_key(|product| {
+        product
+            .iter()
+            .map(|(_, _, values)| values.len())
+            .product::<usize>()
+    });
+    for product in complete {
+        if !option_combinations(declaration.at, &product, product.len(), |inputs| {
+            judge(typer, inputs)
+        }) {
+            return outcome;
+        }
+    }
+    for (singles, mut seeds, optional) in fallbacks {
+        for input in singles {
+            if !judge(typer, &[input]) {
+                return outcome;
+            }
+        }
+        for (key, ty, values) in optional {
+            for value in values {
+                seeds.push(generic_input(declaration.at, key.clone(), ty, value));
+                if !judge(typer, &seeds) {
+                    return outcome;
+                }
+                seeds.pop();
             }
         }
     }
+    for product in large {
+        if !option_combinations(declaration.at, &product, product.len(), |inputs| {
+            judge(typer, inputs)
+        }) {
+            return outcome;
+        }
+    }
+    // GEN-6h.2: one candidate pair's omission combinations can consume
+    // nearly every trial. Give pairs with complementary guards a turn
+    // before enumerating those combinations.
+    for (index, (right, extras)) in proposals.iter().enumerate() {
+        for (left, inputs) in &proposals[..index] {
+            if left != right
+                && let Some(call) = joint_options(
+                    (candidates[*left].2, inputs),
+                    (candidates[*right].2, extras),
+                )
+                && !judge(typer, &call)
+            {
+                return outcome;
+            }
+        }
+    }
+    for (product, required_count) in overrides {
+        if !option_combinations(declaration.at, &product, required_count, |inputs| {
+            judge(typer, inputs)
+        }) {
+            return outcome;
+        }
+    }
     outcome
+}
+
+/// GEN-6e: an option key, its declared type and the values to try.
+type OptionDomain<'a> = (Key, &'a Type, Vec<Constant>);
+
+fn option_seed(at: Location, product: &[OptionDomain<'_>]) -> Vec<Given> {
+    product
+        .iter()
+        .map(|(key, ty, values)| generic_input(at, key.clone(), ty, values[0].clone()))
+        .collect()
+}
+
+/// GEN-3c, GEN-6h.2: a candidate can supply some options by equality.
+struct EqualitySeed<'a> {
+    required: Vec<OptionDomain<'a>>,
+    fixed: Vec<OptionDomain<'a>>,
+}
+
+impl<'a> EqualitySeed<'a> {
+    /// Vary shared keys together. A key required on just one side
+    /// must take the value inferred by the other side.
+    fn joint_product(&self, other: &Self) -> Option<Vec<OptionDomain<'a>>> {
+        let mut product = Vec::new();
+        for (owner, peer) in [(self, other), (other, self)] {
+            let mut complementary = false;
+            for option in &owner.required {
+                if peer.required.contains(option) {
+                    if !product.contains(option) {
+                        product.push(option.clone());
+                    }
+                } else {
+                    let fixed = peer
+                        .fixed
+                        .iter()
+                        .find(|(key, ty, _)| *key == option.0 && *ty == option.1)?;
+                    product.push(fixed.clone());
+                    complementary = true;
+                }
+            }
+            // If one required set contains the other, its product
+            // already supplies all the keys.
+            if !complementary {
+                return None;
+            }
+        }
+        Some(product)
+    }
+}
+
+/// GEN-6f.3: the last choice for each optional key is omission.
+fn choices(values: &[Constant], index: usize, required: usize) -> usize {
+    values.len() + usize::from(index >= required)
+}
+
+/// Whether the entire product fits the GEN-6h trial budget.
+fn product_fits<'a, 't: 'a>(
+    product: impl Iterator<Item = &'a OptionDomain<'t>>,
+    required: usize,
+) -> bool {
+    let mut size = 1usize;
+    for (index, (_, _, values)) in product.enumerate() {
+        size = size.saturating_mul(choices(values, index, required));
+        if size == 0 || size > MAX_CONFIG_TRIALS {
+            return false;
+        }
+    }
+    true
+}
+
+/// GEN-6e.4, GEN-6h.2: the guard suggests complete calls. The normal
+/// matcher still checks the whole guard and ranks every candidate.
+/// `use<>` keeps the iterator independent of the reader it must call again.
+fn guarded_options(
+    typer: &Typer<'_>,
+    operator: OperatorRef,
+    (module, index, signature): Candidate<'_>,
+    candidates: &[Candidate<'_>],
+    required: &[OptionDomain<'_>],
+    optional: &[OptionDomain<'_>],
+    (condition, arm): (&SourceUse, Option<&[ArmTerm]>),
+) -> Option<impl Iterator<Item = Vec<Given>> + use<>> {
+    let program = typer.env.program;
+    let candidate = &program.modules[module].declarations[index];
+    let arguments = trial_arguments(&signature.generics, &vec![None; signature.generics.len()]);
+    let mut proposal = arguments.clone();
+    let context = DomainContext::new(typer, operator, signature, &arguments)?;
+    let domains = if let Some(terms) = arm {
+        terms
+            .iter()
+            .try_fold(context.all_any(), |domains, (term, positive)| {
+                combine_domains(
+                    Some(domains),
+                    extract_domains(term, *positive, &context),
+                    true,
+                )
+            })?
+    } else {
+        extract_domains(condition, true, &context)?
+    };
+    let mut inputs = Vec::new();
+    let mut explicit = Vec::new();
+    for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
+        let slot = key.generic_parameter(signature)?;
+        let domain = &domains[slot];
+        let fits = |value: &Constant| domain.matches(&Argument::Constant(value.clone()));
+        let defaulted = index >= required.len();
+        let default = if defaulted {
+            generic_default(typer.env.program, candidate, &signature.generics[slot])
+                .and_then(|node| context.constant_value(&node, Some(ty)))
+        } else {
+            None
+        };
+        let input = |value: &Constant| {
+            generic_input(typer.env.declaration.at, key.clone(), ty, value.clone())
+        };
+        // GEN-6f.3, GEN-6h.2: omission uses each candidate's own default.
+        // Also try the joint override unless all share the fitting value.
+        let unrestricted = defaulted && values.iter().all(fits);
+        if !unrestricted
+            && let Some(value) = default.as_ref().filter(|v| fits(v))
+            && !candidates.iter().all(|&(module, index, peer)| {
+                let program = typer.env.program;
+                let declaration = &program.modules[module].declarations[index];
+                key.generic_parameter(peer)
+                    .map(|slot| &peer.generics[slot])
+                    .filter(|g| matches!(&g.kind, GenericKind::Value(other) if other == *ty))
+                    .and_then(|g| generic_default(program, declaration, g))
+                    .and_then(|node| context.constant_value(&node, Some(ty)))
+                    .as_ref()
+                    == Some(value)
+            })
+        {
+            explicit.push(input(value));
+        }
+        let omitted = unrestricted || default.as_ref().is_some_and(fits);
+        let chosen = if omitted {
+            default.as_ref()
+        } else {
+            let value = values.iter().find(|value| fits(value))?;
+            inputs.push(input(value));
+            Some(value)
+        };
+        if let Some(value) = chosen {
+            proposal[slot] = Argument::Constant(value.clone());
+        }
+    }
+    // GEN-6h.2: only reject a proposal after all its overrides are
+    // present. The matcher decides unknown guards and actual ties.
+    let owner = (module, index);
+    if arm.is_some()
+        && super::in_scope(
+            program,
+            owner,
+            signature,
+            (&proposal, &[]),
+            &typer.constants,
+            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition, &[]),
+        ) == Some(false)
+    {
+        return None;
+    }
+    let joint = (!explicit.is_empty()).then(|| {
+        let mut trial = inputs.clone();
+        trial.extend(explicit);
+        trial
+    });
+    // GEN-6f.3, GEN-6h.2: a tie may require different defaults.
+    // Try omission before overrides can displace it from the product.
+    // The empty call was already judged, and the cache covers repeats.
+    let base = (!inputs.is_empty()).then_some(inputs);
+    Some(base.into_iter().chain(joint))
+}
+
+/// GEN-6f.3, GEN-6h.2: combine only options accepted by both
+/// signatures. Keys absent from both proposals keep their own defaults.
+fn joint_options(
+    (left, inputs): (&Signature, &[Given]),
+    (right, extras): (&Signature, &[Given]),
+) -> Option<Vec<Given>> {
+    for input in inputs {
+        input.key.generic_parameter(right)?;
+    }
+    let mut call = inputs.to_vec();
+    for extra in extras {
+        extra.key.generic_parameter(left)?;
+        if let Some(input) = inputs.iter().find(|input| input.key == extra.key) {
+            if input != extra {
+                return None;
+            }
+        } else {
+            call.push(extra.clone());
+        }
+    }
+    // Each original proposal was already judged.
+    (call.len() > inputs.len() && call.len() > extras.len()).then_some(call)
+}
+
+/// GEN-6e.4: enumerate combinations without allocating the product.
+/// The shared cache skips previously judged seeds and single changes.
+fn option_combinations(
+    at: Location,
+    product: &[OptionDomain<'_>],
+    required: usize,
+    mut judge: impl FnMut(&[Given]) -> bool,
+) -> bool {
+    for mut trial in 0..MAX_CONFIG_TRIALS {
+        let mut inputs = Vec::new();
+        for (index, (key, ty, values)) in product.iter().enumerate() {
+            let count = choices(values, index, required);
+            if let Some(value) = values.get(trial % count) {
+                inputs.push(generic_input(at, key.clone(), ty, value.clone()));
+            }
+            trial /= count;
+        }
+        if trial != 0 {
+            break;
+        }
+        if !inputs.is_empty() && !judge(&inputs) {
+            return false;
+        }
+    }
+    true
+}
+
+/// GEN-6e: a synthetic generic option has a single constant reading.
+fn generic_input(at: Location, key: Key, ty: &Type, value: Constant) -> Given {
+    let mut input = Given::witness(
+        key,
+        Expr {
+            kind: ExprKind::Unread,
+            ty: ty.clone(),
+            at,
+            category: ValueCategory::Value,
+            widened: false,
+        },
+    );
+    supply_constant(&mut input, value);
+    input
 }
 
 fn supply_constant(input: &mut Given, value: Constant) {
@@ -1521,6 +2113,13 @@ fn witness_constants(
     ty: &Type,
 ) -> Vec<Constant> {
     let mut choices: Vec<_> = scalar_seed(ty).into_iter().collect();
+    // GEN-6e.4: a bare Boolean guard has no literal to collect below.
+    if matches!(ty, Type::Scalar(Scalar::Bool)) {
+        choices.push(Constant {
+            text: "true".into(),
+            value: ConstantValue::Bool(true),
+        });
+    }
     let program = typer.env.program;
     for &(module, index, signature) in candidates {
         if key.generic_parameter(signature).is_none() {
@@ -1564,63 +2163,362 @@ fn judge_witness<'t>(
         return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
-    from_place(public, witness.output, &mut found);
+    let supplied = public_inputs(public, given);
+    from_place(public, witness.output, &supplied, &mut found);
+    // What the witness says of the operator's parameters. The request below
+    // keeps it only for an operator with an option or a default.
+    let mut known = found.clone();
+    typer.infer_operator_inputs(public, &mut known, &supplied);
     let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);
         return CachedOutcome::PublicUnfit;
     }
-    let wanted = Wanted {
+    let among = intersect_results(request.result_sets.into_iter());
+    let place = request.place.as_ref().or(witness.output);
+    let told = told_by_candidate(
+        typer,
+        (operator, public),
+        candidates,
+        (given, &supplied),
+        &trial_request(&[], place, among.clone()),
+        known,
+    );
+    let writings = witness_writings(typer.env.program, declaration, (public, &told), candidates);
+    debug_assert!(
+        told.probes + writings.len() <= MAX_WRITINGS,
+        "GEN-6h.2: a witness asks the matcher for at most {MAX_WRITINGS} lists"
+    );
+    let mut first = None;
+    let mut mark = Some(mark);
+    for said in &writings {
+        let wanted = trial_request(said, place, among.clone());
+        let mark = mark.take().unwrap_or_else(|| typer.mark());
+        let (selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
+        let outcome = if !typer.take_back(mark, false) || unknown {
+            CachedOutcome::Unknown
+        } else {
+            surviving(typer, operator, public, witness, (given, said), selected)
+        };
+        if let CachedOutcome::Evaluated { valid, .. } = &outcome
+            && valid.len() >= 2
+        {
+            for &at in valid {
+                ties.entry(at)
+                    .or_default()
+                    .extend(valid.iter().copied().filter(|&other| other != at));
+            }
+            // Where every candidate ties, no other writing tells more.
+            if valid.len() == candidates.len() {
+                return outcome;
+            }
+        }
+        let _ = first.get_or_insert(outcome);
+    }
+    // What blocks a pair under one writing says nothing of another, so the
+    // search for options learns from a call with a single writing alone.
+    first
+        .filter(|_| writings.len() == 1)
+        .unwrap_or(CachedOutcome::Unknown)
+}
+
+/// What a trial call for a tie that writes `said` asks of a candidate.
+fn trial_request<'w>(
+    said: &'w [Option<Argument>],
+    place: Option<&'w Type>,
+    among: Option<Vec<Type>>,
+) -> Wanted<'w> {
+    Wanted {
         named_spread: None,
-        said: None,
-        place: request.place.as_ref().or(witness.output),
-        among: intersect_results(request.result_sets.into_iter()),
+        said: said.iter().any(Option::is_some).then_some(said),
+        place,
+        among,
         explicit_result: false,
         lifted: None,
         callback: None,
-    };
-    let (mut selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
-    if !typer.take_back(mark, false) || unknown {
-        return CachedOutcome::Unknown;
     }
-    let admitted: Vec<(usize, usize)> = selected
-        .iter()
-        .map(|chosen| (chosen.module, chosen.declaration))
+}
+
+/// What a witness says of the operator's parameters.
+struct Told {
+    /// One list of arguments for each way that the candidates take the call.
+    arguments: Vec<Vec<Option<Argument>>>,
+    /// The types of the inputs that the call leaves out.
+    omitted: Vec<Type>,
+    /// How many calls the matcher judged to tell this. They count toward
+    /// [`MAX_WRITINGS`].
+    probes: usize,
+}
+
+/// GEN-6, GEN-8d: what the witness with the inputs `supplied` says of the
+/// operator's parameters. `known` is what those inputs say. An input that the
+/// call leaves out has the type of the default that the candidate takes, so
+/// each candidate can say something else. `wanted` is the call that writes no
+/// type argument.
+fn told_by_candidate<'t>(
+    typer: &mut Typer<'t>,
+    (operator, public): (OperatorRef, &Signature),
+    candidates: &[Candidate<'t>],
+    (given, supplied): (&[Given], &[Option<&Type>]),
+    wanted: &Wanted<'_>,
+    known: Vec<Option<Argument>>,
+) -> Told {
+    let left_out: Vec<_> = (public.parameters.iter().zip(supplied))
+        .map(|(parameter, supplied)| supplied.is_none() && parameter.pack.is_none())
         .collect();
-    if selected.len() < 2 {
-        return CachedOutcome::Evaluated {
-            admitted,
-            valid: Vec::new(),
-        };
-    }
-    if declaration.requirement(typer.env.program).is_some() {
-        let supplied = public_inputs(public, given);
-        selected.retain(|candidate| {
-            public_requirement_holds(
-                typer,
-                operator,
-                public,
-                &supplied,
-                witness.output,
-                candidate,
-            )
-        });
-        if selected.len() < 2 {
-            return CachedOutcome::Evaluated {
-                admitted,
-                valid: Vec::new(),
+    let by_name = (public.generics.iter()).any(|generic| named_alone(public, generic));
+    let mut told = Told {
+        arguments: Vec::new(),
+        omitted: Vec::new(),
+        probes: 0,
+    };
+    if by_name && left_out.contains(&true) {
+        // The matcher knows the types that a default or a `requires` settles.
+        let mark = typer.mark();
+        let (selected, _) = typer.admitted(operator, candidates, given, wanted, None);
+        told.probes += 1;
+        typer.take_back(mark, false);
+        for &(module, index, signature) in candidates {
+            let chosen = (selected.iter())
+                .find(|chosen| (chosen.module, chosen.declaration) == (module, index));
+            let taken = match chosen {
+                Some(chosen) => chosen.signature().clone(),
+                None => at_inputs(public, signature, supplied, wanted.place),
             };
+            let mut inputs = supplied.to_vec();
+            let mut applies = true;
+            for (position, slot) in public.candidate_parameters(&taken).enumerate() {
+                let Some(own) = slot.map(|slot| &taken.parameters[slot]) else {
+                    continue;
+                };
+                if !left_out[position] {
+                    continue;
+                }
+                applies &= own.has_default
+                    || public.parameters[position].has_default
+                    || matches!(own.ty, Type::Nullable(_));
+                if whole(&own.ty) && !names_parameter(&own.ty) {
+                    inputs[position] = Some(&own.ty);
+                }
+            }
+            if !applies {
+                continue;
+            }
+            let omitted = (inputs.iter().zip(&left_out))
+                .filter_map(|(input, left_out)| input.filter(|_| *left_out).cloned());
+            add_types(&mut told.omitted, omitted);
+            let mut arguments = known.clone();
+            typer.infer_operator_inputs(public, &mut arguments, &inputs);
+            if !told.arguments.contains(&arguments) {
+                told.arguments.push(arguments);
+            }
         }
     }
-    let valid: Vec<(usize, usize)> = selected
-        .iter()
-        .map(|candidate| (candidate.module, candidate.declaration))
-        .collect();
-    for &at in &valid {
-        ties.entry(at)
-            .or_default()
-            .extend(valid.iter().copied().filter(|&other| other != at));
+    if told.arguments.is_empty() {
+        told.arguments.push(known);
     }
+    told
+}
+
+/// The candidate `signature` with what the inputs `supplied` to the operator
+/// `public`, and the type `output` of the result, say of its parameters.
+fn at_inputs(
+    public: &Signature,
+    signature: &Signature,
+    supplied: &[Option<&Type>],
+    output: Option<&Type>,
+) -> Signature {
+    let mut found = vec![None; signature.generics.len()];
+    if let (Some(result), Some(output)) = (&signature.result, output) {
+        infer(result, output, &signature.generics, &mut found);
+    }
+    for (slot, supplied) in public.candidate_parameters(signature).zip(supplied) {
+        if let (Some(slot), Some(supplied)) = (slot, supplied) {
+            let pattern = &signature.parameters[slot].ty;
+            infer(pattern, supplied, &signature.generics, &mut found);
+        }
+    }
+    let arguments = trial_arguments(&signature.generics, &found);
+    in_instance(
+        signature,
+        &ordinary_arguments(&signature.generics, &arguments),
+    )
+}
+
+/// Each type and the types inside it that name no parameter, outer ones first.
+fn parts_of(types: &[Type]) -> Vec<Type> {
+    // `any_part` takes a closure that changes nothing, so a cell holds the list.
+    let parts = std::cell::RefCell::new(Vec::new());
+    for ty in types {
+        ty.any_part(
+            &|part| {
+                if whole(part) && !names_parameter(part) {
+                    add_types(&mut parts.borrow_mut(), [part.clone()]);
+                }
+                false
+            },
+            &|_| false,
+        );
+    }
+    parts.into_inner()
+}
+
+/// The type arguments that a witness writes, each list one call. Most
+/// operators have one, which writes nothing. `told` is what the witness says
+/// of the operator's parameters.
+///
+/// GEN-6, GEN-8d: only what a call writes says a type parameter that the
+/// candidates take by its name. The first list has the operator's own, as a
+/// generic caller writes it, which admits the candidates that take every type.
+/// The others have the types that the conditions of the candidates and of the
+/// operator name, parts of supplied types when the operator's condition reads
+/// a parameter, and the common scalars: two candidates with
+/// `requires U == F<true>` tie for `pick<F<true>>(1)`, and two candidates with
+/// `requires L in {tuple<T, i64>, tuple<str, T>}` tie for `T = str` and `T = i64`.
+/// Only a parameter read by a candidate's or the operator's condition, or left
+/// open by some defaults and settled by others, takes concrete types. Another
+/// keeps the operator's own, so it uses up none of the [`MAX_WRITINGS`] lists.
+/// `told` also completes a type that the operator's condition names: the
+/// `list<T>` of `U in {T, list<T>}` is a `list<i64>` for an `i64`.
+///
+/// A default can leave a parameter to its name for one candidate, and give it
+/// for another: `U` of `T in {i64, list<U>}`, with an `i64` and a `list<bool>`.
+/// The operator's own keeps out the second, so the parameter takes types too,
+/// and those inside the defaults' types are among them.
+fn witness_writings(
+    program: &Program,
+    declaration: &Declaration,
+    (public, told): (&Signature, &Told),
+    candidates: &[Candidate<'_>],
+) -> Vec<Vec<Option<Argument>>> {
+    // How many of the lists in `told` leave each parameter to its name.
+    let mut left = vec![0; public.generics.len()];
+    for known in &told.arguments {
+        for (index, _) in taken_by_name_with(program, declaration, public, known) {
+            left[index] += 1;
+        }
+    }
+    let by_name: Vec<_> = (public.generics.iter().enumerate())
+        .filter(|(index, _)| left[*index] > 0)
+        .collect();
+    let for_some = |index: usize| left[index] < told.arguments.len();
+    let mut symbolic = vec![None; public.generics.len()];
+    for (index, generic) in &by_name {
+        symbolic[*index] = Some(symbolic_argument(generic));
+    }
+    if by_name.is_empty() || candidates.len() < 2 {
+        return vec![symbolic];
+    }
+    let mut read = BTreeSet::new();
+    let mut types = Vec::new();
+    for &(module, index, signature) in candidates {
+        let candidate = &program.modules[module].declarations[index];
+        if let Some(condition) = candidate.written_condition(program) {
+            let reads: Vec<_> = condition.generic_reads(program).collect();
+            let named = (signature.generics.iter())
+                .filter(|generic| reads.contains(&generic.at))
+                .map(|generic| generic.name.as_str());
+            read.extend(named);
+        }
+        add_types(&mut types, guard_types(program, candidate, &[]));
+    }
+    let operator_reads: Vec<_> = declaration
+        .written_condition(program)
+        .map(|condition| condition.generic_reads(program).collect())
+        .unwrap_or_default();
+    // Without a condition on it, the operator's own parameter tells all there is.
+    let constrained: Vec<_> = (by_name.iter())
+        .filter(|(index, generic)| {
+            read.contains(generic.name.as_str())
+                || operator_reads.contains(&generic.at)
+                || for_some(*index)
+        })
+        .map(|(index, _)| *index)
+        .collect();
+    if constrained.is_empty() {
+        return vec![symbolic];
+    }
+    let reads_operator = constrained
+        .iter()
+        .any(|index| operator_reads.contains(&public.generics[*index].at));
+    for known in &told.arguments {
+        let given: Vec<_> = (public.generics.iter().zip(known))
+            .filter_map(|(generic, input)| Some((generic.at, input.as_ref()?)))
+            .collect();
+        add_types(&mut types, guard_types(program, declaration, &given));
+        if reads_operator {
+            let input_types: Vec<_> = known
+                .iter()
+                .filter_map(|argument| match argument.as_ref()? {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect();
+            add_types(&mut types, parts_of(&input_types));
+        }
+    }
+    if constrained.iter().any(|index| for_some(*index)) {
+        add_types(&mut types, parts_of(&told.omitted));
+    }
+    add_types(&mut types, WITNESS_SCALARS.map(Type::Scalar));
+    bounded_writings(symbolic, &constrained, &types, MAX_WRITINGS - told.probes)
+}
+
+/// The list `symbolic`, and then it with each combination of `types` at the
+/// positions `constrained`: at most `limit` lists in all.
+fn bounded_writings(
+    symbolic: Vec<Option<Argument>>,
+    constrained: &[usize],
+    types: &[Type],
+    limit: usize,
+) -> Vec<Vec<Option<Argument>>> {
+    let mut lists = vec![symbolic.clone()];
+    for &index in constrained {
+        lists = (lists.iter())
+            .flat_map(|list| {
+                types.iter().map(move |ty| {
+                    let mut list = list.clone();
+                    list[index] = Some(Argument::Type(ty.clone()));
+                    list
+                })
+            })
+            .take(limit - 1)
+            .collect();
+    }
+    let mut writings = vec![symbolic];
+    writings.extend(lists);
+    writings
+}
+
+/// The candidates of `selected` that the operator's own `requires` leaves for
+/// a witness that writes `said`.
+fn surviving<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    witness: &Witness<'_>,
+    (given, said): (&[Given], &[Option<Argument>]),
+    mut selected: Vec<Chosen<'t>>,
+) -> CachedOutcome {
+    let ids = |selected: &[Chosen<'_>]| {
+        (selected.iter())
+            .map(|chosen| (chosen.module, chosen.declaration))
+            .collect::<Vec<_>>()
+    };
+    let admitted = ids(&selected);
+    let required = typer.env.declaration.requirement(typer.env.program);
+    if selected.len() >= 2 && required.is_some() {
+        let supplied = public_inputs(public, given);
+        selected.retain(|candidate| {
+            let asked = (&supplied[..], witness.output, said);
+            public_requirement_holds(typer, operator, public, asked, candidate)
+        });
+    }
+    let valid = if selected.len() < 2 {
+        Vec::new()
+    } else {
+        ids(&selected)
+    };
     CachedOutcome::Evaluated { admitted, valid }
 }
 
@@ -1630,8 +2528,7 @@ fn public_requirement_holds(
     typer: &mut Typer<'_>,
     operator: OperatorRef,
     public: &Signature,
-    supplied: &[Option<&Type>],
-    expected: Option<&Type>,
+    (supplied, expected, said): (&[Option<&Type>], Option<&Type>, &[Option<Argument>]),
     candidate: &Chosen<'_>,
 ) -> bool {
     let signature = candidate.signature();
@@ -1642,8 +2539,13 @@ fn public_requirement_holds(
             supplied.or_else(|| slot.map(|slot| &signature.parameters[slot].ty))
         })
         .collect();
-    let mut found = vec![None; public.generics.len()];
-    from_place(public, expected, &mut found);
+    // A type that the witness writes is the operator's. Its own parameter,
+    // written by a generic caller, leaves the type to the choices below.
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let mut found: Vec<_> = (said.iter().cloned())
+        .map(|said| said.filter(|said| !argument_mentions(said, &own)))
+        .collect();
+    from_place(public, expected, &supplied, &mut found);
     let Some(arguments) = typer.public_witness_arguments(operator, public, found, &supplied) else {
         return false;
     };
@@ -1712,7 +2614,9 @@ fn public_witness_requires_holds(
 
 fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> bool {
     match (&generic.kind, argument) {
-        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown)) => true,
+        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown | Type::Hole)) => {
+            true
+        }
         (GenericKind::Value(_), Argument::Constant(constant)) => {
             matches!(constant.value, ConstantValue::Unknown)
         }
@@ -2070,8 +2974,8 @@ impl<'a> DomainContext<'a> {
     fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
             return match &self.arguments[index] {
-                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
-                Argument::Type(Type::Unknown) => Some(Type::Parameter {
+                Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole) => Some(ty.clone()),
+                Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
                     name: self.public.generics[index].name.clone(),
                     at: self.public.generics[index].at,
                 }),
@@ -2080,7 +2984,7 @@ impl<'a> DomainContext<'a> {
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
         let ty = substitute_within(&read.ty, &self.resolved_map);
-        (!matches!(ty, Type::Unknown)).then_some(ty)
+        (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
     }
 
     fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {
@@ -2447,12 +3351,12 @@ fn next_witness_generic_choices(
         };
         match &generic.kind {
             GenericKind::Plain | GenericKind::Type => {
-                for scalar in [Scalar::I64, Scalar::F64, Scalar::Bool, Scalar::Str] {
+                for scalar in WITNESS_SCALARS {
                     DomainValues::merge_unique(&mut pool, [Argument::Type(Type::Scalar(scalar))]);
                 }
                 for arg in arguments {
                     if let Argument::Type(ty) = arg
-                        && !matches!(ty, Type::Unknown)
+                        && !matches!(ty, Type::Unknown | Type::Hole)
                         && !argument_mentions(arg, &ctx.unresolved_locs)
                     {
                         DomainValues::merge_unique(&mut pool, [Argument::Type(ty.clone())]);
@@ -2497,4 +3401,51 @@ fn next_witness_generic_choices(
     }
 
     fallback.map(|(index, choices, _)| (index, choices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lists for `parameters` type parameters that a condition reads, each
+    /// of which takes `types`.
+    fn writings(parameters: usize, types: &[Type]) -> Vec<Vec<Option<Argument>>> {
+        let constrained: Vec<_> = (0..parameters).collect();
+        bounded_writings(vec![None; parameters], &constrained, types, MAX_WRITINGS)
+    }
+
+    /// GEN-6, GEN-6h.2 (#5940): the list with the operator's own parameters
+    /// counts toward the 64. Three parameters with four types each make 64
+    /// combinations, of which the last is not tried.
+    #[test]
+    fn the_symbolic_list_counts_toward_the_limit() {
+        let scalars = WITNESS_SCALARS.map(Type::Scalar);
+        let [first, second, third, last] = scalars.clone().map(|ty| Some(Argument::Type(ty)));
+        let bounded = writings(3, &scalars);
+        assert_eq!(bounded.len(), 64);
+        assert_eq!(bounded[0], [None, None, None]);
+        assert_eq!(bounded[1], [first.clone(), first.clone(), first]);
+        assert_eq!(bounded[63], [last.clone(), last, third]);
+        // Below the limit each combination is there.
+        let all = writings(2, &scalars);
+        assert_eq!(all.len(), 17);
+        assert_eq!(all[2][1], second);
+    }
+
+    /// GEN-6h.2 (#5940): 63 types and the operator's own are 64 lists, and one
+    /// type more adds none.
+    #[test]
+    fn exactly_sixty_four_lists_are_tried() {
+        let mut nested = vec![Type::Scalar(Scalar::I64)];
+        while nested.len() < 64 {
+            let inner = nested[nested.len() - 1].clone();
+            nested.push(Type::Set(Box::new(inner)));
+        }
+        for count in [63, 64] {
+            let bounded = writings(1, &nested[..count]);
+            assert_eq!(bounded.len(), 64, "{count}");
+            let last = Argument::Type(nested[62].clone());
+            assert_eq!(bounded[63], [Some(last)], "{count}");
+        }
+    }
 }

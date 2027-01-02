@@ -74,7 +74,10 @@ struct Candidate {
         if (depth.value() == 0) {
             return hglrt::selected_child_result(wiring, spot);
         }
-        const auto inner = worth(wiring, hglrt::Round::on(), hgraph::wire<Part>(wiring, what), spot,
+        // The same boundary slot at different depths belongs to different layouts.
+        const auto part = hglrt::shared_node<Part>(wiring, what);
+        CHECK(part.erased().peered_node() == hglrt::shared_node<Part>(wiring, what).erased().peered_node());
+        const auto inner = worth(wiring, hglrt::Round::on(), part, spot,
                                  depth.value() < 0 ? depth.value() : depth.value() - 1);
         return hglrt::selected_child_result(wiring, hgraph::wire<Less>(wiring, inner, i64{2}));
     }
@@ -159,6 +162,54 @@ TEST_CASE("GEN-39g.6, NUM-2: a layout is told by values that a graph cannot tell
     CHECK(refer("b", 0.0) == 3);
     CHECK(refer("a", 0.0) == 0);
     CHECK(table.size() == 4);
+}
+
+TEST_CASE("GEN-39g.6, TYPE-8: a layout is told by what an `any` holds, its type and the sign of a zero") {
+    using Held = hglrt::configured<hglrt::any>;
+    const auto where = std::source_location::current();
+    const auto unmade = [](hgraph::Wiring&) -> hgraph::CompiledSubGraph { return {}; };
+    Layouts table{8};
+    const auto refer = [&](hglrt::any value) {
+        return table.refer("a", std::any{std::tuple<Held>{Held{std::move(value)}}}, &hglrt::detail::same_values<Held>,
+                           unmade, where);
+    };
+    CHECK(refer(i64{1}) == 0);
+    CHECK(refer(i64{1}) == 0);
+    CHECK(refer(f64{1.0}) == 1);
+    CHECK(refer(0.0) == 2);
+    CHECK(refer(-0.0) == 3);
+    CHECK(refer(0.0) == 2);
+    CHECK(table.size() == 4);
+}
+
+using Prices = hgraph::TSL<TS<i64>, 2>;
+
+/// How often a `signal` ticked.
+struct TickSeen {
+    static constexpr auto name = "test::round_tick_seen";
+    static inline int ticks = 0;
+    static void eval(hgraph::In<"tick", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> tick) {
+        ticks += hglrt::fn_modified(tick) ? 1 : 0;
+    }
+};
+
+TEST_CASE("TYPE-12, GEN-39g.6: a `signal` over separate connections has one source with their ticks") {
+    TickSeen::ticks = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        const auto bid = replayed(wiring, {1, 2});
+        const auto ask = replayed(wiring, {3, 4, 5});
+        const Port<Prices> prices{
+            wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Prices>::ts_meta(),
+                                                             {bid.erased(), ask.erased()})};
+        const Port<hgraph::SIGNAL> split{wiring, prices.erased()};
+        const auto source = hglrt::signal_source(wiring, split);
+        CHECK_FALSE(source.erased().is_structural_source());
+        hgraph::wire<TickSeen>(wiring, source);
+        // One with a single source is given as it is.
+        const Port<hgraph::SIGNAL> single{wiring, bid.erased()};
+        CHECK(hglrt::signal_source(wiring, single).erased().peered_node() == bid.erased().peered_node());
+    });
+    CHECK(TickSeen::ticks == 3);
 }
 
 } // namespace hglrt_rounds_test

@@ -14,7 +14,7 @@ use super::written::WrittenSlice;
 use super::{Typer, Written};
 use crate::constant::ConstantSubstitution;
 use crate::hir::{LocalId, PackInput, PackKey};
-use crate::types::{Argument, ConstantValue, Pack, Parameter, Type};
+use crate::types::{Argument, ConstantValue, Detail, GenericParameter, Pack, Parameter, Type};
 
 impl<'a> Typer<'a> {
     /// Whether a name denotes a parameter pack or a computed pack binding.
@@ -27,6 +27,22 @@ impl<'a> Typer<'a> {
         let parameter = self.env.signature.parameters.get(local)?;
         (self.flow.locals()[local].at == parameter.at && parameter.pack.is_some())
             .then_some(parameter)
+    }
+
+    /// FN-19, GEN-17: substitution can erase the type pack's name from
+    /// an instance parameter. Recover it only for the same lexical input.
+    pub(super) fn declared_type_pack(&self, local: LocalId) -> Option<&'a GenericParameter> {
+        let Detail::Callable(signature) =
+            self.env.module.details.get(self.env.declaration_index()?)?
+        else {
+            return None;
+        };
+        let parameter = signature.parameters.get(local)?;
+        if self.env.signature.parameters.get(local)?.at != parameter.at {
+            return None;
+        }
+        let slot = parameter.type_pack(&signature.generics)?;
+        signature.generics.get(slot)
     }
 
     /// The owning parameter or comprehension, through any `let` binding.
@@ -69,8 +85,10 @@ impl<'a> Typer<'a> {
             Some(slice) => slice,
             None => self.whole_pack(written.base)?,
         };
+        let walk = self.known_walk(&written);
+        let extent = walk.map_or((0, base.extent.1), |walk| walk.extent(base.extent));
         let taken = base.taken.and_then(|entries| {
-            let walk = self.known_walk(&written)?;
+            let walk = walk?;
             let taken = walk.taken(i64::try_from(entries.len()).ok()?);
             let entry = |position| entries.get(usize::try_from(position).ok()?).copied();
             taken.positions().map(entry).collect()
@@ -78,6 +96,7 @@ impl<'a> Typer<'a> {
         Some(PackSlice {
             origin: base.origin,
             taken,
+            extent,
         })
     }
 
@@ -95,7 +114,13 @@ impl<'a> Typer<'a> {
                 .map(|(position, _)| position)
                 .collect()
         });
-        Some(PackSlice { origin, taken })
+        let generics = &self.env.signature.generics;
+        let extent = super::unification::pack_bounds(self.parameter_pack(origin)?, generics, None);
+        Some(PackSlice {
+            origin,
+            taken,
+            extent,
+        })
     }
 
     /// The walk of the brackets `written`, where this pass or instance gives

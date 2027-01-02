@@ -132,6 +132,33 @@ fn a_trial_types_a_selected_result_as_the_members_instance_does() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7, EXPR-5 (#734, #5630): a trial follows nine calls below the outermost. With
+/// one more, the innermost literal result keeps its provisional `i64`, which no
+/// candidate takes for `V` = `f64`.
+#[test]
+fn a_trial_follows_nested_calls_to_its_depth() {
+    let summary = |calls: usize| {
+        let nested = (1..calls).fold("n1(items, 1)".to_owned(), |inner, _| {
+            format!("n1(items, {inner})")
+        });
+        module(&format!(
+            concat!(
+                "operator n1<L, C>(items: C, zero: L? = null) -> L\n",
+                "impl const fn n1<V>(items: list<V>, zero: V? = null) -> V\n",
+                "    requires V in {{i64, f64}} => if zero == null {{ items[0] }} else {{ zero + items[0] }}\n",
+                "const fn chained<V>(items: list<V>) -> V requires V in {{i64, f64}} => {nested}\n",
+            ),
+            nested = nested
+        ))
+        .summary()
+    };
+    assert_eq!(summary(10), NONE);
+    assert_eq!(
+        summary(11),
+        ["m.hgl:5:70 operator/operator.no_candidate GEN-5"]
+    );
+}
+
 /// GEN-7, D2 (#806): a use no listed member admits rejects where it is
 /// declared, with no call: the trial still judges it, with each member's
 /// own result in place.
@@ -199,7 +226,6 @@ fn a_field_read_through_a_type_parameter_resolves_in_each_instance() {
         "}\n",
         "const fn cat_read<T>(value: T) -> str requires T in struct => value.name\n",
         "const fn parent_read<T>(value: T) -> str requires T is Shape => value.name\n",
-        "const fn bare_read<T>(value: T) -> str => value.name\n",
         "const fn nullable_read<T>(value: T?) -> str requires T == Plain => value.name\n",
         "const fn result_read<T>(value: result<T, error>) -> result<str, error> requires T == Plain => ok(value.name)\n",
         "const fn chained_read<T>(value: T) -> str requires T == Outer => value.inner.name\n",
@@ -222,7 +248,6 @@ fn a_field_read_through_a_type_parameter_resolves_in_each_instance() {
         "    assert two_read(s) == \"s\"\n",
         "    assert cat_read(p) == \"p\"\n",
         "    assert parent_read(s) == \"s\"\n",
-        "    assert bare_read(p) == \"p\"\n",
         "    assert nullable_read(p) == \"p\"\n",
         "    assert result_read(ok(p)) == ok(\"p\")\n",
         "    assert chained_read(o) == \"p\"\n",
@@ -241,7 +266,6 @@ fn a_field_read_through_a_type_parameter_resolves_in_each_instance() {
         "two_read",
         "cat_read",
         "parent_read",
-        "bare_read",
         "nullable_read",
         "result_read",
         "chained_read",
@@ -269,6 +293,56 @@ fn a_field_read_through_a_type_parameter_resolves_in_each_instance() {
             .all(|obligation| obligation.need != Need::Always),
         "Holder<T>.v should not force an instance reread: {holder:?}"
     );
+}
+
+/// GEN-7b, GEN-19: `value.name` is a call of `getattr_`, so a member of a type
+/// parameter that nothing bounds, or of one with a listed type that has no such
+/// member, rejects where it is declared, with a call or with none (#677).
+#[test]
+fn a_member_of_a_bare_type_parameter_rejects_where_it_is_declared() {
+    let declared = concat!(
+        "struct Plain { name: str }\n",
+        "struct Other { size: i64 }\n",
+        "const fn bare<T>(value: T) -> str => value.name\n",
+        "const fn nullable<T>(value: T?) -> str => value.name\n",
+        "const fn one_lacks_it<T>(value: T) -> str requires T in {Plain, Other} => value.name\n",
+        "const fn no_field<T>(value: T) -> str requires T is Plain => value.title\n",
+        "const fn lacks_it_still<T>(value: T) -> str requires T in {Plain, Other} && T in struct => value.name\n",
+        "const fn fields<T>(value: T) -> str requires T == Other && each F in field_types(T) { F == i64 } => value.name\n",
+        "const fn either<T>(value: T) -> str requires (T == Other || T == Plain) && T in struct => value.name\n",
+        "const fn beside<T>(value: T) -> str requires T == Plain || T in struct => value.name\n",
+        "fn graph<T>(value: T) -> str => value.name\n",
+        "fn node<T>(value: T) -> str { when valid(value) { return value.name } }\n",
+        "const fn listed<T>(value: T) -> str requires T in {Plain} => value.name\n",
+        "const fn stated<T>(value: T) -> str requires getattr_(T, str) -> str => value.name\n",
+        "const fn selected<T>(value: T) -> str {\n",
+        "    if T is Plain { return value.name }\n",
+        "    return \"\"\n",
+        "}\n",
+    );
+    let calls = "test calls {\n    bare(Plain(name: \"a\"))\n    bare(1)\n}\n";
+    for source in [declared.to_string(), format!("{declared}{calls}")] {
+        let checked = module(&source);
+        let rejected = |line: usize, column: usize| {
+            format!("m.hgl:{line}:{column} operator/operator.no_candidate GEN-7, GEN-19")
+        };
+        assert_eq!(
+            checked.summary(),
+            [
+                rejected(4, 44),
+                rejected(5, 49),
+                rejected(6, 81),
+                rejected(7, 68),
+                rejected(8, 98),
+                rejected(9, 107),
+                rejected(10, 97),
+                rejected(12, 39),
+                rejected(13, 64),
+            ],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7, EXPR-7 (#2777): when listed types give the same field name

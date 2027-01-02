@@ -4,6 +4,7 @@ use super::{LIMITS, PASSES, graph, program};
 use crate::runs::Given;
 use crate::selection::Step;
 use crate::services::BodyId;
+use crate::tests::lifted;
 use crate::wire::{Lifted, Operand, Wired};
 use hgl_analyser::hir::ExprKind;
 use hgl_analyser::{Argument, Scalar, Type};
@@ -21,16 +22,6 @@ fn lifted_graph<'a>(lowered: &'a crate::Lowered, name: &str) -> &'a Lifted {
     lifted(&body.graph.body[0].steps)
 }
 
-fn lifted(steps: &[Step]) -> &Lifted {
-    let [Step::Wire(wire)] = steps else {
-        panic!("expected one wire")
-    };
-    let Wired::Lifted { lifted } = &wire.what else {
-        panic!("expected a lift")
-    };
-    lifted
-}
-
 fn list(scalar: Scalar) -> Type {
     Type::List {
         element: Box::new(Type::Scalar(scalar)),
@@ -43,6 +34,7 @@ fn check_pick(operand: &Operand) {
     let Operand::Default {
         parameter: 1,
         value,
+        ..
     } = operand
     else {
         panic!("expected a default")
@@ -61,8 +53,9 @@ fn check_pick(operand: &Operand) {
     );
 }
 
-/// FN-6, UNIT-8: the lifted configuration and its local agree, and a
-/// refused inherited default leaves no configuration input.
+/// FN-3, FN-6, UNIT-8: the default expression retains its payload type,
+/// while the lift binds the same nullable type as an explicit argument.
+/// A refused inherited default leaves the candidate's implicit null.
 #[test]
 fn omitted_configuration() {
     let source = r#"module m
@@ -74,6 +67,7 @@ impl const fn empty<U>(value: U, const by: list<U>) -> i64 => 10
 operator reject<T, C>(value: T, by: C? = [wrap(1)]) -> i64
 impl const fn reject<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }
 fn picked(x: f64) -> i64 => pick(x)
+fn supplied(x: f64, const by: list<f64>?) -> i64 => pick(x, by)
 fn cleared(x: i64) -> i64 => empty(x)
 fn rejected(x: str) -> i64 => reject(x)
 "#;
@@ -81,14 +75,23 @@ fn rejected(x: str) -> i64 => reject(x)
     let lowered = lower(&program);
     let picked = lifted_graph(&lowered, "picked");
     check_pick(picked.call.inputs[1].from.as_ref().unwrap());
-    assert_eq!(picked.body.locals[1].ty, list(Scalar::F64));
+    let expected = Type::Nullable(Box::new(list(Scalar::F64)));
+    assert_eq!(picked.body.locals[1].ty, expected);
+    let supplied = lifted_graph(&lowered, "supplied");
+    assert_eq!(supplied.body.locals[1].ty, expected);
     let cleared = lifted_graph(&lowered, "cleared");
     assert_eq!(cleared.body.locals[1].ty, list(Scalar::I64));
     assert_eq!(
         cleared.call.inputs[1].constant.as_ref().unwrap().0,
         list(Scalar::I64)
     );
-    assert_eq!(lifted_graph(&lowered, "rejected").call.inputs.len(), 1);
+    let rejected = lifted_graph(&lowered, "rejected");
+    assert_eq!(rejected.call.inputs.len(), 2);
+    assert!(matches!(rejected.call.inputs[1].from, Ok(Operand::Null {})));
+    assert_eq!(
+        rejected.body.locals[1].ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::Str)))
+    );
 }
 
 /// GEN-10d, EXPR-5, UNIT-8, FN-6: the bound pack gives the tuple's
@@ -107,6 +110,7 @@ fn connected(x: tuple<f64, f64>) -> i64 => supplied(x)
     let Ok(Operand::Default {
         parameter: 1,
         value,
+        ..
     }) = &input.from
     else {
         panic!("expected a tuple default")
@@ -130,7 +134,7 @@ fn connected(x: tuple<f64, f64>) -> i64 => supplied(x)
     let admission = connected.admits[0].as_ref().unwrap();
     assert!(matches!(
         &admission.fallback,
-        Some(Operand::Default { parameter: 0, value }) if value.value.ty == expected
+        Some(Operand::Default { parameter: 0, value, .. }) if value.value.ty == expected
     ));
 }
 
@@ -202,17 +206,19 @@ fn defaulted(mark: Mark, k: i64) -> i64 => mark[::k]
 /// the fields of a struct may say (#2064).
 #[test]
 fn a_null_waits_for_the_callers_instance() {
-    for (shape, argument, left_out) in [
-        ("atomic<T>?", "i64", false),
-        ("atomic<T>?", "list<i64>?", true),
-        ("list<T>?", "Saved", false),
-        ("list<T>?", "Live", true),
+    for (shape, argument, default, left_out) in [
+        ("atomic<T>?", "i64", "", false),
+        ("atomic<T>?", "list<i64>?", "", true),
+        ("list<T>?", "Saved", "", false),
+        ("list<T>?", "Live", "", true),
+        // UNIT-8: an omitted input takes its explicit default.
+        ("list<T>?", "Live", " = []", false),
     ] {
         let source = format!(
             r#"module m
 struct Live {{ w: rolling_window<i64, 2> }}
 struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
-fn seen<T>(p: i64, a: {shape}) -> bool {{ when valid([]) {{ return valid(a) }} }}
+fn seen<T>(p: i64, a: {shape}{default}) -> bool {{ when valid([]) {{ return valid(a) }} }}
 fn pass<U>(p: i64) -> bool => seen<U>(p, null)
 fn root(p: i64) -> bool => pass<{argument}>(p)
 "#
@@ -236,7 +242,7 @@ fn root(p: i64) -> bool => pass<{argument}>(p)
                 _ => None,
             })
             .collect();
-        assert_eq!(nulls, [left_out], "{shape} of {argument}");
+        assert_eq!(nulls, [left_out], "{shape} of {argument}{default}");
     }
 }
 
@@ -353,5 +359,48 @@ fn all(ys: list<{ty}>, xs: list<{ty}>?) {{
         let with = |step: &str| steps.iter().filter(|steps| steps.contains(step)).count();
         assert_eq!(with("NullRead"), if ordinary { 4 } else { 0 }, "{ty}");
         assert_eq!(with("View {"), if ordinary { 2 } else { 0 }, "{ty}");
+    }
+}
+
+/// UNIT-8, TYPE-14: a default that may be null leaves out only an input whose
+/// type is written `T?`. That of an `atomic<V?>` is published. A `?` that marks omission is no part of
+/// what the constant publishes.
+#[test]
+fn a_default_that_may_be_null_leaves_out_an_optional_input_alone() {
+    let source = r#"module m
+struct Order { lots: i64 }
+const fn none<T>() -> T? => null
+const fn no_levels() -> list<i64>? => null
+fn whole(p: i64, a: atomic<list<i64>?> = no_levels()) -> bool { when { return true } }
+fn marked(p: i64, a: atomic<list<i64>?>? = no_levels()) -> bool { when { return true } }
+fn plain(p: i64, a: i64? = none<i64>()) -> bool { when { return true } }
+fn valued(p: i64, a: atomic<Order>? = Order(lots: 3)) -> bool { when { return true } }
+fn of_whole(p: i64) -> bool => whole(p)
+fn of_marked(p: i64) -> bool => marked(p)
+fn of_plain(p: i64) -> bool => plain(p)
+fn of_valued(p: i64) -> bool => valued(p)
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let lowered = lower(&program);
+    for (name, published, leaves_out) in [
+        ("of_whole", "atomic<list<i64>?>", false),
+        ("of_marked", "atomic<list<i64>?>", true),
+        ("of_plain", "i64?", true),
+        ("of_valued", "atomic<Order>", false),
+    ] {
+        let body = graph(&lowered, name).unwrap().as_ref().unwrap();
+        let constants: Vec<_> = (body.graph.body.iter())
+            .flat_map(|statement| &statement.steps)
+            .filter_map(|step| match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Constant {
+                        ty, silent_null, ..
+                    } => Some((ty.to_string(), *silent_null)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(constants, [(published.to_string(), leaves_out)], "{name}");
     }
 }

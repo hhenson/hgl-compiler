@@ -1,0 +1,50 @@
+module demo.lines
+
+# OUT-1, OUT-2, DBG-1 to DBG-3, EXPR-2: what a process writes to each of its streams, and
+# in which order. The last two tests fail, each at a line of its own (ERR-17).
+
+const fn logged(text: str) -> str {
+    write(text)
+    return text
+}
+
+fn ordered(x: i64, const left: str, const right: str) -> i64 => x
+fn calls(x: i64) -> i64 => ordered(x, right: logged("R"), left: logged("L\n"))
+
+fn seen(value: i64) -> i64 {
+    when {
+        debug_print("value {}", value)
+        write("seen\n", .err)
+        return value
+    }
+}
+
+fn printed(value: i64) -> i64 {
+    debug_print("at {*}", value)
+    return value
+}
+
+test streams {
+    write("ab")
+    write("cd\n\u{00}ef\n", .out, flush: true)
+    write("ij", .err)
+    write("kl\n", .err, flush: true)
+    assert eval seen([7]) == [7]
+    assert eval printed([1, _, 2]) == [1, _, 2]
+    assert eval calls([1]) == [1]
+}
+
+const fn read(text: str) -> i64 {
+    let found: result<i64, error> = convert<i64>(text)
+    return found # fails here, and not where it is converted
+}
+
+test unread {
+    assert read("x") == 0
+}
+
+test unconverted {
+    assert convert<i64>{invalid: .fail}("x") == 0 # fails here
+}
+
+# eval-run: compiler, 3 tests: the streams and the failures of a process, the same on both targets

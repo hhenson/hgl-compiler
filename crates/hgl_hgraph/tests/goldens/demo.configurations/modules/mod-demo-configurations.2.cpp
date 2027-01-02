@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-configurations.h"
+#include <hglrt/testing.h>
 #include <hgraph/types/subgraph_wiring.h>
 #include "mod-core.h"
 
@@ -130,7 +131,7 @@ namespace w_
 // nested_weight(x: f64, const by: tuple<list<tuple<f64, f64>, 1>, i64>) -> i64 (node), module demo.configurations, line 283
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> nested_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>& by_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_>(wiring_, x_hgl, by_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_weight_hgl::impl_>(wiring_, x_hgl, by_hgl);
 }
 }  // namespace w_
 
@@ -179,6 +180,7 @@ struct impl_
     // The call of `pair_over` on line 303, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:pair_over";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -190,6 +192,7 @@ struct impl_
     // The call of `pair_over` on line 303, lifted (FN-6).
     struct lifted_02_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:pair_over";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::std::tuple<::hgraph::Float, ::hgraph::Float>> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -207,8 +210,8 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, x_hgl, static_cast<::std::tuple<::hgraph::Float, ::hgraph::Float>>(::std::tuple<::hgraph::Float, ::hgraph::Float>{1.0, ::hglrt::neg__f64(0.0)}));
-        const auto port_03_ = ::hgraph::wire<lifted_02_>(wiring_, x_hgl, static_cast<::std::tuple<::hgraph::Float, ::hgraph::Float>>(::std::tuple<::hgraph::Float, ::hgraph::Float>{1.0, 0.0}));
+        const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, x_hgl, static_cast<::std::tuple<::hgraph::Float, ::hgraph::Float>>(::std::tuple<::hgraph::Float, ::hgraph::Float>{1.0, ::hglrt::neg__f64(0.0)}));
+        const auto port_03_ = ::hglrt::shared_node<lifted_02_>(wiring_, x_hgl, static_cast<::std::tuple<::hgraph::Float, ::hgraph::Float>>(::std::tuple<::hgraph::Float, ::hgraph::Float>{1.0, 0.0}));
         return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, port_01_, port_03_);
     }
 };
@@ -255,7 +258,7 @@ namespace w_
 // scale_pair_weight(x: f64, of: tuple<Scale, f64>) -> i64 (node), module demo.configurations, line 308
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_pair_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Float>>>> of_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_pair_weight_hgl::impl_>(wiring_, x_hgl, of_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_pair_weight_hgl::impl_>(wiring_, x_hgl, of_hgl);
 }
 }  // namespace w_
 
@@ -298,7 +301,7 @@ namespace w_
 // scale_list_weight(x: f64, of: list<Scale, 2>) -> i64 (node), module demo.configurations, line 317
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> scale_list_weight_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>> of_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl, of_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>::wire(wiring_, of_hgl));
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::scale_list_weight_hgl::impl_>(wiring_, x_hgl, of_hgl, of_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::NativeTSB<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>, 2>>::wire(wiring_, of_hgl));
 }
 }  // namespace w_
 
@@ -394,18 +397,7 @@ namespace w_
 // above(x: f64, const by: tuple<set<i64>, f64>) -> bool (node), module demo.configurations, line 345
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>& by_hgl)
 {
-    return [&]() {
-        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
-        ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
-        {
-            auto configured_ = scalars_.as_bundle().begin_mutation();
-            configured_["by"].set(::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>{by_hgl});
-        }
-        ::hgraph::NodeBuilder builder_;
-        builder_.implementation<::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_>();
-        const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
-        return ::hgraph::Port<::hgraph::TS<::hgraph::Bool>>{wiring_, wiring_.add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{inputs_}, ::std::move(scalars_))};
-    }();
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::above_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::std::tuple<::hglrt::set<::hgraph::Int>, ::hgraph::Float>>{by_hgl});
 }
 }  // namespace w_
 
@@ -431,18 +423,7 @@ namespace w_
 // above_part(x: f64, const by: tuple<list<f64>, i64>) -> bool (node), module demo.configurations, line 349
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> above_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::std::tuple<::hglrt::list<::hgraph::Float>, ::hgraph::Int>& by_hgl)
 {
-    return [&]() {
-        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
-        ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
-        {
-            auto configured_ = scalars_.as_bundle().begin_mutation();
-            configured_["by"].set(by_hgl);
-        }
-        ::hgraph::NodeBuilder builder_;
-        builder_.implementation<::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_>();
-        const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
-        return ::hgraph::Port<::hgraph::TS<::hgraph::Bool>>{wiring_, wiring_.add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{inputs_}, ::std::move(scalars_))};
-    }();
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::above_part_hgl::impl_>(wiring_, x_hgl, by_hgl);
 }
 }  // namespace w_
 
@@ -526,7 +507,7 @@ namespace w_
 // over(x: f64, const by: f64) -> bool (node), module demo.configurations, line 357
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> over_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::hgraph::Float by_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::over_hgl::impl_>(wiring_, x_hgl, by_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::over_hgl::impl_>(wiring_, x_hgl, by_hgl);
 }
 }  // namespace w_
 
@@ -581,7 +562,7 @@ namespace w_
 // scaled(x: f64, const s: Scale) -> bool (node), module demo.configurations, line 366
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl& s_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
 }
 }  // namespace w_
 
@@ -636,7 +617,7 @@ namespace w_
 // nested_scaled(x: f64, const s: NestedScale) -> bool (node), module demo.configurations, line 373
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> nested_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::NestedScale_hgl& s_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::nested_scaled_hgl::impl_>(wiring_, x_hgl, s_hgl);
 }
 }  // namespace w_
 
@@ -683,6 +664,7 @@ struct impl_
     // The call of `scaled_value` on line 387, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:scaled_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -694,6 +676,7 @@ struct impl_
     // The call of `scaled_value` on line 388, lifted (FN-6).
     struct lifted_02_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:scaled_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"s", ::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl> s_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -711,8 +694,8 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, x_hgl, static_cast<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>(::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl{::hglrt::neg__f64(0.0), ::hgraph::Str{"z"}}));
-        const auto port_03_ = ::hgraph::wire<lifted_02_>(wiring_, x_hgl, static_cast<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>(::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl{0.0, ::hgraph::Str{"z"}}));
+        const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, x_hgl, static_cast<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>(::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl{::hglrt::neg__f64(0.0), ::hgraph::Str{"z"}}));
+        const auto port_03_ = ::hglrt::shared_node<lifted_02_>(wiring_, x_hgl, static_cast<::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl>(::hgl::demo_hgl::configurations_hgl::m_::Scale_hgl{0.0, ::hgraph::Str{"z"}}));
         return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, port_01_, port_03_);
     }
 };
@@ -748,18 +731,7 @@ namespace w_
 // tagged_scaled(x: f64, const s: TaggedScale) -> bool (node), module demo.configurations, line 393
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> tagged_scaled_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, const ::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl& s_hgl)
 {
-    return [&]() {
-        // Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).
-        ::hgraph::Value scalars_{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_>::scalar_schema(), wiring_.realization_options())};
-        {
-            auto configured_ = scalars_.as_bundle().begin_mutation();
-            configured_["s"].set(::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>{s_hgl});
-        }
-        ::hgraph::NodeBuilder builder_;
-        builder_.implementation<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_>();
-        const ::std::array<::hgraph::WiringPortRef, 1> inputs_{x_hgl.erased()};
-        return ::hgraph::Port<::hgraph::TS<::hgraph::Bool>>{wiring_, wiring_.add_unique_node(typeid(::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{inputs_}, ::std::move(scalars_))};
-    }();
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::tagged_scaled_hgl::impl_>(wiring_, x_hgl, ::hglrt::configured<::hgl::demo_hgl::configurations_hgl::m_::TaggedScale_hgl>{s_hgl});
 }
 }  // namespace w_
 
@@ -806,6 +778,7 @@ struct impl_
     // The call of `over_value` on line 405, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:over_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hgraph::Float> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -817,6 +790,7 @@ struct impl_
     // The call of `over_value` on line 405, lifted (FN-6).
     struct lifted_02_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:over_value";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Float>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"by", ::hgraph::Float> by_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -834,8 +808,8 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, x_hgl, static_cast<::hgraph::Float>(::hglrt::neg__f64(0.0)));
-        const auto port_03_ = ::hgraph::wire<lifted_02_>(wiring_, x_hgl, static_cast<::hgraph::Float>(0.0));
+        const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, x_hgl, static_cast<::hgraph::Float>(::hglrt::neg__f64(0.0)));
+        const auto port_03_ = ::hglrt::shared_node<lifted_02_>(wiring_, x_hgl, static_cast<::hgraph::Float>(0.0));
         return ::hgl::demo_hgl::configurations_hgl::m_::w_::differ_hgl(wiring_, port_01_, port_03_);
     }
 };
@@ -854,8 +828,8 @@ namespace n_::captured_over_hgl
 // captured_over(x: f64, const by: f64) -> bool (graph), module demo.configurations, line 408
 struct impl_
 {
-    // The `capture` of `over` on line 408 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `over` on line 408 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.configurations:capture(over)";
@@ -938,6 +912,7 @@ struct impl_
     // The call of `member_of` on line 420, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:member_of";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -955,7 +930,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_00_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{static_cast<::hglrt::set<::hgraph::Int>>(::hglrt::set<::hgraph::Int>{1, 2})});
+        return ::hglrt::shared_node<lifted_00_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{static_cast<::hglrt::set<::hgraph::Int>>(::hglrt::set<::hgraph::Int>{1, 2})});
     }
 };
 }  // namespace n_::checked_hgl
@@ -987,6 +962,7 @@ struct impl_
     // The call of `looked` on line 428, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.configurations:looked";
         static void eval([[maybe_unused]] ::hgraph::In<"x", ::hgraph::TS<::hgraph::Str>> x_hgl, [[maybe_unused]] ::hgraph::Scalar<"book", ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>> book_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -1004,7 +980,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> x_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_00_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{static_cast<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}}))});
+        return ::hglrt::shared_node<lifted_00_>(wiring_, x_hgl, ::hglrt::configured<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{static_cast<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}}))});
     }
 };
 }  // namespace n_::booked_hgl
@@ -1044,7 +1020,7 @@ namespace w_
 // summed(key: str, const members: set<i64>) -> i64 (node), module demo.configurations, line 431
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> summed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::set<::hgraph::Int>& members_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::summed_hgl::impl_>(wiring_, key_hgl, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl});
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::summed_hgl::impl_>(wiring_, key_hgl, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl});
 }
 }  // namespace w_
 
@@ -1070,7 +1046,7 @@ namespace w_
 // fallback(key: str, const values: list<i64>) -> i64 (node), module demo.configurations, line 439
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> fallback_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::configurations_hgl::m_::n_::fallback_hgl::impl_>(wiring_, key_hgl, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::configurations_hgl::m_::n_::fallback_hgl::impl_>(wiring_, key_hgl, values_hgl);
 }
 }  // namespace w_
 
@@ -1108,8 +1084,8 @@ struct impl_
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{key_hgl.erased()};
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Int>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }

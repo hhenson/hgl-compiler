@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::module;
+use common::{marked, module};
 
 /// FN-9, FN-17: an anonymous function given where a `const fn` is expected
 /// injects none, however deep it is nested in a test's callbacks, in an
@@ -37,7 +37,7 @@ test plain { assert eval run_now(fn(v) { return apply(fn(w) => w, v) }, [3]) == 
 /// open, nothing is guessed, for an operator, an anonymous function and a
 /// generic function alike, in an operand and in a generic body too.
 #[test]
-fn a_function_type_nothing_decides_is_unresolved() {
+fn a_function_type_nothing_decides_is_untold() {
     let checked = module(
         "const fn gid<T>(x: T) -> T => x
 const fn any_p<P, R>(f: const fn(P) -> R) -> i64 => 1
@@ -157,8 +157,8 @@ fn needs_type_written(count: i64) { listed(rec_op<i64>, count) }",
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:14:41 type/type.mismatch FN-17",
-            "m.hgl:15:36 type/type.mismatch FN-17",
+            "m.hgl:14:41 operator/operator.no_candidate FN-17",
+            "m.hgl:15:36 operator/operator.no_candidate FN-17",
             "m.hgl:16:44 type/type.mismatch FN-17",
         ],
         "{}",
@@ -231,4 +231,65 @@ const fn fits_applied() -> str => apply(good, 1.5)",
         "{}",
         checked.report,
     );
+}
+
+/// FN-17, GEN-5, GEN-7 D2 (#1292): an operator given where none of its
+/// candidates fits the function type has no candidate, in a plain body and in
+/// one that relays its own type. What the `requires` settles is still taken,
+/// and a function that does not fit is still a mismatch.
+#[test]
+fn an_operator_given_with_no_fitting_candidate_has_none() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+operator twice<T>(x: T) -> T
+impl const fn twice(x: i64) -> i64 => x * 2
+const fn apply<T>(x: T, f: const fn(T) -> T) -> T => f(x)
+const fn fixed(x: i64, f: const fn(i64) -> i64) -> i64 => f(x)
+const fn halved(x: f64) -> f64 => x / 2.0
+const fn plain(x: str) -> str => apply(x, twice) #! operator/operator.no_candidate FN-17
+const fn relay<T>(x: T) -> T => apply(x, twice) #! operator/operator.no_candidate FN-17
+const fn listed<T>(x: T) -> T requires T in {i64, str} => apply(x, twice) #! operator/operator.no_candidate FN-17
+const fn member<T>(x: T) -> T requires T in {i64} => apply(x, twice)
+const fn stated<T>(x: T) -> T requires twice(T) -> T => apply(x, twice)
+const fn used(x: i64) -> i64 => apply(x, twice) + member(x) + stated(x)
+const fn ordinary(x: i64) -> i64 => fixed(x, halved) #! type/type.mismatch FN-17
+"#,
+    )]);
+    for finding in &checked.findings {
+        let given = if finding.rule == "FN-17" && finding.code.starts_with("operator/") {
+            "twice"
+        } else {
+            "halved"
+        };
+        assert_eq!(finding.primary, given, "{}", checked.report);
+    }
+    assert!(
+        checked
+            .report
+            .contains("no candidate of operator `twice` fits the function type"),
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17, GEN-5: a bare operator that does not fit a candidate's function
+/// type leaves that candidate out of the outer call, and is no report of its
+/// own there.
+#[test]
+fn an_unfit_operator_argument_is_no_match_of_the_outer_call() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+operator twice<T>(x: T) -> T
+impl const fn twice(x: i64) -> i64 => x * 2
+operator pick<T>(f: const fn(T) -> T) -> i64
+impl const fn pick(f: const fn(str) -> str) -> i64 => 1
+operator pick_any<T>(f: const fn(T) -> T) -> i64
+impl const fn pick_any(f: const fn(str) -> str) -> i64 => 1
+impl const fn pick_any(f: const fn(i64) -> i64) -> i64 => 2
+const fn none() -> i64 => pick(twice) #! operator/operator.no_candidate GEN-5
+const fn one() -> i64 => pick_any(twice)
+"#,
+    )]);
 }

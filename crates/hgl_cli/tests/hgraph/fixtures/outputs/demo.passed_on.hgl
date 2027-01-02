@@ -1,0 +1,336 @@
+module demo.passed_on
+
+# TIME-7: an input passed on is published as the delta it received. No value of it
+# is read, and where it received nothing the node writes nothing.
+
+struct Level {
+    bid: i64
+    ask: i64
+}
+struct Ladder {
+    main: Level
+    depth: i64
+}
+struct Note { quote: Level? }
+abstract struct Shape {
+    name: str
+    size: i64
+}
+struct Round : Shape { radius: i64 }
+
+# ---- By its name, each type ------------------------------------------------------------
+
+fn of_struct(q: Level) -> Level { when { return q } }
+test a_struct {
+    assert eval of_struct([delta<Level>(bid: 1), delta<Level>(ask: 2), Level(bid: 3, ask: 4)]) ==
+        [delta<Level>(bid: 1), delta<Level>(ask: 2), Level(bid: 3, ask: 4)]
+}
+
+fn of_tuple(pair: tuple<i64, str>) -> tuple<i64, str> { when { return pair } }
+test a_tuple {
+    assert eval of_tuple([delta<tuple<i64, str>>(updated: (1, null)), delta<tuple<i64, str>>(updated: (null, "b"))]) ==
+        [delta<tuple<i64, str>>(updated: (1, null)), delta<tuple<i64, str>>(updated: (null, "b"))]
+}
+
+fn of_fixed(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+test a_fixed_list {
+    assert eval of_fixed([delta<list<i64, 2>>(updated: {1: 7}), delta<list<i64, 2>>(updated: {0: 9})]) ==
+        [delta<list<i64, 2>>(updated: {1: 7}), delta<list<i64, 2>>(updated: {0: 9})]
+}
+
+# `poke` wakes the node in the second cycle, in which the input has no delta.
+fn of_list(poke: i64, xs: list<i64>) -> list<i64> { when { return xs } }
+test a_list {
+    assert eval of_list(poke: [1, 2, _], xs: [[1, 2], _, delta<list<i64>>(updated: {1: 5})]) ==
+        [[1, 2], _, delta<list<i64>>(updated: {1: 5})]
+}
+
+fn of_dictionary(poke: i64, book: dict<str, i64>) -> dict<str, i64> { when { return book } }
+test a_dictionary {
+    assert eval of_dictionary(poke: [1, 2, _], book: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3})]) ==
+        [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3})]
+}
+
+fn of_set(poke: i64, ids: set<i64>) -> set<i64> { when { return ids } }
+test a_set {
+    assert eval of_set(poke: [1, 2, _], ids: [{1, 2}, _, delta<set<i64>>(added: {3,}, removed: {1,})]) ==
+        [{1, 2}, _, delta<set<i64>>(added: {3,}, removed: {1,})]
+}
+
+fn of_nullable(poke: i64, q: Level?) -> Level? { when { return q } }
+test a_nullable {
+    assert eval of_nullable(poke: [1, 2, _, _], q: [null, _, Level(bid: 1, ask: 2), null]) ==
+        [null, _, Level(bid: 1, ask: 2), null]
+}
+
+# A place that is the nullable of the input's type takes its delta too.
+fn list_or_null(poke: i64, xs: list<i64>) -> list<i64>? { when { return xs } }
+fn dictionary_or_null(poke: i64, book: dict<str, i64>) -> dict<str, i64>? { when { return book } }
+test a_collection_to_its_nullable {
+    assert eval list_or_null(poke: [1, 2, _], xs: [[1, 2], _, delta<list<i64>>(updated: {1: 5})]) ==
+        [[1, 2], _, delta<list<i64>?>(value: delta<list<i64>>(updated: {1: 5}))]
+    assert eval dictionary_or_null(poke: [1, 2, _], book: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3})]) ==
+        [{"a": 1, "b": 2}, _, delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"a": 3}))]
+}
+
+# TIME-4: the admission of the handler is as it is written.
+fn when_whole(q: Level) -> Level { when all_valid(q) { return q } }
+test a_delta_of_an_earlier_cycle_is_not_made_up {
+    assert eval when_whole([delta<Level>(bid: 1), delta<Level>(ask: 2)]) == [_, delta<Level>(ask: 2)]
+}
+
+# A `var` holds a value, which is published whole at each wake (TIME-1).
+fn copied(poke: i64, q: Level) -> Level {
+    when all_valid(q) {
+        var held = q
+        return held
+    }
+}
+test a_copy_is_whole {
+    assert eval copied(poke: [1, 2], q: [Level(bid: 1, ask: 2), _]) == [Level(bid: 1, ask: 2), Level(bid: 1, ask: 2)]
+}
+
+# ---- A child ---------------------------------------------------------------------------
+
+fn of_field(ladder: Ladder) -> Level { when valid(ladder.main) { return ladder.main } }
+test a_field {
+    assert eval of_field([
+        delta<Ladder>(main: delta<Level>(bid: 1)),
+        delta<Ladder>(depth: 3),
+        delta<Ladder>(main: delta<Level>(ask: 2)),
+    ]) == [delta<Level>(bid: 1), _, delta<Level>(ask: 2)]
+}
+
+fn of_position(rows: list<Level, 2>) -> Level { when valid(rows[0]) { return rows[0] } }
+test a_position {
+    assert eval of_position([
+        delta<list<Level, 2>>(updated: {0: delta<Level>(bid: 1)}),
+        delta<list<Level, 2>>(updated: {1: delta<Level>(bid: 5)}),
+        delta<list<Level, 2>>(updated: {0: delta<Level>(ask: 2)}),
+    ]) == [delta<Level>(bid: 1), _, delta<Level>(ask: 2)]
+}
+
+# TIME-10, CTRL-13: a position of another list is sampled. Each field that holds a value
+# is given, one that both lists take from one connection too, and a lost one is removed.
+# TYPE-16: the update of a position in a list's delta is the delta of its element.
+fn shared_bid(second: bool, bid: i64, low: i64, high: i64) -> Level {
+    let near: list<Level, 2> = [Level(bid: bid, ask: low), Level(bid: bid, ask: low)]
+    let far: list<Level, 2> = [Level(bid: bid, ask: high), Level(bid: bid, ask: high)]
+    return of_position(if second { far } else { near })
+}
+fn other_rows(second: bool, near: list<Level, 2>, far: list<Level, 2>) -> Level =>
+    of_position(if second { far } else { near })
+test a_position_of_a_list_selected_later {
+    assert eval shared_bid(second: [false, true], bid: [1, _], low: [2, _], high: [3, _]) ==
+        [delta<Level>(bid: 1, ask: 2), delta<Level>(bid: 1, ask: 3)]
+    assert eval other_rows(
+        second: [false, true],
+        near: [delta<list<Level, 2>>(updated: {0: delta<Level>(bid: 1, ask: 2)}), _],
+        far: [delta<list<Level, 2>>(updated: {0: delta<Level>(bid: 5)}), _],
+    ) == [delta<Level>(bid: 1, ask: 2), delta<Level>(bid: 5, removed: {"ask",})]
+}
+
+# CTRL-13.1 at every depth: a quiet dictionary that both lists share is given with its
+# entries. The quiet set names no change, so it has no update.
+struct Desk {
+    book: dict<str, i64>
+    ids: set<i64>
+    tag: i64
+}
+fn of_desk(rows: list<Desk, 1>) -> Desk { when valid(rows[0]) { return rows[0] } }
+fn shared_book(second: bool, book: dict<str, i64>, ids: set<i64>, low: i64, high: i64) -> Desk {
+    let near: list<Desk, 1> = [Desk(book: book, ids: ids, tag: low)]
+    let far: list<Desk, 1> = [Desk(book: book, ids: ids, tag: high)]
+    return of_desk(if second { far } else { near })
+}
+test a_shared_dictionary_is_sampled {
+    assert eval shared_book(second: [false, true], book: [{"a": 1}, _], ids: [{7,}, _], low: [2, _], high: [3, _]) == [
+        delta<Desk>(book: delta<dict<str, i64>>(updated: {"a": 1}), ids: delta<set<i64>>(added: {7,}), tag: 2),
+        delta<Desk>(book: delta<dict<str, i64>>(updated: {"a": 1}), tag: 3),
+    ]
+}
+
+# ERR-14: a key that the dictionary has not names a child with no delta.
+fn of_entry(book: dict<str, Level>, key: str) -> Level { when { return book[key] } }
+test an_entry {
+    assert eval of_entry(book: [{"a": Level(bid: 1, ask: 2)}, _], key: ["a", "x"]) == [Level(bid: 1, ask: 2), _]
+}
+
+# ---- A name that a `let` or a `for` gives ------------------------------------------------
+
+fn by_let(rows: list<Level, 2>, i: i64) -> Level {
+    when {
+        let row = rows[i]
+        return row
+    }
+}
+test a_let {
+    assert eval by_let(
+        rows: [delta<list<Level, 2>>(updated: {0: delta<Level>(bid: 1)}), delta<list<Level, 2>>(updated: {1: delta<Level>(bid: 5)})],
+        i: [0, _],
+    ) == [delta<Level>(bid: 1), _]
+}
+
+fn by_for(book: dict<str, Shape>) -> Shape {
+    when { for key, shape in book { return shape } }
+}
+test a_for {
+    let first: dict<str, Shape> = {"a": Round(name: "r", size: 1, radius: 2)}
+    assert eval by_for([first]) == [delta<Shape>(name: "r", size: 1)]
+}
+
+# ---- The place -------------------------------------------------------------------------
+
+fn to_nullable(q: Level) -> Level? { when { return q } }
+fn nullable_bid(q: Level) -> i64 => to_nullable(q).bid
+fn nullable_ask(q: Level) -> i64 => to_nullable(q).ask
+test a_nullable_result {
+    assert eval nullable_bid([delta<Level>(bid: 1), delta<Level>(ask: 2)]) == [1, _]
+    assert eval nullable_ask([delta<Level>(bid: 1), delta<Level>(ask: 2)]) == [_, 2]
+}
+
+fn to_nullable_field(q: Level) -> Note {
+    inject out
+    when { out.quote = q }
+}
+fn field_bid(q: Level) -> i64 => to_nullable_field(q).quote.bid
+fn field_ask(q: Level) -> i64 => to_nullable_field(q).quote.ask
+test a_nullable_field {
+    assert eval field_bid([delta<Level>(bid: 1), delta<Level>(ask: 2)]) == [1, _]
+    assert eval field_ask([delta<Level>(bid: 1), delta<Level>(ask: 2)]) == [_, 2]
+}
+
+fn to_field(q: Level) -> Ladder {
+    inject out
+    when { out.main = q }
+}
+test a_field_of_the_result {
+    assert eval to_field([delta<Level>(bid: 1), delta<Level>(ask: 2)]) ==
+        [delta<Ladder>(main: delta<Level>(bid: 1)), delta<Ladder>(main: delta<Level>(ask: 2))]
+}
+
+# A new key with no delta for it adds no entry.
+fn to_entry(id: str, q: Level) -> dict<str, Level> {
+    inject out
+    when { out[id] = q }
+}
+test an_entry_of_the_result {
+    assert eval to_entry(id: ["a", "b"], q: [Level(bid: 1, ask: 2), _]) == [{"a": Level(bid: 1, ask: 2)}, _]
+}
+
+# TIME-7g: a delta that only takes a field gives an absent entry nothing. So it adds no
+# key at any depth, and an unset dictionary has no value after it (#5881). Each node makes
+# one write, and the same with a second one in a branch that is not taken.
+struct Holder {
+    main: Level
+    spare: Level?
+}
+fn to_inner(id: str, q: Level) -> dict<str, dict<str, Level>> {
+    inject out
+    when modified(id) && valid(q) { out[id]["k"] = q }
+}
+fn to_inner_held(id: str, q: Level) -> dict<str, dict<str, Level>> {
+    inject out
+    when modified(id) && valid(q) {
+        out[id]["k"] = q
+        if id == "z" { out["y"]["k"] = q }
+    }
+}
+fn to_part(id: str, q: Level) -> dict<str, Holder> {
+    inject out
+    when modified(id) && valid(q) { out[id].main = q }
+}
+fn to_part_held(id: str, q: Level) -> dict<str, Holder> {
+    inject out
+    when modified(id) && valid(q) {
+        out[id].main = q
+        if id == "z" { out[id].spare = q }
+    }
+}
+fn inner_set(id: str, book: dict<str, dict<str, Level>>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn part_set(id: str, book: dict<str, Holder>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn once_inner(id: str, q: Level) -> bool => inner_set(id, to_inner(id, q))
+fn held_inner(id: str, q: Level) -> bool => inner_set(id, to_inner_held(id, q))
+fn once_part(id: str, q: Level) -> bool => part_set(id, to_part(id, q))
+fn held_part(id: str, q: Level) -> bool => part_set(id, to_part_held(id, q))
+test nothing_for_an_absent_entry_below {
+    assert eval to_inner(id: ["a", "b"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) ==
+        [{"a": {"k": Level(bid: 1, ask: 2)}}, _]
+    assert eval to_inner_held(id: ["a", "b"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) ==
+        [{"a": {"k": Level(bid: 1, ask: 2)}}, _]
+    assert eval once_inner(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval held_inner(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval once_part(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+    assert eval held_part(id: [_, "a"], q: [Level(bid: 1, ask: 2), delta<Level>(removed: {"bid",})]) == [_, false]
+}
+
+# EXPR-3, TIME-7g: an index outside a fixed list fails, also where the delta gives the absent
+# entry nothing. One inside it then writes nothing (#5881).
+fn to_position(id: str, i: i64, q: Level) -> dict<str, list<Level, 2>> {
+    inject out
+    when modified(id) && valid(i, q) { out[id][i] = q }
+}
+fn to_position_held(id: str, i: i64, q: Level) -> dict<str, list<Level, 2>> {
+    inject out
+    when modified(id) && valid(i, q) {
+        out[id][i] = q
+        if id == "z" { out["y"][0] = q }
+    }
+}
+test an_index_in_an_absent_entry {
+    let whole = Level(bid: 1, ask: 2)
+    assert eval to_position(id: [_, "a"], i: [-2], q: [whole, delta<Level>(removed: {"bid",})]) == [_, _]
+    assert eval to_position_held(id: [_, "a"], i: [1], q: [whole, delta<Level>(removed: {"bid",})]) == [_, _]
+    assert raises("value.index_out_of_range") {
+        eval to_position(id: [_, "a"], i: [2], q: [whole, delta<Level>(removed: {"bid",})])
+    }
+    assert raises("value.index_out_of_range") {
+        eval to_position_held(id: [_, "a"], i: [-3], q: [whole, delta<Level>(removed: {"bid",})])
+    }
+}
+
+# TYPE-11: a window in the input gives its arrival.
+struct Recent { prices: rolling_window<i64, 3, 1> }
+struct Kept { recent: Recent }
+fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+fn keep(r: Recent) -> Kept {
+    inject out
+    when all_valid(r) { out.recent = r }
+}
+fn prices(kept: Kept) -> list<i64> { when valid(kept.recent.prices) { return kept.recent.prices } }
+fn kept_prices(price: i64) -> list<i64> => prices(keep(Recent(prices: collect(price))))
+test a_window_in_a_field {
+    assert eval kept_prices([1, 2]) == [[1], [1, 2]]
+}
+
+# ---- A window in a part -----------------------------------------------------------------
+
+# A window by itself is in `demo.passed_windows`.
+fn from_field(r: Recent) -> rolling_window<i64, 3, 1> { when valid(r.prices) { return r.prices } }
+fn into_field(w: rolling_window<i64, 3, 1>) -> Recent {
+    inject out
+    when { out.prices = w }
+}
+fn through_fields(price: i64) -> rolling_window<i64, 3, 1> => from_field(into_field(collect(price)))
+test a_window_from_and_to_a_field {
+    assert eval through_fields([4, 5]) == [4, 5]
+}
+
+# ---- More than one write (END-4, END-11) -------------------------------------------------
+
+fn cleared(clear: bool, q: Level) -> Level {
+    inject out
+    when {
+        if clear { invalidate(out.ask) }
+        return q
+    }
+}
+test a_delta_after_an_invalidation {
+    assert eval cleared(clear: [false, true], q: [Level(bid: 1, ask: 2), delta<Level>(bid: 3)]) ==
+        [Level(bid: 1, ask: 2), delta<Level>(bid: 3, removed: {"ask",})]
+    assert raises("value.write_after_invalidate") {
+        eval cleared(clear: [false, true], q: [Level(bid: 1, ask: 2), delta<Level>(ask: 3)])
+    }
+}
+
+# eval-run: compiler, 26 tests: TIME-7: each form of an input passed on, and its delta (#5233)

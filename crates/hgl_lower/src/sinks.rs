@@ -413,10 +413,10 @@ impl<'p, 'd> Scan<'p, 'd> {
                     Selector::At { index, .. } => {
                         found |= self.mark_ordinary(index);
                     }
-                    Selector::Followed { key, .. } => {
+                    Selector::Followed { key, .. } | Selector::Entry { key, .. } => {
                         found |= self.mark_result(key);
                     }
-                    Selector::Member { .. } => {}
+                    Selector::Member { .. } | Selector::Payload { .. } => {}
                 }
                 found
             }
@@ -465,9 +465,10 @@ impl<'p, 'd> Scan<'p, 'd> {
                 found
             }
             Wired::Captured { capture, .. } => self.mark_operand(capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.mark_result(of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.mark_result(of),
             Wired::Constant { value, .. } => self.mark_operand(value),
             Wired::Silent { .. } => false,
         }
@@ -562,7 +563,7 @@ impl<'p, 'd> Scan<'p, 'd> {
         match position {
             Position::At(index) => self.mark_ordinary(index),
             Position::Indexed { key, .. } => self.mark_result(key),
-            Position::Member(_) => false,
+            Position::Member(_) | Position::Payload => false,
         }
     }
 

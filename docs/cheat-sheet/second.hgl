@@ -1,0 +1,7 @@
+application sheet.second
+
+fn second<T, U, const N: i64>(const tag: T, const value: U) -> U {
+    yield 1s: value
+}
+
+eval second<i64>(1, 2.5, N: 4)

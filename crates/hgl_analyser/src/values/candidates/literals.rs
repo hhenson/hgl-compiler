@@ -4,10 +4,11 @@
 //! counts at R3 (GEN-5j).
 
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
+use super::pack_literals::{Found, PackLiteralSearch};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
-use crate::values::fit::{arithmetic, negated};
+use crate::values::fit::{arithmetic, negated, written_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
@@ -46,9 +47,11 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 /// True when an integer literal was widened among the entries of a
 /// sequence, a tuple or a tagged payload, or the arguments of a constructor or
 /// a function's call that takes its generic arguments from its place, at any
-/// depth. A literal widened inside another call by name among the entries is
-/// that call's, and is not counted; one widened under a symbol that is
-/// core's own arithmetic is. `value` is what `node` was read as.
+/// depth. An argument whose type the call writes is left out, and one that it
+/// leaves to its place is not (GEN-8). A literal widened inside another call
+/// by name among the entries is that call's, and is not counted; one widened
+/// under a symbol that is core's own arithmetic is. `value` is what `node` was
+/// read as.
 ///
 /// `first` is its first reading, with nothing expected of it. A literal of
 /// an argument that is an `f64` there too, as one beside an empty list in a
@@ -82,8 +85,13 @@ struct Widening<'w, 'n> {
 
 impl Widening<'_, '_> {
     fn found(self, first: Option<&Expr>, value: &Expr) -> bool {
-        // ERR-12: fitting may introduce a read around the conditional.
-        if let Some(ExprKind::NullRead { value: first, .. }) = first.map(|first| &first.kind) {
+        // ERR-12, ERR-15: fitting may introduce a read around either reading.
+        if let Some(
+            ExprKind::NullRead { value: first, .. }
+            | ExprKind::Raised { result: first, .. }
+            | ExprKind::OrNull { result: first, .. },
+        ) = first.map(|first| &first.kind)
+        {
             return self.found(Some(first), value);
         }
         let float = Type::Scalar(Scalar::F64);
@@ -97,7 +105,10 @@ impl Widening<'_, '_> {
             }
             // CTRL-10, ERR-12: taking the payload of a nullable conditional
             // still counts any literal widened while fitting its branches.
-            ExprKind::NullRead { value, .. } => self.found(first, value),
+            // ERR-15: so does taking the value of the result that a call gives.
+            ExprKind::NullRead { value, .. }
+            | ExprKind::Raised { result: value, .. }
+            | ExprKind::OrNull { result: value, .. } => self.found(first, value),
             // ERR-2: compare the same written payload in both readings.
             ExprKind::Tagged { success, payload } => {
                 let first = match first.map(|first| &first.kind) {
@@ -108,6 +119,10 @@ impl Widening<'_, '_> {
                     _ => None,
                 };
                 self.found(first, payload)
+            }
+            // TYPE-16d: a tuple written out for a tuple's delta.
+            ExprKind::Delta { .. } if let Some(tuple) = widened_tuple(value) => {
+                self.found(first, tuple)
             }
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
                 let first = match first.map(|first| &first.kind) {
@@ -133,7 +148,7 @@ impl Widening<'_, '_> {
                 arguments.any(|(index, argument)| {
                     let first = first.and_then(|first| first.get(index));
                     entries.found(first.map(|first| &first.value), argument)
-                }) && !self.types.generics(value.at)
+                })
             }
             // Either side of a pair: `["a": 1]` where an `f64` is asked for.
             // EXPR-9: its place can turn a sequence of tuples into pairs.
@@ -177,6 +192,20 @@ impl Widening<'_, '_> {
         let alike = first.len() == values.len();
         (values.into_iter().enumerate())
             .any(|(index, value)| self.found(alike.then(|| first[index]), value))
+    }
+}
+
+/// TYPE-16d: the tuple that a place widened to its delta
+/// ([`as_tuple_delta`](crate::values::fit::as_tuple_delta)). The two then
+/// stand at one location. A `delta<...>(...)` written out stands around its
+/// arguments and writes its own type, so its literals are not the place's.
+fn widened_tuple(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Delta { arguments } => match arguments.as_slice() {
+            [tuple] if tuple.value.at == value.at => Some(&tuple.value),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -228,6 +257,11 @@ fn retain_float_entries(
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
+    // What each candidate reads the written parts as. A literal itself and a
+    // call, which may give a delta, are judged by the place they have.
+    let places: Vec<_> = types.iter().map(|ty| written_place(ty)).collect();
+    let own_places = types;
+    let types: &[&Type] = &places.iter().collect::<Vec<_>>();
     let mut literal = false;
     let mut call_literal = false;
     let mut aggregates = Vec::new();
@@ -268,11 +302,11 @@ fn retain_float_entries(
                     // a widened literal. Discard any partial narrowing on failure.
                     if operand && whole(&value.ty) {
                         let mut trial = widest.clone();
-                        if retain_float_arguments(program, value, types, &mut trial) {
+                        if retain_float_arguments(program, value, own_places, &mut trial) {
                             *widest = trial;
                             call_literal = true;
                         }
-                    } else if retain_float_arguments(program, value, types, widest) {
+                    } else if retain_float_arguments(program, value, own_places, widest) {
                         call_literal = true;
                     } else {
                         return false;
@@ -286,7 +320,7 @@ fn retain_float_entries(
         }
     }
     if literal {
-        widest.retain(|&index| accepts_float(types[index]));
+        widest.retain(|&index| accepts_float(own_places[index]));
     }
     if aggregates.is_empty() {
         return literal || call_literal;
@@ -316,7 +350,7 @@ fn retain_float_entries(
         return retain_float_entries(program, own_keys, &keys, widest)
             && retain_float_entries(program, own_items, &items, widest);
     }
-    if let Some(Type::Tuple(places)) = not_null(Some(types[0])) {
+    if let Type::Tuple(places) = types[0] {
         return (0..places.len()).all(|index| {
             let types = parts(types, |ty| match ty {
                 Type::Tuple(other) if other.len() == places.len() => other.get(index),
@@ -333,8 +367,8 @@ fn retain_float_entries(
             })
         });
     }
-    let extent = match not_null(Some(types[0])) {
-        Some(Type::List { size, .. }) => size.as_ref(),
+    let extent = match types[0] {
+        Type::List { size, .. } => size.as_ref(),
         _ => None,
     };
     let elements = parts(types, |ty| match ty {
@@ -468,14 +502,14 @@ fn retain_float_fields(
     })
 }
 
-/// The part of each of `types` that `of` gives, a `?` around the type left
-/// out; `None` where one of them has no such part.
+/// The part of each of `types` that `of` gives; `None` where one of them has
+/// no such part.
 fn parts<'t>(
     types: &[&'t Type],
     of: impl Fn(&'t Type) -> Option<&'t Type>,
 ) -> Option<Vec<&'t Type>> {
     // Collecting options stops at the first `None`.
-    types.iter().map(|ty| of(not_null(Some(ty))?)).collect()
+    types.iter().map(|ty| of(ty)).collect()
 }
 
 /// GEN-5h.2, ERR-15, GEN-5i,j: a literal may also be inside a constructor
@@ -487,6 +521,8 @@ pub(super) fn has_literals(given: &[Given]) -> bool {
 }
 
 /// GEN-5j: a generic value written in an input type is part of that type.
+/// So is one written in the result type alone, which the requested output
+/// binds before the inputs are fitted (GEN-5c; ruled in #4775).
 fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
     signature
         .generics
@@ -496,9 +532,32 @@ fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '
             !signature
                 .parameters
                 .iter()
-                .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+                .map(|parameter| &parameter.ty)
+                .chain(&signature.result)
+                .any(|ty| mentions(ty, &[generic.at]))
         })
         .map(|generic| generic.at)
+}
+
+/// GEN-5j: a constant in a parent type (T is Sized<K>) belongs to
+/// the type test. A separate guard on K still counts, even under !.
+fn guards_option(program: &Program, condition: &SourceUse, options: &[Location]) -> bool {
+    if options.is_empty() {
+        return false;
+    }
+    let term = condition.condition_term();
+    match term.predicate() {
+        Some(Predicate::Is) => false,
+        Some(Predicate::Not) => term
+            .operand(Operand::Sole)
+            .is_some_and(|side| guards_option(program, &side, options)),
+        Some(Predicate::And | Predicate::Or) => {
+            term.predicate_pair().is_some_and(|(left, right)| {
+                guards_option(program, &left, options) || guards_option(program, &right, options)
+            })
+        }
+        _ => term.generic_reads(program).any(|at| options.contains(&at)),
+    }
 }
 
 impl Admissions<'_> {
@@ -590,11 +649,8 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
         has_packs: bool,
     ) -> bool {
-        let option_guard = option_locations(signature).any(|option| {
-            condition
-                .generic_reads(self.env.program)
-                .any(|at| at == option)
-        });
+        let options: Vec<_> = option_locations(signature).collect();
+        let option_guard = guards_option(self.env.program, condition, &options);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -638,10 +694,37 @@ impl<'a> Typer<'a> {
     /// `selected` is the tied candidates, and is left as it is where
     /// they differ in anything else, or no one of them widens every
     /// literal.
-    pub(super) fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+    pub(super) fn prefer_widened(
+        &self,
+        public: &Signature,
+        selected: &mut Vec<Chosen<'a>>,
+        given: &[Given],
+    ) {
         if selected
             .iter()
             .any(|chosen| chosen.taken.result != selected[0].taken.result)
+        {
+            return;
+        }
+        // GEN-5h.4, GEN-6g: omitted public slots have no literal to
+        // distinguish them. Configuration parameters map by name.
+        fn omitted<'s>(public: &Signature, chosen: &'s Chosen<'_>) -> Vec<Option<&'s Type>> {
+            let mut supplied = vec![false; chosen.taken.parameters.len()];
+            for slot in chosen.bound.iter().filter_map(|place| place.parameter()) {
+                supplied[slot] = true;
+            }
+            public
+                .candidate_parameters(&chosen.taken)
+                .map(|slot| {
+                    let slot = slot?;
+                    (!supplied[slot]).then_some(&chosen.taken.parameters[slot].ty)
+                })
+                .collect()
+        }
+        let first = omitted(public, &selected[0]);
+        if selected[1..]
+            .iter()
+            .any(|chosen| omitted(public, chosen) != first)
         {
             return;
         }
@@ -735,7 +818,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'_>,
     ) -> bool {
         let program = self.env.program;
-        let (given, bound, packs) = (&*tried.given, &tried.bound[..], &taken.type_packs[..]);
+        let (given, bound, packs) = (&*tried.given, &taken.bound[..], &taken.type_packs[..]);
         let alike = given.iter().zip(bound).all(|(argument, &place)| {
             let ty = parameter_type(&taken.signature, packs, place);
             !argument.by_place || reading.group.reads_alike(program, argument, ty)
@@ -751,7 +834,8 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
+        let laws = self.public_laws(reading, tried);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &laws);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -780,7 +864,7 @@ impl<'a> Typer<'a> {
         let shown = told != TypeCondition::Untold
             && search.literals.iter().zip(reading).all(|(literal, ty)| {
                 let argument = &search.given[literal.position];
-                group.reads_alike(self.env.program, argument, Some(ty))
+                !group.requires_reading() || group.reads_alike(self.env.program, argument, Some(ty))
             });
         found.unproven |= !shown;
         shown
@@ -796,14 +880,14 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
-            &[],
+            &search.laws,
         )
     }
 
     /// GEN-5j: what the conditions of the `requires` of `callee` that count
     /// with its types come to. A quantifier, and a condition on an option, a
-    /// value parameter that no parameter's type writes, do not count with
-    /// them.
+    /// value parameter that no parameter's type and no result type writes,
+    /// do not count with them.
     pub(super) fn types_told(
         &mut self,
         callee: (usize, usize),
@@ -818,7 +902,22 @@ impl<'a> Typer<'a> {
         };
         let options: Vec<_> = option_locations(signature).collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
+        // GEN-5i, GEN-18b: keep each assignment through the whole Boolean
+        // expression, even where options split the two sites of a law.
+        let told = self
+            .consistent_laws(
+                callee,
+                laws,
+                |typer, answers| {
+                    Some(typer.type_condition_part(callee, generics, &condition, &options, answers))
+                },
+                |result| match result {
+                    TypeCondition::Fails => Some(false),
+                    TypeCondition::Untold => None,
+                    TypeCondition::Open | TypeCondition::Holds => Some(true),
+                },
+            )
+            .unwrap_or(TypeCondition::Untold);
         self.take_back(mark, false);
         told
     }
@@ -836,7 +935,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let part = part.condition_term();
         if part.operations().all(|node| node.quantifier().is_none())
-            && !part.generic_reads(program).any(|at| options.contains(&at))
+            && !guards_option(program, &part, options)
         {
             return match self.condition_part_holds(callee, generics, (laws, &[]), &part) {
                 Some(true) => Holds,

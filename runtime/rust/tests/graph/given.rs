@@ -62,14 +62,12 @@ fn wakes(driver: Driver, clock: Time, script: &'static [Ask], starts: bool) -> V
 #[test]
 fn a_wake_on_the_wall_clock_comes_at_its_time_there() {
     let not_positive = "schedule.non_positive_duration";
-    let in_a_body: [(&'static [Ask], Time, &str); 8] = [
+    let in_a_body: [(&'static [Ask], Time, &str); 6] = [
         (&[AfterClock(10, None)], 1500, "1510"),
         (&[After(10, None)], 1500, "1010"),
         (&[AfterClock(10, None)], 990, "1010"),
         (&[AtClock(200, None)], 1500, "1500"),
         (&[AtClock(600, None)], 1500, "1600"),
-        (&[AtClock(-5, None)], 990, "1001"),
-        (&[AtClock(0, None)], 990, "1001"),
         (&[AfterClock(0, None)], 1500, not_positive),
     ];
     for (script, clock, expected) in in_a_body {
@@ -77,13 +75,36 @@ fn a_wake_on_the_wall_clock_comes_at_its_time_there() {
     }
     let in_start: [(&'static [Ask], Time, &str); 5] = [
         (&[AfterClock(0, None)], 1003, "1003"),
-        (&[AtClock(-100, None)], 1003, "1003"),
+        (&[AtClock(0, None)], 1003, "1003"),
         (&[AfterClock(0, None)], 1000, "1000"),
-        (&[AtClock(-100, None)], 1000, "1000"),
+        (&[AtClock(0, None)], 1000, "1000"),
         (&[AfterClock(-1, None)], 1003, not_positive),
     ];
     for (script, clock, expected) in in_start {
         assert_eq!(wakes(LATE, clock, script, true), [expected], "{script:?}");
+    }
+}
+
+/// TIME-8 checks evaluation time before applying the wall clock.
+#[test]
+fn stale_wall_wakes_warn_without_another_tick() {
+    let requests: &[(&'static [Ask], bool)] = &[
+        (&[AtClock(-5, None)], false),
+        (&[AtClock(0, None)], false),
+        (&[AtClock(-1, None)], true),
+    ];
+    for &(script, starts) in requests {
+        let mut wiring = Wiring::new();
+        let made = asks(&mut wiring, script, starts, if starts { "_" } else { "7" });
+        wiring.result(made);
+        let bounds = Bounds {
+            start: 1000,
+            end: FOREVER,
+        };
+        let ran = run_in::<i64>(LATE, bounds, Script::new(1500), wiring);
+        assert_eq!(ran.ended, Ok(()));
+        assert!(ran.cells.is_empty());
+        assert_eq!(ran.records.len(), 1);
     }
 }
 
@@ -118,7 +139,7 @@ fn a_duration_on_the_wall_clock_is_checked_from_there() {
 fn wall_clock_estimates_must_be_datetimes() {
     const FIRST: Time = -62_135_596_800_000_000;
     const LAST: Time = 253_402_300_799_999_999;
-    let script = &[AtClock(0, None)];
+    let script = &[AtClock(1, None)];
     for utc in [FIRST - 1, LAST + 10] {
         assert_eq!(wakes(LATE, utc, script, false), ["numeric.out_of_range"]);
         let mut wiring = Wiring::new();
@@ -718,8 +739,8 @@ fn the_run_owns_its_output_key() {
     let wiring = Wiring::new();
     let store = wiring.global_state();
     let reserved = Fault::new("store.reserved_key", AT);
-    assert_eq!(store.put("run.output", 1_i64, AT), Err(reserved));
-    assert_eq!(store.get::<i64>("run.output", AT), Err(reserved));
+    assert_eq!(store.put("run.output", 1_i64, AT), Err(reserved.clone()));
+    assert_eq!(store.get::<i64>("run.output", AT), Err(reserved.clone()));
     assert_eq!(store.has("run.output", AT), Err(reserved));
 
     assert_eq!(store.has("run.output.extra", AT), Ok(false));
@@ -820,7 +841,7 @@ fn a_run_in_real_time_starts_at_the_present() {
 
 /// CRUN-3: the least and the greatest that are right, and those beyond them.
 #[test]
-fn bounds_lie_between_never_and_forever() {
+fn start_is_above_never_and_end_is_below_forever() {
     let refused = Err("run.bounds");
     let gives = |start, end, length| {
         let config = RunConfig { start, end, length };
@@ -832,33 +853,43 @@ fn bounds_lie_between_never_and_forever() {
     let last = FOREVER - 1;
     assert_eq!(gives(Some(1), None, None), Ok((1, FOREVER)));
     assert_eq!(gives(Some(-1), None, None), refused);
+    assert_eq!(gives(Some(Time::MAX), None, None), refused);
     assert_eq!(gives(Some(last), None, None), Ok((last, FOREVER)));
-    assert_eq!(gives(Some(FOREVER), None, None), refused);
+    assert_eq!(gives(Some(FOREVER), None, None), Ok((FOREVER, FOREVER)));
     assert_eq!(gives(Some(5), Some(last), None), Ok((5, last)));
     assert_eq!(gives(Some(5), None, Some(last - 5)), Ok((5, last)));
     assert_eq!(gives(Some(5), None, Some(last - 4)), refused);
     assert_eq!(gives(Some(5), None, Some(Time::MAX)), refused);
 }
 
-/// CRUN-3: a run whose end is not after its start is right. Its nodes start and stop, and
-/// no cycle comes, though one is due.
+/// RUN-4, RUN-5, CRUN-3: the end or the cycle ceiling excludes a replay
+/// due at startup. Nodes still start and stop at the requested time.
 #[test]
 fn a_run_without_time_starts_and_stops_its_nodes() {
     let mut wiring = Wiring::new();
     let x = row(&mut wiring, "1");
     wiring.node::<Ends>(Ending { how: 0 }, (x,));
     let plan = Arc::new(wiring.plan());
-    for end in [START, START - 1, -5] {
+    let ended = [START, START - 1, -5].map(|end| (START, Some(end)));
+    // The exclusive ceiling, forever and 2300-01-01 UTC.
+    let late = [FOREVER - 1, FOREVER, 10_413_792_000_000_000].map(|start| (start, None));
+    for (start, end) in ended.into_iter().chain(late) {
         let records = Records::default();
         let given = records.of(Given::simulation(), Level::Info);
-        let bounds = Bounds { start: START, end };
+        let bounds = RunConfig {
+            start: Some(start),
+            end,
+            length: None,
+        }
+        .bounds(&given)
+        .unwrap();
         let mut run = Run::start_with(&plan, bounds, given).expect("it starts");
         assert_eq!(run.next(Driver::Simulation), Next::End);
         run.end().expect("it stops");
         let expected = [
-            "1000 Warning ends Dropped(999)",
-            "1000 Error ends Text(\"stops\")",
-            "1000 Info ends MoreDropped(1)",
+            format!("{start} Warning ends Dropped({})", start - 1),
+            format!("{start} Error ends Text(\"stops\")"),
+            format!("{start} Info ends MoreDropped(1)"),
         ];
         assert_eq!(records.take(), expected);
     }

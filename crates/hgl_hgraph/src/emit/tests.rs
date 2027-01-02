@@ -18,7 +18,7 @@
 //! | --- | --- |
 //! | `eval target(value: [1, _, 3])` (TST-5, CEVAL-1) | `::hglrt::testing::evaluate<T>(entry)`: the entry wires core's `replay` of each trace written to the input it is given, the target, and core's `record` of its result under `"run.output"`, and, for a result whose delta is no T, a node `held_00_` that keeps the result read whole at each publication (`::hglrt::testing::hold`); `run target(...)` in an integration test runs in real time (TST-17); an eval of a target with no result is `::hglrt::testing::run(entry)` (TST-8) |
 //! | `[7, _, 9]`, `[0s: 7, 2s: 9]` (TST-6, TST-7) | `::hglrt::testing::Dense<T>{7, std::nullopt, 9}`, `::hglrt::testing::Timed<T>{...}`, each cell as its type's family writes it |
-//! | `assert left == right` of two traces (TST-4) | `::hglrt::testing::expect_same(left, right)`, the left one evaluated first; `!=` is `expect_different`; either as a value is `::hglrt::testing::same` |
+//! | `assert left == right` of two traces (TST-4) | `::hglrt::testing::expect_same(left, right)`, the left one evaluated first; `!=` is `expect_different`; either as a value is `::hglrt::testing::same`. With `{abs: a, rel: r}`, evaluated between the two (EXPR-13), each has `::hglrt::testing::tolerance(a, r)` as well |
 //! | A trace given to a `const fn` (TST-16) | `::hglrt::testing::publications(trace)`, its publications as a list |
 //! | `let seen = eval target(...)`, a `let` of a trace | `const auto seen = ...;`: the recording, or the trace written out, as the test host has it |
 //!
@@ -30,11 +30,11 @@
 //! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Node, Publication, Stmt, Value};
+use hgl_analyser::hir::{Cell, ConfigEntry, Expr, ExprKind, Node, Publication, Stmt, Value};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::instances::trace_payload;
-use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Trace, TraceKind};
+use hgl_lower::runs::{CoreCall, Given, Mode, Side, TestStatement, Tolerance, Trace, TraceKind};
 use hgl_lower::wire::Operand;
 
 use super::Emitter;
@@ -42,6 +42,7 @@ use super::forms::Family;
 use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Placed};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 
@@ -55,7 +56,7 @@ impl Emitter<'_> {
             declared.test_bodies.get(index),
             self.runs.test(self.module, index),
         ) else {
-            self.unsupported(test.at, "a test with no block");
+            self.refuse(test.at, &reasons::TEST_BLOCK);
             return;
         };
         let mut scope = Scope::test(body, &plan.copies);
@@ -87,7 +88,7 @@ impl Emitter<'_> {
             .test
             .and_then(|test| runs.test(self.module, test)?.eval_in(at, source))
         else {
-            return self.missing(at, "an eval of this");
+            return self.missing_reason(at, &reasons::EVAL_CALL);
         };
         let plan = match plan {
             Ok(plan) => plan,
@@ -177,7 +178,7 @@ impl Emitter<'_> {
                                 emitter.trace_cells(scope, cells, replayed.at, &replayed.ty)
                             }
                             Trace::Value(value) => emitter.held_operand(scope, value),
-                            _ => emitter.missing(replayed.at, "this trace"),
+                            _ => emitter.missing_reason(replayed.at, &reasons::UNPLANNED_TRACE),
                         };
                     });
                     if plan.sequenced {
@@ -243,7 +244,7 @@ impl Emitter<'_> {
                     inputs.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
                     given.push((index, name));
                 }
-                _ => return self.missing(plan.at, "an input of this eval"),
+                _ => return self.missing_reason(plan.at, &reasons::EVAL_INPUT),
             }
         }
         text.push_str(&inputs);
@@ -400,7 +401,7 @@ impl Emitter<'_> {
         let composite = matches!(
             ty,
             Type::Dict { .. } | Type::List { .. } | Type::Tuple(_) | Type::Named { .. }
-        );
+        ) || matches!(ty, Type::Nullable(inner) if hgl_lower::types::has_members(inner));
         if composite && super::composites::changes_whole(ty) {
             let delta = self.written_type(&Type::delta(ty.clone()), at)?;
             Some(format!("{held}, {delta}"))
@@ -420,11 +421,8 @@ impl Emitter<'_> {
                 &run.record.as_ref()?.ty
             }
             Side::Local(local) => {
-                let origin = plan.trace_origin(*local, &scope.body.locals)?;
-                if origin.kind != TraceKind::Recording {
-                    return None;
-                }
-                origin.ty
+                let origins = plan.local_origins(*local, &scope.body.locals);
+                return common_delta(&origins);
             }
             Side::Cells { .. } => return None,
         };
@@ -466,7 +464,7 @@ impl Emitter<'_> {
         let mut entries = Vec::new();
         for cell in cells {
             let (Some(time), Some(published)) = (&cell.time, &cell.value) else {
-                return self.missing(at, "this timed trace");
+                return self.missing_reason(at, &reasons::TIMED_TRACE);
             };
             let key = self.expression(scope, time);
             let published = self.expected_cell(scope, ty, published, cell.publication);
@@ -485,10 +483,7 @@ impl Emitter<'_> {
     ) -> String {
         let publication = if let Type::Delta(of) = ty {
             if &value.ty != ty {
-                return self.missing(
-                    value.at,
-                    "a payload cell in an expectation of a delta result",
-                );
+                return self.missing_reason(value.at, &reasons::DELTA_PAYLOAD_CELL);
             }
             // TST-5, TST-6, TYPE-16: the typed null literal is a delta
             // whose payload is empty. A dense gap uses the outer optional.
@@ -536,14 +531,116 @@ impl Emitter<'_> {
     /// Write a value operand using the opposite recording's result type
     /// for an expected delta (TST-5).
     fn compared_expression(&mut self, scope: &mut Scope, value: &Expr, other: &Expr) -> String {
-        if let Some(Side::Cells { at, cells, .. }) = Side::of(value)
-            && let Some(opposite) = Side::of(other)
-            && let Some(ty) = self.expected_delta(scope, &opposite, Node::Expression(other))
-        {
-            return self.trace_cells(scope, &cells, at, &ty);
+        if let Some(Side::Cells { at, cells, .. }) = Side::of(value) {
+            let delta = match Side::of(other) {
+                Some(opposite) => self.expected_delta(scope, &opposite, Node::Expression(other)),
+                None => self.test.and_then(|test| {
+                    let plan = self.runs.test(self.module, test)?;
+                    common_delta(&plan.expression_origins(other, &scope.body.locals))
+                }),
+            };
+            if let Some(ty) = delta {
+                return self.trace_cells(scope, &cells, at, &ty);
+            }
         }
         self.expression(scope, value)
     }
+
+    /// The options of a comparison used as a value, each as it is written.
+    fn compared_options(
+        &mut self,
+        scope: &mut Scope,
+        within: &[ConfigEntry],
+    ) -> Vec<(Tolerance, String)> {
+        let options = within.iter().filter_map(|entry| {
+            let option = Tolerance::named(&entry.field)?;
+            Some((option, self.expression(scope, &entry.value)))
+        });
+        options.collect()
+    }
+
+    /// EXPR-13: the declarations that evaluate the left trace, the options in
+    /// the order written and the right trace, and the arguments that compare
+    /// them (TST-4). An option left out is zero (NUM-4).
+    fn held_comparison(
+        &mut self,
+        left: &str,
+        within: &[(Tolerance, String)],
+        right: &str,
+    ) -> (Vec<String>, String) {
+        let held_left = names::temporary("left", self.temporary());
+        let mut lines = vec![format!("const auto {held_left} = {left};")];
+        let (mut abs, mut rel) = ("0.0".to_string(), "0.0".to_string());
+        for (option, value) in within {
+            let held = names::temporary(option.name(), self.temporary());
+            lines.push(format!("const ::hgraph::Float {held} = {value};"));
+            match option {
+                Tolerance::Absolute => abs = held,
+                Tolerance::Relative => rel = held,
+            }
+        }
+        let held_right = names::temporary("right", self.temporary());
+        lines.push(format!("const auto {held_right} = {right};"));
+        let mut arguments = format!("{held_left}, {held_right}");
+        if !within.is_empty() {
+            let tolerance = names::testing("tolerance");
+            arguments.push_str(&format!(", {tolerance}({abs}, {rel})"));
+        }
+        (lines, arguments)
+    }
+
+    /// TST-4, EXPR-2: evaluate the traces once in written order, then
+    /// compare them as a value.
+    fn trace_comparison(
+        &mut self,
+        left: &str,
+        within: &[(Tolerance, String)],
+        right: &str,
+        negate: bool,
+    ) -> String {
+        let (lines, arguments) = self.held_comparison(left, within, right);
+        let function = names::testing("same");
+        let not = if negate { "!" } else { "" };
+        format!(
+            "[&]() -> bool {{ {} return {not}{function}({arguments}); }}()",
+            lines.join(" ")
+        )
+    }
+
+    /// TST-4, EXPR-2: evaluate the assertion's operands in written order
+    /// before asking the harness to report a mismatch.
+    fn trace_assertion(
+        &mut self,
+        left: &str,
+        within: &[(Tolerance, String)],
+        right: &str,
+        negated: bool,
+        depth: usize,
+    ) -> String {
+        let indent = INDENT.repeat(depth);
+        let inner = INDENT.repeat(depth + 1);
+        let (lines, arguments) = self.held_comparison(left, within, right);
+        let expect = if negated {
+            names::testing("expect_different")
+        } else {
+            names::testing("expect_same")
+        };
+        format!(
+            "{indent}[&] {{\n{inner}{}\n{inner}{expect}({arguments});\n{indent}}}();\n",
+            lines.join(&format!("\n{inner}"))
+        )
+    }
+}
+
+/// TST-5: an expectation holds delta values when every possible recording
+/// has that delta as its result type.
+fn common_delta(origins: &[hgl_lower::runs::TraceOrigin<'_>]) -> Option<Type> {
+    let first = origins.first()?;
+    (matches!(first.ty, Type::Delta(_))
+        && origins
+            .iter()
+            .all(|origin| origin.kind == TraceKind::Recording && origin.ty == first.ty))
+    .then(|| first.ty.clone())
 }
 
 /// Where the value `value` a plan holds is written; `otherwise` where
@@ -599,23 +696,19 @@ impl Family for Tests {
             // first (EXPR-2).
             ExprKind::TraceCompare {
                 left,
+                within,
                 right,
                 negated,
             } => {
                 scope.acted = true;
                 let written_left = emitter.compared_expression(scope, left, right);
+                let options = emitter.compared_options(scope, within);
                 let written_right = emitter.compared_expression(scope, right, left);
-                let held_left = names::temporary("left", emitter.temporary());
-                let held_right = names::temporary("right", emitter.temporary());
-                let not = if *negated { "!" } else { "" };
-                Some(format!(
-                    "[&]() -> bool {{ const auto {held_left} = {written_left}; const auto {held_right} = {written_right}; return {not}{}({held_left}, {held_right}); }}()",
-                    names::testing("same")
-                ))
+                Some(emitter.trace_comparison(&written_left, &options, &written_right, *negated))
             }
             ExprKind::Trace(cells) => match trace_payload(&value.ty) {
                 Some(ty) => Some(emitter.trace_cells(scope, cells, value.at, &ty)),
-                None => Some(emitter.missing(value.at, "this trace")),
+                None => Some(emitter.missing_reason(value.at, &reasons::UNPLANNED_TRACE)),
             },
             // TST-16: "A trace given to a `const fn` is an ordinary value
             // there ... a `list<tuple<datetime, delta<T>>>`, one tuple for
@@ -661,22 +754,18 @@ impl Family for Tests {
         if let TestStatement::Let { local, .. } = action
             && matches!(statement, Stmt::Declare { value: None, .. })
         {
-            if let Some(origin) = plan.trace_origin(*local, locals)
-                && let Some((_, types)) = emitter.trace_types(origin.ty, origin.at)
-            {
-                let storage = names::testing(match origin.kind {
-                    TraceKind::Recording => "Recording",
-                    TraceKind::Dense => "Dense",
-                    TraceKind::Timed => "Timed",
-                });
-                let name = scope.local(*local);
-                text.push_str(&format!(
-                    "{indent}[[maybe_unused]] {storage}<{types}> {name}{{}};\n"
-                ));
+            if !plan.local_origins(*local, locals).is_empty() {
+                let declared = &locals[*local];
+                if let Some(storage) = emitter.storage_type(&declared.ty, declared.at, |plan| {
+                    plan.local_origins(*local, locals)
+                }) {
+                    let name = scope.local(*local);
+                    text.push_str(&format!("{indent}[[maybe_unused]] {storage} {name}{{}};\n"));
+                }
             }
             return true;
         }
-        let (left, right, negated) = match action {
+        let (left, within, right, negated) = match action {
             TestStatement::Bare => {
                 scope.acted = true;
                 let run = emitter.eval(scope, step.at, Node::Statement(statement));
@@ -710,12 +799,34 @@ impl Family for Tests {
             }
             TestStatement::Compare {
                 left,
+                within,
                 right,
                 negated,
-            } => (left, right, negated),
+            } => (left, within, right, negated),
             TestStatement::Assert { holds } => {
                 // TST-4, TYPE-14: use the condition's type and place for a refusal.
-                if let Some(condition) = emitter.code_condition(scope, holds) {
+                if let Some(Expr {
+                    kind:
+                        ExprKind::TraceCompare {
+                            left,
+                            within,
+                            right,
+                            negated,
+                        },
+                    ..
+                }) = holds.expression()
+                {
+                    let written_left = emitter.compared_expression(scope, left, right);
+                    let options = emitter.compared_options(scope, within);
+                    let written_right = emitter.compared_expression(scope, right, left);
+                    text.push_str(&emitter.trace_assertion(
+                        &written_left,
+                        &options,
+                        &written_right,
+                        *negated,
+                        depth,
+                    ));
+                } else if let Some(condition) = emitter.code_condition(scope, holds) {
                     let check = names::testing("check");
                     text.push_str(&format!("{indent}{check}({condition});\n"));
                 }
@@ -726,7 +837,7 @@ impl Family for Tests {
                 let raises = names::testing("raises");
                 text.push_str(&format!(
                     "{indent}{raises}({}, [&] {{\n",
-                    names::string(code)
+                    names::error_code(code)
                 ));
                 for (at, inner) in step.raised() {
                     emitter.statement_at(scope, at, inner, depth + 1, text);
@@ -734,20 +845,23 @@ impl Family for Tests {
                 text.push_str(&format!("{indent}}});\n"));
                 return true;
             }
-            TestStatement::Other(_) => return false,
+            // The typed statement is written as an application's is (`apps`).
+            TestStatement::Configure { .. } | TestStatement::Code(_) | TestStatement::Other(_) => {
+                return false;
+            }
         };
-        let inner = INDENT.repeat(depth + 1);
         let written_left = emitter.compared(scope, left, statement, Some(right));
+        let options: Vec<_> = within
+            .iter()
+            .map(|(option, value)| (*option, emitter.code_value(scope, value)))
+            .collect();
         let written_right = emitter.compared(scope, right, statement, Some(left));
-        let held_left = names::temporary("left", emitter.temporary());
-        let held_right = names::temporary("right", emitter.temporary());
-        let expect = if *negated {
-            names::testing("expect_different")
-        } else {
-            names::testing("expect_same")
-        };
-        text.push_str(&format!(
-            "{indent}[&] {{\n{inner}const auto {held_left} = {written_left};\n{inner}const auto {held_right} = {written_right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
+        text.push_str(&emitter.trace_assertion(
+            &written_left,
+            &options,
+            &written_right,
+            *negated,
+            depth,
         ));
         true
     }

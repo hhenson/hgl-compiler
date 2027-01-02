@@ -10,21 +10,37 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
+use hgl_value_rules::once::once;
+
 use crate::piece::{Fault, Place};
 
 /// A value of the type that its key is bound to, or none yet.
 trait Slot: Any + Send + Sync {
     fn is_there(&self) -> bool;
     fn copied(&self) -> Box<dyn Slot>;
+    /// The type in HGL, where its Rust type does not say it: see [`Typed`].
+    fn of(&self) -> &'static str;
 }
 
-impl<T: Clone + Send + Sync + 'static> Slot for Option<T> {
+/// The value of a key, or none yet. `of` is its type in HGL where others share the Rust type,
+/// as a set does with a list, so that the key is bound to that (TIME-12). Else it is empty.
+#[derive(Clone)]
+struct Typed<T> {
+    of: &'static str,
+    value: Option<T>,
+}
+
+impl<T: Clone + Send + Sync + 'static> Slot for Typed<T> {
     fn is_there(&self) -> bool {
-        self.is_some()
+        self.value.is_some()
     }
 
     fn copied(&self) -> Box<dyn Slot> {
         Box::new(self.clone())
+    }
+
+    fn of(&self) -> &'static str {
+        self.of
     }
 }
 
@@ -55,21 +71,29 @@ fn check_key(key: &str, place: Place) -> Result<(), Fault> {
 }
 
 impl Entries {
-    /// The place of a key, bound to `T` now if it was to nothing. It fails at `place`
-    /// where the key has another type.
-    fn slot<T>(&mut self, key: &str, place: Place) -> Result<&mut Option<T>, Fault>
+    /// The place of a key, bound now to `T`, of the HGL type `of`, if it was to nothing. It
+    /// fails at `place` where the key has another type.
+    fn slot<T>(
+        &mut self,
+        key: &str,
+        of: &'static str,
+        place: Place,
+    ) -> Result<&mut Option<T>, Fault>
     where
         T: Clone + Send + Sync + 'static,
     {
         check_key(key, place)?;
         if !self.0.contains_key(key) {
-            self.0.insert(key.into(), Box::new(None::<T>));
+            let value = None::<T>;
+            self.0.insert(key.into(), Box::new(Typed { of, value }));
         }
         let slot = self.0.get_mut(key).expect("it was put there");
         // Through the trait's own box, which is a `Slot` too, would be another type.
         let slot: &mut dyn Any = &mut **slot;
-        slot.downcast_mut()
-            .ok_or(Fault::new("store.key_type", place))
+        match slot.downcast_mut::<Typed<T>>() {
+            Some(held) if held.of == of => Ok(&mut held.value),
+            _ => Err(Fault::new("store.key_type", place)),
+        }
     }
 }
 
@@ -81,6 +105,8 @@ impl Entries {
 /// type then fails with `store.key_type`. HGL's `i64?` is an `Option<i64>`, and another
 /// type than `i64`. All three operations fail with `store.reserved_key` for
 /// the run's own key `"run.output"` (CAP-6, CRUN-8, TIME-12).
+///
+/// A statement that is wired again makes each of these calls once (FN-3, CTRL-5).
 #[derive(Default)]
 pub struct Store {
     /// Nothing is borrowed from it for longer than a call.
@@ -100,6 +126,7 @@ impl Store {
         for (key, slot) in entries.0 {
             if let Some(old) = slots.get(&key) {
                 assert_eq!((**old).type_id(), (*slot).type_id(), "store.key_type");
+                assert_eq!((**old).of(), (*slot).of(), "store.key_type");
                 if !slot.is_there() {
                     continue;
                 }
@@ -122,17 +149,17 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        let value = entries.slot::<T>(key, place)?.clone();
-        value.ok_or(Fault::new("value.missing_key", place))
+        self.get_of(key, "", place)
     }
 
     /// `has(global_state, key)`: whether the key has a value, whatever its type. A null
     /// is one.
     pub fn has(&self, key: &str, place: Place) -> Result<bool, Fault> {
-        check_key(key, place)?;
-        let entries = self.entries.borrow();
-        Ok(entries.0.get(key).is_some_and(|slot| (**slot).is_there()))
+        once(|| {
+            check_key(key, place)?;
+            let entries = self.entries.borrow();
+            Ok(entries.0.get(key).is_some_and(|slot| (**slot).is_there()))
+        })
     }
 
     /// `put(global_state, key, value)`, for the call at `place`.
@@ -140,8 +167,77 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        *entries.slot(key, place)? = Some(value);
-        Ok(())
+        self.put_of(key, "", value, place)
+    }
+
+    /// [`get`](Self::get) of a value of the HGL type `of`, whose Rust type `T` another HGL
+    /// type has too.
+    pub fn get_of<T>(&self, key: &str, of: &'static str, place: Place) -> Result<T, Fault>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        once(|| {
+            let mut entries = self.entries.borrow_mut();
+            let value = entries.slot::<T>(key, of, place)?.clone();
+            value.ok_or(Fault::new("value.missing_key", place))
+        })
+    }
+
+    /// [`put`](Self::put) of a value of the HGL type `of`, in the same way.
+    pub fn put_of<T>(
+        &self,
+        key: &str,
+        of: &'static str,
+        value: T,
+        place: Place,
+    ) -> Result<(), Fault>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        once(|| {
+            let mut entries = self.entries.borrow_mut();
+            *entries.slot(key, of, place)? = Some(value);
+            Ok(())
+        })
+    }
+
+    /// Whether a program may use `key`: that of the run itself fails at `place`. A `get`
+    /// whose failure is a value asks this first, as this one is none (TIME-12).
+    pub fn admits(&self, key: &str, place: Place) -> Result<(), Fault> {
+        check_key(key, place)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Store;
+    use crate::{Fault, Place};
+
+    const AT: Place = Place {
+        file: "store.hgl",
+        line: 1,
+    };
+
+    /// TIME-12, CAP-6: two HGL types of one Rust type are two types of a key, in a copy of
+    /// the store too.
+    #[test]
+    fn a_key_is_bound_to_its_type_in_hgl() {
+        let store = Store::default();
+        let other = Err(Fault::new("store.key_type", AT));
+        assert_eq!(store.put_of("a", "list<i64>", vec![1_i64], AT), Ok(()));
+        for store in [&store, &store.snapshot()] {
+            assert_eq!(store.get_of("a", "list<i64>", AT), Ok(vec![1_i64]));
+            assert_eq!(store.put_of("a", "set<i64>", vec![1_i64], AT), other);
+            assert_eq!(store.put("a", vec![1_i64], AT), other);
+            assert_eq!(store.has("a", AT), Ok(true));
+        }
+        // A read binds the type, and the key stays absent.
+        let missing = Err(Fault::new("value.missing_key", AT));
+        assert_eq!(store.get_of::<Vec<i64>>("b", "set<i64>", AT), missing);
+        assert_eq!(store.put_of("b", "list<i64>", vec![1_i64], AT), other);
+        assert_eq!(store.has("b", AT), Ok(false));
+        let reserved = Err(Fault::new("store.reserved_key", AT));
+        assert_eq!(store.admits("run.output", AT), reserved);
+        assert_eq!(store.admits("a", AT), Ok(()));
     }
 }

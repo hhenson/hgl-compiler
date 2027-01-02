@@ -11,6 +11,17 @@ fn amount_with_fee(price: i64, lots: i64) -> i64 {
     when { return price * lots + 1 }
 }
 
+# TIME-4, TIME-9, END-6: reading must be valid by default. The guard uses
+# the window's previous timestamp.
+fn first_reading(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+
+test a_window_guard_uses_the_previous_timestamp {
+    assert eval first_reading(reading: [1, 2]) == [1, _]
+}
+
 struct Quote { bid: i64 }
 
 # TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.
@@ -21,14 +32,102 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# ERR-14, FN-19. The same for a whole entry of a pack, which is one input.
+fn first_valid(items: ...i64) -> i64 {
+    when valid([]) {
+        let v = items[0]
+        if valid(v) { return v }
+    }
+}
+
+fn first_of_two(a: i64, b: i64) -> i64 => first_valid(a, b)
+
+test reads_a_pack_entry_by_another_name {
+    assert eval first_of_two(a: [_, 2], b: [1, _]) == [_, 2]
+}
+
+# ERR-14, TIME-4. An untyped `let` is another name of the input, read under its guard.
+fn once_valid(price: i64) -> i64 {
+    when valid([]) {
+        let now = price
+        if valid(now) { return now }
+    }
+}
+
+test reads_an_input_by_another_name {
+    assert eval once_valid(price: [_, 2, _]) == [_, 2, _]
+}
+
+# ERR-14, TYPE-12. A signal has no value to read, and its other name is asked as it is.
+fn seen_with(tick: signal, price: i64) -> bool {
+    when valid(price) {
+        let seen = tick
+        return modified(seen)
+    }
+}
+
+# ERR-14, FN-16. The other name of a `ref` parameter designates what the parameter does.
+fn quoted_first(ref quoted: i64, other: i64, first: bool) -> ref i64 {
+    when modified(first) {
+        let same = quoted
+        if first { return same }
+        return other
+    }
+}
+
+test asks_and_designates_by_another_name {
+    assert eval seen_with(tick: [true, _], price: [1, 2]) == [true, false]
+    assert eval quoted_first(quoted: [1, 2, _], other: [5, _, _], first: [true, _, false]) == [1, 2, 5]
+}
+
+# ERR-14, GEN-7. In a generic node, an operator takes a held child as the child itself.
+operator leading<T>(values: list<T>, other: T?) -> T
+impl const fn leading<T>(values: list<T>, other: T?) -> T requires T in {i64, str} => values[0]
+
+fn best_price<T>(prices: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(prices) {
+        let best = prices[0]
+        return leading([best], null)
+    }
+}
+
+test gives_a_held_child_to_an_operator {
+    assert eval best_price(prices: [[7, 8], _]) == [7, _]
+}
+
 # GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
 fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }
 }
 
+# GEN-19b, TIME-9. The written call names the child that the dot reads.
+fn packed_bid<...As>(items: ...{As}) -> i64 {
+    when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }
+}
+
+fn quoted_bid(q: Quote) -> i64 => packed_bid(q: q)
+
+# TIME-1. A child at a live index is checked when the program runs.
+fn lot_at<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) { return items[0][at] }
+}
+
+fn listed_lot(at: i64, lots: list<i64>) -> i64 => lot_at(at, lots)
+
+test reads_a_pack_entrys_child {
+    assert eval quoted_bid(q: [Quote(bid: 1)]) == [1]
+    assert eval listed_lot(at: [1], lots: [[4, 5]]) == [5]
+}
+
 # GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
 fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
+}
+
+# GEN-7, GEN-19b, TIME-9. The guard names the same child as the read.
+struct Market { quote: Quote }
+fn market_bid<T>(book: T) -> i64 requires T == Market {
+    when valid(getattr_(book.quote, "bid")) { return book.quote.bid }
 }
 
 struct TwoSided {
@@ -46,6 +145,12 @@ test a_partial_entry {
 }
 
 struct Wrap<T> { item: T }
+
+# GEN-19b, TIME-9. Only the name awaits the instance.
+fn wrapped_bid<const f: str>(w: Wrap<Quote>) -> i64 {
+    when valid(getattr_(w, f).bid) && valid([]) { return getattr_(w, f).bid }
+}
+fn wrapped_bid_of(w: Wrap<Quote>) -> i64 => wrapped_bid<"item">(w)
 
 # ERR-14, TIME-9. A valid child makes the containing endpoint valid.
 fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
@@ -78,6 +183,7 @@ fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)
 fn guarded_parent_of(w: Wrap<Quote>) -> i64 => guarded_parent<Quote>(w)
 
 test guarded_bid {
+    assert eval wrapped_bid_of(w: [Wrap<Quote>(item: Quote(bid: 7))]) == [7]
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval named_bid_of(q: [Quote(bid: 7)]) == [7]
@@ -86,6 +192,14 @@ test guarded_bid {
 
 fn told(price: i64) {
     when { write("priced\n", .err, flush: true) }
+}
+# CTRL-5, FN-7. A block of its own in a handler: `fee` ends with it.
+fn noted(price: i64) -> i64 {
+    when {
+        { let fee = price + 1
+            write(format("fee {}\n", fee), .err) }
+        return price
+    }
 }
 fn priced(price: i64) -> i64 {
     told(price)
@@ -119,6 +233,7 @@ test wakes {
     assert eval amount_with_fee([2, 3], [4, 5]) == [9, 16]
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
+    assert eval noted(price: [2, 3]) == [2, 3]
 }
 
 test sink_retention {
@@ -131,6 +246,39 @@ test sink_retention {
     assert raises("numeric.division_by_zero") {
         eval checked(price: [2, 0])
     }
+    assert eval kept_inputs(ids: [{1, 2}], quote: [Level(bid: 1.0, ask: 2.0)], price: [2, 3]) == [2, 3]
+}
+
+# FN-3, IDX-8. Equal calls of a sink in one graph are one node. The store
+# counts its runs, read a tick later.
+fn month_noted(month: i64) {
+    inject global_state
+    start {
+        if !has(global_state, "months") { put(global_state, "months", 0) }
+    }
+    when { put(global_state, "months", get<i64>(global_state, "months") + 1) }
+}
+fn months_noted(ask: bool) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "months") }
+}
+fn month_twice(day: date, ask: bool) -> i64 {
+    month_noted(day.month)
+    month_noted(day.month)
+    return months_noted(ask)
+}
+fn month_in_branch(day: date, on: bool, ask: bool) -> i64 {
+    month_noted(day.month)
+    if on { month_noted(day.month) }
+    return months_noted(ask)
+}
+
+test equal_sinks_run_once {
+    assert eval month_twice(day: [@2024-02-28, _], ask: [_, true]) == [_, 1]
+}
+
+test a_branch_has_its_own_sink {
+    assert eval month_in_branch(day: [@2024-02-28, _], on: [true, _], ask: [_, true]) == [_, 2]
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */
@@ -149,6 +297,18 @@ test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
 }
 
+# FN-15, LIST-1, LIST-2. Each argument is read before the list grows.
+const fn stepped(first: i64) -> list<i64> {
+    var steps = [first]
+    append(steps, steps[0] + 1)
+    extend(steps, steps)
+    return steps
+}
+
+test a_list_grown_from_itself {
+    assert stepped(4) == [4, 5, 4, 5]
+}
+
 # TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.
 fn inspected(price: i64) -> bool {
     state seen: bool = false
@@ -159,6 +319,17 @@ fn inspected(price: i64) -> bool {
         seen = modified()
     }
     when { return seen }
+}
+
+# TIME-3, TIME-11. An alarm alone has no input modification.
+fn alarm_only() -> tuple<bool, bool> {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return (modified(), modified([])) }
+}
+
+test alarm_only_questions {
+    assert eval alarm_only() == [_, (false, true)]
 }
 
 fn switched(enabled: bool, price: i64) -> i64 {
@@ -183,10 +354,61 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# TYPE-11, ERR-14, GEN-7. A duration window can tick on departure alone.
+fn arrival_at<const W: duration>(d: dict<str, rolling_window<i64, W, 1s>>) -> i64? {
+    when modified(d["a"]) { return delta_value(d["a"]) }
+}
+
+# END-3, END-9. Arrivals can be read before the minimum.
+fn arrived(prices: rolling_window<i64, 2>) -> i64 {
+    when modified(prices) {
+        let fresh: result<i64, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+    }
+}
+# ERR-14, TYPE-14. The success can be the `i64?` of the arrival. With none, the read fails.
+fn arrived_or(ask: bool, prices: rolling_window<i64, 2>, const missing: i64) -> i64? {
+    when modified(ask) && valid(prices) {
+        let fresh: result<i64?, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+        return missing
+    }
+}
 fn left(price: i64) -> i64 => dropped(last_two(price))
 
+# ERR-14, TYPE-16g. With no departure the read fails. A null that left is no change.
+fn last_readings(reading: i64?) -> rolling_window<i64?, 2, 1> {
+    when { return reading }
+}
+fn departed(readings: rolling_window<i64?, 2, 1>) -> str {
+    when modified(readings) {
+        let gone: result<delta<i64?>?, error> = removed_value(readings)
+        if is_ok(gone) {
+            if gone.value == null { return "a null" }
+            return "a number"
+        }
+        return "none"
+    }
+}
+fn departures(reading: i64?) -> str => departed(last_readings(reading))
+
+# TIME-7. Read the updated window and replace this cycle's arrival.
+fn adjusted(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = price
+        let held: list<i64> = out
+        return held[0] + price
+    }
+}
+
 test leaves_a_window {
+    # TST-16. A window trace shows arrivals.
+    assert eval adjusted([2, 5, 6]) == [4, 9, 15]
+    assert eval arrived([1, _, 3]) == [1, _, 3]
+    assert eval arrived_or(ask: [true, true, true], prices: [1, _, 3], missing: -1) == [1, -1, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
+    assert eval departures([null, 7, 8, 9]) == ["none", "none", "a null", "a number"]
 }
 
 fn risen(prices: rolling_window<i64, 2>) -> i64 {
@@ -198,6 +420,53 @@ fn window_size(prices: rolling_window<i64, 2>) -> i64 {
 }
 fn sizes_held(price: i64) -> i64 => window_size(last_two(price))
 
+# TYPE-5, TIME-7, TIME-9. A node gives a struct whole, and another reads its fields.
+struct Level {
+    bid: f64
+    ask: f64
+}
+fn level(price: f64) -> Level {
+    when { return Level(bid: price - 1.0, ask: price + 1.0) }
+}
+fn middle(quote: Level) -> f64 {
+    when all_valid(quote) { return (quote.bid + quote.ask) / 2.0 }
+}
+fn middle_of(price: f64) -> f64 => middle(level(price))
+fn sum_of(sizes: list<f64, 3>) -> f64 {
+    when all_valid(sizes) {
+        var sum = 0.0
+        for size in sizes { sum += size }
+        return sum
+    }
+}
+
+# TYPE-5, TYPE-14, TIME-9. A field can be an enum, optional or a list.
+enum BookSide { bids, offers }
+struct Depth {
+    side: BookSide
+    note: str?
+    sizes: list<i64, 2>
+}
+fn behind_best(depth: Depth) -> i64 {
+    when valid(depth.sizes[1]) { return depth.sizes[1] }
+}
+fn depth_note(depth: Depth) -> str? {
+    when all_valid(depth) { return depth.note }
+}
+
+test reads_fields_of_each_kind {
+    assert eval behind_best(depth: [
+        Depth(side: BookSide.bids, note: null, sizes: [5, 3]),
+        delta<Depth>(sizes: delta<list<i64, 2>>(updated: {1: 4})),
+    ]) == [3, 4]
+    assert eval depth_note(depth: [Depth(side: BookSide.offers, note: "thin", sizes: [5, 3])]) == ["thin"]
+}
+
+test reads_the_parts {
+    assert eval middle_of(price: [5.0, 6.0]) == [5.0, 6.0]
+    assert eval sum_of(sizes: [[1.0, 2.0, 3.0]]) == [6.0]
+}
+
 test reads_a_window {
     assert eval rise(price: [1, 2, 5]) == [_, 1, 3]
     assert eval sizes_held(price: [1, 2, 5]) == [_, 2, 2]
@@ -207,6 +476,11 @@ fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64 {
     when modified(first) && valid(first) {
         if first { return low }
         return high
+    }
+}
+fn offered(on: bool, price: i64) -> ref i64 {
+    when modified(on) && valid(on) {
+        if on { return price }
     }
 }
 fn ticks(tick: signal) -> i64 {
@@ -228,10 +502,38 @@ fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
 
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
-    assert eval ticks_of(price: [5, _, 5]) == [1, _, 2]
+    assert eval offered(on: [false, true, _], price: [1, 2, 3]) == [_, 2, 3]
+    assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
+}
+
+# FN-16, END-10. A saved reference stays with the entry that the key had. A result that
+# names an ordinary input goes on with the key.
+fn followed_price(price: i64) -> i64 { when { return price } }
+fn saved_price(take: bool, ref price: i64) -> ref i64 { when modified(take) { return price } }
+fn kept_bid(take: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(saved_price(take, book[k].bid))
+fn current_bid(on: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(offered(on, book[k].bid))
+
+# MAP-8, TIME-10. A key of `ks` without an entry has no reference until the entry comes.
+fn entry_changes(ref price: i64) -> i64 {
+    state number: i64 = 0
+    when modified(price) && valid([]) {
+        number += 1
+        return number
+    }
+}
+fn changes_by_key(ks: set<i64>, prices: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(entry_changes, prices)
+
+test references_to_entries {
+    assert eval kept_bid(take: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, _]
+    assert eval current_bid(on: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, 9]
+    assert eval changes_by_key(ks: [{1, 2}], prices: [{2: 20}, _, {1: 10, 2: 20}, {2: 20}, {1: 11, 2: 20}]) ==
+        [{2: 1}, _, delta<dict<i64, i64>>(updated: {1: 1}), _, delta<dict<i64, i64>>(updated: {1: 2})]
 }
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
+
+# TIME-1, SET-1. A node reads the whole dictionary to get its keys.
+fn quoted_keys(book: dict<str, TwoSided>) -> set<str> { when { return keys(book) } }
 
 fn hold_book(poke: i64, ref book: dict<str, i64>) -> ref dict<str, i64> {
     when modified(poke) { return book }
@@ -254,6 +556,9 @@ fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(
 fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
 
 test the_keys {
+    assert raises("value.unset_read") {
+        eval quoted_keys(book: [delta<dict<str, TwoSided>>(updated: {"a": delta<TwoSided>(bid: 7)})])
+    }
     assert eval names(book: [{"a": 1}, {"a": 2}]) == [{"a",}, _]
     assert eval saved_book_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
     assert eval saved_keys_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
@@ -278,6 +583,13 @@ fn retain<T>(input: T) { when modified([]) { } }
 
 fn checked(price: i64) -> i64 {
     retain(checked_price(price))
+    return price
+}
+
+# GEN-2, FN-3. The sink has an instance for a set and for a struct too.
+fn kept_inputs(ids: set<i64>, quote: Level, price: i64) -> i64 {
+    retain(ids)
+    retain(quote)
     return price
 }
 
@@ -324,3 +636,203 @@ test an_entry_given_another_connection {
     assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
 }
+
+# SOURCE-1, SOURCE-2, GEN-7. The cache is initialized before the block.
+fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
+    cache n: i64 = 7
+    { yield t: n }
+}
+
+test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
+
+# SOURCE-1, CAP-3. The body reads the clock before the value is out.
+fn stamped_source() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+
+test a_source_reads_its_clock {
+    assert eval{start: @2026-01-05T09:30:00Z} stamped_source() == [_, @2026-01-05T09:30:00Z]
+}
+
+# TIME-3, EXPR-6. On the first tick the output has no value yet.
+fn ordered(n: i64) -> i64 {
+    inject out
+    when 12 // n > 0 && valid(out) { return 1 }
+    when { return 7 }
+}
+
+test output_guard_order {
+    assert raises("numeric.division_by_zero") { eval ordered([0]) }
+}
+
+# TIME-7, TIME-3. Only a write to the ask wakes its reader.
+fn bid_first(price: f64) -> Level {
+    inject out
+    when {
+        out.bid = price
+        if price > 2.0 { out.ask = out.bid + 1.0 }
+    }
+}
+fn ask_seen(price: f64) -> f64 {
+    let q = bid_first(price)
+    return q.ask
+}
+test writes_one_field {
+    assert eval ask_seen([1.0, 5.0, 1.0, 3.0]) == [_, 6.0, _, 4.0]
+}
+
+# TIME-1, TIME-7. A snapshot needs both prices. Forwarding needs only a change.
+fn saved_level(q: Level) -> Level {
+    when all_valid(q) {
+        var saved = q
+        return saved
+    }
+}
+fn forwarded_level(q: Level) -> Level { when { return delta_value(q) } }
+# TIME-1, TIME-7. Both a matching return and a nullable field pass on the change.
+fn relay_level(q: Level) -> Level { when { return q } }
+# TYPE-14, TIME-7. A null leaves the optional atomic field out.
+struct Tagged {
+    lots: i64
+    tags: atomic<list<i64>>?
+}
+fn tagged(lots: i64, tags: list<i64>?) -> Tagged {
+    inject out
+    when {
+        out.lots = lots
+        out.tags = tags
+    }
+}
+fn has_tags(t: Tagged) -> bool { when modified(t) { return valid(t.tags) } }
+fn kept_tags(lots: i64, tags: list<i64>?) -> bool => has_tags(tagged(lots, tags))
+test a_null_withdraws_a_field {
+    assert eval kept_tags(lots: [1, 2], tags: [[7], null]) == [true, false]
+}
+
+struct LevelBook { quote: Level? }
+fn publish_level(q: Level) -> LevelBook {
+    inject out
+    when { out.quote = q }
+}
+fn relayed_bid(price: f64) -> f64 => publish_level(relay_level(bid_first(price))).quote.bid
+# TIME-7. A child passes on its own change, and nothing when only the depth ticks.
+struct Ladder {
+    main: Level
+    depth: i64
+}
+fn main_level(ladder: Ladder) -> Level { when valid(ladder.main) { return ladder.main } }
+fn snapshot(price: f64) -> Level => saved_level(bid_first(price))
+fn changes_only(price: f64) -> Level => forwarded_level(bid_first(price))
+
+# TIME-7e, TIME-7g. A change that only takes the bid adds no key for a new name.
+fn filed_level(name: str, q: Level) -> dict<str, Level> {
+    inject out
+    when { out[name] = q }
+}
+fn has_levels(name: str, book: dict<str, Level>) -> bool { when modified(name) && valid([]) { return valid(book) } }
+fn any_filed(name: str, q: Level) -> bool => has_levels(name, filed_level(name, q))
+test a_forwarded_change_adds_a_key_only_with_a_value {
+    let first = Level(bid: 1.0, ask: 2.0)
+    assert eval filed_level(name: ["a", "b"], q: [first, delta<Level>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval any_filed(name: [_, "b"], q: [first, delta<Level>(removed: {"bid",})]) == [_, false]
+}
+
+test a_snapshot_and_a_forwarded_change {
+    assert eval relayed_bid([1.0, 5.0, 2.0]) == [1.0, 5.0, 2.0]
+    assert eval snapshot([1.0, 5.0, 2.0]) == [_, Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0, ask: 6.0)]
+    assert eval changes_only([1.0, 5.0, 2.0]) == [delta<Level>(bid: 1.0), Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0)]
+    assert eval main_level([delta<Ladder>(main: delta<Level>(bid: 1.0)), delta<Ladder>(depth: 2)]) == [delta<Level>(bid: 1.0), _]
+}
+
+# TYPE-14, TIME-9a.3. An omitted list never publishes a length.
+struct Recent { prices: rolling_window<i64, 2> }
+# TIME-7, TIME-9, TYPE-11. The field is valid on tick one. Its window needs two samples.
+fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices) { return r } }
+fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
+fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
+
+# TIME-7, TYPE-9, ERR-14. Each name has its own window. One entry passes on its arrivals.
+fn last_named(name: str, price: i64) -> dict<str, rolling_window<i64, 2>> {
+    when modified(price) { return delta<dict<str, rolling_window<i64, 2>>>(updated: {name: price}) }
+}
+fn hall_window(d: dict<str, rolling_window<i64, 2>>) -> rolling_window<i64, 2> {
+    when valid(d["hall"]) {
+        let w = d["hall"]
+        return w
+    }
+}
+fn hall_prices(name: str, price: i64) -> rolling_window<i64, 2> =>
+    hall_window(last_named(name, price))
+test an_entry_passes_on_its_arrivals {
+    assert eval hall_prices(name: ["hall", "lab", "hall"], price: [1, 9, 3]) == [1, _, 3]
+}
+
+test a_list_of_window_structs {
+    assert eval forwarded_rise([1, 3, 6]) == [_, _, 3]
+    assert eval recent_count(xs: null) == []
+}
+
+# FN-19, TIME-1, TIME-7: ordinary admission suffices to relay a fixed list.
+fn relay_first_pair<...As>(wake: i64, items: ...As) -> list<i64, 2> {
+    when { return items[0] }
+}
+
+fn relay_pair(wake: i64, first: list<i64, 2>) -> list<i64, 2> =>
+    relay_first_pair(wake, first)
+
+test a_packed_pair_passes_on_only_its_change {
+    assert eval relay_pair(wake: [1, 2, 3, 4], first: [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]) == [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]
+}
+
+# TYPE-10, TYPE-16: a list that grows, its change of size, and one that a node shortens.
+fn lots_held(lots: list<i64>) -> i64 {
+    when {
+        var sum = 0
+        for size in lots { sum += size }
+        return sum
+    }
+}
+fn lots_resized(lots: list<i64>) -> i64? {
+    when modified(lots) { return delta_value(lots).size_modified }
+}
+fn last_dropped(lot: i64) -> list<i64> {
+    when {
+        if lot < 0 { return delta<list<i64>>(size_modified: -1) }
+        return [lot, lot + 1]
+    }
+}
+test growing_list {
+    assert eval lots_held([[1, 2], delta<list<i64>>(updated: {2: 5})]) == [3, 8]
+    assert eval lots_resized([[1, 2], delta<list<i64>>(updated: {0: 5}), [1]]) == [2, null, 1]
+    assert eval last_dropped([4, -1]) == [[4, 5], [4]]
+}
+
+# TYPE-9, TIME-9: a null in place of a struct, and what a reader finds.
+struct Spread {
+    bid: f64
+    ask: f64
+}
+fn quoted_spread(bid: f64) -> Spread? {
+    when {
+        if bid < 0.0 { return null }
+        return Spread(bid: bid, ask: bid + 1.0)
+    }
+}
+fn width(quote: Spread?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return 0.0 } else { return quote.ask - quote.bid }
+    }
+}
+fn offered_width(bid: f64) -> f64 => width(quoted_spread(bid))
+test nullable_struct { assert eval offered_width([2.0, -1.0, 3.0]) == [1.0, 0.0, 1.0] }

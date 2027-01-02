@@ -13,10 +13,10 @@ fn tool() -> &'static Path {
     hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")
 }
 
-/// #3706: the audit's path walk is shared, and lies outside the build
-/// tool's own sources. Every other input is the checkout's.
+/// #3706: the audit's stamp reader and path walk are shared, and lie
+/// outside the build tool's own sources. Every other input is the checkout's.
 #[test]
-fn native_key_tracks_the_shared_path_resolver() {
+fn native_key_tracks_the_shared_stamp_and_path_crate() {
     let scratch = tempfile::tempdir().unwrap();
     let copy = scratch.path();
     let checkout = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
@@ -32,11 +32,23 @@ fn native_key_tracks_the_shared_path_resolver() {
         copy.join("crates/hgl_build_tool"),
     )
     .unwrap();
-    let resolver = copy.join("crates/resolve_path.rs");
-    let source = fs::read_to_string(checkout.join("crates/resolve_path.rs")).unwrap();
+    let shared = Path::new("crates/hgl_stamp_and_path");
+    let files = [
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/resolve_path.rs",
+        "src/sdk_stamp.rs",
+    ];
+    fs::create_dir_all(copy.join(shared).join("src")).unwrap();
+    for file in files {
+        fs::copy(
+            checkout.join(shared).join(file),
+            copy.join(shared).join(file),
+        )
+        .unwrap();
+    }
     // A missing probe is no error for this target, so no toolchain is needed.
-    let key = |text: &str| {
-        fs::write(&resolver, text).unwrap();
+    let key = || {
         let output = Command::new(tool())
             .current_dir(copy)
             .args(["native-key", "--target", "aarch64-apple-darwin"])
@@ -59,9 +71,15 @@ fn native_key_tracks_the_shared_path_resolver() {
         assert!(output.status.success(), "{output:?}");
         output.stdout
     };
-    let original = key(&source);
-    assert_eq!(key(&source), original);
-    assert_ne!(key(&format!("{source}// edited\n")), original);
+    let original = key();
+    assert_eq!(key(), original);
+    for file in files {
+        let path = copy.join(shared).join(file);
+        let source = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{source}\n")).unwrap();
+        assert_ne!(key(), original, "{file}");
+        fs::write(&path, source).unwrap();
+    }
 }
 
 #[test]

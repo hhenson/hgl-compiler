@@ -61,7 +61,7 @@ pub enum Scalar {
 
 impl Scalar {
     /// Every scalar, in the order the language lists them.
-    const ALL: [Scalar; 15] = [
+    pub(crate) const ALL: [Scalar; 15] = [
         Scalar::Bool,
         Scalar::I64,
         Scalar::F64,
@@ -448,6 +448,11 @@ pub enum Type {
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
+    /// To be inferred, which is not [`Type::Unknown`]: nothing has been
+    /// reported of it. A reader that asks only whether a type is known uses
+    /// [`Type::is_untold`], which is true of both. Equality and `Debug` tell
+    /// them apart.
+    Hole,
 }
 
 /// GEN-13: each requirement can wrap the previous instance's type in
@@ -556,6 +561,7 @@ impl Clone for Type {
             Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
+            Self::Hole => Self::Hole,
         }
     }
 }
@@ -658,6 +664,12 @@ impl FunctionType {
 }
 
 impl Type {
+    /// True for a type that nothing has told: [`Type::Unknown`] and
+    /// [`Type::Hole`].
+    pub fn is_untold(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
+    }
+
     /// TYPE-10: `list<T>` and `list<T, unbounded>` are one type.
     pub fn list(element: Type, size: Option<Constant>) -> Self {
         Self::List {
@@ -674,6 +686,27 @@ impl Type {
         }
     }
 
+    /// TIME-7: True where an input of this type is passed on as the delta it
+    /// received: one that has children, membership or arrivals, or the
+    /// nullable of such a type (TYPE-9, TYPE-11). Any other publishes whole.
+    pub fn passes_delta(&self) -> bool {
+        let held = match self {
+            Type::Nullable(held) => held,
+            ty => ty,
+        };
+        matches!(
+            held,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } | Type::Tuple(_)
+                | Type::List { .. }
+                | Type::Dict { .. }
+                | Type::Set(_)
+                | Type::RollingWindow { .. }
+        )
+    }
+
     /// True when `test` holds of this type or of a type inside it, at
     /// any depth: an element, a key, a value, a cell, a generic
     /// argument. `constant` is asked of each constant inside it: a
@@ -685,6 +718,37 @@ impl Type {
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
         self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
+    /// its identity even when nested inside another value.
+    pub fn contains_window_delta(&self) -> bool {
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
+        // The inner search already visits every type inside a delta.
+        self.any_part_within(
+            &|ty| matches!(ty, Type::Delta(of) if of.any_part(&window, &|_| false)),
+            &|_| false,
+            &|ty| !matches!(ty, Type::Delta(_)),
+        )
+    }
+
+    /// True when `test` holds of a declaration, by its module and position, that
+    /// this type names at any depth: a struct's or an enum's, in a type argument
+    /// or a constant that is a type too, and the enum of a constant member.
+    pub fn names_declaration(&self, test: &dyn Fn((usize, usize)) -> bool) -> bool {
+        self.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if test((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => ty.names_declaration(test),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| test(of.declared))
+                }
+                _ => false,
+            },
+        )
     }
 
     /// [`Type::any_part`] that looks inside a part only where `enter`
@@ -736,7 +800,8 @@ impl Type {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => false,
+            | Type::Unknown
+            | Type::Hole => false,
         }
     }
 
@@ -795,20 +860,24 @@ impl Type {
     /// stays as written, and is formed again, here, when the parameter is
     /// replaced.
     pub fn atomic(payload: Type) -> Type {
-        let whole = match &payload {
+        if payload.is_own_atomic() {
+            payload
+        } else {
+            Type::Atomic(Box::new(payload))
+        }
+    }
+
+    /// TYPE-9: whether `atomic` of this type is this type ([`Type::atomic`]).
+    pub(crate) fn is_own_atomic(&self) -> bool {
+        match self {
             Type::Scalar(_) | Type::Error | Type::Result { .. } | Type::Atomic(_) => true,
             Type::Named {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
             } => true,
             Type::Delta(of) => is_settled_own_delta(of),
-            Type::Nullable(inner) => !matches!(Type::atomic((**inner).clone()), Type::Atomic(_)),
+            Type::Nullable(inner) => !matches!(**inner, Type::Atomic(_)) && inner.is_own_atomic(),
             _ => false,
-        };
-        if whole {
-            payload
-        } else {
-            Type::Atomic(Box::new(payload))
         }
     }
 
@@ -844,33 +913,50 @@ impl Type {
     /// is known", and it is formed again, here, when the parameter is
     /// replaced.
     pub fn delta(of: Type) -> Type {
-        match of {
+        of.formed_delta()
+            .unwrap_or_else(|| Type::Delta(Box::new(of)))
+    }
+
+    /// The type that `delta` of this type is ([`Type::delta`]), and `None`
+    /// where that is a type of its own or waits for a parameter. What it gives
+    /// for a `Type::Delta(of)` has fewer parts than that, so a walk that forms
+    /// it again ends, also where a part is not known and so is not equal to
+    /// itself (ERR-9).
+    pub(crate) fn formed_delta(&self) -> Option<Type> {
+        match self {
             // "A scalar, an enum, a `result`, an `error`, a native type,
             // a delta that is a type of its own: T itself".
-            Type::Scalar(_) | Type::Error | Type::ErrorContext | Type::Result { .. } => of,
+            Type::Scalar(_) | Type::Error | Type::ErrorContext | Type::Result { .. } => {
+                Some(self.clone())
+            }
             Type::Named {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
-            } => of,
-            Type::Delta(ref inner) if is_settled_own_delta(inner) => of,
+            } => Some(self.clone()),
+            // One held as it was written is formed first.
+            Type::Delta(inner) => match inner.formed_delta() {
+                Some(formed) => Some(Type::delta(formed)),
+                None => is_settled_own_delta(inner).then(|| self.clone()),
+            },
             // "`atomic<V>`, V not nullable: V: an atomic publishes whole";
             // "`atomic<W?>`, W an ordinary value type: a type of its own,
             // an optional, with the property `value`, a `W?`".
-            Type::Atomic(value) => match value.as_ref() {
+            Type::Atomic(value) => match **value {
                 Type::Nullable(_)
                 | Type::Parameter { .. }
                 | Type::PackMember { .. }
-                | Type::Unknown => Type::Delta(Box::new(Type::Atomic(value))),
-                _ => *value,
+                | Type::Unknown
+                | Type::Hole => None,
+                _ => Some((**value).clone()),
             },
             // "`rolling_window<V, Max, Min>`: V: the value that arrived;
             // for a nullable V, `delta<atomic<V>>`, the optional of the
             // row for `atomic<W?>` (`delta<V>` for a scalar V, by TYPE-9),
             // so that a null that arrives is told from no change (TYPE-11)".
             // For every V (concrete or generic), that is `delta<atomic<V>>`.
-            Type::RollingWindow { value, .. } => Type::delta(Type::atomic(*value)),
+            Type::RollingWindow { value, .. } => Some(Type::delta(Type::atomic((**value).clone()))),
             // `delta<tuple<>>` is `tuple<>` itself: no position can change.
-            Type::Tuple(ref elements) if elements.is_empty() => of,
+            Type::Tuple(elements) if elements.is_empty() => Some(self.clone()),
             // "`V?`, V an ordinary value type: a type of its own, an
             // optional, with the property `value`, a `delta<V>?`: null
             // for a published null"; where V is none, "the `?` marks an
@@ -879,11 +965,11 @@ impl Type {
             // An `atomic<T>` waits for its T, which can make it an ordinary
             // value (TYPE-9). A wrapper deeper in V is not looked for here: an
             // input's own delta asks the analyser (`values::omission_removed`).
-            Type::Nullable(ref inner) => match of.omission_removed() {
+            Type::Nullable(_) => match self.omission_removed() {
                 published @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
-                    Type::delta(published.clone())
+                    Some(Type::delta(published.clone()))
                 }
-                _ => Type::Delta(Box::new(Type::Nullable(inner.clone()))),
+                _ => None,
             },
             // A type of its own; one not yet known; and one that has no
             // delta, a `signal`, which is reported where it is written
@@ -897,7 +983,6 @@ impl Type {
                 kind: NamedKind::Struct,
                 ..
             }
-            | Type::Delta(_)
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::Signal
@@ -907,7 +992,8 @@ impl Type {
             | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => Type::Delta(Box::new(of)),
+            | Type::Unknown
+            | Type::Hole => None,
         }
     }
 
@@ -932,9 +1018,11 @@ impl Type {
 /// whether it normalizes to another type.
 fn is_settled_own_delta(of: &Type) -> bool {
     match of {
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
-        Type::RollingWindow { .. } => false,
+        // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
+        // whose delta is its payload. Keep outer delta and atomic until then.
+        Type::StripNull(_) | Type::RollingWindow { .. } => false,
         _ => true,
     }
 }
@@ -1008,6 +1096,22 @@ pub struct ProjectionType {
     pub dictionary: Option<Box<ConstantValue>>,
 }
 
+/// EXPR-9: the origin of a set member or dictionary key stays with it
+/// when the collection is sorted and generic arguments are substituted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryOrigin {
+    /// The source position determines which dictionary value is last.
+    pub at: Location,
+    /// A local or ordinary parameter read is never a written constant.
+    pub local: bool,
+}
+
+impl From<Location> for EntryOrigin {
+    fn from(at: Location) -> Self {
+        Self { at, local: false }
+    }
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -1065,6 +1169,9 @@ pub enum ConstantValue {
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
     /// `Zero("nan")` and `Zero(2)` may all come to `nan` of `Zero`.
     Member(MemberOf),
+    /// TYPE-5, GEN-8: an inline struct, with its applied type and
+    /// each field in declaration order, independent of argument order.
+    Struct(Box<Type>, Vec<(String, ConstantValue)>),
     /// A `list<T>`, its elements in order.
     List(Vec<ConstantValue>),
     /// A resolved `set<str>`, including a set of names for FN-8. The
@@ -1074,11 +1181,11 @@ pub enum ConstantValue {
     Tuple(Vec<ConstantValue>),
     /// A `set<T>` that is no resolved `set<str>`, its members in the order
     /// [`ConstantValue::set`] gives them, and where each is written.
-    Set(Vec<ConstantValue>, Vec<Location>),
+    Set(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
     /// order [`ConstantValue::dictionary`] gives them, and where each is
     /// written.
-    Dict(Vec<ConstantValue>, Vec<Location>),
+    Dict(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:
@@ -1114,9 +1221,17 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-10: collection nesting and lengths retained when struct
+        /// payloads are held by name. Used only for checking list sizes.
+        shape: Option<std::sync::Arc<ConstantValue>>,
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,
+        /// GEN-8, EXPR-5: the constant written as a generic argument, by its
+        /// module and declaration, where its value is this one: `M` of
+        /// `const M: Base? = CHILD`. The argument is held to the type `M` is
+        /// declared with. It is no part of which constant this is.
+        alias: Option<Box<(usize, usize)>>,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once
@@ -1142,6 +1257,15 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// GEN-5, OPS-12: an operand of a comparison of two scalars, or of two
+    /// members of an enum, for which a `compare_` that the program declares
+    /// may be selected. It stands around both operands of a
+    /// [`ConstantValue::Binary`] and nowhere else. The comparison then waits
+    /// for the selection in the scope that reads it, where core's order
+    /// would be a guess. `ConstantValue::compared_operand` makes one.
+    /// TST-1: with the position of the module whose test wrote it, if one did.
+    /// In a type an instance settles it far from that test.
+    Compared(Box<ConstantValue>, Option<usize>),
     /// An `if` whose guard names a generic value parameter: the guard, the
     /// value where it holds and the value where it does not. An instance
     /// gives the guard its value and takes the one that selects (GEN-7,
@@ -1175,7 +1299,16 @@ pub enum ConstantValue {
     DeferredTypeQuery(Location),
     /// A deferred query supplied by a bare struct application. Its lexical
     /// environment uses the defaults already applied to preceding parameters.
-    DeferredDefaultQuery(Location),
+    /// Or a default there that compares two struct constants, by where its
+    /// parameter is declared (`Program::bare_default`).
+    DeferredDefaultQuery {
+        /// Where the default is written, or its parameter is declared.
+        at: Location,
+        /// The struct's name where it is applied, for a default that names a
+        /// generic parameter: a failure is that application's (GEN-2d, item 7).
+        /// `None` for what is reported where it is written.
+        applied_at: Option<Location>,
+    },
     /// Not valued: a constant whose value this compiler does not work
     /// out (an operation that overflows, a date moved by a tenor), or
     /// what is no constant at all. It is equal to nothing and unequal to
@@ -1301,6 +1434,61 @@ impl fmt::Display for Type {
 }
 
 impl Type {
+    /// The type as a sentence names one: "a `str`", "an `i64`".
+    pub fn with_article(&self) -> String {
+        let text = self.to_string();
+        // `f64` (including `f64?`) is said with its letter's name, and `_` is no word.
+        let vowel = text.trim_end_matches('?') == "f64"
+            || text.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+        format!("{} `{text}`", if vowel { "an" } else { "a" })
+    }
+}
+
+impl FunctionType {
+    /// The type as source writes it, such as `fn(x: i64) -> str`.
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
+        if self.value {
+            f.write_str("const ")?;
+        }
+        f.write_str("fn(")?;
+        let written = self
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+        for (index, parameter) in written.enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            match parameter {
+                FunctionParameter::Fixed { name, ty } => {
+                    if let Some(name) = name {
+                        write!(f, "{name}: ")?;
+                    }
+                    write!(f, "{}", ty.with_aliases(alias))?;
+                }
+                FunctionParameter::Declared(parameter) => parameter.fmt_with_aliases(f, alias)?,
+            }
+        }
+        if let Some(pack) = &self.named_pack {
+            if !self.parameters.is_empty() {
+                f.write_str(", ")?;
+            }
+            write!(f, "...{{{}}}", pack.name)?;
+        }
+        f.write_str(")")?;
+        if let Some(result) = &self.result {
+            let mode = if self.reference { "ref " } else { "" };
+            write!(f, " -> {mode}{}", result.with_aliases(alias))?;
+        }
+        Ok(())
+    }
+}
+
+impl Type {
     fn fmt_with_aliases<'a>(
         &'a self,
         f: &mut fmt::Formatter<'_>,
@@ -1404,44 +1592,7 @@ impl Type {
             Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
             Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
-            Type::Function(function) => {
-                if function.value {
-                    f.write_str("const ")?;
-                }
-                f.write_str("fn(")?;
-                let written = function
-                    .parameters
-                    .iter()
-                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
-                for (index, parameter) in written.enumerate() {
-                    if index != 0 {
-                        f.write_str(", ")?;
-                    }
-                    match parameter {
-                        FunctionParameter::Fixed { name, ty } => {
-                            if let Some(name) = name {
-                                write!(f, "{name}: ")?;
-                            }
-                            write!(f, "{}", ty.with_aliases(alias))?;
-                        }
-                        FunctionParameter::Declared(parameter) => {
-                            parameter.fmt_with_aliases(f, alias)?
-                        }
-                    }
-                }
-                if let Some(pack) = &function.named_pack {
-                    if !function.parameters.is_empty() {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "...{{{}}}", pack.name)?;
-                }
-                f.write_str(")")?;
-                if let Some(result) = &function.result {
-                    let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
-                }
-                Ok(())
-            }
+            Type::Function(function) => function.fmt_with_aliases(f, alias),
             Type::Nullable(inner) => match inner.as_ref() {
                 Type::Keyed(base, parts) => write!(
                     f,
@@ -1459,7 +1610,7 @@ impl Type {
             ),
             Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
             Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
-            Type::Unknown => f.write_str("_"),
+            Type::Unknown | Type::Hole => f.write_str("_"),
         }
     }
     pub(crate) fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
@@ -2312,8 +2463,27 @@ impl fmt::Display for GenericParameter {
                     (minimum, Some(maximum)) => write!(f, "{{{minimum}:{maximum}}}"),
                 }
             }
-            GenericKind::Value(Type::Unknown) => write!(f, "const {}", self.name),
+            GenericKind::Value(Type::Unknown | Type::Hole) => write!(f, "const {}", self.name),
             GenericKind::Value(ty) => write!(f, "const {}: {ty}", self.name),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_article_uses_an_for_f64_and_nullable_f64() {
+        let f64_ty = Type::Scalar(Scalar::F64);
+        let i64_ty = Type::Scalar(Scalar::I64);
+        let str_ty = Type::Scalar(Scalar::Str);
+        assert_eq!(f64_ty.with_article(), "an `f64`");
+        assert_eq!(Type::Nullable(Box::new(f64_ty)).with_article(), "an `f64?`");
+        assert_eq!(i64_ty.with_article(), "an `i64`");
+        assert_eq!(Type::Nullable(Box::new(i64_ty)).with_article(), "an `i64?`");
+        assert_eq!(str_ty.with_article(), "a `str`");
+        assert_eq!(Type::Nullable(Box::new(str_ty)).with_article(), "a `str?`");
+        assert_eq!(Type::Unknown.with_article(), "a `_`");
     }
 }

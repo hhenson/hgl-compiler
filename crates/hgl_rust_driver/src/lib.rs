@@ -2,7 +2,7 @@
 //! `--target hgl-rust`.
 //!
 //! It hands the program to the transpiler (`hgl_rust`), writes what comes back
-//! as a Cargo workspace (`workspace`, `manifests`), has Cargo build that with
+//! as a Cargo workspace (`workspace`, `manifests`, `profile`), has Cargo build that with
 //! no network (`cargo`), and has the shared runner launch the tests
 //! (`hgl_driver::launch`). The other commands are not there yet, and say so.
 //!
@@ -14,6 +14,7 @@
 
 mod cargo;
 mod manifests;
+mod profile;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -27,20 +28,19 @@ use hgl_analyser::Program;
 use hgl_diagnostics::{Category, Diagnostics, Severity};
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
-use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::launch::{Host, print_cases, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::{
-    Warnings, count, print_empty_test_selection, print_problems, print_report,
-    report as print_diagnostics,
+    Warnings, count, print_empty_test_selection, print_report, report as print_diagnostics,
 };
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, outln};
-use hgl_lower::Lowered;
+use hgl_lower::{Limits, Lowered};
 use hgl_runner::{Case, Report, Selection};
-use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
+use hgl_rust::{Output, TARGET};
 use hgl_source::SourceMap;
 
 use workspace::Workspace;
@@ -49,23 +49,16 @@ use workspace::Workspace;
 pub struct HglRust;
 
 impl TargetDriver for HglRust {
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        CALLABLE_LIMITS
-    }
-
-    fn returning_passes(&self) -> usize {
-        RETURNING_PASSES
-    }
-
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
         _: &SourceTrees,
+        limits: &Limits,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
-        let lowered = lower(program, &mut diagnostics);
+        let lowered = lower(program, limits, &mut diagnostics);
         // RUN-2: a build error can belong to an admitted run.
         let rejected = diagnostics.as_slice().iter().any(|diagnostic| {
             diagnostic.severity == Severity::Error && diagnostic.category != Category::Build
@@ -156,16 +149,20 @@ fn declined(command: &str) -> ExitCode {
     ExitCode::from(EXIT_FAILED)
 }
 
-/// What the target writes for `program`.
+/// What the target writes for `program` under the default limits.
 #[cfg(test)]
 fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
-    hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
+    hgl_rust::transpile(
+        &lower(program, &Limits::default(), diagnostics),
+        diagnostics,
+    )
 }
 
-/// Lowers the program and collects language, admission and build diagnostics.
-fn lower<'a>(program: &'a Program, diagnostics: &mut Diagnostics) -> Lowered<'a> {
+/// Lowers the program under the command's `limits` and collects language,
+/// admission and build diagnostics.
+fn lower<'a>(program: &'a Program, limits: &Limits, diagnostics: &mut Diagnostics) -> Lowered<'a> {
     progress::begin(Phase::Lowering);
-    hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics)
+    Lowered::of(program, limits, diagnostics)
 }
 
 /// Checks the program's cases and runs its tests. The status is an error where
@@ -183,19 +180,25 @@ fn test(
     let Parsed {
         sources,
         files,
+        kept,
         diagnostics,
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
-    let mut prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
+    let mut prepared = hgl_runner::prepare(
+        &sources,
+        &files,
+        &kept,
+        &diagnostics,
+        selection,
+        &arguments.denied,
+    );
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
-        let (limits, passes) = (CALLABLE_LIMITS, RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+        Warnings::checked_under(&sources, &program, analysed, &arguments.limits.lowering).show()
     };
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
@@ -209,7 +212,7 @@ fn test(
     // The lowered program is dropped before Cargo starts.
     let (output, warnings) = {
         let mut diagnostics = prepared.report.surviving.clone();
-        let lowered = lower(&program, &mut diagnostics);
+        let lowered = lower(&program, &arguments.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(&sources, &diagnostics);
         // What is not written blocks tests, and is reported with each of them.
         let output = hgl_rust::transpile(&lowered, &mut diagnostics);
@@ -241,10 +244,7 @@ fn run_tests(
     let json = arguments.results_json.as_deref();
     let cases = report.cases.iter();
     let cases: Vec<_> = cases.map(|case| test_case(case, output, sources)).collect();
-    let chosen = match select_tests(&cases, selection) {
-        Ok(chosen) => chosen,
-        Err(problems) => return print_problems(sources, &problems),
-    };
+    let chosen: Vec<_> = cases.iter().collect();
     if chosen.is_empty() {
         let shown = print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
@@ -289,9 +289,8 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
             Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
             None => Action::Run(NativeTest {
                 module: test.module.clone(),
-                // A module's tests are launched together. The path names
-                // their results files, which are numbered.
-                stem: test.module.clone(),
+                // Keep numbered results files clear of Windows device names.
+                stem: format!("test-{}", test.module),
                 timeout: test.limit(),
                 // ERR-1, TST-3: the host numbers statements from one,
                 // including those sharing an HGL source line.

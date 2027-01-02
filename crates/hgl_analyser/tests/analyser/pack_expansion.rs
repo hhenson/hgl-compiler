@@ -258,14 +258,30 @@ fn arguments_written_out_for_a_callers_pack_take_its_types() {
 fn a_call_keeps_the_pack_it_writes_for_a_callers_pack() {
     // GEN-29a (proposed): the call's pack is the written `...Us`, not one
     // entry for each argument written out for it.
-    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let checked = common::module(&format!(
         "{DECLARATIONS}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => count<...Us>(xs[0], xs[1])
 test t {{ assert f((1, \"a\")) == 0 }}"
     ));
     assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(call_packs(&checked, "f"), [["Us"]]);
+}
+
+/// GEN-31.1–2: only the expected result supplies the pattern's element types.
+#[test]
+fn a_result_alone_binds_a_patterned_pack() {
+    let checked = common::module(
+        "const fn rows<...Ts>() -> list<tuple<...list<Ts>>> => []
+const fn use_rows() -> list<tuple<list<i64>, list<str>>> => rows()",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_packs(&checked, "use_rows"), [["i64", "str"]]);
+}
+
+/// The type packs retained on function calls in the given body.
+fn call_packs(checked: &common::Checked, name: &str) -> Vec<Vec<String>> {
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let mut packs = Vec::new();
-    walk_statements(&common::body(&checked, "f").statements, &mut |value| {
+    walk_statements(&common::body(checked, name).statements, &mut |value| {
         if let ExprKind::Call {
             callee: Callee::Function { type_packs, .. },
             ..
@@ -281,7 +297,7 @@ test t {{ assert f((1, \"a\")) == 0 }}"
             }
         }
     });
-    assert_eq!(packs, [["Us"]]);
+    packs
 }
 
 #[test]
@@ -632,11 +648,47 @@ impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwar
 const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
     CONDITION => op_both(xs, f, side: xs[0])
 "#;
-    accepts(&source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#));
+    let named = source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#);
+    accepts(&named);
+    // GEN-17a: a tuple equality supplies types and keeps the callback's keys.
+    let stated = named
+        .replace(", kwargs: ...{Ks}", "")
+        .replace(", side: xs[0]", "")
+        .replace("=> op_both", "&& tuple<...Us> == tuple<i64> => op_both");
+    accepts(&stated);
+    // GEN-17a, EXPR-7: the same naming source survives reconstruction.
+    let rebuilt = stated.replace("op_both(xs, f)", "op_both((xs[0],), f)");
+    accepts(&rebuilt);
+    accepts(&rebuilt.replace(" && tuple<...Us> == tuple<i64>", ""));
+    rejects_with(
+        &rebuilt.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &stated.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
     rejects_with(
         &source.replace("CONDITION", ""),
         "operator/operator.no_candidate",
     );
+    // GEN-7a.1, EXPR-7: the key proves no type. Only the corresponding
+    // member of the forwarded pack is known to fit each input.
+    let other = named
+        .replace("...Us{1}>", "...Us{1}, ...Vs{1}>")
+        .replace("(xs: tuple<...Us>", "(ys: tuple<...Vs>, xs: tuple<...Us>")
+        .replace("side: xs[0]", "side: ys[0]");
+    let pair = named
+        .replace("...Us{1}", "...Us{2}")
+        .replace("side: xs[0]", "side: xs[0], size: xs[1]");
+    accepts(&pair);
+    for wrong in [
+        named.replace("side: xs[0]", "side: 1"),
+        other,
+        pair.replace("size: xs[1]", "size: xs[0]"),
+    ] {
+        rejects_with(&wrong, "operator/operator.no_candidate");
+    }
 }
 
 #[test]
@@ -2257,7 +2309,7 @@ fn an_operators_requirement_reads_what_the_call_writes() {
         "operator e<...Ts>() -> i64 requires each T in types(Ts) { T == i64 }\n\
          impl const fn e() -> i64 => 1\n\
          operator g<T, U>(x: U) -> i64 requires T in {i64, bool} && U in {i64, str}\n\
-         impl const fn g<U>(x: U) -> i64 => 1\n",
+         impl const fn g<T, U>(x: U) -> i64 => 1\n",
         &[
             "const fn f() -> i64 => e<i64, i64>()\n",
             "const fn f() -> i64 => g<i64, str>(\"a\")\n",
@@ -2286,8 +2338,8 @@ fn a_written_argument_reaches_the_operators_defaults() {
          impl const fn e() -> i64 => 1\n\
          operator g<T, const N: i64, U, const K: i64 = 10 // N>(x: U) -> i64 \
          requires T == i64 || K == 5\n\
-         impl const fn g<U>(x: U) -> i64 => 1\n\
-         impl const fn g<const K: i64 = 5>(x: i64) -> i64 => 2\n",
+         impl const fn g<T, U>(x: U) -> i64 => 1\n\
+         impl const fn g<T, const K: i64 = 5>(x: i64) -> i64 => 2\n",
         &[
             "const fn f() -> i64 => e<1>()\n",
             "const fn f() -> i64 => g<i64, 0>(1)\n",
@@ -2314,7 +2366,7 @@ fn an_operator_given_with_written_arguments_is_tested_with_them() {
         "operator e<...Ts>() -> i64 requires each T in types(Ts) { T == i64 }\n\
          impl const fn e() -> i64 => 1\n\
          operator g<T>() -> i64 requires T == i64\n\
-         impl const fn g() -> i64 => 1\n\
+         impl const fn g<T>() -> i64 => 1\n\
          operator h<...Ts{2}>() -> i64\n\
          impl const fn h() -> i64 => 1\n\
          const fn call(made: const fn() -> i64) -> i64 => made()\n",
@@ -2326,11 +2378,11 @@ fn an_operator_given_with_written_arguments_is_tested_with_them() {
         &[
             (
                 "const fn f() -> i64 => call(e<str>)\n",
-                "type/type.mismatch e<str>",
+                "operator/operator.no_candidate e<str>",
             ),
             (
                 "const fn f() -> i64 => call(g<str>)\n",
-                "type/type.mismatch g<str>",
+                "operator/operator.no_candidate g<str>",
             ),
             (
                 "const fn f() -> i64 => call(h<str>)\n",

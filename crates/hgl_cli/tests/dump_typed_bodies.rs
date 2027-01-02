@@ -47,6 +47,34 @@ fn the_dump_is_deterministic_and_names_selected_callees() {
     assert!(joined.contains(&callee), "{dump}");
 }
 
+/// FN-17: an instance for a given function is made within the command's
+/// limit on its size, and is not listed past it.
+#[test]
+fn the_size_limit_of_an_instance_is_the_commands() {
+    let root = scratch("dump-size");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "const fn next(x: i64) -> i64 => x + 1\n",
+            "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn two() -> i64 => applied(next, 1)\n",
+        ),
+    );
+    let root = argument(&root);
+    let made = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-typed-bodies", root.as_str()], limit].concat());
+        assert_eq!(text(&dumped.stderr), "");
+        assert_eq!(dumped.status.code(), Some(0));
+        text(&dumped.stdout)
+            .lines()
+            .any(|line| line.starts_with("--- app concrete ") && line.contains(" `applied` @"))
+    };
+    assert!(made(&[]));
+    assert!(!made(&["--instance-size-limit", "1"]));
+}
+
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
@@ -162,5 +190,32 @@ fn a_production_dump_skips_the_documentation_examples() {
         let production = hgl(&[command, "--production", &argument(&root)]);
         assert_eq!(text(&production.stderr), "", "{command}");
         assert_eq!(production.status.code(), Some(0), "{command}");
+    }
+}
+
+/// UNIT-14, GEN-2: each instance is labelled with its own application.
+#[test]
+fn concrete_instances_in_the_second_application() {
+    let root = scratch("dump-applications");
+    write(&root, "z.hgl", "module z\nexport const base: i64 = 3\n");
+    for name in ["p", "q"] {
+        write(
+            &root,
+            &format!("{name}.hgl"),
+            &format!(
+                "application {name}\nuse z::{{base}}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
+            ),
+        );
+    }
+    let result = hgl(&["dump-typed-bodies", &argument(&root)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let dump = text(&result.stdout);
+    for name in ["p", "q"] {
+        assert!(
+            dump.lines()
+                .any(|line| line.starts_with(&format!("--- {name} concrete "))
+                    && line.contains(&format!("`id_{name}`"))),
+            "{dump}"
+        );
     }
 }

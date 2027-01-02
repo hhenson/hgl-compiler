@@ -1,0 +1,61 @@
+# The specification's and Core's examples that are not simply accepted or
+# rejected as annotated. `tests/analyser/corpus.rs` reads both lists.
+#
+# One entry a line. The lines of each list, as written, are in byte order
+# (`LC_ALL=C sort`), so line 11 stands before line 8. An entry out of order or
+# repeated fails.
+
+# The examples whose rejection the specification states in its prose and not with
+# an `expect-error` annotation. Each entry is `module | line | category/code`, the
+# line counted within the example. TST-3: "Deliberate rejection, complete module,
+# value code in a test ... In `t`, outside an `eval`, `pass(1)` is a call of a graph
+# in value code, and rejects ... Proposed: both reject with `call.role`."
+#
+# The `requires` codes are warnings, which the text says beside each (GEN-16i).
+# `examples.whole_keys` is TYPE-1: "Each `set<Instrument>` here is warned of".
+# `examples.charges.retail` is UNIT-14, with the code of UNIT-16: "The application
+# rejects where it is compiled, before any run, at the `charge` of its `impl`."
+# `examples.return_labels` is CTRL-6: "The `return case` in `named` and the one in
+# `chosen` are warned of".
+stated_in_prose = [
+    "examples.charges.retail | 5 | operator/application.implementation",
+    "examples.eval_placement | 12 | phase/run.position",
+    "examples.eval_placement | 6 | phase/run.position",
+    "examples.field_types | 29 | warning/requires.unused",
+    "examples.field_types_view | 22 | warning/requires.unused",
+    "examples.generic_operator_option | 6 | warning/requires.incomplete",
+    "examples.prices | 5 | phase/assert.position",
+    "examples.requirement_callable | 29 | warning/requires.unused",
+    "examples.requirement_matches_body | 12 | warning/requires.unused",
+    "examples.requirement_matches_body | 20 | warning/requires.excluded",
+    "examples.requirement_matches_body | 8 | warning/requires.incomplete",
+    "examples.requirement_not_used | 8 | warning/requires.unused",
+    "examples.requirement_repeat | 19 | warning/requires.unused",
+    "examples.return_labels | 17 | warning/switch.return_value",
+    "examples.return_labels | 8 | warning/switch.return_value",
+    "examples.test_value_code | 8 | function-kind/call.role",
+    "examples.whole_keys | 17 | warning/key.unstable_struct",
+    "examples.whole_keys | 23 | warning/key.unstable_struct",
+]
+
+# Named specification examples that still need pending syntax or analysis.
+# Each entry is `document | module | reason`. A reason may hold a `|`.
+pending_modules = [
+    "hgl_core/spec/collection-operations.md | examples.collections | SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
+    "hgl_core/spec/diagnostics.md | examples.diagnostics | DBG-1 to DBG-6 (#434, #435)",
+    "hgl_core/spec/mapping.md | examples.keys_from_two_inputs | SET-2: `union`, which Core does not declare yet (hgl_core#238)",
+    "hgl_spec/spec/language/errors-and-diagnostics.md | examples.result_connections | ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    "hgl_spec/spec/language/errors-and-diagnostics.md | examples.result_whole_payload | ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    "hgl_spec/spec/language/expressions-and-bindings.md | examples.atomic_fields | EXPR-7: field types read from an atomic struct (#3865)",
+    "hgl_spec/spec/language/functions-and-phases.md | examples.nullable_place | FN-25: a place that holds a `T?` given to a `var` parameter of T (#5658)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.options | EXPR-7: `map` over a field read from an atomic struct (#3865)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.order_test | OPS-14: Core does not yet declare the fieldwise comparison required for Ring<i64> (hgl_core#957)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.pack_any_binds | GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.reads_selected_through | GEN-19g.5: brackets of a connection of `Track?` select the candidate for a `Track` (#2157)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.requirement_atomic | GEN-16c.5: an `atomic` inside an argument type of a value requirement (#5657)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.requires_bindings | GEN-3c: a binding must make every term of a `requires` true (#2415), and one from a type that names the caller's parameter (#2398)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_fits | GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_output | GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.selection_sequence_reading | EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
+    "hgl_spec/spec/language/tests-and-eval.md | examples.lots | TST-1: a size that a program's `getitem_` gives is not worked out (#5758)",
+]

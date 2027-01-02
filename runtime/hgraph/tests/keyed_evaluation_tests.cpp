@@ -4,6 +4,7 @@
 #include "keyed_seen.h"
 
 #include <optional>
+#include <source_location>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,7 +39,6 @@ using AbstractRow = hgraph::TSD<i64, hgraph::TS<AbstractEntry>>;
 using AbstractRows = hgraph::TSD<i64, AbstractRow>;
 static_assert(hglrt::keyed_detail::published_by_parts<AbstractRows>::value);
 static_assert(hglrt::keyed_detail::is_staged_keyed_collection<AbstractRows>::value);
-static_assert(!hglrt::keyed_detail::needs_ordered_writes<AbstractRows>::value);
 
 // ---- Staged KeyedEvaluation: all_valid within, one net change after (TIME-7) -
 
@@ -129,34 +129,68 @@ TEST_CASE("KeyedEvaluation reads all_valid of its staged writes and stays silent
     CHECK(staged_book_wakes == std::vector<datetime>{start, start + 2us});
 }
 
+/// Counts the wakes of a reader of the schema `S`, and reads nothing.
+template <class S>
+struct WakeCounter {
+    static constexpr auto name = "test::wake_counter";
+    static inline int wakes = 0;
+
+    static void eval(hgraph::In<"value", S, hgraph::InputValidity::Unchecked>) { ++wakes; }
+};
+
+/// How often a writer ran to its end, and how often its reader woke: a write that
+/// cancels leaves the reader asleep, so the wakes do not count the evaluations.
+struct Ran {
+    int evaluations;
+    int wakes;
+
+    friend bool operator==(const Ran&, const Ran&) = default;
+};
+
+/// Runs `Writer`, whose result has the schema `S`, over `steps`. The graph leaves out
+/// a writer that nothing reads, so it has a reader.
+template <class S, class Writer>
+Ran ran(const Dense<i64>& steps) {
+    Writer::evaluations = 0;
+    WakeCounter<S>::wakes = 0;
+    (void)hglrt::testing::run([&steps](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WakeCounter<S>>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, steps)));
+    });
+    return {Writer::evaluations, WakeCounter<S>::wakes};
+}
+
 struct OptionalBookWriter {
     static constexpr auto name = "test::optional_book_writer";
+    static inline int evaluations = 0;
     using Schema = hgraph::TSD<str, hgraph::TS<hgraph::Optional<i64>>>;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Schema> out) {
         if (step.value() == 0) {
             hglrt::publish(out, hglrt::dict<str, std::optional<i64>>{{"present", 3}});
             static_cast<void>(out[str{"absent"}]);
+            ++evaluations;
             return;
         }
         CHECK_FALSE(out[str{"absent"}].valid());
         CHECK(hglrt::fn_all_valid(out));
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
-        staged.run([](auto& staged_out) { CHECK(hglrt::fn_all_valid(staged_out)); });
+        staged.run([](auto& staged_out) {
+            CHECK(hglrt::fn_all_valid(staged_out));
+            // FN-15, TIME-7: a call is lent the evaluation, which holds the writes.
+            const hglrt::Invalidation invalidated;
+            CHECK(invalidated.lend(staged_out, [&] { return hglrt::fn_valid(staged_out); }));
+        });
+        ++evaluations;
     }
 };
 
 TEST_CASE("KeyedEvaluation skips invalid optional children in all_valid (TIME-9)") {
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<OptionalBookWriter>(wiring, replayed(wiring, Dense<i64>{0, 1}));
-    });
+    CHECK(ran<OptionalBookWriter::Schema, OptionalBookWriter>(Dense<i64>{0, 1}) == Ran{2, 1});
 }
 
 using NestedSetBook = hglrt::dict<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookDelta = hglrt::dict_delta<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookSchema = hgraph::TSD<i64, hgraph::TSD<i64, MembersSchema>>;
-
-std::vector<Seen<NestedSetBook, NestedSetBookDelta>> nested_restore_seen;
 
 struct NestedRestoreWriter {
     static constexpr auto name = "test::nested_restore_writer";
@@ -177,24 +211,11 @@ struct NestedRestoreWriter {
     }
 };
 
-struct NestedRestoreWatcher {
-    static constexpr auto name = "test::nested_restore_watcher";
-
-    static void eval(hgraph::In<"book", NestedSetBookSchema, hgraph::InputValidity::Unchecked> book,
-                     hgraph::DateTime now) {
-        nested_restore_seen.push_back(seen_of(now, book));
-    }
-};
-
 TEST_CASE("KeyedEvaluation resets nested keyed descendants when restoring a removed key (TIME-7)") {
-    nested_restore_seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<NestedRestoreWatcher>(
-            wiring, hgraph::wire<NestedRestoreWriter>(wiring, replayed(wiring, Dense<i64>{0, 1})));
-    });
+    const auto seen = watched<NestedSetBookSchema, NestedRestoreWriter>(Dense<i64>{0, 1});
     const auto expected_delta = NestedSetBookDelta{
         {{5, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{9}, {1, 2}}}}, {20}}}}, {}};
-    CHECK(nested_restore_seen ==
+    CHECK(seen ==
           std::vector<Seen<NestedSetBook, NestedSetBookDelta>>{
               {start, true, true, NestedSetBook{{5, {{10, {1, 2}}, {20, {3}}}}},
                NestedSetBookDelta{
@@ -225,12 +246,8 @@ struct DirectNestedWholeWriter {
 
 TEST_CASE("Direct nested whole writes stay silent on unchanged entries and unset inner removals validate empty "
           "(TIME-7, TYPE-16)") {
-    nested_restore_seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<NestedRestoreWatcher>(
-            wiring, hgraph::wire<DirectNestedWholeWriter>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
-    });
-    CHECK(nested_restore_seen ==
+    const auto seen = watched<NestedSetBookSchema, DirectNestedWholeWriter>(Dense<i64>{0, 1, 2, 3});
+    CHECK(seen ==
           std::vector<Seen<NestedSetBook, NestedSetBookDelta>>{
               {start, true, true, NestedSetBook{{1, {{10, {100}}}}},
                NestedSetBookDelta{{{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{100}, {}}}}, {}}}}, {}}},
@@ -257,6 +274,10 @@ struct StagedInvalidationWriter {
                 hglrt::fn_invalidate(out_);
                 CHECK_FALSE(hglrt::fn_valid(out_));
                 CHECK_FALSE(hglrt::fn_all_valid(out_));
+                // hgraph is told once, when the handlers have ended (END-5).
+                hglrt::fn_invalidate(out_);
+                CHECK(hglrt::fn_valid(out));
+                CHECK_FALSE(hglrt::fn_modified(out));
             } else if (step.value() == 2) {
                 hglrt::publish(out_, NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}});
             } else if (step.value() == 3) {
@@ -278,29 +299,291 @@ struct StagedInvalidationWriter {
                 CHECK(code([&] { hglrt::publish(out_, NestedSetBookDelta{{}, {1}}); }) ==
                       hglrt::codes::write_after_invalidate);
                 CHECK_FALSE(hglrt::fn_valid(out_));
+                CHECK(hglrt::fn_valid(out));
             }
         });
+        CHECK(hglrt::fn_valid(out) == (step.value() == 0 || step.value() == 2));
     }
 };
 
 TEST_CASE("KeyedEvaluation drops what invalidate(out) follows and fails a write after it (TIME-7, END-4)") {
-    nested_restore_seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<NestedRestoreWatcher>(
-            wiring, hgraph::wire<StagedInvalidationWriter>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3})));
-    });
+    const auto seen = watched<NestedSetBookSchema, StagedInvalidationWriter>(Dense<i64>{0, 1, 2, 3});
     const auto seeded = NestedSetBook{{1, {{10, {100}}}}, {2, {{20, {200}}}}};
     const auto seeded_delta = NestedSetBookDelta{
         {{1, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{100}, {}}}}, {}}},
          {2, hglrt::dict_delta<i64, Members>{{{20, MembersDelta{{200}, {}}}}, {}}}},
         {}};
-    CHECK(nested_restore_seen ==
+    CHECK(seen ==
           std::vector<Seen<NestedSetBook, NestedSetBookDelta>>{
               {start, true, true, seeded, seeded_delta},
               {start + 1us, false, false, std::nullopt, std::nullopt},
               {start + 2us, true, true, seeded, seeded_delta},
               {start + 3us, false, false, std::nullopt, std::nullopt},
           });
+}
+
+// ---- What an evaluation reads of its own writes, and gives hgraph (TIME-7) ---
+
+using IntBook = hglrt::dict<i64, i64>;
+using IntBookDelta = hglrt::dict_delta<i64, i64>;
+using IntBookSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+struct ReadBookWriter {
+    static constexpr auto name = "test::read_book_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+            if (step.value() == 0) {
+                CHECK(hglrt_test::code_raised([&] { static_cast<void>(hglrt::checked_whole(out_)); }) ==
+                      hglrt::codes::unset_read);
+                hglrt::publish(out_, IntBook{{1, 10}, {2, 20}});
+                CHECK(hglrt::checked_whole(out_) == IntBook{{1, 10}, {2, 20}});
+            } else if (step.value() == 1) {
+                CHECK(hglrt::checked_whole(out_) == IntBook{{1, 10}, {2, 20}});
+                hglrt::publish(out_, IntBookDelta{{{8, 1}}, {}});
+                CHECK(hglrt::checked_whole(out_) == IntBook{{1, 10}, {2, 20}, {8, 1}});
+                hglrt::publish(out_, IntBookDelta{{}, {8}});
+                CHECK(hglrt::checked_whole(out_) == IntBook{{1, 10}, {2, 20}});
+            } else if (step.value() == 2) {
+                hglrt::publish(out_, IntBookDelta{{}, {1}});
+                CHECK(hglrt::checked_whole(out_) == IntBook{{2, 20}});
+                auto place = hglrt::out_entry(out_, 1);
+                CHECK(hglrt::checked_whole(out_) == IntBook{{2, 20}});
+                hglrt::publish(place, i64{11});
+                CHECK(hglrt::checked_whole(out_) == IntBook{{1, 11}, {2, 20}});
+            } else {
+                hglrt::publish(out_, IntBook{{3, 30}});
+                hglrt::fn_invalidate(out_);
+                CHECK(hglrt_test::code_raised([&] { static_cast<void>(hglrt::checked_whole(out_)); }) ==
+                      hglrt::codes::unset_read);
+                CHECK(hglrt_test::code_raised([&] { hglrt::publish(hglrt::out_entry(out_, 3), i64{1}); }) ==
+                      hglrt::codes::write_after_invalidate);
+            }
+            // hgraph is given the change once, when the handlers have ended: until
+            // then the output is as it was, its validity too.
+            CHECK_FALSE(hglrt::fn_modified(out));
+            CHECK(hglrt::fn_valid(out) == (step.value() != 0));
+        });
+        CHECK(hglrt::fn_modified(out) == (step.value() == 0 || step.value() == 2));
+    }
+};
+
+TEST_CASE("an evaluation reads its own writes, and hgraph is given their net change once (TIME-7, END-5)") {
+    const auto seen = watched<IntBookSchema, ReadBookWriter>(Dense<i64>{0, 1, 2, 3});
+    CHECK(seen ==
+          std::vector<Seen<IntBook, IntBookDelta>>{
+              {start, true, true, IntBook{{1, 10}, {2, 20}}, IntBookDelta{{{1, 10}, {2, 20}}, {}}},
+              {start + 2us, true, true, IntBook{{1, 11}, {2, 20}}, IntBookDelta{{{1, 11}}, {}}},
+              {start + 3us, false, false, std::nullopt, std::nullopt},
+          });
+}
+
+struct ReadMembersWriter {
+    static constexpr auto name = "test::read_members_writer";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<MembersSchema> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, Members{1, 2});
+            // A node with one write reads the output itself.
+            CHECK(hglrt::checked_whole(out) == Members{1, 2});
+            ++evaluations;
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+            hglrt::publish(out_, MembersDelta{{8}, {1}});
+            CHECK(hglrt::checked_whole(out_) == Members{2, 8});
+            hglrt::publish(out_, Members{1, 2});
+            CHECK(hglrt::checked_whole(out_) == Members{1, 2});
+        });
+        CHECK_FALSE(hglrt::fn_modified(out));
+        ++evaluations;
+    }
+};
+
+TEST_CASE("an evaluation reads its own writes to a set (TIME-1, TIME-7)") {
+    CHECK(ran<MembersSchema, ReadMembersWriter>(Dense<i64>{0, 1}) == Ran{2, 1});
+}
+
+struct NestedPlaceWriter {
+    static constexpr auto name = "test::nested_place_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NestedSetBookSchema> out) {
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+            if (step.value() == 0) {
+                hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 10), Members{1, 2});
+                hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 10), MembersDelta{{3}, {1}});
+                CHECK(hglrt::checked_whole(out_) == NestedSetBook{{5, {{10, {2, 3}}}}});
+            } else {
+                // A value given whole replaces what the entry holds, and here
+                // gives it back what it held.
+                hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 10), Members{7});
+                CHECK(hglrt::checked_whole(out_) == NestedSetBook{{5, {{10, {7}}}}});
+                hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 10), Members{2, 3});
+            }
+        });
+        CHECK(hglrt::fn_modified(out) == (step.value() == 0));
+    }
+};
+
+TEST_CASE("an evaluation holds the writes of its entries (TIME-7, GEN-20)") {
+    const auto seen = watched<NestedSetBookSchema, NestedPlaceWriter>(Dense<i64>{0, 1});
+    CHECK(seen ==
+          std::vector<Seen<NestedSetBook, NestedSetBookDelta>>{
+              {start, true, true, NestedSetBook{{5, {{10, {2, 3}}}}},
+               NestedSetBookDelta{{{5, hglrt::dict_delta<i64, Members>{{{10, MembersDelta{{2, 3}, {}}}}, {}}}}, {}}},
+          });
+}
+
+struct FailingBookWriter {
+    static constexpr auto name = "test::failing_book_writer";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        const auto code = hglrt_test::code_raised([&] {
+            hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+                hglrt::publish(out_, IntBookDelta{{{8, 1}}, {}});
+                hglrt::publish(out_, IntBookDelta{{}, {8}});
+                hglrt::publish(out_, IntBookDelta{{{1, step.value()}}, {}});
+                hglrt::fail(hglrt::codes::unset_read, "the handler fails here", std::source_location::current());
+            });
+        });
+        CHECK(code == hglrt::codes::unset_read);
+        CHECK(hglrt::checked_whole(out) == IntBook{{1, step.value()}});
+        CHECK(hglrt::fn_delta_value(out) == IntBookDelta{{{1, step.value()}}, {}});
+        ++evaluations;
+    }
+};
+
+TEST_CASE("the net of the writes before a failure is published with it (ERR-8, TIME-7)") {
+    CHECK(ran<IntBookSchema, FailingBookWriter>(Dense<i64>{4}) == Ran{1, 1});
+}
+
+struct FailingClearWriter {
+    static constexpr auto name = "test::failing_clear_writer";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, IntBook{{1, 10}});
+            return;
+        }
+        const auto code = hglrt_test::code_raised([&] {
+            hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+                hglrt::publish(out_, IntBookDelta{{{8, 1}}, {}});
+                hglrt::fn_invalidate(out_);
+                CHECK(hglrt::fn_valid(out));
+                hglrt::fail(hglrt::codes::unset_read, "the handler fails here", std::source_location::current());
+            });
+        });
+        CHECK(code == hglrt::codes::unset_read);
+        CHECK_FALSE(hglrt::fn_valid(out));
+    }
+};
+
+TEST_CASE("an invalidation before a failure is made with it (ERR-8, END-4, TIME-7)") {
+    CHECK(watched<IntBookSchema, FailingClearWriter>(Dense<i64>{0, 1}) ==
+          std::vector<Seen<IntBook, IntBookDelta>>{
+              {start, true, true, IntBook{{1, 10}}, IntBookDelta{{{1, 10}}, {}}},
+              {start + 1us, false, false, std::nullopt, std::nullopt},
+          });
+}
+
+/// The code of the failure of a checked read of `out[key]`, or none.
+template <class E>
+std::optional<std::string> entry_read_code(const E& out, i64 key) {
+    return hglrt_test::code_raised([&] { static_cast<void>(hglrt::checked_whole(hglrt::keyed_child(out, key))); });
+}
+
+struct ReadEntriesWriter {
+    static constexpr auto name = "test::read_entries_writer";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<IntBookSchema> out) {
+        const auto read = [](const auto& book, i64 key) {
+            return hglrt::checked_whole(hglrt::keyed_child(book, key));
+        };
+        if (step.value() == 0) {
+            CHECK(entry_read_code(out, 1) == hglrt::codes::unset_read);
+            hglrt::publish(out, IntBook{{1, 10}, {2, 20}});
+            // A node with one write reads the output itself, and adds no key.
+            CHECK(read(out, 1) == 10);
+            CHECK(entry_read_code(out, 7) == hglrt::codes::unset_read);
+            CHECK(hglrt::checked_whole(out) == IntBook{{1, 10}, {2, 20}});
+            ++evaluations;
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+            CHECK(read(out_, 2) == 20);
+            CHECK(entry_read_code(out_, 8) == hglrt::codes::unset_read);
+            hglrt::publish(hglrt::out_entry(out_, 8), i64{80});
+            CHECK(read(out_, 8) == 80);
+            CHECK(entry_read_code(out, 8) == hglrt::codes::unset_read);
+            // Removed, and restored.
+            hglrt::publish(out_, IntBookDelta{{}, {1, 8}});
+            CHECK(entry_read_code(out_, 1) == hglrt::codes::unset_read);
+            CHECK(entry_read_code(out_, 8) == hglrt::codes::unset_read);
+            hglrt::publish(hglrt::out_entry(out_, 1), i64{11});
+            CHECK(read(out_, 1) == 11);
+            CHECK(hglrt::checked_whole<hglrt::read_as::result>(hglrt::keyed_child(out_, 1)).has_value());
+            CHECK_FALSE(hglrt::checked_whole<hglrt::read_as::result>(hglrt::keyed_child(out_, 8)).has_value());
+            hglrt::publish(out_, IntBook{{3, 30}});
+            CHECK(read(out_, 3) == 30);
+            CHECK(entry_read_code(out_, 2) == hglrt::codes::unset_read);
+            hglrt::fn_invalidate(out_);
+            CHECK(entry_read_code(out_, 3) == hglrt::codes::unset_read);
+        });
+        ++evaluations;
+    }
+};
+
+struct ReadNestedEntriesWriter {
+    static constexpr auto name = "test::read_nested_entries_writer";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NestedSetBookSchema> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, NestedSetBook{{5, {{10, {1, 2}}, {20, {3}}}}});
+            CHECK(hglrt::checked_whole(hglrt::keyed_child(hglrt::keyed_child(out, 5), 10)) == Members{1, 2});
+            ++evaluations;
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& out_) {
+            const auto inner = [&](i64 key) { return hglrt::keyed_child(hglrt::keyed_child(out_, 5), key); };
+            CHECK(hglrt::checked_whole(inner(10)) == Members{1, 2});
+            hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 10), MembersDelta{{4}, {1}});
+            CHECK(hglrt::checked_whole(inner(10)) == Members{2, 4});
+            CHECK(hglrt::checked_whole(inner(20)) == Members{3});
+            CHECK_FALSE(hglrt::fn_valid(inner(30)));
+            // The outer key removed and restored keeps nothing of what it held.
+            hglrt::publish(out_, NestedSetBookDelta{{}, {5}});
+            CHECK_FALSE(hglrt::fn_valid(inner(10)));
+            hglrt::publish(hglrt::out_entry(hglrt::out_entry(out_, 5), 20), Members{9});
+            CHECK_FALSE(hglrt::fn_valid(inner(10)));
+            CHECK(hglrt::checked_whole(inner(20)) == Members{9});
+            CHECK(hglrt::checked_whole(hglrt::keyed_child(out_, 5)) == NestedSetBook::mapped_type{{20, {9}}});
+        });
+        ++evaluations;
+    }
+};
+
+TEST_CASE("an evaluation reads the entries that its writes have made (TIME-1, TIME-7)") {
+    CHECK(ran<IntBookSchema, ReadEntriesWriter>(Dense<i64>{0, 1}) == Ran{2, 2});
+    CHECK(ran<NestedSetBookSchema, ReadNestedEntriesWriter>(Dense<i64>{0, 1}) == Ran{2, 2});
+}
+
+// hgl-compiler#856: a loop that writes one key does not grow what is held.
+TEST_CASE("an evaluation holds the keys written, not each write (TIME-7)") {
+    const hgraph::TSDataView unset{};
+    hglrt::keyed_detail::KeyedWrites<IntBookSchema> book;
+    hglrt::keyed_detail::KeyedWrites<MembersSchema> members;
+    for (i64 i = 0; i < 1000; ++i) {
+        book.record(unset, IntBookDelta{{{i % 2, i}}, {}});
+        book.record(unset, IntBookDelta{{}, {0}});
+        members.record(unset, MembersDelta{{i % 2}, {}});
+    }
+    CHECK(book.entries.size() == 2);
+    CHECK(book.delta() == IntBookDelta{{{1, 999}}, {}});
+    CHECK(members.members.size() == 2);
 }
 
 } // namespace

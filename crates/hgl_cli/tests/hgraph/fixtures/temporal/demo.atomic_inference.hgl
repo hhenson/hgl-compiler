@@ -1,0 +1,57 @@
+# GEN-2c, TYPE-9: a value that can be null, given to an `atomic<T>`, makes T
+# the nullable, so a null passes through (#4535).
+module demo.atomic_inference
+
+struct Quote { bid: i64 }
+
+fn same<T>(x: atomic<T>) -> atomic<T> { when { return x } }
+
+fn inferred(x: i64?) -> i64? => same(x)
+fn written(x: i64?) -> i64? => same<i64?>(x)
+fn placed(x: i64?) -> i64? {
+    let y: i64? = same(x)
+    return y
+}
+test a_scalar {
+    assert eval inferred([1, null, 3]) == [1, null, 3]
+    assert eval written([1, null, 3]) == [1, null, 3]
+    assert eval placed([null, 2]) == [null, 2]
+}
+
+fn quote(x: atomic<Quote?>) -> atomic<Quote?> => same(x)
+test a_struct {
+    assert eval quote([Quote(bid: 1), null]) == [Quote(bid: 1), null]
+}
+
+fn entries(x: atomic<list<i64?>>) -> atomic<list<i64?>> => same(x)
+fn rows(x: atomic<list<i64>?>) -> atomic<list<i64>?> => same(x)
+fn keyed(x: atomic<dict<str, i64?>>) -> atomic<dict<str, i64?>> => same(x)
+test collections {
+    assert eval entries([[1, null]]) == [[1, null]]
+    assert eval rows([[1, 2], null]) == [[1, 2], null]
+    assert eval keyed([{"a": 1, "b": null}]) == [{"a": 1, "b": null}]
+}
+
+fn outer<U>(x: atomic<U?>) -> atomic<U?> => same(x)
+fn through(x: i64?) -> i64? => outer(x)
+test an_instance {
+    assert eval through([1, null, 3]) == [1, null, 3]
+}
+
+operator keep<P, R>(x: P) -> R
+impl fn keep<T>(x: atomic<T>) -> atomic<T> { when { return x } }
+fn kept(x: i64?) -> i64? => keep(x)
+test a_candidate {
+    assert eval kept([1, null, 3]) == [1, null, 3]
+}
+
+fn first<T>(a: atomic<T>, b: atomic<T>) -> atomic<T> { when { return a } }
+fn mixed(b: i64, a: i64?) -> i64? => first(a, b)
+fn absent<T>(x: atomic<T?>) -> bool { when { return x == null } }
+fn is_absent(x: i64?) -> bool => absent(x)
+test two_arguments_and_a_written_nullable {
+    assert eval mixed([5, 6], [1, null]) == [1, null]
+    assert eval is_absent([1, null]) == [false, true]
+}
+
+# eval-run: compiler, 6 tests: The generic arguments the checker infers through `atomic<T>` reach the C++ instance with their `?` (#4535)

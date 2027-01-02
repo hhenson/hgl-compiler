@@ -4,7 +4,8 @@
 
 use super::*;
 
-const SOURCE: &str = include_str!("../../../tests/goldens/nodes/nodes.hgl");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/nodes/nodes.hgl");
 
 /// TIME-3, TIME-4, TIME-7. Compare the complete records for the three cases
 /// in #3100, and run the remaining assertions in the same program.
@@ -12,12 +13,9 @@ const SOURCE: &str = include_str!("../../../tests/goldens/nodes/nodes.hgl");
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn written_nodes_match_the_hgraph_record() {
     let directory = scratch();
-    let made = record(directory.path(), &[("nodes.hgl", SOURCE)]);
-    let expected = include_str!("../../../tests/goldens/nodes/hgraph.txt").replacen(
-        "target hgraph\n",
-        "target hgl-rust\n",
-        1,
-    );
+    let fixture = inventory::of("nodes/hgraph.txt");
+    let made = record(directory.path(), &[("nodes.hgl", &fixture.source())]);
+    let expected = fixture.expected();
     assert!(made.starts_with(&expected), "{made}");
 }
 
@@ -93,8 +91,8 @@ test checked_nulls {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn written_nodes_test_compound_nulls() {
-    let source = include_str!(
-        "../../../../hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
     );
     record(
         scratch().path(),
@@ -216,20 +214,11 @@ fn written_node_cycles_allocate_nothing() {
         output.tests
     );
 
-    let module = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == "crates/bench_nodes/src/lib.rs")
-        .unwrap();
-    let quiet = module.text.find("pub fn quiet(").unwrap();
-    let entry = ") -> Result<(), Fault> {\n";
-    let entry = quiet + module.text[quiet..].find(entry).unwrap() + entry.len();
-    module.text.insert_str(
-        entry,
-        "            EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    count_evaluations(
+        &mut output,
+        "crates/bench_nodes/src/lib.rs",
+        "pub fn quiet(",
     );
-    module.text.push_str("\n/// Hook entries in the native node probe.\npub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n");
-
     output.files.push(File {
         path: "program/src/alloc_count.rs".into(),
         text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),
@@ -237,7 +226,7 @@ fn written_node_cycles_allocate_nothing() {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/nodes/probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/nodes/probe.rs"),
     );
 }
 
@@ -352,5 +341,73 @@ test remainder_failure { eval rem([0]) }
     assert!(
         failure.contains("\ncell 0 13\nbroke numeric.division_by_zero\n"),
         "{failure}"
+    );
+}
+
+/// TIME-5, TIME-6, FN-3: a `state` and a `cache` of a scalar keep what a handler
+/// wrote, begin again in each run, and take their first value from a setting or from
+/// a cell before them. Two nodes have cells of their own.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn cells_keep_what_a_handler_wrote() {
+    let source = "module m
+fn seeded(x: i64, const seed: i64) -> i64 {
+    state total: i64 = seed
+    cache step: i64 = total + 1
+    when {
+        total += step
+        return total
+    }
+}
+fn previous(x: str) -> str {
+    state last: str = \"-\"
+    when {
+        let before = last
+        last = x
+        return before
+    }
+}
+fn flipped(x: i64) -> bool {
+    state on: bool = false
+    when {
+        on = !on
+        return on
+    }
+}
+fn apart(a: i64, b: i64) -> i64 => seeded(a, 0) - seeded(b, 0)
+test cells {
+    assert eval seeded([1, _, 1], 10) == [21, _, 32]
+    assert eval seeded([1], 10) == [21]
+    assert eval previous([\"a\", \"b\"]) == [\"-\", \"a\"]
+    assert eval flipped([1, 1]) == [true, false]
+    assert eval apart([1, 1], [1, _]) == [0, 1]
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
+/// OPS-12, GEN-5. Core equality uses the selected comparison both in a
+/// lifted call and inside a node handler.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn boolean_equality_uses_the_concrete_comparison() {
+    let source = "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+fn same(a: bool, b: bool) -> bool => a == b
+fn inside(a: bool, b: bool) -> bool { when { return a == b } }
+test lifted { assert eval same([true], [false]) == [true] }
+test handler { assert eval inside([true], [false]) == [true] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [CaseOutcome::Passed, CaseOutcome::Passed]
+        ),
+        "{record}"
     );
 }

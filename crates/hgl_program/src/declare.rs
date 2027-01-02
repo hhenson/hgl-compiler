@@ -21,12 +21,11 @@ use crate::body::{
     BodyStore, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
     TokenSite, WrittenForm,
 };
-use crate::hir::EndpointOperation;
 use crate::program::{
     BindStatement, Declaration, DeclarationKind, Import, ImportKind, InterfaceKind, Module,
     Program, Role, RunStatement, StoreStatement, Test,
 };
-use crate::{codes, error};
+use crate::{RESERVED_NAMES, codes, error};
 
 /// Fills in a module's imports, declarations, tests and scope from its
 /// files' headers and owners. `omitted` gives each file's omissions
@@ -91,6 +90,16 @@ pub fn declare(
                 }
             }
         }
+        // UNIT-2: diagnostics still iterate the original list in source order.
+        for (index, import) in file.imports.iter().enumerate() {
+            let binding = file
+                .import_indices
+                .entry(import.name.clone())
+                .or_insert((index, None));
+            if import.kind == ImportKind::Alias {
+                binding.1.get_or_insert(index);
+            }
+        }
     }
     walk.examples(module, omitted);
     let places: Vec<(Location, bool)> = walk
@@ -120,13 +129,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                item.statement.at,
-                format!("this statement {why}"),
-                "UNIT-14",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    item.statement.at,
+                    format!("this statement {why}"),
+                    "UNIT-14",
+                ));
+            }
             None => module.store.push(item.statement),
         }
     }
@@ -144,13 +155,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                bind.statement.at,
-                format!("this `bind` {why}"),
-                "SVC-11",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    bind.statement.at,
+                    format!("this `bind` {why}"),
+                    "SVC-11",
+                ));
+            }
             None => module.binds.push(bind.statement),
         }
     }
@@ -197,52 +210,20 @@ fn items<'a>(store: &BodyStore, header: &'a FileHeader) -> Vec<FileItem<'a>> {
     items.into_iter().map(|(_, item)| item).collect()
 }
 
-/// UNIT-10 reserves activation function names; TYPE-18 reserves the descriptor
-/// spelling only on declarations that introduce a type.
+/// Rejects each declaration that takes a name reserved on its kind
+/// ([`RESERVED_NAMES`]: UNIT-10, TYPE-18).
 fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
-    let name = EndpointOperation::Scheduled.name();
     for declaration in &module.declarations {
-        if declaration.name == "Type"
-            && matches!(
-                declaration.kind,
-                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
-            )
-        {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                "the type name `Type` is reserved for the descriptor type".to_string(),
-                "TYPE-18",
-            ));
-        }
-        // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
-        if declaration.name == "type"
-            && matches!(
-                declaration.kind,
-                DeclarationKind::Function(_)
-                    | DeclarationKind::NativeFunction(_)
-                    | DeclarationKind::Operator
-            )
-        {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                "the name `type` is reserved for the type query `type(x)`".to_string(),
-                "UNIT-10",
-            ));
-        }
-        if declaration.name == name && declaration.kind.binding_role().is_some() {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                format!(
-                    "the function name `{name}` is reserved for the activation form `{name}()`"
-                ),
-                "UNIT-10",
-            ));
+        for reserved in &RESERVED_NAMES {
+            if declaration.name == reserved.name && (reserved.refuses)(declaration.kind) {
+                diagnostics.emit(error(
+                    Category::Name,
+                    codes::NAME_RESERVED,
+                    declaration.at,
+                    (reserved.message)(reserved.name),
+                    reserved.rule,
+                ));
+            }
         }
     }
 }
@@ -506,6 +487,39 @@ struct WalkedRun {
 }
 
 impl Walk<'_> {
+    /// UNIT-14, UNIT-16, UNIT-17: an application's file declares no candidate,
+    /// and no operator, dispatch or mesh, in a test there too. Reports one
+    /// declared at `at`.
+    ///
+    /// Gives whether the declaration is left out of the program. A candidate
+    /// is: no call selects it, and its report "goes before every other fault
+    /// of the candidate" and is the one reported. What a call names stays.
+    fn refused_in_application(&mut self, at: Location, name: &str, kind: DeclarationKind) -> bool {
+        if !self.application {
+            return false;
+        }
+        let (code, message, rule, note) = match kind {
+            DeclarationKind::Implementation(..)
+            | DeclarationKind::NativeCandidate(..)
+            | DeclarationKind::NativeCandidateImplementation(_) => (
+                codes::APPLICATION_IMPLEMENTATION,
+                format!("an application declares an implementation of `{name}`"),
+                "UNIT-16",
+                "move it into a module, or pass the difference as a setting of the entry",
+            ),
+            DeclarationKind::Operator | DeclarationKind::Dispatch | DeclarationKind::Mesh => (
+                codes::APPLICATION_OPERATOR,
+                format!("`{name}` is declared in an application, where nothing can implement it"),
+                "UNIT-17",
+                "move it into a module",
+            ),
+            _ => return false,
+        };
+        self.diagnostics
+            .emit(error(Category::Operator, code, at, message, rule).with_note(note));
+        code == codes::APPLICATION_IMPLEMENTATION
+    }
+
     /// TST-1, SVC-2 item 7: declarations in both kinds of test are private.
     fn check_test_export(&mut self, file: FileId, name: &TokenSite, export: Option<&TokenSite>) {
         if let Some(export) = export {
@@ -547,10 +561,14 @@ impl Walk<'_> {
             let Some((name, kind, export)) = declaration(body) else {
                 continue;
             };
+            let at = Location::new(test.at.file, name.span);
+            if self.refused_in_application(at, &name.text, kind) {
+                continue;
+            }
             self.check_test_export(test.at.file, name, export);
             self.test_declarations.push(Declaration {
                 name: name.text.to_string(),
-                at: Location::new(test.at.file, name.span),
+                at,
                 kind,
                 exported: false,
                 test_only: true,
@@ -575,6 +593,9 @@ impl Walk<'_> {
             let mut label = String::new();
             for &(owner, target) in &header.example_targets {
                 let span = target.span;
+                if store.owner(owner).declaration.omitted {
+                    continue;
+                }
                 if omit
                     .iter()
                     .any(|left| left.start <= span.start && span.end <= left.end)
@@ -752,6 +773,9 @@ impl Walk<'_> {
             }
         };
         let at = Location::new(file, name.span);
+        if self.refused_in_application(at, &name.text, kind) {
+            return;
+        }
 
         if in_test {
             // TST-1: a context contributes private helpers and
@@ -951,6 +975,7 @@ fn bind_declarations(module: &mut Module, diagnostics: &mut Diagnostics) {
 }
 
 /// Binds a module's named-test declarations after its imports are known.
+/// Those in `import_conflicts` have been reported.
 pub(crate) fn bind_test_declarations(
     program: &mut Program,
     index: usize,
@@ -968,10 +993,21 @@ pub(crate) fn bind_test_declarations(
             continue;
         };
         // A candidate is reached through its operator, with no binding of its own.
-        if !declaration.kind.binds_name() || import_conflicts.contains(&position) {
+        if !declaration.kind.binds_name() {
             continue;
         }
         let name = &declaration.name;
+        if import_conflicts.contains(&position) {
+            // ERR-9: the name is reported at its declaration. It still binds,
+            // as a module's own does, so that no use of it is unknown.
+            let bound = scopes[owner].entry(name.clone()).or_default();
+            if !(bound.iter())
+                .any(|&other| clashes(module.declarations[other].kind, declaration.kind))
+            {
+                bound.push(position);
+            }
+            continue;
+        }
         let test = &module.tests[owner];
         let visible = module.lookup(name).next().or_else(|| {
             prelude?
@@ -1283,19 +1319,21 @@ fn check_tests(module: &Module, diagnostics: &mut Diagnostics) {
     let mut first: HashMap<&str, Location> = HashMap::new();
     for test in &module.tests {
         match first.get(test.name.as_str()) {
-            Some(&earlier) => diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::TEST_DUPLICATE_NAME,
-                    test.at,
-                    format!(
-                        "module `{}` has two tests named `{}`",
-                        module.path, test.name
-                    ),
-                    "TST-2",
-                )
-                .with_related(earlier, "the other is here"),
-            ),
+            Some(&earlier) => {
+                diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::TEST_DUPLICATE_NAME,
+                        test.at,
+                        format!(
+                            "module `{}` has two tests named `{}`",
+                            module.path, test.name
+                        ),
+                        "TST-2",
+                    )
+                    .with_related(earlier, "the other is here"),
+                );
+            }
             None => {
                 first.insert(&test.name, test.at);
             }

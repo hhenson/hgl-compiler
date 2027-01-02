@@ -9,19 +9,25 @@ use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
 use crate::types::{
-    Argument, Detail, NamedKind, Parameter, Scalar, Signature, StructType, StructWidths, Type,
+    Argument, Constant, ConstantValue, Detail, NamedKind, Parameter, Scalar, Signature,
+    StructWidths, Type,
 };
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use super::fit::{nullable, window_value};
+use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::signals::is_signal;
-use crate::substitution::{Specialization, WEIGHT, weight};
-use crate::type_facts::stays_atomic;
+// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) use crate::substitution::plain_struct;
+use crate::substitution::{Specialization, TypePart, WEIGHT, for_each_part, weight};
+use crate::type_facts::{
+    StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
+};
 use crate::type_values::TypeStorageLimit;
 
 /// The type of the value a connection of type `ty` holds, read whole.
@@ -77,7 +83,8 @@ pub(super) fn candidate_holds_connection<'a>(
         .chain(pack_entries)
         .filter(|ty| !matches!(ty, Type::Endpoint(_)));
     for ty in types {
-        if non_ordinary(program, ty)? {
+        // TYPE-12: nor is a `signal`, which is part of no other type.
+        if is_signal(ty) || non_ordinary(program, ty)? {
             return Ok(true);
         }
     }
@@ -97,8 +104,98 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             Type::Atomic(payload) => stays_atomic(payload),
             _ => false,
         },
+        &|application, id| {
+            // GEN-10d, GEN-17: where each key and length that a shown field
+            // needs is known, the fields themselves say what they show.
+            if let Some(shown) = shows_a_connection(program, application) {
+                return Some(shown);
+            }
+            // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
+            // shows, at any depth, and a pack can stand both inside and
+            // outside a delta. So ask the ordinary-type walk about the whole
+            // application, as a channel does (SVC-41). It reads one pack.
+            if let Some(read) = structure(program, id)
+                && crate::declared::packs_of(&read.generics).len() <= 1
+            {
+                return Some(crate::ordinary::never(
+                    program,
+                    &[(application, crate::ordinary::Ask::Ordinary)],
+                    &[],
+                ));
+            }
+            None
+        },
         &|asked| has_outside_a_delta(program, asked),
     )
+}
+
+/// GEN-10d, GEN-17, TYPE-12: whether a field of the struct `application`, at
+/// any depth, shows a window or an `atomic` outside every `delta`, where that
+/// is an argument or a window that a declaration writes. An `atomic` that a
+/// declaration writes itself leaves the struct ordinary.
+///
+/// A window is put in place of each connection among the arguments, and the
+/// fields are then read for one. Substitution splits the arguments among the
+/// packs and selects by each key, so every pack of every struct on the way is
+/// followed. `None` where no connection is found and a field that is shown
+/// waits for a key or the length of a pack, and where there is too much to
+/// look at (GEN-13). A constant that selects nothing does not matter.
+fn shows_a_connection(program: &Program, application: &Type) -> Option<bool> {
+    let mut marked = application.clone();
+    mark_connections(&mut marked);
+    let open = Cell::new(false);
+    let window = window_in_fields(program, &marked, Some(&open)).ok()?;
+    (window.is_some() || !open.get()).then_some(window.is_some())
+}
+
+/// GEN-10d, GEN-17: whether what `part` shows waits for a key or for the
+/// length of a pack. An application that is given a pack does not say which
+/// parameter takes each argument. A spread of the pack alone, `...Ts`, shows
+/// only what a parameter does.
+fn waits_for_a_selection(program: &Program, part: &Type) -> bool {
+    match part {
+        Type::PackMember { .. } | Type::Unknown | Type::Hole => true,
+        Type::Expansion { pattern, .. } => !matches!(**pattern, Type::Parameter { .. }),
+        Type::Named { arguments, .. } => arguments.iter().any(|argument| match argument {
+            Argument::Type(Type::Expansion { .. }) => true,
+            Argument::Type(Type::Parameter { at, .. }) => program.is_type_pack(*at),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Puts one window in place of each connection in `ty` outside a `delta`.
+/// TYPE-9: an `atomic` that may yet normalize to its payload is none.
+fn mark_connections(ty: &mut Type) {
+    match ty {
+        Type::Delta(_) => {}
+        Type::RollingWindow { .. } => *ty = any_window(),
+        Type::Atomic(payload) if stays_atomic(payload) => *ty = any_window(),
+        _ => for_each_part(ty, &mut |part| match part {
+            TypePart::Type(part) | TypePart::Key(part) => mark_connections(part),
+            TypePart::Constant(_) => {}
+        }),
+    }
+}
+
+/// A window that stands for any connection.
+fn any_window() -> Type {
+    Type::RollingWindow {
+        value: Box::new(Type::Scalar(Scalar::I64)),
+        maximum: Constant {
+            text: "1".to_string(),
+            value: ConstantValue::Int(1),
+        },
+        minimum: None,
+    }
+}
+
+/// UNIT-8, TYPE-12: whether `ty` is an ordinary value type, so that a null
+/// written for an input of it is a value. True where there is too much to
+/// look at (GEN-13).
+pub(crate) fn is_ordinary(program: &Program, ty: &Type) -> bool {
+    !is_signal(ty) && !non_ordinary(program, ty).unwrap_or(false)
 }
 
 /// The type under a `?` that marks what may be left out, as
@@ -185,6 +282,139 @@ fn non_ordinary(program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> 
     Ok(struct_with_a_window(program, ty)?.is_some())
 }
 
+/// GEN-1a, TYPE-12: the rule that a window in a field of a generic
+/// argument breaks in an ordinary position of `signature`. `placed` gives a
+/// position with that argument in it. A connection given to a value function
+/// has been checked where it is given, so what is left is the type a call
+/// writes, as in `is_present<Recent>(null)`. A callback's own phase governs
+/// its types (FN-17). A `T?` inside a temporal signature is left to the
+/// callee: core's reductions pass a member on through one.
+pub(super) fn hidden_window_rejection(
+    program: &Program,
+    signature: &Signature,
+    value: bool,
+    placed: &impl Fn(&Type) -> Option<Type>,
+) -> Result<Option<&'static str>, TypeStorageLimit> {
+    let limited = Cell::new(false);
+    let hidden = |position: &Type| {
+        !matches!(position, Type::Function(_))
+            && placed(position).is_some_and(|ty| {
+                written_struct_with_a_window(program, &ty).map_or_else(
+                    |_| {
+                        limited.set(true);
+                        true
+                    },
+                    |window| window.is_some(),
+                )
+            })
+    };
+    let rule = if value {
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| &parameter.ty)
+            .chain(&signature.result)
+            .any(hidden)
+            .then_some("FN-1")
+    } else {
+        temporal_ordinary_position_rejection(signature, false, &hidden)
+    };
+    if limited.get() {
+        return Err(TypeStorageLimit);
+    }
+    Ok(rule)
+}
+
+/// GEN-1a: a temporal signature still requires ordinary types in const
+/// inputs and in positions constrained by nested type constructors. What is
+/// under a `?` inside such a type is tested only where `nullables`.
+pub(super) fn temporal_ordinary_position_rejection(
+    signature: &Signature,
+    nullables: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    signature
+        .parameters
+        .iter()
+        .find_map(|parameter| {
+            if parameter.constant && unfit(&parameter.ty) {
+                Some("GEN-1a, FN-1")
+            } else {
+                nested_ordinary_position_rejection(
+                    &parameter.ty,
+                    !parameter.constant && parameter.pack.is_none(),
+                    nullables,
+                    unfit,
+                )
+            }
+        })
+        .or_else(|| {
+            signature.result.iter().find_map(|result| {
+                nested_ordinary_position_rejection(result, false, nullables, unfit)
+            })
+        })
+}
+
+/// GEN-1a: test the parts of a temporal signature type that require an
+/// ordinary value type. The `?` of a nullable temporal input can mark
+/// omission (TYPE-14), that of an input of a temporal callback among them
+/// (FN-17), and a `delta<V?>` of such a V is a `delta<V>` (TYPE-16a).
+fn nested_ordinary_position_rejection(
+    position: &Type,
+    omissible: bool,
+    nullables: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    let rule = Cell::new(None);
+    // The parts whose own `?` may mark omission, by address: a part is tested
+    // before those inside it, which it adds here.
+    let omitted = RefCell::new(Vec::new());
+    if omissible {
+        omitted.borrow_mut().push(std::ptr::from_ref(position));
+    }
+    position.any_part(
+        &|part| {
+            match part {
+                Type::Function(function) if !function.value => {
+                    let inputs = (function.parameters.iter()).filter(|input| {
+                        (input.declared())
+                            .is_none_or(|input| !input.constant && input.pack.is_none())
+                    });
+                    (omitted.borrow_mut())
+                        .extend(inputs.map(|input| std::ptr::from_ref(input.ty())));
+                }
+                Type::Delta(of) => omitted.borrow_mut().push(std::ptr::from_ref(&**of)),
+                _ => {}
+            }
+            let rejected = match part {
+                Type::Function(function) if function.value && function.types().any(unfit) => {
+                    Some("FN-1")
+                }
+                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
+                    Some("GEN-1a, TYPE-9")
+                }
+                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
+                Type::Result { value, error } if unfit(value) || unfit(error) => {
+                    Some("GEN-1a, TYPE-13")
+                }
+                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
+                Type::Nullable(payload)
+                    if nullables
+                        && !omitted.borrow().contains(&std::ptr::from_ref(part))
+                        && unfit(payload) =>
+                {
+                    Some("GEN-1a, TYPE-14")
+                }
+                _ => None,
+            };
+            rule.set(rejected);
+            rejected.is_some()
+        },
+        &|_| false,
+    );
+    rule.get()
+}
+
 /// GEN-1a.3: pass over an alternative that becomes no result type. The
 /// whole result may be temporal. Only positions that require ordinary
 /// values exclude connections (TYPE-9, TYPE-11 to TYPE-14).
@@ -254,8 +484,10 @@ struct StructKey<'a> {
     widths: &'a Option<StructWidths>,
 }
 
-/// GEN-13: the two field walks share the bound on a struct's identity.
-fn struct_key(ty: &Type) -> Option<StructKey<'_>> {
+/// GEN-13: the two field walks share the bound on a struct's identity. One that
+/// reports it takes the program's `limits`. One that passes the struct over
+/// takes the default, so that no limit of a program hides what a field holds.
+fn struct_key<'a>(limits: &Limits, ty: &'a Type) -> Option<StructKey<'a>> {
     let Type::Named {
         module,
         declaration,
@@ -267,7 +499,7 @@ fn struct_key(ty: &Type) -> Option<StructKey<'_>> {
         return None;
     };
     let id = (*module, *declaration);
-    let key = bounded_instance_key(id, arguments, &[], &[])?;
+    let key = bounded_instance_key(limits, id, arguments, &[], &[])?;
     Some(StructKey {
         id,
         key,
@@ -282,11 +514,12 @@ type AppliedKey = (String, Option<StructWidths>);
 struct ListedInstances(HashMap<Id, HashSet<AppliedKey>>);
 
 impl ListedInstances {
-    /// GEN-13d: only distinct applications of one declaration count together.
-    fn enter(&mut self, id: Id, key: AppliedKey) -> Result<bool, TypeStorageLimit> {
+    /// GEN-13d: only distinct applications of one declaration count together,
+    /// and `most` of them are followed.
+    fn enter(&mut self, id: Id, key: AppliedKey, most: usize) -> Result<bool, TypeStorageLimit> {
         let instances = self.0.entry(id).or_default();
         let fresh = instances.insert(key);
-        if instances.len() > crate::INSTANCES {
+        if instances.len() > most {
             return Err(TypeStorageLimit);
         }
         Ok(fresh)
@@ -322,8 +555,8 @@ fn invalid_listed_part(
             key,
             arguments,
             widths,
-        } = struct_key(&application).ok_or(TypeStorageLimit)?;
-        if !seen.enter(id, (key, widths.clone()))? {
+        } = struct_key(&program.limits, &application).ok_or(TypeStorageLimit)?;
+        if !seen.enter(id, (key, widths.clone()), program.most_instances())? {
             continue;
         }
         if let Some(read) = structure(program, id) {
@@ -351,12 +584,15 @@ fn invalid_listed_part(
 
 /// True where a part of `ty` that `test` finds stands outside every
 /// `delta`. A struct's argument stands where the struct's fields have the
-/// parameter it is given for: `has` says whether one has it outside a
+/// parameter it is given for. `whole` is asked first, once for an application
+/// with such an argument, whether its fields show one. Where it does not tell,
+/// `has` says whether a field has the parameter of that argument outside a
 /// `delta`.
 fn outside_a_delta(
     program: &Program,
     ty: &Type,
     test: &dyn Fn(&Type) -> bool,
+    whole: &dyn Fn(&Type, Id) -> Option<bool>,
     has: &dyn Fn((Id, usize)) -> bool,
 ) -> bool {
     let found = |part: &Type| {
@@ -372,28 +608,26 @@ fn outside_a_delta(
         else {
             return false;
         };
-        arguments.iter().enumerate().any(|(index, argument)| {
-            matches!(argument, Argument::Type(given)
-                if outside_a_delta(program, given, test, has))
-                && read
-                    .slot_in(index, arguments.len(), widths.as_deref())
-                    .is_none_or(|parameter| has((id, parameter)))
-        })
+        // The parameter that takes each such argument, looked for as asked.
+        let mut slots = arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| {
+                matches!(argument, Argument::Type(given)
+                    if outside_a_delta(program, given, test, whole, has))
+            })
+            .map(|(index, _)| read.slot_in(index, arguments.len(), widths.as_deref()))
+            .peekable();
+        match slots.peek() {
+            None => false,
+            Some(None) => true,
+            Some(Some(_)) => whole(part, id)
+                .unwrap_or_else(|| slots.any(|slot| slot.is_none_or(|slot| has((id, slot))))),
+        }
     };
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
     })
-}
-
-/// EXPR-34.8: only a bare struct connection carries a build-time shape.
-pub(super) fn plain_struct(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        }
-    )
 }
 
 /// TIME-9a.3: these core calls can use the structure of a list or
@@ -407,7 +641,8 @@ pub(super) fn structure_only(
         return false;
     }
     let name = &program.modules[module].declarations[declaration].name;
-    match ty {
+    // TYPE-14: the omission mark is no part of the structure.
+    match omission_removed(program, ty) {
         Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
         Type::List { .. } => name == "len",
         _ => false,
@@ -436,8 +671,17 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
                 if program.body_tree.owner(owner).declaration.abstract_struct {
                     return true;
                 }
+                // GEN-13: this only ends the walk, and no instance is made. A
+                // limit of the program would hide the child.
                 if !visited.contains(&ty)
-                    && bounded_instance_key((module, declaration), arguments, &[], &[]).is_some()
+                    && bounded_instance_key(
+                        &Limits::DEFAULT,
+                        (module, declaration),
+                        arguments,
+                        &[],
+                        &[],
+                    )
+                    .is_some()
                 {
                     pending.extend(program.field_types(&ty).unwrap_or_default());
                     visited.push(ty);
@@ -473,7 +717,7 @@ impl super::Typer<'_> {
     }
 
     fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
-        if value.ty == Type::Unknown {
+        if value.ty.is_untold() {
             return false;
         }
         if self.reject_window_read(&value.ty, at) {
@@ -535,10 +779,9 @@ impl super::Typer<'_> {
         // GEN-7: only an instance with a non-ordinary type argument
         // can introduce a window field. This is the same condition that
         // makes a nullable parameter mark omission (TYPE-12, TYPE-14).
-        if !self.env.signature.generics.is_empty()
-            && (self.modes.graph() || self.reads_children() || self.node_condition())
-            && names_parameter(ty)
-        {
+        // Every place that takes a value waits so, a `state`, a `cache`,
+        // `start` and a source among them.
+        if !self.env.signature.generics.is_empty() && names_parameter(ty) {
             let owner = self.env.declaration.typing_owner();
             self.env.program.defer_omission_to_instances(
                 owner,
@@ -592,7 +835,7 @@ impl super::Typer<'_> {
 /// `ty` is taken as the value held first, so a window given as a struct's
 /// argument is its list: `Box<rolling_window<i64, 2>>` is a
 /// `Box<list<i64>>`, and is one.
-pub(super) fn struct_with_a_window(
+pub(crate) fn struct_with_a_window(
     program: &Program,
     ty: &Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
@@ -613,6 +856,23 @@ pub(crate) fn written_struct_with_a_window(
     program: &Program,
     ty: &Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
+    window_in_fields(program, ty, None)
+}
+
+/// [`written_struct_with_a_window`]. With `open`, a part that
+/// [`waits_for_a_selection`], or that is too much to look at (GEN-13), is not
+/// looked into, and sets it.
+fn window_in_fields(
+    program: &Program,
+    ty: &Type,
+    open: Option<&Cell<bool>>,
+) -> Result<Option<Type>, TypeStorageLimit> {
+    let waits = |part: &Type| open.is_some() && waits_for_a_selection(program, part);
+    let skipped = || {
+        if let Some(open) = open {
+            open.set(true);
+        }
+    };
     let recursive_fields = &program.rejected_recursive_fields;
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
@@ -620,6 +880,10 @@ pub(crate) fn written_struct_with_a_window(
     let window_in = |ty: &Type| {
         ty.any_part_within(
             &|part| {
+                if waits(part) {
+                    skipped();
+                    return false;
+                }
                 if matches!(
                     part,
                     Type::Named {
@@ -634,7 +898,7 @@ pub(crate) fn written_struct_with_a_window(
             },
             &|_| false,
             // A struct's arguments are looked at where its fields have them.
-            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
+            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }) && !waits(part),
         )
     };
     window_in(ty);
@@ -648,6 +912,7 @@ pub(crate) fn written_struct_with_a_window(
         };
         next += 1;
         if weight(&application) > WEIGHT {
+            skipped();
             continue;
         }
         let Some(StructKey {
@@ -655,11 +920,12 @@ pub(crate) fn written_struct_with_a_window(
             arguments,
             widths,
             key,
-        }) = struct_key(&application)
+        }) = struct_key(&Limits::DEFAULT, &application)
         else {
+            skipped();
             continue;
         };
-        if !seen.enter(owner, (key, widths.clone()))? {
+        if !seen.enter(owner, (key, widths.clone()), crate::INSTANCES)? {
             continue;
         }
         let Some(read) = structure(program, owner) else {
@@ -710,148 +976,19 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    /// `ty` as the value held. A key and a set's member are ordinary
-    /// already (TYPE-12), and a `delta` is the type it is written as.
+    /// `ty` as the value held ([`held_value`]).
     fn value(&self, ty: &Type) -> Type {
-        match ty {
-            Type::Atomic(payload) => payload.as_ref().clone(),
-            Type::RollingWindow { .. } if !matches!(self.purpose, Purpose::Place) => {
-                window_value(ty)
-            }
-            Type::Nullable(inner) => nullable(self.value(inner)),
-            Type::Tuple(elements) => {
-                Type::Tuple(elements.iter().map(|part| self.value(part)).collect())
-            }
-            Type::List { element, size } => Type::List {
-                element: Box::new(self.value(element)),
-                size: size.clone(),
-            },
-            Type::Dict { key, value } => Type::Dict {
-                key: key.clone(),
-                value: Box::new(self.value(value)),
-            },
-            Type::Named { .. } => self.arguments(ty),
-            other => other.clone(),
-        }
-    }
-
-    /// The struct `ty` with each of its type arguments as the value held,
-    /// but one its fields have inside a `delta`.
-    fn arguments(&self, ty: &Type) -> Type {
-        let mut ty = ty.clone();
-        let Some((id, read)) = declared(self.program, &ty) else {
-            return ty;
-        };
-        if let Type::Named {
-            arguments, widths, ..
-        } = &mut ty
-        {
-            let count = arguments.len();
-            for (index, argument) in arguments.iter_mut().enumerate() {
-                let Argument::Type(given) = argument else {
-                    continue;
-                };
-                let held = self.value(given);
-                if held != *given
-                    && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
-                    && (matches!(self.purpose, Purpose::OrdinaryFields)
-                        || !in_a_delta(self.program, (id, parameter)))
-                {
-                    *argument = Argument::Type(held);
-                }
-            }
-        }
-        ty
+        let deltas = !matches!(self.purpose, Purpose::OrdinaryFields);
+        held_value(self.program, ty, deltas, &|window| match self.purpose {
+            Purpose::Place => window.clone(),
+            _ => window_value(window),
+        })
     }
 }
 
-/// A struct's declaration: its module and its place there.
-type Id = (usize, usize);
-
-/// The declaration of the struct `ty` is.
-fn declared<'p>(program: &'p Program, ty: &Type) -> Option<(Id, &'p StructType)> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let id = (*module, *declaration);
-    Some((id, structure(program, id)?))
-}
-
-/// The struct declared at `id`.
-fn structure(program: &Program, (module, declaration): Id) -> Option<&StructType> {
-    match program.modules.get(module)?.details.get(declaration)? {
-        Detail::Struct(read) => Some(read),
-        _ => None,
-    }
-}
-
-/// Whether a part of a type names the generic parameter declared at `at`.
-fn names_at(at: Location) -> impl Fn(&Type) -> bool {
-    move |part| match part {
-        Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => *named == at,
-        _ => false,
-    }
-}
-
-/// True where a field of a struct has the struct's parameter inside a
-/// `delta`: its own, or that of a generic struct the field is given the
-/// parameter for. `asked` names the struct and the parameter's position.
-///
-/// A struct may hold itself (TYPE-6), so each parameter is looked at once.
-fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
-    // The test of a type's parts takes a shared closure, which adds to the
-    // list through this cell.
-    let seen = RefCell::new(vec![asked]);
-    let mut next = 0;
-    loop {
-        let Some((id, parameter)) = seen.borrow().get(next).copied() else {
-            return false;
-        };
-        next += 1;
-        let Some(read) = structure(program, id) else {
-            continue;
-        };
-        let named = names_at(read.generics[parameter].at);
-        let names = |ty: &Type| ty.any_part(&named, &|_| false);
-        let inside = |part: &Type| {
-            if let Type::Delta(of) = part {
-                return names(of);
-            }
-            if let Some((id, read)) = declared(program, part)
-                && let Type::Named {
-                    arguments, widths, ..
-                } = part
-            {
-                for (index, argument) in arguments.iter().enumerate() {
-                    if let Argument::Type(given) = argument
-                        && names(given)
-                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
-                        && !seen.borrow().contains(&(id, taken))
-                    {
-                        seen.borrow_mut().push((id, taken));
-                    }
-                }
-            }
-            false
-        };
-        if read
-            .members
-            .iter()
-            .any(|member| member.ty.any_part(&inside, &|_| false))
-        {
-            return true;
-        }
-    }
-}
-
-/// True where a field of a struct has the struct's parameter outside every
-/// `delta`, as [`in_a_delta`] says where one has it inside. A field
+/// True where a field of a struct with several packs has the struct's
+/// parameter outside every `delta`, as [`in_a_delta`] says where one has it
+/// inside. It reads no key. A field
 /// `Box<delta<T>>` has it only inside, and so has a `Box<Only<T>>` where
 /// `Only` has its own only inside.
 ///
@@ -887,7 +1024,7 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
             if read
                 .members
                 .iter()
-                .any(|member| outside_a_delta(program, &member.ty, &named, &has))
+                .any(|member| outside_a_delta(program, &member.ty, &named, &|_, _| None, &has))
             {
                 outside.push((id, parameter));
             }
@@ -1022,7 +1159,7 @@ fn list_branch_traces(value: &mut hir::Expr) {
 /// still names a generic parameter stands for its cells during inference.
 /// TYPE-14, TYPE-16a: a `?` that marks omission is no part of a cell.
 pub(super) fn trace_input_type(program: &Program, ty: Type) -> Type {
-    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown) {
+    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown | Type::Hole) {
         ty
     } else {
         Type::trace_cell(omission_removed(program, &ty).clone())
@@ -1082,17 +1219,16 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
 /// do not exhaust the budget of a later declaration.
 #[test]
 fn listed_fields_count_instances_per_declaration() {
+    let most = 3;
     let mut seen = ListedInstances::default();
-    for index in 0..=crate::INSTANCES {
-        assert_eq!(seen.enter((0, index), (String::new(), None)), Ok(true));
+    let mut enter = |id, key: &str| seen.enter(id, (key.to_owned(), None), most);
+    for index in 0..=most {
+        assert_eq!(enter((0, index), ""), Ok(true));
     }
     let id = (1, 0);
-    for index in 0..crate::INSTANCES {
-        assert_eq!(seen.enter(id, (index.to_string(), None)), Ok(true));
+    for index in 0..most {
+        assert_eq!(enter(id, &index.to_string()), Ok(true));
     }
-    assert_eq!(seen.enter(id, ("0".to_owned(), None)), Ok(false));
-    assert_eq!(
-        seen.enter(id, ("extra".to_owned(), None)),
-        Err(TypeStorageLimit)
-    );
+    assert_eq!(enter(id, "0"), Ok(false));
+    assert_eq!(enter(id, "extra"), Err(TypeStorageLimit));
 }

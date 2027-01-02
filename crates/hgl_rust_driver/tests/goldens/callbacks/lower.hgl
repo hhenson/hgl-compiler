@@ -1,0 +1,3 @@
+module lower
+
+export const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b

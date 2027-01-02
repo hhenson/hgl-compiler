@@ -269,7 +269,7 @@ fn declaration_fixture_preserves_interfaces_and_comment_structure() {
             },
             {"heading": "Unknown:", "recognized": false, "text": "A heading that stays prose.", "entries": []},
             {"heading": "Returns:", "recognized": true, "text": "The same value, `input`.", "entries": []},
-            {"heading": "Requires:", "recognized": true, "text": "N: The constraint is prose until key spelling is specified.", "entries": []},
+            {"heading": "Requires:", "recognized": true, "text": "N == 3: Exactly three.", "entries": [{"key": "N == 3", "text": "Exactly three."}]},
             {"heading": "Notes:", "recognized": true, "text": "|x|     |y|\n| ----- | - |\n| café  | \\\\ |", "entries": []},
             {"heading": "Examples:", "recognized": true, "text": "~~~hgl\nassert false\n~~~", "entries": []}
         ])
@@ -422,7 +422,7 @@ fn documentation_extracts_entry_markdown_and_section_headings() {
     let source = write(
         &root,
         "extraction.hgl",
-        include_str!("fixtures/doc_extraction.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_extraction.hgl"),
     );
     let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
     let comment =
@@ -575,15 +575,19 @@ fn operator_candidates_keep_their_own_documentation() {
 fn roots_location_newlines_and_destination_preserve_model_bytes() {
     let original = fixture("doc");
     let files = [
-        ("api.hgl", include_str!("fixtures/doc/api.hgl"), "\r\n"),
+        (
+            "api.hgl",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc/api.hgl"),
+            "\r\n",
+        ),
         (
             "foreign.hgl",
-            include_str!("fixtures/doc/foreign.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc/foreign.hgl"),
             "\r",
         ),
         (
             "parts/shift.hgl",
-            include_str!("fixtures/doc/parts/shift.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc/parts/shift.hgl"),
             "\n",
         ),
     ];
@@ -699,7 +703,7 @@ fn instantiate_exports_no_declaration() {
     let file = write(
         &root,
         "demo.counterfoil.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.counterfoil.hgl"),
     );
     let public: Value = serde_json::from_slice(&document(&[&file])).unwrap();
     assert_eq!(
@@ -946,7 +950,8 @@ run entry()
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn colon_ended_opening_line_stays_in_summary_and_later_headings_keep_sections() {
-    let extraction_source = include_str!("fixtures/doc_extraction.hgl");
+    let extraction_source =
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_extraction.hgl");
     let root = scratch("documentation-opening-colon");
     let extraction = write(&root, "extraction.hgl", extraction_source);
     let extraction_model: Value = serde_json::from_slice(&document(&[&extraction])).unwrap();
@@ -1161,4 +1166,45 @@ fn authored_heading_fences_preserve_example_order() {
             {"code":"assert true\n","position":1,"runnable":true}
         ])
     );
+}
+
+/// LEX-11, LEX-12, SDOC-3: clock and offset colons belong to the key.
+#[test]
+fn requirement_entries_preserve_temporal_literals() {
+    let root = scratch("documentation-temporal-keys");
+    let source = write(
+        &root,
+        "instants.hgl",
+        r#"module instants
+
+/** UTC instant.
+Requires:
+    t == @2024-01-01T00:00Z: UTC.
+*/
+export const fn at<const t: datetime>(v: i64) -> i64 requires t == @2024-01-01T00:00Z => v
+
+/** Local instant.
+Requires:
+    t == @2024-01-01T01:00+01:00[Europe/Paris]: Paris.
+*/
+export const fn zoned<const t: zoned_datetime>(v: i64) -> i64
+    requires t == @2024-01-01T01:00+01:00[Europe/Paris] => v
+"#,
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let instants = module(&model, "instants");
+    for (name, key, description) in [
+        ("at", "t == @2024-01-01T00:00Z", "UTC."),
+        (
+            "zoned",
+            "t == @2024-01-01T01:00+01:00[Europe/Paris]",
+            "Paris.",
+        ),
+    ] {
+        let comment = &declaration(instants, name)["documentation"];
+        assert_eq!(
+            comment["sections"][0]["entries"],
+            json!([{"key": key, "text": description}])
+        );
+    }
 }

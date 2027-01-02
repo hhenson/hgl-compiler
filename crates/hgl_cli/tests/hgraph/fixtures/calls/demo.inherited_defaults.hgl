@@ -1,5 +1,5 @@
 module demo.inherited_defaults
-# eval-run: compiler, 10 tests: the operator's defaults that the emitter writes into a candidate's call (GEN-4c, GEN-6g, #1298)
+# eval-run: compiler, 11 tests: the operator's defaults that the emitter writes into a candidate's call (GEN-4c, GEN-6g, #1298)
 
 # GEN-4c, GEN-6g: a candidate that writes no default for a parameter its
 # operator declares takes the operator's, where its own parameter admits it.
@@ -74,7 +74,9 @@ operator grown<T>(value: T, by: T = 1) -> T
 impl const fn grown(value: i64, by: i64) -> i64 => value + by
 impl const fn grown(value: f64, by: f64) -> f64 => value + by
 operator alone<T>(value: T, others: list<T> = []) -> bool
-impl const fn alone<T>(value: T, others: list<T>) -> bool => others == []
+# GEN-7b, GEN-16: the requirement covers the list comparison itself.
+impl const fn alone<T>(value: T, others: list<T>) -> bool
+    requires eq_(list<T>, list<T>) -> bool => others == []
 operator called<T>(value: T, by: i64 = same<i64>(4)) -> i64
 impl const fn called<T>(value: T, by: i64) -> i64 => by
 
@@ -132,4 +134,49 @@ test a_default_that_calls_an_instance {
     assert eval sums_four(x: [1], y: [7]) == [8]
     assert eval sums_four(x: [1, 2], y: [_, 7]) == [5, 9]
     assert eval own_five(x: [1, 2], y: [_, 7]) == [5, 7]
+}
+
+# TST-26: a default of the module, of a parameter or of a generic value
+# parameter, has the value it has without the candidates of tests, at any depth
+# and where a test's call leaves it out. So has a module constant (UNIT-13). A
+# call that the test reaches, and a default of the test, have the test's (TST-1).
+operator kind<T>(value: T) -> i64
+impl const fn kind<T>(value: T) -> i64 => 0
+const fn of_kind(k: i64 = kind(7)) -> i64 => k
+const fn of_option{k: i64 = kind(7)}() -> i64 => k
+const fn of_generic<T>(value: T, k: i64 = kind(value: 7)) -> i64 => k
+const fn asks_kind(value: i64) -> i64 => kind(value)
+const fn of_helper(k: i64 = asks_kind(7)) -> i64 => k
+const fn of_nested(k: i64 = of_kind()) -> i64 => k
+const fn calls_of_kind() -> i64 => of_kind()
+operator of_operator<T>(value: T, k: i64 = kind(7)) -> i64
+impl const fn of_operator(value: i64, k: i64) -> i64 => k
+fn with_kind(value: i64, const k: i64 = kind(7)) -> i64 {
+    when { return value + k }
+}
+fn wired(value: i64) -> i64 => with_kind(value)
+fn lifted_kind(value: i64) -> i64 => of_operator(value)
+const KIND: i64 = kind(7)
+const fn of_constant(k: i64 = KIND) -> i64 => k
+const fn of_value<const k: i64 = kind(7)>() -> i64 => k
+
+test a_default_keeps_the_modules_candidate {
+    impl const fn kind(value: i64) -> i64 => 1
+    const fn of_test(k: i64 = kind(7)) -> i64 => k
+    assert of_kind() == 0
+    assert of_option() == 0
+    assert of_generic(true) == 0
+    assert of_helper() == 0
+    assert of_nested() == 0
+    assert calls_of_kind() == 0
+    assert of_operator(3) == 0
+    assert of_value() == 0
+    assert eval wired(value: [1]) == [1]
+    assert eval lifted_kind(value: [3]) == [0]
+    assert asks_kind(7) == 1
+    assert of_kind(kind(7)) == 1
+    assert of_test() == 1
+    assert KIND == 0
+    assert of_constant() == 0
+    assert of_kind(5) == 5
 }

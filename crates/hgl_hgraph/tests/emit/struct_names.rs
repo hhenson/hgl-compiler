@@ -41,36 +41,54 @@ fn a_struct_of_a_channel_is_named_without_a_bundle() {
     assert!(!types.contains("native_bundle<"), "{types}");
 }
 
-/// TYPE-9, TYPE-3, GEN-10, CSVC-6: each other reason for no bundle leaves
-/// the struct its name: an optional id, a window maximum computed from a
-/// parameter, a type pack beside a generic value.
+/// TYPE-9, TYPE-3: a computed window maximum leaves the struct its name
+/// even without a bundle.
 #[test]
 fn a_struct_without_a_bundle_is_named() {
-    for (declared, arguments) in [
-        (
-            "struct S {\n    client: requestor_id\n    last: request_id?\n}",
-            "",
-        ),
-        (
-            "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }",
-            "<N_p_>",
-        ),
-        (
-            "struct S<const N: i64, ...Ts> {\n    cells: tuple<...Ts>\n    sizes: list<i64, N>\n}",
-            "<N_p_, Ts_p_...>",
-        ),
-    ] {
-        let types = types(&format!("module m\n{declared}\n"));
-        for scope in ["", "d_::"] {
-            let named =
-                format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
-            assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
-        }
-        let scalar =
-            format!("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
-        assert_eq!(types.matches(&scalar).count(), 1, "{scalar}:\n{types}");
-        assert!(!types.contains("native_bundle<"), "{declared}:\n{types}");
+    let declared = "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }";
+    let arguments = "<N_p_>";
+    let types = types(&format!("module m\n{declared}\n"));
+    for scope in ["", "d_::"] {
+        let named =
+            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
+        assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
     }
+    let scalar = format!("struct hgraph::scalar_descriptor<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
+    assert_eq!(types.matches(&scalar).count(), 1, "{scalar}:\n{types}");
+    assert!(!types.contains("native_bundle<"), "{declared}:\n{types}");
+}
+
+/// TYPE-9, TYPE-3, GEN-10 (#6026): a struct with a type pack beside a generic
+/// value writes both `type_named` and `native_bundle` (with `pack_arg_slot`),
+/// and no `scalar_descriptor`.
+#[test]
+fn a_value_and_pack_struct_has_a_nominal_bundle() {
+    let types = types(
+        "module m\n\
+         struct S<const N: i64, ...Ts> {\n\
+             cells: tuple<...Ts>\n\
+             sizes: list<i64, N>\n\
+         }\n",
+    );
+    let arguments = "<N_p_, Ts_p_...>";
+    for scope in ["", "d_::"] {
+        let named =
+            format!("struct hglrt::type_named<::hgl::m_hgl::m_::{scope}S_hgl{arguments}>\n");
+        assert_eq!(types.matches(&named).count(), 1, "{named}:\n{types}");
+    }
+    let bundle = format!("struct hgraph::native_bundle<::hgl::m_hgl::m_::S_hgl{arguments}>\n");
+    assert_eq!(types.matches(&bundle).count(), 1, "{bundle}:\n{types}");
+    assert!(
+        types.contains(
+            "::hglrt::nominal_struct_name<\"S\", ::hglrt::value_arg<N_p_>, ::hglrt::pack_arg_slot<Ts_p_>...>"
+        ),
+        "{types}"
+    );
+    assert!(
+        types.contains("::hgraph::BundleArguments<::hglrt::bundle_value<Ts_p_>...>"),
+        "{types}"
+    );
+    assert!(!types.contains("scalar_descriptor<"), "{types}");
 }
 
 /// TYPE-9, TYPE-6: a struct that holds itself is a scalar of hgraph's too.
@@ -119,6 +137,8 @@ fn a_self_holding_abstract_struct_has_no_scalar_written() {
 #[test]
 fn a_struct_with_a_bundle_is_named_once() {
     for declared in [
+        // CSVC-6, TYPE-14: service IDs also have a bundle form when optional.
+        "struct S {\n    client: requestor_id\n    last: request_id?\n}",
         "struct S { size: i64 }",
         "struct S { }",
         "struct S { unit: tuple<> }",
@@ -288,4 +308,43 @@ fn a_cached_schema_registers_the_leaf_after_its_first_consumer_is_pruned() {
         header.contains("Leaf_hgl<::hgraph::Int>>::value_meta()"),
         "{header}"
     );
+}
+
+/// TYPE-3, TIME-9a: the form of a struct with a nullable struct field names
+/// its parents by the forms that their own connections have, the plain one of
+/// `Shape` and the separate one of `Noted`, so that hgraph takes a connection
+/// of it where one of a parent is declared (#5343).
+#[test]
+fn a_struct_with_a_nullable_struct_field_names_its_parents_connections() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { name: str }\n",
+            "struct Pair { a: i64 }\n",
+            "abstract struct Noted : Shape { mark: Pair? }\n",
+            "struct Big : Shape { mp: Pair? }\n",
+            "struct Seen : Noted { n: i64 }\n",
+            "fn big(x: Big) -> i64 { when { return 1 } }\n",
+            "fn seen(x: Seen) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let of = "::hgl::m_hgl::m_::";
+    let shape = format!("::hgraph::BundleParents<::hgraph::NominalTSB<{of}Shape_hgl, ");
+    for child in ["Big", "Noted"] {
+        let form = format!("::hglrt::parted<{of}{child}_hgl, {shape}");
+        assert!(unit.contains(&form), "{form}\n{unit}");
+    }
+    let seen = format!(
+        "::hglrt::parted<{of}Seen_hgl, ::hgraph::BundleParents<::hgraph::NominalTSB<::hglrt::parted<{of}Noted_hgl, "
+    );
+    assert!(unit.contains(&seen), "{seen}\n{unit}");
 }

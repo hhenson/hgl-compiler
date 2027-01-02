@@ -6,7 +6,11 @@
 use std::any::TypeId;
 use std::collections::HashMap;
 
+use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+
 use super::{Inputs, NodeId, Piece, Wire, Wiring};
+use crate::types::Member;
 
 /// The row determines the signature. Keep its Rust types too so that even
 /// a hand-written caller reusing a row cannot mix wires of different types.
@@ -45,56 +49,52 @@ pub trait Scalar {
     fn bits(&self) -> u64;
 }
 
-impl Scalar for () {
-    fn bits(&self) -> u64 {
+/// The [`Scalar::bits`] of a value of the type.
+macro_rules! bits {
+    ((), $value:expr) => {
         0
-    }
-}
-
-impl Scalar for bool {
-    fn bits(&self) -> u64 {
-        u64::from(*self)
-    }
-}
-
-impl Scalar for hgl_value_rules::compare::CmpResult {
-    fn bits(&self) -> u64 {
-        self.number().cast_unsigned()
-    }
-}
-
-impl Scalar for i64 {
-    fn bits(&self) -> u64 {
-        *self as u64
-    }
-}
-
-impl Scalar for f64 {
-    fn bits(&self) -> u64 {
-        // FN-3: the sign of zero counts, the sign and payload of a NaN do not.
-        if self.is_nan() {
+    };
+    (bool, $value:expr) => {
+        u64::from(*$value)
+    };
+    (i64, $value:expr) => {
+        *$value as u64
+    };
+    // FN-3: the sign of zero counts, the sign and payload of a NaN do not.
+    (f64, $value:expr) => {
+        if $value.is_nan() {
             f64::NAN.to_bits()
         } else {
-            self.to_bits()
+            $value.to_bits()
         }
-    }
+    };
+    (CmpResult, $value:expr) => {
+        $value.number().cast_unsigned()
+    };
+    // TYPE-7. Its place. The function that takes it says of which enum it is.
+    (Member, $value:expr) => {
+        u64::from($value.index())
+    };
+    (Date, $value:expr) => {
+        i64::from($value.days()).cast_unsigned()
+    };
+    ($time:tt, $value:expr) => {
+        $value.micros().cast_unsigned()
+    };
 }
 
-use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
-
-impl Scalar for Date {
-    fn bits(&self) -> u64 {
-        i64::from(self.days()).cast_unsigned()
-    }
-}
-macro_rules! micros {
-    ($($ty:ty),*) => {$(
+/// Writes [`Scalar`] for each `setting` of `roles!`.
+macro_rules! role {
+    ($ty:tt setting) => {
         impl Scalar for $ty {
-            fn bits(&self) -> u64 { self.micros().cast_unsigned() }
+            fn bits(&self) -> u64 {
+                bits!($ty, self)
+            }
         }
-    )*};
+    };
+    ($ty:tt $other:ident) => {};
 }
-micros!(Time, DateTime, CivilDateTime, Duration);
+crate::roles!(role);
 
 impl Wiring {
     /// FN-3, FN-6. A lifted function shares by concrete name, binding shape,
@@ -144,6 +144,18 @@ impl Wiring {
         consts: P::Consts,
         inputs: <P::In as Inputs>::Wires,
     ) -> Wire<P::Out> {
+        self.shared(kind, key, |wiring| wiring.node::<P>(consts, inputs))
+    }
+
+    /// FN-3. The node that the first call of `key` among those of `kind` wired, which is
+    /// what `wire` adds where there is none yet. A `kind` has keys of one type, and nodes
+    /// that give a `T`.
+    pub(super) fn shared<K: Eq + std::hash::Hash + 'static, T>(
+        &mut self,
+        kind: TypeId,
+        key: K,
+        wire: impl FnOnce(&mut Self) -> Wire<T>,
+    ) -> Wire<T> {
         let calls = self
             .written
             .entry(kind)
@@ -154,7 +166,7 @@ impl Wiring {
         if let Some(&index) = calls.get(&key) {
             return self.wire(index);
         }
-        let wire = self.node::<P>(consts, inputs);
+        let wire = wire(self);
         self.written
             .get_mut(&kind)
             .unwrap()

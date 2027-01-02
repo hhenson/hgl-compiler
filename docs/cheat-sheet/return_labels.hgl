@@ -1,0 +1,37 @@
+module sheet.return_labels
+
+# LEX-10: `case` and `default` can name values.
+const case: i64 = 7
+const default: i64 = 3
+
+# CTRL-6. In parentheses a name is always a value.
+fn named_case(x: i64) -> i64 {
+    when {
+        switch x { case 1: return (case) default: return 0 }
+    }
+}
+
+# CTRL-6, ERR-10. A name with a label behind it on its line: without the
+# annotation `hgl check` warns here, `switch.return_value`.
+@suppress_warning("switch.return_value")
+fn case_then_label(x: i64) -> i64 {
+    when {
+        switch x { case 1: return case default: return 0 }
+    }
+}
+
+# CTRL-6. With the label on a line of its own there is no warning.
+fn own_line(x: i64) -> i64 {
+    when {
+        switch x {
+            case 1: return case
+            default: return 0
+        }
+    }
+}
+
+test a_name_before_a_label_is_returned {
+    assert eval named_case(x: [1, 2]) == [7, 0]
+    assert eval case_then_label(x: [1, 2]) == [7, 0]
+    assert eval own_line(x: [1, 3, 2]) == [7, 0, 0]
+}

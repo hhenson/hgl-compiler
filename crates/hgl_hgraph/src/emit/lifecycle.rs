@@ -17,8 +17,9 @@ use hgl_lower::runs::Bounds;
 use hgl_lower::wire::Operand;
 
 use super::Emitter;
-use super::calls::{changes, may_fail};
+use super::calls::may_fail;
 use super::names;
+use super::reasons;
 use super::statements::Scope;
 use crate::runtime;
 
@@ -50,7 +51,7 @@ impl Emitter<'_> {
         let mut fields = Vec::new();
         for (field, value) in &bounds.given {
             let Operand::Value { value, .. } = value else {
-                self.missing(at, "this field of a run's configuration");
+                self.missing_reason(at, &reasons::RUN_CONFIGURATION_FIELD);
                 return "{}".to_string();
             };
             let mut written = self.expression(scope, &value.value);
@@ -114,12 +115,13 @@ impl Emitter<'_> {
         config: &[ConfigEntry],
     ) -> Option<(String, Vec<(&'static str, String)>)> {
         let values = || config.iter().map(|entry| &entry.value);
-        let ordered = values().filter(|value| may_fail(value)).count() > 1 || values().any(changes);
+        let ordered = values().filter(|value| may_fail(value)).count() > 1
+            || values().any(|value| self.changes(scope, value));
         let mut steps = String::new();
         let mut fields = Vec::new();
         for entry in config {
             let Some(field) = FIELDS.iter().find(|field| **field == entry.field) else {
-                self.missing(entry.value.at, "this field of a run's configuration");
+                self.missing_reason(entry.value.at, &reasons::RUN_CONFIGURATION_FIELD);
                 return None;
             };
             let mut written = self.expression(scope, &entry.value);

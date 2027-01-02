@@ -4,8 +4,9 @@ use crate::body::Site;
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
-use super::Typer;
+use super::place::Place;
 use crate::hir::Hook;
+use crate::types::Type;
 
 /// The declaration whose initializer is being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,8 +40,15 @@ impl CapturePlace {
 /// [`Position`], or set what a read begins with by a method named for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
+    /// GEN-8c: parts of a generic argument checked only for their types.
+    skipped: Option<Rc<[Location]>>,
+    /// TIME-7: only the expression directly published can pass on an input.
+    relay: Option<Rc<(Location, Type)>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
+    /// A generic value argument or a `switch` label: it must be a compile-time
+    /// constant, which is no composition wherever it stands (FN-7, UNIT-13).
+    compile_time: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
     value_code: bool,
     /// The statements of a source that can yield (SOURCE-1).
@@ -57,20 +65,27 @@ pub(super) struct Modes {
     evaluating: bool,
     /// The cold operand of `type(...)` asks for declared types (TYPE-18).
     type_query: bool,
+    /// A query in a hook sees its payload types without reading endpoints (TYPE-18).
+    query_payload: bool,
+    /// Result tails of a dictionary entry with partial tuple context (EXPR-9, CTRL-10).
+    inferred_tuple: Option<Rc<[Location]>>,
+    /// Inferred list reads whose context must come from the original place.
+    inferred_list_holes: Option<(Rc<[Location]>, bool)>,
     /// The root of a child endpoint being named, such as `parts` in `valid(parts[1])` (TIME-9).
     naming: Option<Location>,
     /// The place read to diagnose a value given to a `ref` result (FN-16).
     designating: Option<Location>,
     /// The outer projection of a plain assignment (GEN-20e).
     writing_member: Option<Location>,
+    /// The outer projection of a compound assignment, read and assigned (GEN-20d).
+    changing_member: Option<Location>,
     /// The call read for a parameter of a value function in composition: what
     /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
     lifted_call: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
-    /// one a `let` or a `var` with no written type holds, or an operand
-    /// whose place is not known (FN-7, FN-17).
+    /// an operand whose place is not known (FN-7, FN-17).
     holding_function: Option<Location>,
     /// Where a capture may stand whole (ERR-7).
     holding_capture: Option<CapturePlace>,
@@ -99,9 +114,15 @@ pub(super) struct Modes {
     /// reflected template before the call's shared packs settle (GEN-17),
     /// where it is checked once they have, if the call reported nothing.
     defer_parts: bool,
+    /// Reads a function parameter whose type names a pack as the function
+    /// that the instance is given there (FN-17, GEN-17).
+    given_functions: bool,
     /// Reads a branch that is left to the instances for what the types of its
     /// tests of a value name (EXPR-34, GEN-7j).
     naming_tests: bool,
+    /// Reads an argument of a call that waits for a pack only for its type:
+    /// it judges no test and no branch for the instances (EXPR-34, CTRL-16).
+    judging_nothing: bool,
     /// The parameter locations with finite choices while reading a deferred
     /// arm for D2–D4. An empty list still enables admission (GEN-7b to GEN-7d).
     branch_memberships: Option<Rc<[Location]>>,
@@ -129,14 +150,30 @@ impl ArmAdmission {
     }
 }
 
-/// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
+/// One temporary position of [`Modes`], for [`super::Typer::with_position`]. Only
 /// this file can reach the field.
 pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
 
+impl<T> Position<T> {
+    /// Exchange this position with its saved value on entry and exit.
+    pub(super) fn swap(&self, modes: &mut Modes, saved: &mut T) {
+        std::mem::swap((self.0)(modes), saved);
+        modes.check_place();
+    }
+}
+
 /// The positions a reader can take for a time.
 impl Modes {
+    /// TIME-7: the publication site and the type of its target.
+    pub(super) const RELAY: Position<Option<Rc<(Location, Type)>>> =
+        Position(|modes| &mut modes.relay);
+    /// CTRL-10, EXPR-6: subtrees skipped in the current generic argument.
+    pub(super) const SKIPPED: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.skipped);
     /// Composition, or outside it (FN-3).
     pub(super) const GRAPH: Position<bool> = Position(|modes| &mut modes.graph);
+    /// An expression that must be a compile-time constant (UNIT-13).
+    pub(super) const COMPILE_TIME: Position<bool> = Position(|modes| &mut modes.compile_time);
     /// Value code, or outside it (GEN-5).
     pub(super) const VALUE_CODE: Position<bool> = Position(|modes| &mut modes.value_code);
     /// Another hook, or none.
@@ -149,7 +186,15 @@ impl Modes {
     /// The call an `eval` takes (TST-5).
     pub(super) const EVALUATING: Position<bool> = Position(|modes| &mut modes.evaluating);
     /// The cold operand of `type(...)` (TYPE-18).
-    const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    pub(super) const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    /// Whether a cold query may read a temporal payload (TYPE-18).
+    pub(super) const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
+    /// A dictionary entry with partial tuple context (EXPR-9).
+    pub(super) const INFERRED_TUPLE: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.inferred_tuple);
+    /// Context holes in tuple entries and whether the original place is unknown.
+    pub(super) const INFERRED_LIST_HOLES: Position<Option<(Rc<[Location]>, bool)>> =
+        Position(|modes| &mut modes.inferred_list_holes);
     /// A child endpoint being named (TIME-9).
     pub(super) const NAMING: Position<Option<Location>> = Position(|modes| &mut modes.naming);
     /// A value given to a `ref` result (FN-16).
@@ -158,6 +203,9 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) const WRITING_MEMBER: Position<Option<Location>> =
         Position(|modes| &mut modes.writing_member);
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) const CHANGING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.changing_member);
     /// A call that a lifted value function takes (GEN-5c condition 6).
     pub(super) const LIFTED_CALL: Position<Option<Location>> =
         Position(|modes| &mut modes.lifted_call);
@@ -180,8 +228,12 @@ impl Modes {
     pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
     /// A callback whose part check waits (OPS-2).
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
+    /// A call that only the functions given to the instance settle (GEN-7).
+    pub(super) const GIVEN_FUNCTIONS: Position<bool> = Position(|modes| &mut modes.given_functions);
     /// A trial of a branch for what its tests name (EXPR-34, GEN-7j).
     pub(super) const NAMING_TESTS: Position<bool> = Position(|modes| &mut modes.naming_tests);
+    /// A trial of an argument for its type alone (EXPR-34, CTRL-16).
+    pub(super) const JUDGING_NOTHING: Position<bool> = Position(|modes| &mut modes.judging_nothing);
     /// Declaration admission in a deferred arm (GEN-7j).
     pub(super) const BRANCH_MEMBERSHIPS: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.branch_memberships);
@@ -192,9 +244,33 @@ impl Modes {
 
 /// What a reader asks of its modes.
 impl Modes {
+    /// TIME-7: no conversion takes place when an input is passed on.
+    pub(super) fn relays(&self, at: Location, input: &Type) -> bool {
+        self.relay.as_deref().is_some_and(|(site, place)| {
+            at == *site
+                && (input == place || matches!(place, Type::Nullable(inner) if input == &**inner))
+        })
+    }
+
+    /// EXPR-9: an instance cannot introduce duplicates in skipped braces.
+    pub(super) fn skipped(&self, at: Location) -> bool {
+        self.skipped.as_deref().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.file == at.file
+                    && part.span.start <= at.span.start
+                    && at.span.end <= part.span.end
+            })
+        })
+    }
+
     /// In composition (FN-3).
     pub(super) fn graph(&self) -> bool {
         self.graph
+    }
+
+    /// In an expression that must be a compile-time constant (UNIT-13).
+    pub(super) fn compile_time(&self) -> bool {
+        self.compile_time
     }
 
     /// In value code that selects among all candidates (GEN-5).
@@ -232,6 +308,26 @@ impl Modes {
         self.type_query
     }
 
+    /// Whether the enclosing hook supplies the query's local types (FN-12).
+    pub(super) fn query_payload(&self) -> bool {
+        self.query_payload
+    }
+
+    /// Whether the tuple has only its siblings to supply context (EXPR-9).
+    pub(super) fn inferred_tuple(&self, at: Location) -> bool {
+        self.inferred_tuple
+            .as_ref()
+            .is_some_and(|tails| tails.contains(&at))
+    }
+
+    /// A marked position is read without a place, or with an unknown place
+    /// when the enclosing list's place is still unknown.
+    pub(super) fn inferred_list_hole(&self, at: Location) -> Option<bool> {
+        self.inferred_list_holes
+            .as_ref()
+            .and_then(|(positions, probing)| positions.contains(&at).then_some(*probing))
+    }
+
     /// The child endpoint being named (TIME-9).
     pub(super) fn naming(&self) -> Option<Location> {
         self.naming
@@ -245,6 +341,11 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) fn writing_member(&self) -> Option<Location> {
         self.writing_member
+    }
+
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) fn changing_member(&self) -> Option<Location> {
+        self.changing_member
     }
 
     /// Whether the call at `at`, its list or the token of its symbol, is read
@@ -319,9 +420,20 @@ impl Modes {
         self.defer_parts
     }
 
+    /// Whether a function parameter is read as the function given (FN-17).
+    pub(super) fn given_functions(&self) -> bool {
+        self.given_functions
+    }
+
     /// Whether a branch is read for what its tests name (EXPR-34, GEN-7j).
     pub(super) fn naming_tests(&self) -> bool {
         self.naming_tests
+    }
+
+    /// Whether what the declaration reads here is judged for its instances:
+    /// no trial that leaves its tests and branches to them (EXPR-34, CTRL-16).
+    pub(super) fn judges_for_instances(&self) -> bool {
+        !self.naming_tests && !self.judging_nothing
     }
 
     /// Whether the current arm read keeps declaration admission reports.
@@ -340,6 +452,56 @@ impl Modes {
     }
 }
 
+/// The flags of [`Modes`] that say where the code stands, as [`Place::of`]
+/// takes them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Flags {
+    /// The code composes (FN-3), in whichever place the others say.
+    pub(super) graph: bool,
+    /// Value code that selects among all candidates: a test, a `bind`, a run
+    /// statement, or with `hook` an application's store (GEN-5, TST-3, UNIT-14).
+    pub(super) value_code: bool,
+    /// The hook in force: a node's or a source's, or the `start` that an
+    /// application's store is read as (TIME-3, UNIT-14).
+    pub(super) hook: Option<Hook>,
+    /// The condition of a `when` (TIME-3).
+    pub(super) header: bool,
+    /// The initializer of a node's `state` or `cache`, or of a source's
+    /// `state`; `None` in that of a source's `cache` (TIME-1, TIME-5).
+    pub(super) initializer: Option<Initializer>,
+    /// A statement of a source that can yield (SOURCE-1).
+    pub(super) generating: bool,
+    /// The condition of an `expect` line (FN-20).
+    pub(super) expecting: bool,
+}
+
+/// Where the code stands, by the flags that say it.
+impl Modes {
+    /// The place the flags mean; `None` for a combination [`Place::of`]
+    /// does not list.
+    fn place(&self) -> Option<Place> {
+        Place::of(Flags {
+            graph: self.graph,
+            value_code: self.value_code,
+            hook: self.hook,
+            header: self.header,
+            initializer: self.initializer,
+            generating: self.generating,
+            expecting: self.expecting,
+        })
+    }
+
+    /// Refuses, in a debug build, flags that mean no place. Each setter of
+    /// one of them ends with it. A position is also put back while a panic
+    /// unwinds, where a second panic would abort: nothing is refused then.
+    fn check_place(&self) {
+        debug_assert!(
+            self.place().is_some() || std::thread::panicking(),
+            "no place has these flags: {self:?}"
+        );
+    }
+}
+
 /// What a read sets and leaves, one method for each kind of read, and what
 /// it takes.
 impl Modes {
@@ -353,11 +515,13 @@ impl Modes {
     pub(super) fn enter_value_code(&mut self) {
         self.graph = false;
         self.value_code = true;
+        self.check_place();
     }
 
     /// Reads what follows as composition: a graph's body (FN-3).
     pub(super) fn enter_graph(&mut self) {
         self.graph = true;
+        self.check_place();
     }
 
     /// Reads the conditions of a declaration's `expect` lines (FN-20), a
@@ -365,6 +529,7 @@ impl Modes {
     pub(super) fn enter_condition(&mut self, graph: bool) {
         self.graph = graph;
         self.expecting = true;
+        self.check_place();
     }
 
     /// Reads the defaults of a declaration's parameters (GEN-7).
@@ -386,64 +551,51 @@ impl Modes {
     /// as other code does (GEN-5).
     pub(super) fn select_in_composition(&mut self, composition: bool) {
         self.graph = composition;
+        self.check_place();
     }
 
     /// Reads a format pattern in the phase its call was read in (FMT-9, TST-3).
     pub(super) fn enter_pattern(&mut self, graph: bool, value_code: bool) {
         self.graph = graph;
         self.value_code = value_code;
+        self.check_place();
     }
 
     /// Begins a statement of a source that can yield (SOURCE-1).
     pub(super) fn enter_pass(&mut self) {
         self.generating = true;
+        self.check_place();
     }
 
     /// Ends what [`Modes::enter_pass`] began.
     pub(super) fn leave_pass(&mut self) {
         self.generating = false;
+        self.check_place();
     }
 }
 
-/// Owns the mutable reader until the saved position has been restored.
-struct PositionGuard<'read, 'a, T> {
-    typer: &'read mut Typer<'a>,
-    field: fn(&mut Modes) -> &mut T,
-    saved: T,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl<T> Drop for PositionGuard<'_, '_, T> {
-    fn drop(&mut self) {
-        std::mem::swap((self.field)(&mut self.typer.modes), &mut self.saved);
-    }
-}
-
-impl Typer<'_> {
-    /// Reads with one temporary position. The guard restores the previous
-    /// position when it leaves scope, including during unwinding.
-    #[inline]
-    pub(super) fn with_position<T, R>(
-        &mut self,
-        Position(field): Position<T>,
-        position: T,
-        read: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let saved = std::mem::replace(field(&mut self.modes), position);
-        let guard = PositionGuard {
-            typer: self,
-            field,
-            saved,
-        };
-        // Reborrow the reader for the call so the guard still owns it on exit.
-        read(&mut *guard.typer)
+    #[test]
+    fn setters_follow_the_place() {
+        let mut modes = Modes::default();
+        modes.enter_value_code();
+        assert_eq!(modes.place(), Some(Place::Code { graph: false }));
+        let mut saved = Some(Hook::Start);
+        Modes::HOOK.swap(&mut modes, &mut saved);
+        assert_eq!(modes.place(), Some(Place::Store { graph: false }));
+        Modes::HOOK.swap(&mut modes, &mut saved);
+        assert_eq!(modes.place(), Some(Place::Code { graph: false }));
     }
 
-    /// Reads a cold operand outside any hook or initializer (TYPE-18).
-    pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_position(Modes::TYPE_QUERY, true, |typer| {
-            typer.with_position(Modes::HOOK, None, |typer| {
-                typer.with_position(Modes::INITIALIZER, None, read)
-            })
-        })
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "no place has these flags")]
+    fn a_setter_refuses_flags_that_mean_no_place() {
+        let mut modes = Modes::default();
+        modes.enter_pass();
+        Modes::HOOK.swap(&mut modes, &mut Some(Hook::Start));
     }
 }

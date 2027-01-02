@@ -5,6 +5,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `native const fn number_of(one: Wire) -> i64` | A function of the same types |
+//! | `native const fn outline<R>() -> str` | One function for every `R`, which takes the description of it first (`hglrt/described.h`) |
 //! | `native type Wire { peer: Address }` | `struct Wire_hgl`, a shared pointer to `Wire_hgl::data`, which the author defines in the source |
 //! | What the target needs of a value | The static functions `same`, `hash` and `text` |
 //! | Its property `peer` | The static function `peer_hgl` |
@@ -16,13 +17,14 @@
 
 use std::collections::BTreeSet;
 
-use hgl_analyser::{NamedKind, NativeType, Program, Signature, Type};
+use hgl_analyser::{GenericKind, NamedKind, NativeType, Program, Signature, Type};
 
+use super::super::described;
 use super::super::names::identifier;
 use super::super::types::cpp_type;
 use super::super::values::parameter_type;
 use super::adaptors::{Types, declared_type, of};
-use super::{FIRST_FORMAT, Prototype, Shared, THIRD_FORMAT, Written, headers};
+use super::{DESCRIPTIONS, FIRST_FORMAT, Prototype, Shared, THIRD_FORMAT, Written, headers};
 
 /// Whether a call of a native value function of `signature` goes through a
 /// function of the generated code's: a struct is converted, and a native
@@ -82,10 +84,10 @@ pub(super) fn function(
         }
     };
     let result = written(signature.result.as_ref().ok_or("no result")?)?;
-    let parameters = signature
-        .parameters
-        .iter()
-        .map(|parameter| {
+    let descriptions = signature.generics.iter();
+    let descriptions = descriptions.map(|generic| Ok(described::parameter(&generic.name)));
+    let parameters = descriptions
+        .chain(signature.parameters.iter().map(|parameter| {
             let ty = written(&parameter.ty)?;
             // The generated code makes a struct for the call, however small.
             let taken = match &parameter.ty {
@@ -93,10 +95,13 @@ pub(super) fn function(
                 other => parameter_type(program, other, false, &ty),
             };
             Ok(format!("{taken} {}", identifier(&parameter.name)))
-        })
+        }))
         .collect::<Result<Vec<_>, String>>()?;
     let name = identifier(&program.modules[module].declarations[position].name);
     let prototype = format!("{result} {name}({});", parameters.join(", "));
+    if !signature.generics.is_empty() {
+        types.needed.insert("hglrt/described.h");
+    }
     let needed = headers_of(&mut types);
     let mut declared = types.declared;
     declared.push(format!("{prototype}\n"));
@@ -108,9 +113,15 @@ pub(super) fn function(
         }],
         declared,
         needed,
-        format,
+        format: if !signature.generics.is_empty() {
+            DESCRIPTIONS
+        } else if types.delta_values {
+            super::DELTA_VALUES
+        } else {
+            format
+        },
         natives,
-        deltas: BTreeSet::new(),
+        deltas: types.changed,
     })
 }
 
@@ -172,9 +183,13 @@ pub(super) fn native_type(
         defined,
         declared,
         needed,
-        format: THIRD_FORMAT,
+        format: if types.delta_values {
+            super::DELTA_VALUES
+        } else {
+            THIRD_FORMAT
+        },
         natives: BTreeSet::new(),
-        deltas: BTreeSet::new(),
+        deltas: types.changed,
     })
 }
 
@@ -189,8 +204,16 @@ fn headers_of(types: &mut Types) -> BTreeSet<&'static str> {
 
 /// Refuses each form of parameter whose C++ is not settled yet.
 fn check_form(signature: &Signature) -> Result<(), String> {
-    if !signature.generics.is_empty() {
-        return Err("generic".into());
+    for generic in &signature.generics {
+        match generic.kind {
+            // One that only a `requires` names, or nothing, is plain.
+            GenericKind::Plain | GenericKind::Type => {}
+            GenericKind::Pack { .. } => return Err(format!("a pack, `{}`", generic.name)),
+            GenericKind::Value(_) => {
+                let name = &generic.name;
+                return Err(format!("a `const` generic parameter, `{name}`"));
+            }
+        }
     }
     if signature.reference {
         return Err("a `ref` result".into());
@@ -204,10 +227,24 @@ fn check_form(signature: &Signature) -> Result<(), String> {
             "a `ref` parameter"
         } else if parameter.pack.is_some() {
             "a pack"
+        } else if names_generic(&parameter.ty) {
+            "a parameter of a generic type"
         } else {
             continue;
         };
         return Err(format!("{form}, `{}`", parameter.name));
     }
-    Ok(())
+    match &signature.result {
+        Some(result) if names_generic(result) => Err(format!("a generic result, `{result}`")),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `ty` names a generic type parameter: a value of one has no C++ type
+/// of its own in a provider.
+fn names_generic(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|_| false,
+    )
 }

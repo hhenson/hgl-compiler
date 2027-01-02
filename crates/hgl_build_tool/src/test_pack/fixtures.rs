@@ -23,6 +23,8 @@ const CLI: &str = "crates/hgl_cli/tests/fixtures";
 const EMIT: &str = "crates/hgl_hgraph/tests/fixtures";
 const PARTS: &str = "crates/hgl_cli/tests/hgraph/part_equality";
 const ANALYSER: &str = "crates/hgl_analyser/tests/analyser/fixtures";
+const LAYOUT: &str = "crates/hgl_format/tests/layout";
+const GOLDENS: &str = "crates/hgl_rust_driver/tests/goldens";
 const CANDIDATE: &str = "crates/hgl_parser/tests/fixtures/slices/candidate.hgl";
 
 fn fixture(path: &Path) -> bool {
@@ -53,6 +55,7 @@ fn program(path: &Path) -> PathBuf {
         || folder == Path::new("crates/hgl_cli/tests/hgraph/fixtures")
         || folder == Path::new(EMIT)
         || folder == Path::new(ANALYSER)
+        || folder == Path::new(GOLDENS)
         || folder == Path::new("crates/hgl_parser/tests/fixtures/slices")
         || folder == Path::new(CLI).join("demo.native_types/alone")
     {
@@ -193,12 +196,12 @@ fn analyser_case(root: &Path) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn check_analyser(tree: &Path, suite: &str, case: &str) -> Result<bool> {
-    let binary = tree.join(format!(
-        "target/debug/tests/hgl_analyser-test-analyser_{suite}"
-    ));
+/// Run one test of the packed test program `suite` of `krate`, and say
+/// whether it ran and passed.
+fn check_owner(tree: &Path, krate: &str, suite: &str, case: &str) -> Result<bool> {
+    let binary = tree.join(format!("target/debug/tests/{krate}-test-{suite}"));
     let output = Command::new(binary)
-        .current_dir(tree.join("crates/hgl_analyser"))
+        .current_dir(tree.join("crates").join(krate))
         .env("HGL_TEST_ROOT", tree)
         .args(["--exact", "--color=never", case])
         .output()?;
@@ -220,7 +223,18 @@ fn cli(tree: &Path) -> Command {
 
 fn check_program(tree: &Path, root: &Path, errors: &mut impl Write) -> Result<bool> {
     if let Some((suite, case)) = analyser_case(root) {
-        return check_analyser(tree, suite, case);
+        return check_owner(tree, "hgl_analyser", &format!("analyser_{suite}"), case);
+    }
+    if root.parent() == Some(Path::new(LAYOUT)) {
+        // A file before and after `hgl format` is one text in two layouts, so
+        // it declares each name twice. The formatter only parses it (SDOC-5),
+        // and its own test compares the two.
+        return check_owner(
+            tree,
+            "hgl_format",
+            "layout",
+            "each_file_gets_the_layout_beside_it",
+        );
     }
     let mut command = cli(tree);
     if root == Path::new(PARTS) {
@@ -270,13 +284,13 @@ fn check_program(tree: &Path, root: &Path, errors: &mut impl Write) -> Result<bo
 }
 
 /// Run the packed CLI so UNIT-1 source discovery and TST-13 rejection
-/// matching use exactly the same checker as a local `hgl check`.
+/// matching use exactly the same checker as a local `hgl check`. Without a
+/// comparison base the changed files are not known, so the step fails (#5599).
 pub(super) fn run(tree: &Path) -> Result<u8> {
     let Some(diff) = changed::fixture_paths(tree)? else {
-        println!("no base given: changed HGL fixtures were not checked");
-        return Ok(0);
+        return Err("no base given: changed HGL fixtures were not checked".into());
     };
-    run_diff(tree, &diff, &mut io::stderr().lock())
+    run_diff(tree, &diff.present, &mut io::stderr().lock())
 }
 
 fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {
@@ -297,12 +311,9 @@ fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../hgl_driver/tests/support/executable.rs"]
-mod executable;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executable;
     use std::os::unix::fs::PermissionsExt;
 
     // A workspace pack has the real CLI. Cargo can also test just this
@@ -354,6 +365,16 @@ esac
             .with_file_name("calls")
             .join("demo.inherited_defaults.hgl");
         assert_eq!(program(&suite), suite.parent().unwrap());
+    }
+
+    // UNIT-1: the folders beside a golden are programs of their own, and two of them have a
+    // module `client`.
+    #[test]
+    fn a_golden_of_the_rust_driver_is_checked_alone() {
+        let file = Path::new(GOLDENS).join("lists.hgl");
+        assert_eq!(program(&file), file);
+        let suite = file.with_file_name("callbacks");
+        assert_eq!(program(&suite.join("client.hgl")), suite);
     }
 
     #[test]
@@ -472,6 +493,35 @@ exit 1"#]);
         let root = Path::new(CLI).join("rejected.hgl");
         assert!(!check(&mut command, &root, &mut errors)?);
         assert!(String::from_utf8(errors)?.contains("cannot read fixture"));
+        Ok(())
+    }
+
+    // SDOC-5: the formatter's test judges a layout pair, and `hgl check` does
+    // not. A test that did not run is no pass.
+    #[test]
+    fn a_layout_pair_is_judged_by_the_test_of_the_formatter() -> Result<()> {
+        let pack = tempfile::tempdir()?;
+        let tree = pack.path();
+        let file = "crates/hgl_format/tests/layout/lists/after.hgl";
+        write(tree, file, "module layout.lists")?;
+        let owner = tree.join("target/debug/tests/hgl_format-test-layout");
+        for (report, status) in [
+            ("test $3 ... ok", 0),
+            ("test $3 ... FAILED", 1),
+            ("running 0 tests", 1),
+        ] {
+            let script = format!("#!/bin/sh\necho \"{report}\"\n");
+            executable::publish_executable(
+                &owner,
+                script.as_bytes(),
+                fs::Permissions::from_mode(0o755),
+            );
+            assert_eq!(
+                run_diff(tree, file.as_bytes(), &mut Vec::new())?,
+                status,
+                "{report}"
+            );
+        }
         Ok(())
     }
 

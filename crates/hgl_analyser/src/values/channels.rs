@@ -9,18 +9,23 @@ use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
 use super::operands::SourceUse;
-use super::services::core_type;
 use super::{Typer, Written};
 use crate::body::{Slot, TokenSite};
 use crate::channels::{STATUS, called};
 use crate::hir::ServiceMember;
 use crate::program::DeclarationKind;
-use crate::services::signature_of;
+use crate::services::{core_type, signature_of};
 use crate::types::Type;
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
 type Id = (usize, usize);
+
+#[cfg(test)]
+thread_local! {
+    /// Body walks for channel member lookup during typing.
+    pub(crate) static CHANNEL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl Typer<'_> {
     // ---- Calls ----
@@ -116,10 +121,19 @@ impl Typer<'_> {
 
     /// True where the body being read calls `channel`.
     fn calls_channel(&self, channel: Id) -> bool {
-        let owner = self.env.declaration.typing_owner();
-        let body = self.env.tree().owner(owner);
-        called(self.env.program, self.env.module, (owner, body))
-            .iter()
-            .any(|(id, _)| *id == channel)
+        // SVC-48 needs only membership. Composed sites are checked
+        // separately by channel_sites (SVC-13).
+        self.called_channels
+            .get_or_init(|| {
+                #[cfg(test)]
+                CHANNEL_SCANS.update(|count| count + 1);
+                let owner = self.env.declaration.typing_owner();
+                let body = self.env.tree().owner(owner);
+                called(self.env.program, self.env.module, (owner, body))
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect()
+            })
+            .contains(&channel)
     }
 }

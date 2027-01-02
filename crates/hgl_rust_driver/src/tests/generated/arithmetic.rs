@@ -16,13 +16,16 @@ fn read(path: &str) -> String {
 
 /// What the target writes for the program.
 fn transpiled_program() -> Output {
-    let limits = Limits::default();
-    let roots = [SourcePath::given(goldens().join("hgl"))];
+    let limits = hgl_parser::Limits::default();
+    let roots = [SourcePath::given(
+        inventory::of("arithmetic/hgraph.txt").program(),
+    )];
     let inputs = ProgramSources::read(&roots).ok().unwrap();
     let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
     let prepared = hgl_runner::prepare_all(
         &parsed.sources,
         &parsed.files,
+        &parsed.kept,
         &parsed.diagnostics,
         &Selection::default(),
         &[],
@@ -40,15 +43,14 @@ fn transpiled_program() -> Output {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_record_of_the_arithmetic_is_hgraphs() {
     let directory = scratch();
-    let files = ["arithmetic.hgl", "reals.hgl"].map(|name| (name, read(&format!("hgl/{name}"))));
-    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let fixture = inventory::of("arithmetic/hgraph.txt");
+    let files = fixture.files();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
     let (status, record) = ran(directory.path(), &files);
     // Five of the tests are of failures.
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::FAILURE));
-    let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(record, expected);
+    assert_eq!(record, fixture.expected());
     let directory = directory.path().join("w");
-    assert_eq!(built_by_hand(&directory), "");
 
     let workspace = Workspace::open(Some(&directory), &[]).unwrap();
     let built = workspace
@@ -104,6 +106,7 @@ fn f(x: i64) -> i64 {
 test zero { eval f(x: [0]) }
 ";
     let directory = scratch();
+    shared_runtime::write_to(&directory.path().join("w"));
     let checked = Checked::from_source(directory.path(), source);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 1);
@@ -135,6 +138,7 @@ fn a_generated_chain_is_built_within_the_gate() {
     .map(String::from)
     .into();
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
     let built = workspace
         .build(&output, None, hgl_driver::target::Optimisation::None)

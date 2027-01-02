@@ -6,8 +6,9 @@
 use super::{conjoined_terms, pack_view};
 use crate::body::terms::CollectionMode;
 use crate::program::Binding;
-use crate::types::{Argument, Constant, GenericParameter, Type};
+use crate::types::{Argument, Constant, ConstantValue, GenericParameter, Type};
 use crate::values::operands::SourceOperands;
+use crate::values::pack_lengths::pack_member_at;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 
@@ -79,5 +80,22 @@ impl Typer<'_> {
             of_types: view.bare_name() == Some("types"),
             body: each.iteration_body()?,
         })
+    }
+}
+
+/// GEN-10, GEN-17: the type that a quantifier speaks of in its body, `named`
+/// being the name it binds and where: the name itself over types, and over the
+/// keys of the pack `keys_of` the member there, `Ps[k]`.
+pub(super) fn quantified_type(
+    (name, at): (&str, Location),
+    keys_of: Option<(Location, &str)>,
+) -> Type {
+    let name = name.to_owned();
+    match keys_of {
+        None => Type::Parameter { name, at },
+        Some(pack) => {
+            let text = name.clone();
+            pack_member_at(pack, &text, ConstantValue::Parameter { name, at })
+        }
     }
 }

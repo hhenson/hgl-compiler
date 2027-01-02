@@ -7,23 +7,30 @@
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
 //! The code fixture adds the guards and executable blocks (#3296), and those of
 //! values and calls the lowered values (#3556, #3713). The function fixture
-//! adds the value functions, with a count of what they keep typed (#3782). Lowering's
-//! checker runs on each of them ([`crate::check`]).
+//! adds the value functions. Functions, and nodes with their values, are headed by a count
+//! of what they keep typed (#3782), and `typed_forms` holds the sums by plan (#5559). Lowering's
+//! checker runs on each fixture ([`crate::check`]).
 //!
 //! Renew them with
 //!
 //! ```text
-//! HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden
+//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements golden_of_typed_forms the_plan_of_
 //! ```
 //!
 //! and read the diff: each changed line is a change to what lowering
-//! gives a target.
+//! gives a target. Core declaration references in debug payloads use names
+//! and callable heads so a new core declaration does not renumber them.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use hgl_analyser::Detail;
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
 use crate::print;
 
+use super::support::names::name_core_declarations;
 use super::{PASSES, program};
 
 /// The limits the fixtures are lowered under (FN-17), as the other
@@ -142,13 +149,148 @@ fn golden_of_each_fixture() {
         }
         let kept = std::fs::read_to_string(&file).unwrap_or_default();
         if kept != printed {
-            differ.push(file.display().to_string());
+            let expected: Vec<_> = kept.split('\n').collect();
+            let actual: Vec<_> = printed.split('\n').collect();
+            let first = expected
+                .iter()
+                .zip(&actual)
+                .position(|(left, right)| left != right)
+                .unwrap_or(expected.len().min(actual.len()));
+            differ.push(format!(
+                "{golden}.lowered:{}\n  expected: {:?}\n    actual: {:?}",
+                first + 1,
+                expected.get(first),
+                actual.get(first),
+            ));
         }
     }
     assert!(
         differ.is_empty(),
-        "differ from their goldens (HGL_UPDATE_GOLDENS=1 writes them again): {differ:?}"
+        "first difference in each changed golden:\n{}",
+        differ.join("\n")
     );
+}
+
+/// How many statements and values the nodes and value functions of all the fixtures keep
+/// typed, by the plan beside each (#5559). A form that gets a kind of its own leaves the
+/// table, and a count that grows is a new second reading of the program.
+#[test]
+fn golden_of_typed_forms() {
+    let mut forms = BTreeMap::<String, usize>::new();
+    for (path, text, _) in FIXTURES {
+        let program = program(&[(path, text)]);
+        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let module = program.module_index("m").expect("a fixture of module m");
+        for (form, count) in print::typed_forms(&lowered, module) {
+            *forms.entry(form).or_default() += count;
+        }
+    }
+    let mut printed = String::new();
+    for (form, count) in &forms {
+        writeln!(printed, "{form}: {count}").expect("writing to a String");
+    }
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/tests/goldens");
+    let file = goldens.join("typed_forms.lowered");
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        std::fs::write(&file, &printed).expect("a golden written");
+    }
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(kept == printed, "expected:\n{kept}\nactual:\n{printed}");
+}
+
+/// A typed form in the plan of another is counted too (#5559): the initializer of a `var`,
+/// what a loop runs, and the parts of a value. A key that the part and the member of one
+/// value share is counted once.
+#[test]
+fn typed_forms_inside_a_plan_are_counted() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn nested(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x]
+        for i in 0..<3 { items = [i] }
+        return items[0]
+    }
+}
+fn keyed(x: i64) -> i64 {
+    when {
+        let held = ({(1, 2): x}, 3)
+        return held[0][(x, 2)]
+    }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let forms = print::typed_forms(&lowered, program.module_index("m").unwrap());
+    let forms: Vec<_> = forms.iter().map(|(form, n)| (form.as_str(), *n)).collect();
+    assert_eq!(
+        forms,
+        [
+            ("statement for", 1),
+            ("statement set", 1),
+            ("statement var", 1),
+            ("value collection", 1),
+            // The two lists, the tuple of `held`, and a key where it is made and read.
+            ("value make", 5),
+            ("value member and part", 2),
+        ]
+    );
+}
+
+/// EXPR-3, FN-16, TIME-7. A typed key on the way to a place counts the same where the assignment
+/// is typed with a plan and where it is lowered itself (#5559). Only the statement leaves.
+#[test]
+fn a_typed_key_of_a_place_counts_in_a_lowered_assignment_too() {
+    use crate::nodes::Work;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn assigned(x: i64) -> i64 {
+    when {
+        var held: dict<tuple<i64, i64>, i64> = {(1, 2): x}
+        held[(x, 2)] = 4
+        return held[(1, 2)]
+    }
+}
+fn published(x: i64) -> dict<tuple<i64, i64>, i64> {
+    inject out
+    when { out[(x, 2)] = x }
+}
+fn named(x: i64, held: dict<tuple<i64, i64>, i64>) -> ref i64 {
+    when { return held[(x, 2)] }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    // The keys: three of the local, where it is made, assigned and read, one of `out`,
+    // and one of a designation (FN-16).
+    for (name, place, form, keys) in [
+        ("assigned", 1, "statement set part", 3),
+        ("published", 0, "statement publish", 1),
+        ("named", 0, "statement designate", 1),
+    ] {
+        let id = (module, super::declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
+        let mut block = handlers[0].body.code.clone();
+        let mut planned = print::typed_forms_of(&lowered, &block);
+        assert!(
+            planned.contains(&("value make".to_owned(), keys)),
+            "{planned:?}"
+        );
+        assert!(planned.contains(&(form.to_owned(), 1)), "{planned:?}");
+        let statement = &mut block.statements[place];
+        statement.kind = *statement.plan.take().expect("a plan");
+        planned.retain(|(name, _)| name != form);
+        assert_eq!(print::typed_forms_of(&lowered, &block), planned);
+    }
 }
 
 /// Printing a fixture twice gives the same text: nothing printed is an
@@ -157,6 +299,75 @@ fn golden_of_each_fixture() {
 fn the_printed_form_is_stable() {
     let (path, text, _) = FIXTURES[5];
     assert_eq!(printed(path, text), printed(path, text));
+}
+
+/// All payload layouts name a core type while fixture IDs and strings stay intact.
+#[test]
+fn golden_names_only_core_declaration_references() {
+    let program = program(&[("m.hgl", "module m\nstruct Fixture {}\n")]);
+    let core = program.core().unwrap();
+    let fixture = program.module_index("m").unwrap();
+    let weekdays = super::declaration(&program.modules[core], "Weekdays");
+    let literal = format!(r#""escaped \" declaration: ({core}, {weekdays})""#);
+    let printed = format!(
+        "  module: {core},\n  declaration: {weekdays},\n  declared: (\n    {core},\n    {weekdays},\n  ),\n  operator: ({core}, {weekdays}),\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    let expected = format!(
+        "  declaration: `core::Weekdays`,\n  declared: `core::Weekdays`,\n  operator: `core::Weekdays`,\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    assert_eq!(name_core_declarations(&program, &printed), expected);
+}
+
+/// GEN-3, GEN-5, GEN-10: equal displayed signatures can select different candidates.
+#[test]
+fn golden_distinguishes_core_candidates_with_equal_signatures() {
+    let program = program(&[("m.hgl", "module m\n")]);
+    let module = program.core().unwrap();
+    let core = &program.modules[module];
+    let candidates = |name| {
+        core.declarations
+            .iter()
+            .zip(&core.details)
+            .enumerate()
+            .filter_map(move |(index, (declaration, detail))| match detail {
+                Detail::Callable(signature)
+                    if declaration.name == name && !declaration.kind.binds_name() =>
+                {
+                    Some((index, signature))
+                }
+                _ => None,
+            })
+    };
+    let label =
+        |index| name_core_declarations(&program, &format!("declaration: ({module}, {index})"));
+
+    let (bounded, signature) = candidates("format")
+        .find(|(_, signature)| {
+            signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == "args" && parameter.pack_bounds == (0, Some(0)))
+        })
+        .expect("the zero-argument format candidate");
+    let (unbounded, _) = candidates("format")
+        .find(|(index, other)| *index != bounded && other.to_string() == signature.to_string())
+        .expect("a format candidate with the same displayed signature");
+    let bounded = label(bounded);
+    assert!(bounded.contains("[args{0}] [kwargs{0}]"), "{bounded}");
+    assert_ne!(bounded, label(unbounded));
+
+    let labels: Vec<_> = candidates("delta_text_member")
+        .filter(|(_, signature)| signature.to_string() == "<T>(value: T) -> str")
+        .map(|(index, _)| label(index))
+        .collect();
+    let distinct: BTreeSet<_> = labels.iter().collect();
+    assert_eq!(distinct.len(), labels.len(), "{labels:?}");
+    assert!(labels.iter().any(|label| label.contains("requires T in ")));
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("requires !(T in "))
+    );
 }
 
 /// The golden text of one fixture.
@@ -181,7 +392,7 @@ fn printed(path: &str, text: &str) -> String {
     if path.starts_with("functions/") {
         out.push_str(&print::functions(&lowered, module));
     }
-    out
+    name_core_declarations(&program, &out)
 }
 
 /// GEN-2, CTRL-6, CTRL-12, FN-7. The concrete body keeps the original

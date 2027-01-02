@@ -15,17 +15,19 @@
 
 use hgl_analyser::open_calls::OpenCall;
 use hgl_analyser::{
-    ParsedFile, Program, analyse, analyse_for_rejections, analyse_open_calls, analyse_production,
+    Kept, ParsedFile, Program, analyse_for_rejections, analyse_open_calls, analyse_production,
+    analyse_with,
 };
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use crate::discovery::Discovery;
+use crate::discovery::{Discovery, Places, surviving_examples};
 use crate::{Case, CaseKind, Problem};
 
-/// How the surviving source is analysed for a command. Its rejection
-/// cases are checked in the tests' view, documentation examples among
-/// them, whatever the command reads (TST-13, SDOC-9).
+/// How the surviving source is analysed for a command. Each checks the
+/// named tests (TST-24). The rejection cases are checked in the tests' view,
+/// documentation examples among them, whatever the command reads (TST-13,
+/// SDOC-9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Analysis {
     /// With its tests and documentation examples, as `hgl check` reads
@@ -34,8 +36,8 @@ pub enum Analysis {
     /// With its tests and without its documentation examples, as `hgl
     /// emit` writes it.
     TestsWithoutExamples,
-    /// For a production build or run (TST-1, TST-2), without its
-    /// documentation examples.
+    /// For a production build or run: with the errors of its tests, no test
+    /// in its program (TST-1, TST-2), and without its documentation examples.
     Production,
 }
 
@@ -74,17 +76,20 @@ impl Checked {
 /// of the surviving source for an analysis without the examples, which
 /// neither rejects nor stops a case (SDOC-6), and is one for
 /// [`Analysis::Tests`]. A program with no annotation is analysed once, as
-/// it would be with annotations read as comments.
+/// it would be with annotations read as comments. Each analysis here shares
+/// the core in `kept`.
 ///
 /// Each case is checked in the tests' view of the whole surviving
-/// source, whatever `analysis` is: a case may be a test's (TST-13). That
-/// view may reject what the command reads: a production build reads no
-/// test candidate (TST-1), and `hgl emit` no example. The command is not
-/// rejected by it; each case is still checked, and judged by its own
-/// errors, not by those the surviving source has in that view.
+/// source, whatever `analysis` is: a case may be a test's (TST-13). Its
+/// examples may reject what a command without them accepts. That command
+/// is not rejected by it; each case is still checked, and judged by its
+/// own errors: not by those the surviving source has in that view, and not
+/// by one that its owner causes in an example of that source (TST-24). An
+/// error in the owner's own example stays the case's.
 pub fn check_program(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     examples: &Diagnostics,
     analysis: Analysis,
@@ -106,35 +111,45 @@ pub fn check_program(
     // `hgl check` reads, and serves the cases too.
     let (program, checks) = match analysis {
         Analysis::Tests => {
-            let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+            let (program, checks) = analyse_for_rejections(&surviving_files, kept, &mut surviving);
             (program, Some(checks))
         }
         Analysis::TestsWithoutExamples => (
-            analyse(&without_examples(&surviving_files), &mut surviving),
+            analyse_with(&without_examples(&surviving_files), kept, &mut surviving),
             None,
         ),
         Analysis::Production => (
-            analyse_production(&without_examples(&surviving_files), &mut surviving),
+            analyse_production(&without_examples(&surviving_files), kept, &mut surviving),
             None,
         ),
     };
     let mut problems = discovery.problems.clone();
-    problems.extend(discovery.unaccepted_codes(files, &program));
+    problems.extend(discovery.unaccepted_codes(files, kept, &program));
     let mut cases = Vec::new();
     // TST-14: invalid metadata or a surviving error stops the cases.
     if problems.is_empty() && !surviving.has_errors() && !discovery.owning.is_empty() {
         // Declared here so that `checks` may borrow it.
         let analysed;
         let mut baseline = Diagnostics::new();
-        let checks = match &checks {
-            Some(checks) => checks,
+        let (checks, baseline) = match &checks {
+            Some(checks) => (checks, &surviving),
             None => {
-                analysed = analyse_for_rejections(&surviving_files, &mut baseline).1;
-                &analysed
+                analysed = analyse_for_rejections(&surviving_files, kept, &mut baseline).1;
+                (&analysed, &baseline)
             }
         };
-        let outcomes = discovery.check_cases(sources, files, &discovery.owning, checks, &baseline);
-        for (owner, outcome, expected) in outcomes {
+        let passed_over = match analysis {
+            Analysis::Tests => Places::default(),
+            Analysis::TestsWithoutExamples | Analysis::Production => {
+                surviving_examples(&surviving_files)
+            }
+        };
+        let owning = &discovery.owning;
+        let found = discovery.check_cases(sources, files, owning, checks, baseline, &passed_over);
+        for warning in found.warnings {
+            surviving.emit(warning);
+        }
+        for (owner, outcome, expected) in found.outcomes {
             cases.push(Case {
                 identity: discovery.identity(sources, owner),
                 site: discovery.site(sources, owner),
@@ -161,6 +176,7 @@ pub fn check_program(
 pub fn surviving_program(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     analysis: Analysis,
     diagnostics: &mut Diagnostics,
@@ -171,10 +187,12 @@ pub fn surviving_program(
         diagnostics.emit(diagnostic.clone());
     }
     match analysis {
-        Analysis::Tests => analyse(&surviving_files, diagnostics),
-        Analysis::TestsWithoutExamples => analyse(&without_examples(&surviving_files), diagnostics),
+        Analysis::Tests => analyse_with(&surviving_files, kept, diagnostics),
+        Analysis::TestsWithoutExamples => {
+            analyse_with(&without_examples(&surviving_files), kept, diagnostics)
+        }
         Analysis::Production => {
-            analyse_production(&without_examples(&surviving_files), diagnostics)
+            analyse_production(&without_examples(&surviving_files), kept, diagnostics)
         }
     }
 }
@@ -186,11 +204,12 @@ pub fn surviving_program(
 pub fn open_calls(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
 ) -> Vec<OpenCall> {
     let discovery = Discovery::of(sources, files, front_end);
     let files = without_examples(&discovery.without(files, None));
-    analyse_open_calls(&files, &mut Diagnostics::new()).1
+    analyse_open_calls(&files, kept, &mut Diagnostics::new()).1
 }
 
 /// `files` with no documentation example: what a command that reads none
@@ -212,7 +231,7 @@ mod tests {
 
     use super::*;
     use crate::Outcome;
-    use crate::discovery::ORIGIN_READS;
+    use crate::discovery::{ORIGIN_READS, PLACE_READS};
     use crate::test_support::Parsed;
 
     /// What the parser says of a helper after an example's statements.
@@ -231,6 +250,7 @@ mod tests {
         check_program(
             &parsed.sources,
             &parsed.files,
+            &Kept::new(),
             &parsed.front_end,
             &parsed.examples,
             analysis,
@@ -238,7 +258,8 @@ mod tests {
     }
 
     /// SDOC-6, TST-13: the examples' errors are parted from the surviving
-    /// source's in no more than linear work. An owner's example error
+    /// source's in no more than linear work, and looked up among the owners
+    /// and the surviving examples by binary search (TST-24). An owner's example error
     /// stays its case's; a surviving example's is not reported.
     #[test]
     fn example_errors_are_parted_in_linear_work() {
@@ -259,9 +280,19 @@ mod tests {
 
             for analysis in [Analysis::Production, Analysis::TestsWithoutExamples] {
                 ORIGIN_READS.set(0);
+                PLACE_READS.set(0);
                 let checked = check(&parsed, analysis);
                 let reads = ORIGIN_READS.get();
                 assert!((1..=count).contains(&reads), "{analysis:?}: {reads}");
+                // One lookup for each of the `2 * count` examples and for
+                // each diagnostic of a case, two and a few to spare. A scan
+                // of the owners or of the examples reads more than this.
+                let lookup = count.ilog2() as usize + 2;
+                let places = PLACE_READS.get();
+                assert!(
+                    (count..=8 * count * lookup).contains(&places),
+                    "{analysis:?}: {places}"
+                );
                 assert!(!checked.prevented(), "{analysis:?}");
                 assert!(
                     checked

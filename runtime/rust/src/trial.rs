@@ -8,10 +8,14 @@
 use std::cell::{Cell, RefCell};
 use std::thread::LocalKey;
 
+use crate::common::START;
+use crate::common::members::drive_seeing;
 use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
+use crate::{Bounds, Driver, FOREVER, Failures, Given, In, Shared, Stored, Time, Wiring, Work};
 
-/// What the walks of this thread did.
+/// What the walks of this thread did, beside the work that each run counts
+/// ([`Work`](crate::Work)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     /// Words of the due sets that were looked at.
@@ -21,15 +25,9 @@ pub(crate) struct Counts {
     pub(crate) cleared_words: usize,
     /// Individual due word accesses during teardown, excluding gathering.
     pub(crate) end_accesses: usize,
-    /// Members that were walked.
-    pub(crate) members: usize,
-    /// Nodes that were evaluated.
-    pub(crate) nodes: usize,
     /// Slots that a host went through to tell its members of a value from
     /// outside that they read as a whole.
     pub(crate) told: usize,
-    /// Nodes whose body did not run, as only a passive input had news.
-    pub(crate) filtered: usize,
     /// Nodes that were asked what woke them: see [`was_woken`].
     pub(crate) asked: usize,
     /// Runs of the resolver of a reference.
@@ -42,23 +40,38 @@ pub(crate) struct Counts {
     pub(crate) hint_lookups: usize,
     /// Entries of the tables' lists of touched slots that were visited.
     pub(crate) touches: usize,
+    /// Slots of sets and dictionaries that a walk over a whole one gave.
+    pub(crate) walked: usize,
+    /// What was done for a mesh: a value to keep, a journal that was lent, an ask
+    /// or its end, and each step to a selection that is woken.
+    pub(crate) mesh: usize,
+    /// Steps to find the slots of members on the way to a selection: blocks that were
+    /// listed and lookups in the list.
+    pub(crate) probes: usize,
+    /// Leaves of a result that a graph was asked for as a `capture` failed.
+    pub(crate) reached: usize,
 }
 
 thread_local! {
     static WATCH_END: Cell<bool> = const { Cell::new(false) };
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
-            words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
-            member_hints: 0, hint_lookups: 0, touches: 0,
+            words: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0, mesh: 0, probes: 0,
+            reached: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
+    /// See [`blocks`].
+    static BLOCKS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].
     static LAST: Cell<u32> = const { Cell::new(u32::MAX) };
+    /// See [`max_slots`].
+    static MAX_SLOTS: Cell<u32> = const { Cell::new(u32::MAX) };
     static NUMBERS: RefCell<Vec<InstanceId>> = const { RefCell::new(Vec::new()) };
     static STARTS: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
     static WAKES: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
@@ -102,6 +115,16 @@ pub(crate) fn wants(by: isize) {
 /// How many wants the hosts of this thread have.
 pub(crate) fn wanted() -> isize {
     WANTS.get()
+}
+
+/// Counts blocks of slabs that were listed for the way to a selection, or no longer are.
+pub(crate) fn blocks(by: isize) {
+    BLOCKS.set(BLOCKS.get() + by);
+}
+
+/// How many blocks the hosts of this thread have listed.
+pub(crate) fn listed() -> isize {
+    BLOCKS.get()
 }
 
 /// Restores the enclosing trial on this thread, also during unwinding.
@@ -208,6 +231,17 @@ pub(crate) fn allow_generations(last: u32) -> Restore<u32> {
     Restore::set(&LAST, last)
 }
 
+/// How many slots a table may hold: as many as fit below [`LEFT`](crate::outer::LEFT), or
+/// fewer where [`allow_slots`] says so.
+pub(crate) fn max_slots() -> u32 {
+    MAX_SLOTS.get()
+}
+
+/// For this trial, a table holds at most so many slots.
+pub(crate) fn allow_slots(limit: u32) -> Restore<u32> {
+    Restore::set(&MAX_SLOTS, limit)
+}
+
 /// Notes the number of a member that starts.
 pub(crate) fn starts(number: InstanceId) {
     NUMBERS.with_borrow_mut(|numbers| numbers.push(number));
@@ -216,6 +250,23 @@ pub(crate) fn starts(number: InstanceId) {
 /// The numbers of the members that started since the last call.
 pub(crate) fn numbers() -> Vec<InstanceId> {
     NUMBERS.take()
+}
+
+/// Runs a graph to its end as [`drive`](crate::common::members::drive) does. `after` has the
+/// work of the run so far as well.
+pub(crate) fn drive_working<T: Stored>(
+    wiring: Wiring,
+    before: impl FnMut(Time),
+    mut after: impl FnMut(Work, Time, In<'_, T>),
+) -> Result<(), Failures> {
+    let bounds = Bounds {
+        start: START,
+        end: FOREVER,
+    };
+    let given = Given::simulation();
+    let after =
+        |shared: &Shared, time, result: In<'_, T>| after(shared.state.work.get(), time, result);
+    drive_seeing(bounds, Driver::Simulation, given, wiring, before, after)
 }
 
 mod tests {

@@ -28,11 +28,12 @@ use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use crate::body::terms::{Head, Primitive, ReadMode, Term, TypeConstructor, Use};
 use crate::body::{OwnerId, Slot, walk};
+use crate::expected_calls::evaluated_argument;
 use crate::hir::{
     Argument, Bind, Body, Callee, Expr, ExprKind, Local, Node, Stmt, Value, walk_block_nodes_if,
 };
 use crate::instance_set::Instance;
-use crate::known_constants::{INPUT_DEPTH, Reader};
+use crate::known_constants::Outcome;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program, Role};
 use crate::program_tables::Cold;
 use crate::services::signature_of;
@@ -326,8 +327,7 @@ impl Check<'_> {
             }) => {
                 // One of the type `any` would keep the pool as any value.
                 if locals.get(*local).is_some_and(|local| {
-                    local.kind == LocalKind::Let
-                        && (local.ty == self.pool || local.ty == Type::Unknown)
+                    local.kind == LocalKind::Let && (local.ty == self.pool || local.ty.is_untold())
                 }) {
                     taken.insert(std::ptr::from_ref(value));
                 }
@@ -541,10 +541,10 @@ impl Check<'_> {
                 .find(|argument| argument.parameter == Some(index))
                 .map(|argument| &argument.value)
                 .or_else(|| Some(&defaults.get(index)?.as_ref()?.value))?;
-            let read = Reader::new(self.program)
-                .read(value, INPUT_DEPTH, &[])
-                .ok()?;
-            match read.kind {
+            let Outcome::Value(value) = evaluated_argument(self.program, value) else {
+                return None;
+            };
+            match value.kind {
                 ExprKind::Literal(Value::Int(value)) => Some(value),
                 _ => None,
             }

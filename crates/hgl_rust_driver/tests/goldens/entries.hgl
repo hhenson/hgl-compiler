@@ -1,0 +1,118 @@
+module demo.entry_parts
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+# TIME-1, TIME-9: a part of an entry, read as it is needed.
+fn mid_of(book: dict<str, Quote>, id: str) -> f64 {
+    when valid(book[id].bid) && valid(book[id].ask) {
+        return (book[id].bid + book[id].ask) / 2.0
+    }
+}
+test part_of_entry {
+    assert eval mid_of([
+        {"VOD": Quote(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Quote>>(updated: {"VOD": delta<Quote>(bid: 2.0)}),
+    ], ["VOD"]) == [2.0, 2.5]
+}
+
+# TIME-3, TIME-9: a handler that asks for a part runs only as that part ticks.
+fn bid_moves(book: dict<str, Quote>) -> f64 {
+    when modified(book["VOD"].bid) { return book["VOD"].bid }
+}
+# TIME-1, TIME-10: nor does a reader of one part in a graph run for another one.
+fn doubled(x: f64) -> f64 { when { return x * 2.0 } }
+fn ask_doubled(book: dict<str, Quote>) -> f64 => doubled(book["VOD"].ask)
+test a_part_ticks_alone {
+    assert eval bid_moves([
+        {"VOD": Quote(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Quote>>(updated: {"VOD": delta<Quote>(ask: 4.0)}),
+        delta<dict<str, Quote>>(updated: {"BP": delta<Quote>(bid: 9.0)}),
+        delta<dict<str, Quote>>(updated: {"VOD": delta<Quote>(bid: 1.0)}),
+    ]) == [1.0, _, _, 1.0]
+    assert eval ask_doubled([
+        {"VOD": Quote(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Quote>>(updated: {"VOD": delta<Quote>(bid: 2.0)}),
+        delta<dict<str, Quote>>(updated: {"BP": delta<Quote>(ask: 9.0)}),
+        delta<dict<str, Quote>>(updated: {"VOD": delta<Quote>(ask: 4.0)}),
+    ]) == [6.0, _, _, 8.0]
+}
+
+# TIME-7, TYPE-16: an entry is written whole, and then by one part. The other stays.
+fn quoted(id: str, bid: f64, ask: f64) -> dict<str, Quote> {
+    inject out
+    when {
+        if modified(ask) { out[id] = Quote(bid: bid, ask: ask) } else { out[id].bid = bid }
+    }
+}
+test written_by_a_part {
+    assert eval quoted(["a", "a", "b"], [1.0, 2.0, 5.0], [3.0, _, _]) == [
+        {"a": Quote(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 2.0)}),
+        delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 5.0)}),
+    ]
+}
+
+# TIME-7, END-5: an entry leaves by its key, and one given again starts empty.
+fn renewed(id: str, bid: f64) -> dict<str, Quote> {
+    inject out
+    when {
+        if bid > 1.0 { out = delta<dict<str, Quote>>(removed: {id,}) }
+        if bid < 3.0 { out[id] = Quote(bid: bid, ask: bid) }
+    }
+}
+test removed {
+    assert eval renewed(["a", "a", "a", "a"], [1.0, 2.0, 3.0, 3.0]) == [
+        {"a": Quote(bid: 1.0, ask: 1.0)},
+        {"a": Quote(bid: 2.0, ask: 2.0)},
+        delta<dict<str, Quote>>(removed: {"a",}),
+        _,
+    ]
+}
+
+# TIME-1, CTRL-12: a loop reads each entry whole, and fails where one is there in part.
+fn worth(book: dict<str, Quote>) -> f64 {
+    when {
+        var sum = 0.0
+        for id, quote in book { sum += quote.bid * quote.ask }
+        return sum
+    }
+}
+test read_whole {
+    assert eval worth([
+        {"a": Quote(bid: 1.0, ask: 3.0), "b": Quote(bid: 2.0, ask: 5.0)},
+        delta<dict<str, Quote>>(updated: {"b": delta<Quote>(ask: 6.0)}),
+    ]) == [13.0, 15.0]
+    assert raises("value.unset_read") {
+        eval worth([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.0)})])
+    }
+}
+
+# TYPE-5, EXPR-7: a tuple and a fixed list as entries.
+fn sizes(id: str, i: i64, x: f64) -> dict<str, list<f64, 2>> {
+    inject out
+    when { if i < 0 { out[id] = [x, x] } else { out[id][i] = x } }
+}
+fn span(rows: dict<str, list<f64, 2>>) -> f64 {
+    when all_valid(rows["a"]) { return rows["a"][1] - rows["a"][0] }
+}
+fn spanned(id: str, i: i64, x: f64) -> f64 => span(sizes(id, i, x))
+fn flagged(pairs: dict<i64, tuple<f64, bool>>, n: i64) -> f64 {
+    when valid(pairs[n][1]) { if pairs[n][1] { return pairs[n][0] } }
+}
+test other_entries {
+    assert eval spanned(["a", "a", "a"], [-1, 1, 0], [1.0, 4.0, 2.0]) == [0.0, 3.0, 2.0]
+    assert eval flagged([{1: (1.0, false), 2: (2.0, true)}], [1, 2]) == [_, 2.0]
+}
+
+# TST-5, COLL-2: a dictionary bound to a name, given whole and expected whole.
+test bound_to_a_name {
+    let book = {"VOD": Quote(bid: 1.0, ask: 3.0)}
+    assert eval mid_of([book], ["VOD"]) == [2.0]
+    let held = {"a": Quote(bid: 1.0, ask: 3.0)}
+    assert eval quoted(["a"], [1.0], [3.0]) == [held]
+}
+
+# eval-run: compiler, 7 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets

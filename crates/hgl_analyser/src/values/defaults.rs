@@ -5,7 +5,7 @@
 //!
 //! A default is cold: it is read in its defining scope, apart from any
 //! body. A default a selected operator leaves out is read in
-//! `operator_defaults`.
+//! `omitted_defaults`.
 
 use crate::values::operator_defaults::FieldDefaultReads;
 use crate::values::written::OperandUses;
@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
-use super::candidates::settled_operator_error;
+use super::candidates::{declared_arguments, settled_operator_error};
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
@@ -94,6 +94,11 @@ pub(super) fn header_constants<'a>(
         );
         let mut typer = typer.report_calls(reports, Part::Default);
         let value = typer.expression_use(written, ty);
+        if declaration.kind == DeclarationKind::Enum {
+            // TYPE-7, ERR-9: selection can now resolve calls and configuration
+            // that were unknown when the members were numbered.
+            typer.report_failed_constant(written, &integer, written.at(), "an enum number");
+        }
         (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
@@ -116,12 +121,40 @@ pub(super) fn header_constants<'a>(
         } else {
             None
         };
-        let (value, diagnostics) = read(written, place);
+        let (value, mut diagnostics) = read(written, place);
+        // EXPR-9: the constant reader does not enter each call and `if` of a
+        // computed default, and this reading does.
+        for warning in diagnostics.take_warnings() {
+            sink.defer_warning(warning);
+        }
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
-        if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
+        if declaration.kind == DeclarationKind::Enum {
+            // ERR-9: keep the original report when numbering already failed.
+            if !sink.rejected_within(written.at()) {
+                if diagnostics.has_errors() {
+                    for report in diagnostics.as_slice() {
+                        sink.emit(report.clone());
+                    }
+                } else if value.ty != integer && !value.ty.is_untold() {
+                    crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
+                }
+            }
+        } else if diagnostics.has_errors() && !refused {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(program, &signature.generics, &default, ty, report)
+                // FN-17d.3–4: a bare callback needs a binding even when
+                // the enclosing default is never used (GEN-2d).
+                let unresolved = report.rule == Some("FN-17")
+                    && report.code.as_str() == codes::GENERIC_UNRESOLVED;
+                if (unresolved
+                    || settled_operator_error(
+                        program,
+                        &signature.generics,
+                        &default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ))
                     && !sink.as_slice().iter().any(|previous| {
                         previous.code == report.code && previous.primary == report.primary
                     })
@@ -465,7 +498,7 @@ fn default_place<'a>(
     actual: &Type,
     written: Written<'_>,
 ) -> &'a Type {
-    if !matches!(expected, Type::Unknown) {
+    if !matches!(expected, Type::Unknown | Type::Hole) {
         return expected;
     }
     let payload = match declared {
@@ -538,7 +571,8 @@ fn property_identities<'a>(
                         annotation(program.body_tree.annotation_key(owner, domain))
                     })
                     .filter(|ty| {
-                        !crate::type_facts::mentions_any(ty) && !matches!(ty, Type::Unknown)
+                        !crate::type_facts::mentions_any(ty)
+                            && !matches!(ty, Type::Unknown | Type::Hole)
                     })
                     .map(|expected| (identity, expected)),
             );
@@ -553,11 +587,129 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        /// The view of the tests, where one of them writes the default (TST-1).
+        test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
     /// An untaken arm still contributes the dependencies it writes (UNIT-8).
     LexicalDependencies,
+}
+
+/// TST-1, GEN-2d: the default of the generic value parameter at `slot` of a
+/// function, with the generic arguments and the type packs that a call gives
+/// the function in place, and each call in it selected among the candidates of
+/// `view`, where a test writes it, or else among the module's (TST-26). `None`
+/// where it has none, or does not read there.
+pub(crate) fn reread_generic_default(
+    program: &Program,
+    owner: (usize, usize),
+    slot: usize,
+    (arguments, type_packs): (&[Argument], &[TypePackArgument]),
+    view: Option<crate::TestCandidateScope>,
+) -> Option<DefaultExpr> {
+    let unit = &program.modules[owner.0];
+    let Some(Detail::Callable(read)) = unit.details.get(owner.1) else {
+        return None;
+    };
+    let declared = &unit.declarations[owner.1];
+    let view = crate::TestCandidateScope::of_writer(program, view, unit, declared);
+    let written = written_generic_default(program, declared, read.generics.get(slot)?)?;
+    let map: Vec<_> = (read.generics.iter().map(|generic| generic.at))
+        .zip(arguments)
+        .collect();
+    let signature = super::candidates::in_instance(read, &map);
+    let GenericKind::Value(ty) = &signature.generics[slot].kind else {
+        return None;
+    };
+    let expected = (!names_parameter(ty)).then_some(ty);
+    let packs = PackTypes::new(&read.generics, type_packs);
+    let given = Application {
+        arguments,
+        type_packs,
+        view,
+        project: &|ty| packs.project_in_instance(program, ty, &map),
+    };
+    let _apart = program.read_apart();
+    let mut diagnostics = Diagnostics::new();
+    let place = (owner, &signature, written);
+    let default = read_in_application(program, place, given, &mut diagnostics, |mut typer| {
+        let value = typer.expression_use(written, expected);
+        typer.take_default(value)
+    });
+    (!diagnostics.has_errors()).then_some(default)
+}
+
+/// What the call that takes a default gives the declaration that writes it.
+struct Application<'a> {
+    arguments: &'a [Argument],
+    type_packs: &'a [TypePackArgument],
+    /// The candidates that the reading sees (TST-1).
+    view: Option<crate::TestCandidateScope>,
+    /// A written type with the arguments and the packs in place.
+    project: &'a dyn Fn(&Type) -> Type,
+}
+
+/// Runs `read` with a reader of the default `initialized` of `owner`, whose
+/// `signature` has the arguments of `given` in place: the types the default
+/// writes, the generic values it names and the packs it reads are the call's.
+fn read_in_application<R>(
+    program: &Program,
+    (owner, signature, initialized): ((usize, usize), &Signature, Written<'_>),
+    given: Application<'_>,
+    diagnostics: &mut Diagnostics,
+    read: impl FnOnce(Typer<'_>) -> R,
+) -> R {
+    let Application {
+        arguments,
+        type_packs,
+        view,
+        project,
+    } = given;
+    let unit = &program.modules[owner.0];
+    let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
+        .zip(arguments)
+        .collect();
+    let packs = PackTypes::new(&signature.generics, type_packs);
+    let branches = if type_packs.is_empty() {
+        Vec::new()
+    } else {
+        super::selected_branches(program, initialized.owner)
+    };
+    let mut projected = tables::project_instance(
+        program,
+        owner.0,
+        tables::Projection::Default(initialized),
+        &map,
+        &packs,
+        &branches,
+        project,
+    );
+    projected.forget_faulty_sizes(program, initialized.owner, &map);
+    let (written, calls) = projected.tables();
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            guarded_pack_faults: Some(&projected.guarded_pack_faults),
+            faulty_sizes: Some(&projected.faulty_sizes),
+            branch_size_candidates: Some(&projected.branch_size_candidates),
+            // UNIT-7: the types and keys are visible before the values.
+            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                values: &[],
+                types: &packs,
+            }),
+            ..Default::default()
+        },
+        ..super::Env::new(program, unit, &unit.declarations[owner.1], signature, found)
+            .with_test_candidates(view)
+    };
+    read(Typer::from_env(env, found.selecting, diagnostics))
 }
 
 /// UNIT-7: reuse the default's defining scope without any formal arguments.
@@ -591,14 +743,21 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, expected, project) = match reading {
+    let (arguments, type_packs, view, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            test_candidates,
             expected,
             project,
-        } => (arguments, type_packs, Some(expected), project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
+        } => (
+            arguments,
+            type_packs,
+            test_candidates,
+            Some(expected),
+            project,
+        ),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -613,9 +772,10 @@ pub(crate) fn reread_parameter_default(
     // parameter type when available, rather than the operator's projected type
     // (which remains `Unknown` for an unbound parameter or `any` on a
     // non-generic operator).
-    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
-    // only boxes the value into `any` / `any?`, so rereading does not erase an
-    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    // TYPE-8: keep the operator's concrete context when the candidate only
+    // boxes the value, so rereading does not erase an empty aggregate's element
+    // type or re-infer `[1]` as `list<i64>`. A candidate can take any type as
+    // `any` (GEN-6b.4), and as an `any?` only what the operator gives as one.
     let projected = project(&read.parameters[index].ty);
     let ty = expected
         .filter(|ty| {
@@ -632,46 +792,19 @@ pub(crate) fn reread_parameter_default(
         ty,
         ..read.parameters[index].clone()
     }];
-    let packs = PackTypes::new(&signature.generics, type_packs);
-    let branches = if type_packs.is_empty() {
-        Vec::new()
-    } else {
-        super::selected_branches(program, initialized.owner)
-    };
-    let projected = tables::project_instance(
-        program,
-        module,
-        tables::Projection::Default(initialized),
-        &map,
-        &packs,
-        &branches,
+    let given = Application {
+        arguments,
+        type_packs,
+        view,
         project,
-    );
-    let (written, calls) = projected.tables();
-    let selecting = RefCell::new(Vec::new());
-    let found = Tables {
-        annotations: &written,
-        applications: &calls,
-        selecting: &selecting,
     };
-    let env = super::Env {
-        inputs: super::InstanceInputs {
-            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
-            guarded_pack_faults: Some(&projected.guarded_pack_faults),
-            // UNIT-7: the types and keys are visible before the values.
-            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
-                values: &[],
-                types: &packs,
-            }),
-            ..Default::default()
-        },
-        ..super::Env::new(program, owner, declared, &signature, found)
-    };
-    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-    if lexical {
-        typer.modes.enter_lexical_defaults();
-    }
-    typer.defaults().pop().flatten()
+    let place = ((module, declaration), &signature, initialized);
+    read_in_application(program, place, given, diagnostics, |mut typer| {
+        if lexical {
+            typer.modes.enter_lexical_defaults();
+        }
+        typer.defaults().pop().flatten()
+    })
 }
 
 /// A field's default for its struct's arguments.
@@ -825,9 +958,7 @@ pub(super) fn check_default_names(
             .collect();
         typer.take_back(mark, false);
         for report in selected {
-            if !typer.results.diagnostics.as_slice().contains(&report) {
-                typer.results.diagnostics.emit(report);
-            }
+            typer.results.diagnostics.emit(report);
         }
     }
 }

@@ -10,6 +10,8 @@
 mod application_candidates;
 #[path = "hgraph/application_output.rs"]
 mod application_output;
+#[path = "hgraph/applications.rs"]
+mod applications;
 #[path = "hgraph/assignment_through.rs"]
 mod assignment_through;
 #[path = "hgraph/atomic_collection_fields.rs"]
@@ -36,10 +38,17 @@ mod collection_out_reads;
 mod common;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
+#[path = "hgraph/debugger.rs"]
+mod debugger;
+#[path = "hgraph/described.rs"]
+mod described;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
 #[path = "hgraph/direct_calls.rs"]
 mod direct_calls;
+#[cfg(unix)]
+#[path = "hgraph/document_results.rs"]
+mod document_results;
 #[path = "hgraph/documents.rs"]
 mod documents;
 #[path = "hgraph/elements.rs"]
@@ -72,6 +81,10 @@ fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
 
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
+// `macro_use` lets the modules below call the macro that this one defines.
+#[macro_use]
+#[path = "hgraph/fixture_folders.rs"]
+mod fixture_folders;
 #[path = "hgraph/fixtures.rs"]
 mod fixtures;
 #[path = "hgraph/formatting.rs"]
@@ -94,14 +107,15 @@ mod jobs;
 #[cfg(unix)]
 #[path = "hgraph/kept_library.rs"]
 mod kept_library;
+#[cfg(feature = "nightly")]
+#[path = "hgraph/keyed_staging.rs"]
+mod keyed_staging;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
-#[path = "hgraph/lost_children.rs"]
-mod lost_children;
 #[allow(dead_code)]
 #[path = "common/markdown.rs"]
 mod markdown;
@@ -144,6 +158,8 @@ mod run_entry_order;
 mod same_state;
 #[path = "hgraph/services.rs"]
 mod services;
+#[path = "hgraph/shared_results.rs"]
+mod shared_results;
 #[cfg(feature = "nightly")]
 #[path = "hgraph/string_append.rs"]
 mod string_append;
@@ -161,24 +177,25 @@ mod value_code_forms;
 mod window_children;
 #[path = "hgraph/window_values.rs"]
 mod window_values;
+#[path = "hgraph/zones.rs"]
+mod zones;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
-
-use serde_json::Value;
+#[cfg(unix)]
+use std::process::Command;
 
 use common::{argument, hgl_in, scratch, text, write};
 
 /// A module with a value function and two tests: one that the target
 /// writes whole, needing no native of the runtime library's, and one it
-/// does not write yet: a set of lists, whose element is no scalar.
+/// does not write yet: a set of dictionaries.
 const FLAGS: &str = concat!(
     "module demo.flags\n",
     "\n",
     "const fn yes() -> bool => true\n",
     "\n",
-    "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
+    "fn pass(value: set<dict<i64, bool>>) -> set<dict<i64, bool>> {\n",
     "    when { return value }\n",
     "}\n",
     "\n",
@@ -187,7 +204,7 @@ const FLAGS: &str = concat!(
     "}\n",
     "\n",
     "test evaluates {\n",
-    "    assert eval pass(value: [{{true,},}]) == [{{true,},}]\n",
+    "    assert eval pass(value: [{{1: true},}]) == [{{1: true},}]\n",
     "}\n",
 );
 
@@ -300,108 +317,6 @@ const BACKTEST: &str = concat!(
     "eval doubled(values: rounds)\n",
 );
 
-/// UNIT-14: an application that sets the run's store before its run,
-/// calling a specialization of a named operator requirement (GEN-16).
-const STORED: &str = concat!(
-    "application demo.ticks.stored\n",
-    "\n",
-    "use demo.ticks::{bounded}\n",
-    "\n",
-    "const fn sum<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
-    "\n",
-    "inject global_state\n",
-    "put(key: \"limit\", store: global_state, value: sum(1, 1))\n",
-    "\n",
-    "eval bounded(values: [1, 2, 3, 4])\n",
-);
-
-/// FN-9: one whose entry is a graph that sets the store as it is built.
-const SEEDED: &str = concat!(
-    "application demo.ticks.seeded\n",
-    "\n",
-    "use demo.ticks::{seeded}\n",
-    "\n",
-    "eval seeded(limit: 2, values: [1, 2, 3])\n",
-);
-
-/// An entry with no result: the run has no output (CRUN-8).
-const SILENT: &str = concat!(
-    "application demo.ticks.silent\n",
-    "\n",
-    "use demo.ticks::{quiet}\n",
-    "\n",
-    "eval quiet(values: [1, 2])\n",
-);
-
-/// An application whose run fails.
-const BROKEN: &str = concat!(
-    "application demo.ticks.broken\n",
-    "\n",
-    "use demo.ticks::{failing}\n",
-    "\n",
-    "eval failing()\n",
-);
-
-/// CRUN-2: a simulation from a start of its own, for a length: its end
-/// is exclusive.
-const LATER: &str = concat!(
-    "application demo.ticks.later\n",
-    "\n",
-    "use demo.ticks::{doubled}\n",
-    "\n",
-    "inject run_config{start: @2026-01-02T00:00:00Z, length: 3s}\n",
-    "eval doubled(values: [1, 2, 3, 4])\n",
-);
-
-/// CRUN-2: a configuration with both an `end` and a `length`, refused
-/// before the run's graph is built.
-const BOTH: &str = concat!(
-    "application demo.ticks.both\n",
-    "\n",
-    "use demo.ticks::{doubled}\n",
-    "\n",
-    "inject run_config{end: @2026-01-02T00:00:00Z, length: 3s}\n",
-    "eval doubled(values: [1])\n",
-);
-
-/// RUN-6: an application gives its run's configuration defaults, and its
-/// store reads the configuration as it is supplied: "a start left out is
-/// null there".
-const STARTED: &str = concat!(
-    "application demo.ticks.started\n",
-    "\n",
-    "use demo.ticks::{started}\n",
-    "\n",
-    "inject run_config{length: 3s}\n",
-    "inject global_state\n",
-    "put(global_state, \"started\", run_config.start != null)\n",
-    "\n",
-    "eval started(values: [1, 2])\n",
-);
-
-/// RUN-3: `run`, in real time, here for a fifth of a second: it ends at
-/// its end, with nothing asked of it.
-const LIVE: &str = concat!(
-    "application demo.ticks.live\n",
-    "\n",
-    "use demo.ticks::{counted}\n",
-    "\n",
-    "inject run_config{length: 220ms}\n",
-    "run counted(every: 50ms)\n",
-);
-
-/// RUN-3 (`run`, in real time) and CRUN-2: with no end, until its host stops
-/// it. Only
-/// the Unix-only interrupt test uses it.
-#[cfg(unix)]
-const ENDLESS: &str = concat!(
-    "application demo.ticks.endless\n",
-    "\n",
-    "use demo.ticks::{counted}\n",
-    "\n",
-    "run counted(every: 20ms)\n",
-);
-
 /// TST-17, SVC-11 items 7 and 8: a test whose run fails admission is not
 /// run, and is told the report `hgl check` gives, at its place (#2621). It
 /// needs no SDK. The program's other tests are run where there is one.
@@ -476,7 +391,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
              HGL_HGRAPH_SDK is not set and the executable has no bundled `../libexec/hgraph-sdk`: \
              set it to the install prefix of hgraph's C++ SDK, the directory that holds `lib/cmake/hgraph`\n\
              not run  executable  demo.flags::evaluates\n    \
-             {file}:14:29: the hgraph target does not write a temporal value of `set<set<bool>>` yet\n\
+             {file}:14:29: the hgraph target does not write a temporal value of `set<dict<i64, bool>>` yet\n\
              rejection cases: 0 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 2 not run\n"
         )
@@ -487,7 +402,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
     assert_eq!(rows[0]["cause"], serde_json::Value::Null);
     assert_eq!(
         rows[1]["cause"]["unsupported"],
-        "a temporal value of `set<set<bool>>`"
+        "a temporal value of `set<dict<i64, bool>>`"
     );
 
     // A variable that names a directory without what it should hold is
@@ -550,15 +465,17 @@ fn release_prefixes_follow_the_real_executable() {
         }
         hgl.output().expect("the linked hgl runs")
     };
-    let found_both = text(&from_bundle(None).stdout);
-    assert!(
-        found_both.contains("neither GCC nor Apple clang"),
-        "{found_both}"
-    );
-    let explicit = text(&from_bundle(Some(&root)).stdout);
-    assert!(explicit.contains("HGL_HGRAPH_SDK names"), "{explicit}");
-    let empty = text(&from_bundle(Some(Path::new(""))).stdout);
-    assert!(empty.contains("HGL_HGRAPH_SDK is empty"), "{empty}");
+    // The test is not run each time, and standard output says why.
+    for (sdk_override, reason) in [
+        (None, "neither GCC nor Apple clang"),
+        (Some(root.as_path()), "HGL_HGRAPH_SDK names"),
+        (Some(Path::new("")), "HGL_HGRAPH_SDK is empty"),
+    ] {
+        let output = from_bundle(sdk_override);
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert!(stdout.contains(reason), "{stdout}");
+    }
 }
 
 /// This program needs its module header, unit and test entry only.
@@ -669,66 +586,6 @@ fn emit_writes_a_nullable_recursive_struct_indirectly() {
     assert!(!types.contains("(TYPE-16)"), "{types}");
 }
 
-/// `hgl run --target hgraph` says what an application needs that the
-/// target does not write, and runs nothing: here a handler selecting on
-/// its own window result (TIME-7).
-#[test]
-fn run_says_what_an_application_lacks() {
-    let root = scratch("run");
-    let file = write(
-        &root,
-        "app.hgl",
-        concat!(
-            "application demo.app\n",
-            "fn cleared(reading: i64) -> rolling_window<i64, 2> {\n",
-            "    inject out\n",
-            "    when valid(out, reading) { return reading }\n",
-            "}\n",
-            "fn counted(readings: rolling_window<i64, 2>) -> i64 {\n",
-            "    when { return delta_value(readings) }\n",
-            "}\n",
-            "fn later() -> i64 {\n",
-            "    return counted(readings: cleared(reading: 1))\n",
-            "}\n",
-            "eval later()\n",
-        ),
-    );
-    let output = hgl_in(&["run", &argument(&root), "--target", "hgraph"], &[], &[]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        text(&output.stdout),
-        "not run: the hgraph target does not write all that demo.app needs yet\n"
-    );
-    assert_eq!(
-        text(&output.stderr),
-        format!(
-            "{file}:4:5: the hgraph target does not write a handler that selects on a node's own window result yet\n"
-        )
-    );
-}
-
-/// With no SDK named, `hgl run --target hgraph` of an application the
-/// target writes says so, and runs nothing: status 2.
-#[cfg(feature = "nightly")]
-#[test]
-fn run_with_no_sdk_named_says_so() {
-    let root = scratch("run_no_sdk");
-    write(&root, "ticks.hgl", TICKS);
-    write(&root, "backtest.hgl", BACKTEST);
-    let output = hgl_in(
-        &["run", &argument(&root), "--target", "hgraph"],
-        &[],
-        &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(text(&output.stdout), "");
-    assert_eq!(
-        text(&output.stderr),
-        "hgl: demo.ticks.backtest was not run: HGL_HGRAPH_SDK is not set and the executable has no bundled \
-         `../libexec/hgraph-sdk`: set it to the install prefix of hgraph's C++ SDK, the directory that holds `lib/cmake/hgraph`\n"
-    );
-}
-
 /// Whether the C++ SDK is named, and with it the tests that build. Where
 /// the ignored tests are run with none named, a test that needs it says
 /// so and checks nothing.
@@ -795,6 +652,7 @@ fn the_whole_route_runs_on_the_sdk() {
         .join(format!("test-demo-calc{}", std::env::consts::EXE_SUFFIX));
     let built = fs::metadata(&executable).unwrap().modified().unwrap();
     let again = hgl_in(&arguments, &[], &[]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again.stderr));
     assert_eq!(text(&again.stdout), stdout);
     assert_eq!(
         fs::metadata(&executable).unwrap().modified().unwrap(),
@@ -977,7 +835,7 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
             "test null_first { assert eval hold(value: [null, Quote(amount: 4), Quote(amount: 6)]) == [null, Quote(amount: 4), Quote(amount: 6)] }\n",
             "fn present(value: Quote?) -> bool { when { return value != null } }\n",
             "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
-            "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
+            "fn amount(value: Quote?) -> i64 { when valid(value.amount) && value != null { return value.amount } }\n",
             "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
             "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
             "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
@@ -1185,7 +1043,8 @@ fn endpoint_read_forms_run_on_the_sdk() {
         return;
     }
     let root = scratch("endpoint-read-forms");
-    let fixture = include_str!("../../hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl");
+    let fixture =
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl");
     let file = write(&root, "src/demo.endpoint_read_forms.hgl", fixture);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -1384,6 +1243,8 @@ fn dropped_wake_counts_reach_the_run_log_on_the_sdk() {
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": 1 publication"), "{stdout}");
+    // OUT-1: standard output is the program's, and has none of the log.
+    assert!(!stdout.contains("ropped wake"), "{stdout}");
     assert_eq!(
         stderr.matches("Dropped wake requested").count(),
         1,
@@ -1488,7 +1349,7 @@ fn runnable_documentation_examples_use_the_named_test_runner() {
         return;
     }
     let root = scratch("runnable-documentation-examples");
-    let source = include_str!("fixtures/doc_examples.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_examples.hgl");
     let file = write(&root, "examples.hgl", source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let listing = text(&output.stdout);
@@ -1553,77 +1414,6 @@ fn explicitly_supplied_core_examples_run_on_the_sdk() {
     );
 }
 
-/// SDOC-1 and SDOC-9: an application header's example is a runnable test.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_application_header_example_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("application-header-example");
-    let file = write(
-        &root,
-        "app.hgl",
-        concat!(
-            "/** Runs once.\n\nExamples:\n    ~~~hgl\n    assert one() == 1\n    ~~~\n*/\n",
-            "application demo.app\n",
-            "const fn one() -> i64 => 1\n",
-            "fn started() -> i64 => one()\n",
-            "eval started()\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
-    assert!(
-        stdout.contains("passed   executable  demo.app::[module]#example-1"),
-        "{stdout}"
-    );
-}
-
-/// SDOC-6: an invalid documentation example cannot affect a production run,
-/// including the second parse that applies its argument override.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn running_an_application_ignores_documentation_examples() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("application-with-documentation-example");
-    // A type error, and a parser error: a helper after the statements.
-    let example = "/** Example.\n\nExamples:\n    ```hgl\n    assert 1\n    const fn late() -> bool => true\n    ```\n*/\n";
-    let app = format!(
-        "application demo.app\n\n{example}fn echo(const value: i64) -> i64 {{\n    yield 1s: value\n}}\n\neval echo(value: 2)\n"
-    );
-    let file = write(&root, "app.hgl", &app);
-    let run = || {
-        hgl_in(
-            &["run", &file, "--target", "hgraph", "--arg", "value=3"],
-            &[],
-            &[],
-        )
-    };
-    let with_example = run();
-    assert!(
-        with_example.status.success(),
-        "{}",
-        text(&with_example.stderr)
-    );
-    assert!(text(&with_example.stdout).contains("  3\n"));
-    write(
-        &root,
-        "app.hgl",
-        &app.replace(example, &"\n".repeat(example.lines().count())),
-    );
-    let without_example = run();
-    assert!(
-        without_example.status.success(),
-        "{}",
-        text(&without_example.stderr)
-    );
-    assert_eq!(with_example.stdout, without_example.stdout);
-}
-
 /// TST-1 and GEN-16: private declarations belong to their own test, but
 /// candidates reach sibling tests and the functions and operators they call.
 #[test]
@@ -1636,7 +1426,7 @@ fn named_test_declarations_run_on_the_sdk() {
     let file = write(
         &root,
         "local.hgl",
-        include_str!("fixtures/test_local_declarations.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/test_local_declarations.hgl"),
     );
     let foreign = write(
         &root,
@@ -1971,12 +1761,16 @@ fn dependent_pack_program(root: &Path) -> (String, String) {
     let declarations = write(
         root,
         "demo.packdepends.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
+        ),
     );
     let tests = write(
         root,
         "demo.packdepends_tests.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends_tests.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends_tests.hgl"
+        ),
     );
     (declarations, tests)
 }
@@ -2096,7 +1890,7 @@ fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
 }
 
 /// MAP-1, RED-1, RED-4 and RED-5: C++ reports the remaining native forms.
-/// C++ writes joined keyed maps and growing ordered folds with
+/// C++ writes scalar set trees, joined maps and growing ordered folds with
 /// and without callback captures.
 #[cfg(feature = "nightly")]
 #[test]
@@ -2152,28 +1946,30 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         "{stderr}"
     );
     assert!(!stderr.contains("map{keys: selected}"), "{stderr}");
-    // MAP-6: only the call over two split growing lists declines.
-    assert_eq!(
-        stderr.matches("map(sum_for_map, left, right)").count(),
-        1,
+    // MAP-5, MAP-6: both dictionary and list joins emit.
+    assert!(
+        !stderr.contains("map(sum_for_map, left, right)"),
         "{stderr}"
     );
+    // RED-4, RED-7: only the exact growing-list and dictionary trees remain.
+    assert!(!stderr.contains("fn set_tree"), "{stderr}");
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        4,
+        2,
         "{stderr}"
     );
 }
 
-/// MAP-1 and MAP-2: report the checked keyed forms the target declines.
+/// MAP-1, MAP-2, FN-17: a keyed map and one by fixed position give each child
+/// a function whole, bound, returned or read for its keys.
 #[cfg(feature = "nightly")]
 #[test]
-fn keyed_map_declines_name_the_unsupported_form() {
-    let root = scratch("keyed-map-declines");
+fn maps_that_give_a_function_whole_are_written() {
+    let root = scratch("maps-with-functions");
     let file = write(
         &root,
-        "demo.keyed_map_declines.hgl",
-        r#"module demo.keyed_map_declines
+        "demo.maps_with_functions.hgl",
+        r#"module demo.maps_with_functions
 
 const fn twice(x: i64) -> i64 => x * 2
 fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
@@ -2189,8 +1985,6 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
 }
 "#,
     );
-    let checked = hgl_in(&["check", &file], &[], &[]);
-    assert!(checked.status.success(), "{}", text(&checked.stderr));
     let out = root.join("emitted");
     let emitted = hgl_in(
         &[
@@ -2204,30 +1998,9 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
         &[],
         &[],
     );
-    let stderr = text(&emitted.stderr);
-    assert_eq!(emitted.status.code(), Some(1), "{stderr}");
-    assert_eq!(
-        stderr
-            .matches("a keyed map passing a function argument to its child")
-            .count(),
-        3,
-        "{stderr}"
-    );
-    // MAP-2, FN-17: the fixed-size call checks (core's `at_position`
-    // passes `twice` on whole, hgl_core#322); the target declines its
-    // instance once.
-    assert_eq!(
-        stderr
-            .matches("does not write a call of an instance that is not written yet")
-            .count(),
-        1,
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr.matches("error[build/target.unsupported]").count(),
-        4,
-        "{stderr}"
-    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-maps_with_functions.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hgraph::compiled::map_(").count(), 3, "{cpp}");
 }
 
 /// MAP-1, MAP-6: the map over one split growing list is written with no key
@@ -2335,7 +2108,8 @@ export fn split_literal(bonus: i64) -> dict<str, i64> =>
 }
 
 /// FN-19, UNIT-13: a module constant computed by a call can be a pack's key.
-/// The check succeeds even when C++ cannot yet write the lookup.
+/// The check succeeds even when C++ cannot yet write the lookup: the constant
+/// reader does not follow a loop.
 #[cfg(feature = "nightly")]
 #[test]
 fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
@@ -2344,7 +2118,7 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
         (
             "module_key",
             concat!(
-                "const fn name() -> str => \"a\"\n",
+                "const fn name() -> str { var text = \"\"\n for i in 0..<1 { text += \"a\" }\n return text }\n",
                 "const key: str = name()\n",
                 "const fn fetch<...As>(args: ...{As}) -> i64 => args[key + \"b\"]\n",
                 "test example { assert fetch(ab: 1) == 1 }\n",
@@ -2353,7 +2127,7 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
         (
             "generic_key",
             concat!(
-                "const fn name() -> str => \"a\"\n",
+                "const fn name() -> str { var text = \"\"\n for i in 0..<1 { text += \"a\" }\n return text }\n",
                 "const key: str = name()\n",
                 "const fn fetch<const given: str, ...As>(args: ...{As}) -> i64 => args[given]\n",
                 "test example { assert fetch<key>(a: 1) == 1 }\n",
@@ -2395,6 +2169,31 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
     }
 }
 
+/// FN-19, GEN-13, UNIT-13: a module constant computed by a call that the
+/// constant reader follows selects its pack entry, in a body and as a
+/// generic argument.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn pack_entries_with_computed_constant_keys_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let _ = formatting::printed_cases(
+        "computed-pack-keys",
+        "demo.computed_pack_keys",
+        concat!(
+            "module demo.computed_pack_keys\n",
+            "const fn name() -> str => \"a\"\n",
+            "const key: str = name()\n",
+            "const fn joined<...As>(args: ...{As}) -> i64 => args[key + \"b\"]\n",
+            "const fn given<const at: str, ...As>(args: ...{As}) -> i64 => args[at]\n",
+            "test module_key { assert joined(a: 1, ab: 2) == 2 }\n",
+            "test generic_key { assert given<key>(b: 1, a: 2) == 2 }\n",
+        ),
+        2,
+    );
+}
+
 /// ERR-5 and ERR-12: an application's failed build reports the failure at
 /// the application's own `bad()` statement (line 6), not at the imported
 /// `from_source`.
@@ -2408,7 +2207,7 @@ fn contextual_result_reads_run_on_the_sdk() {
     write(
         &root,
         "demo.fallible.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.fallible.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.fallible.hgl"),
     );
 
     let app = write(
@@ -2444,100 +2243,6 @@ fn contextual_result_reads_run_on_the_sdk() {
         "hgl: demo.fallible.entry failed: convert.invalid: invalid configuration, raised at {app}:6"
     );
     assert_eq!(stderr.lines().last(), Some(expected.as_str()), "{stderr}");
-}
-
-/// RUN-6, UNIT-14: an entry receives the supplied configuration's start;
-/// an omitted start is still null when the argument is evaluated.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_application_entry_reads_the_run_configuration() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("entry_run_config");
-    let app = write(
-        &root,
-        "demo.entry_config.hgl",
-        concat!(
-            "application demo.entry_config\n",
-            "fn chosen(const supplied: datetime?) -> bool {\n",
-            "    yield 0s: supplied == null\n",
-            "}\n",
-            "inject run_config\n",
-            "eval chosen(supplied: run_config.start)\n",
-        ),
-    );
-    let omitted = hgl_in(&["run", &app, "--target", "hgraph"], &[], &[]);
-    assert_eq!(omitted.status.code(), Some(0), "{}", text(&omitted.stderr));
-    assert_eq!(
-        text(&omitted.stdout),
-        "1970-01-01T00:00:00.000001Z  true\nran demo.entry_config on hgraph: 1 publication\n"
-    );
-    let supplied = hgl_in(
-        &[
-            "run",
-            &app,
-            "--target",
-            "hgraph",
-            "--config",
-            "start=@2026-01-02T00:00:00Z",
-        ],
-        &[],
-        &[],
-    );
-    assert_eq!(
-        supplied.status.code(),
-        Some(0),
-        "{}",
-        text(&supplied.stderr)
-    );
-    assert_eq!(
-        text(&supplied.stdout),
-        "2026-01-02T00:00:00Z  false\nran demo.entry_config on hgraph: 1 publication\n"
-    );
-}
-
-/// CTRL-6: "An unmatched selector uses default or fails." A `switch`
-/// over a connection with no `default` fails in the cycle its selector
-/// has a value no case has, with `switch.unmatched`, and says the value.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_unmatched_connection_selector_fails_the_run() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("unmatched_connection");
-    let file = write(
-        &root,
-        "src/demo.routed.hgl",
-        concat!(
-            "module demo.routed\n",
-            "\n",
-            "fn routed(route: str, value: i64) -> i64 {\n",
-            "    var out = value\n",
-            "    switch route {\n",
-            "        case \"a\": out = value + 1\n",
-            "    }\n",
-            "    return out\n",
-            "}\n",
-            "\n",
-            "test another_value {\n",
-            "    assert eval routed(route: [\"a\", \"c\"], value: [1, 2]) == [2, 3]\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    let rows: Vec<&str> = stdout.lines().collect();
-    assert_eq!(
-        rows[0], "FAILED   executable  demo.routed::another_value",
-        "{stdout}"
-    );
-    assert!(
-        rows[1].starts_with(&format!("    {file}:12:5: "))
-            && rows[1].contains("no case of the `switch` has the value \"c\""),
-        "{stdout}"
-    );
 }
 
 /// A failing trace comparison of concrete generic structs with inferred fixed
@@ -2648,396 +2353,6 @@ fn generic_type_value_argument_trace_failure_uses_canonical_spelling() {
     );
 }
 
-/// TIME-7: an all_valid observer of a dictionary of scalars reads its direct
-/// writes; hgraph 0.9.36 leaves it quiet where they cancel
-/// (hgraph#2005).
-#[cfg(feature = "nightly")]
-#[test]
-fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
-    let root = scratch("keyed-output-observers");
-    let source = write(
-        &root,
-        "src/demo.keyed_output_observers.hgl",
-        r#"module demo.keyed_output_observers
-export fn observes_all_valid(step: i64) -> dict<i64, i64> {
-    inject out
-    when {
-        if step == 1 { return {5: 1} }
-        out = delta<dict<i64, i64>>(updated: {8: step})
-        if all_valid(out) { out = delta<dict<i64, i64>>(removed: {8,}) }
-    }
-}
-"#,
-    );
-    let out = root.join("out");
-    let result = hgl_in(
-        &[
-            "emit",
-            &source,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
-        &[],
-        &[],
-    );
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
-    assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
-}
-
-/// TIME-7, END-4: keyed paths that combine `invalidate(out)` with a write or
-/// multiple writes stay on the staged path while mutually exclusive single
-/// actions remain direct.
-#[cfg(feature = "nightly")]
-#[test]
-fn keyed_invalidation_keeps_staging_for_multiple_writes() {
-    let root = scratch("keyed-invalidation-staging");
-    let source = write(
-        &root,
-        "src/demo.keyed_invalidation_staging.hgl",
-        r#"module demo.keyed_invalidation_staging
-export fn staged_with_invalidation(step: i64) -> dict<i64, set<i64>> {
-    inject out
-    when {
-        if step == 1 { return {1: {10,}} }
-        if step == 2 {
-            out = delta<dict<i64, set<i64>>>(removed: {1,})
-            out = delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {12,})})
-        }
-        if step == 99 { invalidate(out) }
-    }
-}
-
-export fn staged_invalidate_then_return(step: i64) -> dict<str, set<i64>> {
-    inject out
-    when {
-        if step == 0 { return {"a": {1, 2}, "z": {8,}} }
-        if step == 1 { invalidate(out) }
-        return {"a": {1, 2}, "z": {9,}}
-    }
-}
-
-export fn staged_invalidate_inside_return_literal(step: i64) -> dict<str, set<i64>> {
-    inject out
-    when {
-        return {"a": {1, 2}, "z": {if step > 0 {
-            invalidate(out)
-            9
-        } else { 8 },}}
-    }
-}
-
-export fn direct_with_invalidation(step: i64) -> dict<i64, set<i64>> {
-    inject out
-    when {
-        if step == 1 { return {1: {10,}} }
-        if step == 99 { invalidate(out) }
-    }
-}
-
-export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
-    inject out
-    when {
-        if step == 1 { out = {1: {10,}} }
-        else { invalidate(out) }
-    }
-}
-"#,
-    );
-    let out = root.join("out");
-    let result = hgl_in(
-        &[
-            "emit",
-            &source,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
-        &[],
-        &[],
-    );
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let cpp =
-        fs::read_to_string(out.join("modules/mod-demo-keyed_invalidation_staging.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
-    assert_eq!(
-        cpp.matches("::hglrt::fn_invalidate(out_)").count(),
-        5,
-        "{cpp}"
-    );
-}
-
-/// TIME-7: a set's evaluation whose writes cancel stages wherever the path
-/// can write more than once, a loop or a sequence of writes (hgraph#2188); a
-/// dictionary of scalars written by two handlers writes directly (hgraph#2005).
-#[cfg(feature = "nightly")]
-#[test]
-fn keyed_cancelling_shapes_stage_their_writes() {
-    let root = scratch("keyed-cancelling-shapes");
-    let source = write(
-        &root,
-        "src/demo.keyed_cancelling_shapes.hgl",
-        r#"module demo.keyed_cancelling_shapes
-export fn two_handlers(step: i64) -> dict<i64, i64> {
-    inject out
-    when {
-        if step == 1 { return {5: 1} }
-        if step == 2 { out = delta<dict<i64, i64>>(updated: {8: 1}) }
-    }
-    when {
-        if step == 2 { out = delta<dict<i64, i64>>(removed: {8,}) }
-    }
-}
-
-export fn looped(step: i64) -> set<i64> {
-    inject out
-    when {
-        if step == 1 { return {5,} }
-        for member in [8] {
-            out = delta<set<i64>>(added: {member,})
-            out = delta<set<i64>>(removed: {member,})
-        }
-    }
-}
-
-export fn sequenced(step: i64) -> set<i64> {
-    inject out
-    when {
-        if step == 1 { return {5,} }
-        if step == 2 {
-            out = delta<set<i64>>(removed: {8,})
-            out = delta<set<i64>>(added: {8,})
-            out = delta<set<i64>>(removed: {8,})
-        }
-    }
-}
-"#,
-    );
-    let out = root.join("out");
-    let result = hgl_in(
-        &[
-            "emit",
-            &source,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
-        &[],
-        &[],
-    );
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
-}
-
-/// TIME-7: mutually exclusive writes still use the single-write path.
-#[cfg(feature = "nightly")]
-#[test]
-fn single_keyed_write_needs_no_staging() {
-    let root = scratch("single-keyed-write");
-    let source = write(
-        &root,
-        "src/demo.single_keyed_write.hgl",
-        r#"module demo.single_keyed_write
-export fn selected(step: i64) -> set<i64> {
-    inject out
-    when {
-        if step == 1 { out = delta<set<i64>>(added: {5,}) }
-        else { out = delta<set<i64>>(removed: {5,}) }
-    }
-}
-"#,
-    );
-    let out = root.join("out");
-    let result = hgl_in(
-        &[
-            "emit",
-            &source,
-            "--target",
-            "hgraph",
-            "--out",
-            &argument(&out),
-        ],
-        &[],
-        &[],
-    );
-    assert!(result.status.success(), "{}", text(&result.stderr));
-    let cpp = fs::read_to_string(out.join("modules/mod-demo-single_keyed_write.cpp")).unwrap();
-    assert!(cpp.contains("::hglrt::publish(out_"), "{cpp}");
-    assert!(!cpp.contains("KeyedEvaluation"), "{cpp}");
-}
-
-/// LEX-12: "The selected run provider checks exact catalog membership and
-/// offset consistency." A zone the provider's catalogue does not have,
-/// of a `timezone`, a `zoned_time` and a `zoned_datetime`, and an offset
-/// that is not the zone's at the instant written, fail where the literal
-/// is evaluated; an offset that is the zone's does not.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_zone_literal_is_checked_by_the_run_provider() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("zones");
-    let file = write(
-        &root,
-        "src/demo.zones.hgl",
-        concat!(
-            "module demo.zones\n",
-            "test a_zone_not_in_the_catalogue {\n",
-            "    let zone = @[Nowhere/Atlantis]\n",
-            "    assert zone == zone\n",
-            "}\n",
-            "test a_time_in_a_zone_not_in_the_catalogue {\n",
-            "    let opening = @09:30[Nowhere/Atlantis]\n",
-            "    assert opening == opening\n",
-            "}\n",
-            "test an_instant_in_a_zone_not_in_the_catalogue {\n",
-            "    let at = @2026-09-03T09:30+01:00[Nowhere/Atlantis]\n",
-            "    assert at == at\n",
-            "}\n",
-            "test an_offset_the_zone_does_not_have {\n",
-            "    let at = @2026-09-03T08:30+00:00[Europe/London]\n",
-            "    assert at == at\n",
-            "}\n",
-            "test an_offset_the_zone_has {\n",
-            "    let at = @2026-09-03T09:30+01:00[Europe/London]\n",
-            "    assert at == @2026-09-03T09:30+01:00[Europe/London]\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    let absent = "date_time.zone_resolution: the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue";
-    for (test, line, message) in [
-        ("a_zone_not_in_the_catalogue", 3, absent),
-        ("a_time_in_a_zone_not_in_the_catalogue", 7, absent),
-        ("an_instant_in_a_zone_not_in_the_catalogue", 11, absent),
-        (
-            "an_offset_the_zone_does_not_have",
-            15,
-            "date_time.zone_resolution: the offset of `2026-09-03T08:30:00` is not the offset of the zone `Europe/London` at that time",
-        ),
-    ] {
-        let row = format!("FAILED   executable  demo.zones::{test}\n    {file}:{line}:");
-        let at = stdout
-            .find(&row)
-            .unwrap_or_else(|| panic!("{row}\n{stdout}"));
-        let reason = stdout[at + row.len()..].lines().next().unwrap_or_default();
-        assert!(reason.contains(message), "{stdout}");
-    }
-    assert!(
-        stdout.contains("passed   executable  demo.zones::an_offset_the_zone_has"),
-        "{stdout}"
-    );
-}
-
-/// TYPE-2: a `timezone` and a `zoned_time` scalar port replay and record
-/// each supplied value, and a delta read of one replays it (hgl-compiler
-/// #957); a window of either holds its arrivals (TYPE-11, which #957's
-/// scalar connection representation was the only lack for).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn timezone_and_zoned_time_ports_replay_and_record_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("timezone_ports");
-    let zone = write(
-        &root,
-        "src/audit/timezone_trace.hgl",
-        concat!(
-            "module audit.timezone_trace\n",
-            "fn zone(x: timezone) -> timezone => x\n",
-            "test native_case { assert eval zone(x: [@[UTC]]) == [@[UTC]] }\n",
-        ),
-    );
-    let time = write(
-        &root,
-        "src/audit/zoned_time_trace.hgl",
-        concat!(
-            "module audit.zoned_time_trace\n",
-            "fn time_at(x: zoned_time) -> zoned_time => x\n",
-            "test native_case { assert eval time_at(x: [@09:30[UTC]]) == [@09:30[UTC]] }\n",
-        ),
-    );
-    let ports = write(
-        &root,
-        "src/audit/temporal_ports.hgl",
-        concat!(
-            "module audit.temporal_ports\n",
-            "\n",
-            "# A supplied timezone or zoned_time replays as the scalar it is,\n",
-            "# and its trace records each published value whole (TYPE-2), as a\n",
-            "# delta read of it does.\n",
-            "fn zone_delta(x: timezone) -> timezone { when { return delta_value(x) } }\n",
-            "fn time_delta(x: zoned_time) -> zoned_time { when { return delta_value(x) } }\n",
-            "\n",
-            "# An ordinary timezone or zoned_time wired as a constant connection\n",
-            "# publishes once (FN-3).\n",
-            "fn same_zone(held: timezone, supplied: timezone) -> timezone => supplied\n",
-            "fn constant_zone(x: timezone) -> timezone => same_zone(x, @[UTC])\n",
-            "fn same_time(held: zoned_time, supplied: zoned_time) -> zoned_time => supplied\n",
-            "fn constant_time(x: zoned_time) -> zoned_time => same_time(x, @09:30[UTC])\n",
-            "\n",
-            "# A window of either holds its arrivals and replays them (TYPE-11).\n",
-            "fn zone_window(x: timezone) -> rolling_window<timezone, 2> { when { return x } }\n",
-            "fn time_window(x: zoned_time) -> rolling_window<zoned_time, 3us, 0s> { when { return x } }\n",
-            "\n",
-            "test zone_delta_replays {\n",
-            "    assert eval zone_delta(x: [@[UTC], @[Europe/London]]) == [@[UTC], @[Europe/London]]\n",
-            "}\n",
-            "test time_delta_replays {\n",
-            "    assert eval time_delta(x: [@09:30[UTC], @10:45[Europe/London]]) ==\n",
-            "        [@09:30[UTC], @10:45[Europe/London]]\n",
-            "}\n",
-            "test a_zone_is_a_constant_connection {\n",
-            "    assert eval constant_zone(x: [@[Europe/London]]) == [@[UTC]]\n",
-            "}\n",
-            "test a_time_is_a_constant_connection {\n",
-            "    assert eval constant_time(x: [@10:45[Europe/London]]) == [@09:30[UTC]]\n",
-            "}\n",
-            "test a_zone_window_records_arrivals {\n",
-            "    assert eval zone_window(x: [@[UTC], @[Europe/London]]) == [@[UTC], @[Europe/London]]\n",
-            "}\n",
-            "test a_time_window_records_arrivals {\n",
-            "    assert eval time_window(x: [@09:30[UTC], @10:45[UTC]]) ==\n",
-            "        [@09:30[UTC], @10:45[UTC]]\n",
-            "}\n",
-        ),
-    );
-    let output = hgl_in(
-        &["test", &zone, &time, &ports, "--target", "hgraph"],
-        &[],
-        &[],
-    );
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert_eq!(
-        stdout,
-        "passed   executable  audit.temporal_ports::zone_delta_replays\n\
-         passed   executable  audit.temporal_ports::time_delta_replays\n\
-         passed   executable  audit.temporal_ports::a_zone_is_a_constant_connection\n\
-         passed   executable  audit.temporal_ports::a_time_is_a_constant_connection\n\
-         passed   executable  audit.temporal_ports::a_zone_window_records_arrivals\n\
-         passed   executable  audit.temporal_ports::a_time_window_records_arrivals\n\
-         passed   executable  audit.timezone_trace::native_case\n\
-         passed   executable  audit.zoned_time_trace::native_case\n\
-         rejection cases: 0 passed, 0 failed\n\
-         executable cases: 8 passed, 0 failed, 0 not run\n"
-    );
-}
-
 /// CTRL-6: "An unmatched selector uses default or fails": a `switch`
 /// with no `default` whose selector no case has fails its test.
 #[test]
@@ -3066,6 +2381,12 @@ fn an_unmatched_switch_fails() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         stdout.contains("passed   executable  demo.unmatched::matched_one")
             && stdout.contains("FAILED   executable  demo.unmatched::unmatched_two")
@@ -3151,886 +2472,6 @@ fn an_invalid_dynamic_enum_construction_reports_enum_no_member() {
     );
 }
 
-/// Follow a debugger description with the exact arguments, working directory
-/// and environment additions supplied by the driver.
-fn run_debug_launch(launch: &Value) -> Output {
-    Command::new(launch["executable"].as_str().unwrap())
-        .args(
-            launch["arguments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap()),
-        )
-        .current_dir(launch["workingDirectory"].as_str().unwrap())
-        .envs(
-            launch["environment"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(key, value)| (key, value.as_str().unwrap())),
-        )
-        .output()
-        .unwrap()
-}
-
-/// UNIT-14, RUN-1: preparing a debugger launch executes no user code. The
-/// described child can run with its debugger's closed stdin and reports each publication.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn builds_an_isolated_debug_application_without_running_it() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("debug application");
-    write(&root, "ticks.hgl", TICKS);
-    write(&root, "backtest.hgl", BACKTEST);
-    let builds = root.join("debug builds");
-    // The test binary has no release beside it. Only a package stamped
-    // for this hgl can supply debug libraries through HGL_HGRAPH_DEBUG.
-    let version = std::env::var_os("HGL_HGRAPH_DEBUG")
-        .and_then(|directory| fs::read_to_string(Path::new(&directory).join("hgl-debug.txt")).ok());
-    let libraries = if version.as_deref().map(str::trim) == Some(env!("CARGO_PKG_VERSION")) {
-        "debug"
-    } else {
-        "optimised"
-    };
-    let prepare = || {
-        let report = hgl_in(
-            &["run", &argument(&root), "--debug-build", &argument(&builds)],
-            &[],
-            &["LD_LIBRARY_PATH"],
-        );
-        assert!(report.status.success(), "{}", text(&report.stderr));
-        assert!(
-            text(&report.stderr).starts_with(&format!(
-                "hgl: a debug build, with hgraph's {libraries} libraries "
-            )),
-            "{}",
-            text(&report.stderr)
-        );
-        serde_json::from_slice::<serde_json::Value>(&report.stdout).unwrap()
-    };
-    let launch = prepare();
-    assert_eq!(launch["version"], 1);
-    assert_eq!(launch["hgraph"]["libraries"], libraries);
-    for prefix in ["sdk", "dependencies"] {
-        assert!(Path::new(launch["hgraph"][prefix].as_str().unwrap()).is_dir());
-    }
-    let executable = launch["executable"].as_str().unwrap();
-    #[cfg(target_os = "linux")]
-    {
-        let directories = launch["environment"]["LD_LIBRARY_PATH"].as_str().unwrap();
-        assert!(std::env::split_paths(directories).all(|path| !path.as_os_str().is_empty()));
-        check_backtest_line_table(executable);
-    }
-    let results = std::path::Path::new(launch["arguments"][0].as_str().unwrap());
-    assert!(!results.exists());
-    // A subsequent session cannot rebuild the executable a debugger is using.
-    assert_ne!(prepare()["executable"], executable);
-    let run = run_debug_launch(&launch);
-    assert!(run.status.success(), "{}", text(&run.stderr));
-    assert_eq!(std::fs::read(results).unwrap(), run.stdout);
-    assert_eq!(
-        text(&run.stdout)
-            .lines()
-            .filter(|line| line.starts_with("published "))
-            .count(),
-        3
-    );
-}
-
-/// Inspect the native addresses a debugger can bind to (RUN-1). Line 18 is
-/// an assignment in count_of, which this application never wires.
-#[cfg(target_os = "linux")]
-fn check_backtest_line_table(executable: &str) {
-    let dump = Command::new("readelf")
-        .args(["--debug-dump=decodedline", executable])
-        .env("LC_ALL", "C")
-        .output()
-        .expect("GNU readelf reads the SDK executable");
-    assert!(dump.status.success(), "{}", text(&dump.stderr));
-    let table = text(&dump.stdout);
-    let count_line = TICKS
-        .lines()
-        .position(|line| line.trim() == "count += 1")
-        .unwrap()
-        + 1;
-    let mut count_addresses = Vec::new();
-    for (file, source) in [("ticks.hgl", TICKS), ("backtest.hgl", BACKTEST)] {
-        let end = source.lines().count();
-        let mut seen = false;
-        for row in table.lines() {
-            let mut fields = row.split_whitespace();
-            if fields.next() != Some(file) {
-                continue;
-            }
-            // A dash ends a DWARF line sequence and has no source line.
-            let number = fields.next().unwrap();
-            if number == "-" {
-                continue;
-            }
-            let line: usize = number.parse().unwrap();
-            seen = true;
-            assert!((1..=end).contains(&line), "{file} has {end} lines: {row}");
-            if file == "ticks.hgl" && line == count_line {
-                count_addresses.push(fields.next().unwrap());
-            }
-        }
-        assert!(seen, "no line entries for {file}");
-    }
-    assert!(!count_addresses.is_empty(), "no address for count += 1");
-    let symbols = Command::new("addr2line")
-        .args(["--functions", "--demangle", "--exe", executable])
-        .args(&count_addresses)
-        .output()
-        .expect("GNU addr2line reads the breakpoint addresses");
-    assert!(symbols.status.success(), "{}", text(&symbols.stderr));
-    let locations = text(&symbols.stdout);
-    let owners: Vec<_> = locations.lines().step_by(2).collect();
-    assert_eq!(owners.len(), count_addresses.len());
-    assert!(
-        owners
-            .iter()
-            .all(|name| name.contains("::count_of_hgl::impl_::eval(")),
-        "{locations}"
-    );
-}
-
-/// RUN-2, RUN-6: inserting a configuration or replacing a multiline one
-/// keeps the native bounds and entry call on the eval line the user sees.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn debug_overrides_keep_the_on_disk_eval_line() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("debug overrides");
-    write(&root, "ticks.hgl", TICKS);
-    for inject in ["", "inject run_config{\n    length: 2s\n}\n"] {
-        let app = format!(
-            "application demo.backtest\nuse demo.ticks::{{doubled}}\n{inject}eval doubled(values: [1, 2])\n"
-        );
-        let file = write(&root, "entry.hgl", &app);
-        let result = hgl_in(
-            &[
-                "run",
-                &argument(&root),
-                "--config",
-                "length=4s",
-                "--arg",
-                "values=[3]",
-                "--debug-build",
-                &argument(&root.join("builds")),
-            ],
-            &[],
-            &[],
-        );
-        assert!(result.status.success(), "{}", text(&result.stderr));
-        let manifest: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-        let executable = std::path::Path::new(manifest["executable"].as_str().unwrap());
-        let build = executable.parent().unwrap().parent().unwrap();
-        let unit = fs::read_to_string(build.join("modules/mod-demo-backtest.cpp")).unwrap();
-        let eval_line = app.lines().count();
-        assert!(unit.contains(&format!("demo.backtest, line {eval_line}: `eval`")));
-        let directive = format!("#line {eval_line} {file:?}");
-        let preceding = |code: &str| {
-            unit.lines()
-                .zip(unit.lines().skip(1))
-                .find_map(|(before, line)| line.contains(code).then_some(before))
-                .unwrap()
-        };
-        assert_eq!(preceding("::Bounds bounds_ ="), directive);
-        assert_eq!(preceding("::record_hgl::"), directive);
-        let config = preceding("::RunConfig run_config_hgl =");
-        if inject.is_empty() {
-            assert!(
-                config.ends_with(r#""modules/mod-demo-backtest.cpp""#),
-                "{config}"
-            );
-        } else {
-            assert_eq!(config, format!("#line 3 {file:?}"));
-        }
-        assert_eq!(fs::read_to_string(file).unwrap(), app);
-    }
-}
-
-/// A rejected debug build has no launch description on stdout.
-#[test]
-fn a_rejected_debug_application_has_no_launch_description() {
-    let root = scratch("rejected debug build");
-    write(
-        &root,
-        "backtest.hgl",
-        "application demo.backtest\neval unknown()\n",
-    );
-    let report = hgl_in(
-        &[
-            "run",
-            &argument(&root),
-            "--debug-build",
-            &argument(&root.join("build")),
-        ],
-        &[],
-        &[],
-    );
-    assert!(!report.status.success());
-    assert!(report.stdout.is_empty());
-    assert!(text(&report.stderr).contains("unknown"));
-    assert!(!root.join("build").exists());
-}
-
-/// A valid application that cannot be built because no SDK is named
-/// exits with status 2 and reports why it was not run.
-#[cfg(feature = "nightly")]
-#[test]
-fn an_application_is_not_run_without_an_sdk() {
-    let root = scratch("application_no_sdk");
-    write(&root, "ticks.hgl", TICKS);
-    write(&root, "backtest.hgl", BACKTEST);
-    let output = hgl_in(
-        &["run", &argument(&root), "--target", "hgraph"],
-        &[],
-        &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
-    );
-    let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert_eq!(text(&output.stdout), "");
-    assert!(
-        stderr.starts_with("hgl: demo.ticks.backtest was not run: HGL_HGRAPH_SDK is not set"),
-        "{stderr}"
-    );
-}
-
-/// UNIT-14, RUN-1: an application runs on the SDK, and its output is
-/// printed: a line for each publication of its entry's result, in time
-/// order, its instant and then what was published (core's CRUN-8). The
-/// run's store holds what the application put there before its run
-/// (CRUN-7), and what a graph put there as it was built (FN-9). An entry
-/// with no result has no output. A run that fails has none either
-/// (CRUN-6), and says why: status 1. What was written for the run is kept
-/// where `--keep` says, and what starts the application may replace an
-/// argument of its entry (RUN-2).
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_application_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("applications");
-    write(&root, "ticks.hgl", TICKS);
-    for (name, text) in [
-        ("backtest.hgl", BACKTEST),
-        ("stored.hgl", STORED),
-        ("seeded.hgl", SEEDED),
-        ("silent.hgl", SILENT),
-        ("broken.hgl", BROKEN),
-        ("later.hgl", LATER),
-        ("both.hgl", BOTH),
-        ("live.hgl", LIVE),
-        ("started.hgl", STARTED),
-    ] {
-        write(&root, name, text);
-    }
-    let kept = root.join("build");
-    let run = |application: &str, more: &[&str]| {
-        let mut arguments = vec![
-            "run",
-            root.to_str().unwrap(),
-            "--target",
-            "hgraph",
-            "--application",
-            application,
-            "--keep",
-            kept.to_str().unwrap(),
-        ];
-        arguments.extend(more);
-        hgl_in(&arguments, &[], &[])
-    };
-    let output = run("demo.ticks.backtest", &[]);
-    assert_eq!(
-        text(&output.stdout),
-        concat!(
-            "1970-01-01T00:00:01.000001Z  2\n",
-            "1970-01-01T00:00:02.000001Z  4\n",
-            "1970-01-01T00:00:03.000001Z  6\n",
-            "ran demo.ticks.backtest on hgraph: 3 publications\n",
-        ),
-        "{}",
-        text(&output.stderr)
-    );
-    assert_eq!(output.status.code(), Some(0));
-    assert!(
-        kept.join("applications/app-demo-ticks-backtest.cpp")
-            .is_file()
-    );
-    assert!(
-        kept.join(format!(
-            "run/app-demo-ticks-backtest{}",
-            std::env::consts::EXE_SUFFIX
-        ))
-        .is_file()
-    );
-
-    // RUN-2: an argument replaced.
-    let output = run("demo.ticks.backtest", &["--arg", "values=[5]"]);
-    assert_eq!(
-        text(&output.stdout),
-        "1970-01-01T00:00:01.000001Z  10\nran demo.ticks.backtest on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-
-    for application in ["demo.ticks.stored", "demo.ticks.seeded"] {
-        let output = run(application, &[]);
-        let step = if application == "demo.ticks.stored" {
-            1
-        } else {
-            2
-        };
-        assert_eq!(
-            text(&output.stdout),
-            format!(
-                "1970-01-01T00:00:0{}.000001Z  1\n1970-01-01T00:00:0{}.000001Z  2\n\
-                 ran {application} on hgraph: 2 publications\n",
-                step,
-                2 * step
-            ),
-            "{}",
-            text(&output.stderr)
-        );
-        assert_eq!(output.status.code(), Some(0));
-    }
-
-    let output = run("demo.ticks.silent", &[]);
-    assert_eq!(
-        text(&output.stdout),
-        "ran demo.ticks.silent on hgraph: its entry has no result\n"
-    );
-    assert_eq!(output.status.code(), Some(0));
-
-    for (application, code) in [
-        ("demo.ticks.broken", "numeric.division_by_zero"),
-        ("demo.ticks.both", "run.end_and_length"),
-    ] {
-        let output = run(application, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(text(&output.stdout), "");
-        let said = text(&output.stderr);
-        let last = said.lines().last().unwrap_or("");
-        assert!(
-            last.starts_with(&format!("hgl: {application} failed: {code}: ")),
-            "{said}"
-        );
-        if code == "run.end_and_length" {
-            // ERR-17.5: bounds fail at the eval, after the injected configuration.
-            let file = root.join("both.hgl");
-            assert!(
-                last.ends_with(&format!(", raised at {}:6", file.display())),
-                "{said}"
-            );
-        }
-    }
-
-    // CRUN-2: the run's own start, and an end that is exclusive; a field
-    // replaced (RUN-2).
-    let output = run("demo.ticks.later", &[]);
-    assert_eq!(
-        text(&output.stdout),
-        concat!(
-            "2026-01-02T00:00:01Z  2\n",
-            "2026-01-02T00:00:02Z  4\n",
-            "ran demo.ticks.later on hgraph: 2 publications\n",
-        ),
-        "{}",
-        text(&output.stderr)
-    );
-    let output = run("demo.ticks.later", &["--config", "length=2s"]);
-    assert_eq!(
-        text(&output.stdout),
-        "2026-01-02T00:00:01Z  2\nran demo.ticks.later on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-
-    // RUN-6: `run_config` reads the configuration as supplied: the
-    // application's defaults, then a start supplied over them, and an end
-    // supplied, which replaces the default length.
-    let output = run("demo.ticks.started", &[]);
-    assert_eq!(
-        text(&output.stdout),
-        "1970-01-01T00:00:01.000001Z  false\n1970-01-01T00:00:02.000001Z  false\n\
-         ran demo.ticks.started on hgraph: 2 publications\n",
-        "{}",
-        text(&output.stderr)
-    );
-    let opening = ["--config", "start=@2026-01-02T00:00:00Z"];
-    let output = run("demo.ticks.started", &opening);
-    assert_eq!(
-        text(&output.stdout),
-        "2026-01-02T00:00:01Z  true\n2026-01-02T00:00:02Z  true\n\
-         ran demo.ticks.started on hgraph: 2 publications\n",
-        "{}",
-        text(&output.stderr)
-    );
-    let output = run(
-        "demo.ticks.started",
-        &[
-            opening[0],
-            opening[1],
-            "--config",
-            "end=@2026-01-02T00:00:02Z",
-        ],
-    );
-    assert_eq!(
-        text(&output.stdout),
-        "2026-01-02T00:00:01Z  true\nran demo.ticks.started on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-
-    // RUN-3, CRUN-5: in real time it ends at its end, counting from 1 at
-    // the host clock's pace.
-    let output = run("demo.ticks.live", &[]);
-    let printed = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    let lines: Vec<&str> = printed.lines().collect();
-    let (summary, published) = lines.split_last().expect("something is printed");
-    assert!(!published.is_empty() && published.len() <= 5, "{printed}");
-    for (position, line) in published.iter().enumerate() {
-        assert!(line.ends_with(&format!("Z  {}", position + 1)), "{printed}");
-    }
-    assert!(
-        summary.starts_with("ran demo.ticks.live on hgraph: "),
-        "{printed}"
-    );
-}
-
-/// UNIT-1, UNIT-2. A case-insensitive filesystem keeps both builds,
-/// including the executable of a path ending in `.app` on macOS.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn case_distinct_module_paths_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-        .join("../hgl_hgraph/tests/fixtures/module-stems/case");
-    let kept = scratch("case_distinct_module_build");
-    let output = hgl_in(
-        &[
-            "test",
-            "--target",
-            "hgraph",
-            "--keep",
-            &argument(&kept),
-            &argument(&fixtures),
-        ],
-        &[],
-        &[],
-    );
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    let printed = text(&output.stdout);
-    assert!(
-        printed.contains("passed   executable  tm.Pricing.App::upper_price"),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("passed   executable  tm.pricing.app::lower_price"),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("executable cases: 2 passed, 0 failed, 0 not run"),
-        "{printed}"
-    );
-    let suffix = std::env::consts::EXE_SUFFIX;
-    for name in ["tm-+pricing-+app", "tm-pricing-app"] {
-        for artifact in [
-            format!("bin/test-{name}{suffix}"),
-            format!("obj/modules/mod-{name}.o"),
-            format!("obj/tests/test-{name}.o"),
-        ] {
-            assert!(kept.join(&artifact).is_file(), "missing {artifact}");
-        }
-    }
-    let mut results: Vec<_> = fs::read_dir(kept.join("results"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    results.sort();
-    assert_eq!(results.len(), 2);
-    assert!(
-        results[0].starts_with("test-tm-+pricing-+app."),
-        "{results:?}"
-    );
-    assert!(
-        results[1].starts_with("test-tm-pricing-app."),
-        "{results:?}"
-    );
-}
-
-/// UNIT-14: application paths stay visible, while their files have
-/// distinct stems. The `.app` case also exercises launch on macOS,
-/// which treats a dotted `.app` filename as a bundle.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn applications_with_extension_like_names_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("application_filenames");
-    let kept = root.join("build");
-    let cases = [
-        ("demo.pricing.app", "app-demo-pricing-app", 11),
-        ("demo.pricing.exe", "app-demo-pricing-exe", 12),
-        ("demo.pricing.so", "app-demo-pricing-so", 13),
-        ("a.b_c", "app-a-b_c", 21),
-        ("a_b.c", "app-a_b-c", 22),
-        ("a.B_c", "app-a-+b_c", 23),
-    ];
-    for (index, (path, _, value)) in cases.iter().enumerate() {
-        let test = if *path == "demo.pricing.app" {
-            "test artifact_identity { assert true }\n"
-        } else {
-            ""
-        };
-        write(
-            &root,
-            &format!("case-{index}.hgl"),
-            &format!(
-                "application {path}\n\
-                 struct Quote {{ cents: i64 }}\n\
-                 fn price(const item: Quote) -> i64 {{ yield 0s: item.cents }}\n\
-                 {test}eval price(item: Quote(cents: {value}))\n"
-            ),
-        );
-    }
-    let suffix = std::env::consts::EXE_SUFFIX;
-    for (path, stem, value) in cases {
-        let output = hgl_in(
-            &[
-                "run",
-                &argument(&root),
-                "--target",
-                "hgraph",
-                "--keep",
-                &argument(&kept),
-                "--application",
-                path,
-            ],
-            &[],
-            &[],
-        );
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{path}: {}",
-            text(&output.stderr)
-        );
-        assert_eq!(
-            text(&output.stdout),
-            format!("1970-01-01T00:00:00.000001Z  {value}\nran {path} on hgraph: 1 publication\n"),
-        );
-        let name = stem.strip_prefix("app-").unwrap();
-        for artifact in [
-            format!("applications/{stem}.cpp"),
-            format!("modules/mod-{name}.cpp"),
-            format!("modules/mod-{name}.h"),
-            format!("modules/type-{name}.h"),
-            format!("obj/applications/{stem}.o"),
-            format!("obj/modules/mod-{name}.o"),
-            format!("results/{stem}.run.txt"),
-            format!("run/{stem}{suffix}"),
-        ] {
-            assert!(kept.join(&artifact).is_file(), "{path}: missing {artifact}");
-        }
-    }
-
-    let tests = hgl_in(
-        &[
-            "test",
-            &argument(&root),
-            "--target",
-            "hgraph",
-            "--keep",
-            &argument(&kept),
-            "--test",
-            "artifact_identity",
-        ],
-        &[],
-        &[],
-    );
-    assert_eq!(tests.status.code(), Some(0), "{}", text(&tests.stderr));
-    assert!(
-        text(&tests.stdout).contains("passed   executable  demo.pricing.app::artifact_identity")
-    );
-    let kept = kept.join(".hgl-tests");
-    assert!(kept.join("tests/test-demo-pricing-app.cpp").is_file());
-    assert!(
-        kept.join(format!("bin/test-demo-pricing-app{suffix}"))
-            .is_file()
-    );
-    assert!(kept.join("results/test-demo-pricing-app.0.txt").is_file());
-}
-
-/// An application of `ticks` whose arguments and configuration are
-/// replaced together.
-const PACED: &str = concat!(
-    "application demo.ticks.paced\n",
-    "\n",
-    "use demo.ticks::{ticks}\n",
-    "\n",
-    "inject run_config{length: 10s}\n",
-    "eval ticks(values: [1, 2, 3])\n",
-);
-
-/// A module with an entry that takes an enum, and a generic one.
-const SIDES: &str = concat!(
-    "module demo.sides\n",
-    "\n",
-    "export enum Side { buy, sell }\n",
-    "\n",
-    "export fn sided(const side: Side, const upto: i64 = 2) -> i64 {\n",
-    "    cache count: i64 = 0\n",
-    "    while count < upto {\n",
-    "        count += 1\n",
-    "        yield 1s: if side == .buy { count } else { -count }\n",
-    "    }\n",
-    "}\n",
-    "\n",
-    "export fn echo<T>(const value: T) -> T {\n",
-    "    yield 1s: value\n",
-    "}\n",
-);
-
-/// The applications of `SIDES`: of the enum's entry; of the generic one,
-/// whose `T` its argument makes an `i64`, a `Side` and an `f64`.
-const SIDED: [(&str, &str); 4] = [
-    (
-        "sided.hgl",
-        "application demo.sides.sided\n\nuse demo.sides::{sided}\n\neval sided(side: .buy)\n",
-    ),
-    (
-        "echoed.hgl",
-        "application demo.sides.echoed\n\nuse demo.sides::{echo}\n\neval echo(value: 3)\n",
-    ),
-    (
-        "member.hgl",
-        "application demo.sides.member\n\nuse demo.sides::{echo, Side}\n\neval echo(value: Side.buy)\n",
-    ),
-    (
-        "real.hgl",
-        "application demo.sides.real\n\nuse demo.sides::{echo}\n\neval echo(value: 2.5)\n",
-    ),
-];
-
-/// RUN-2: the replaced arguments and the replaced field are what the
-/// application runs with, "and what the application writes is the
-/// default". A replacement is read as the argument it replaces was
-/// expected: with the `Side` and the `f64` the application's own
-/// argument made the entry's `T`, `.sell` is a member (TYPE-7) and `3`
-/// an `f64` (EXPR-5). The target is hgraph where none is named.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_application_runs_with_what_starts_it_replaces() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("replaced");
-    write(&root, "ticks.hgl", TICKS);
-    write(&root, "paced.hgl", PACED);
-    write(&root, "sides.hgl", SIDES);
-    for (name, text) in SIDED {
-        write(&root, name, text);
-    }
-    let run = |application: &str, more: &[&str]| {
-        let mut arguments = vec!["run", root.to_str().unwrap(), "--application", application];
-        arguments.extend(more);
-        hgl_in(&arguments, &[], &[])
-    };
-    // As written: `ticks(values: [1, 2, 3])` a second apart, for 10s.
-    let output = run(
-        "demo.ticks.paced",
-        &[
-            "--arg",
-            "values=[1, 2, 3, 4, 5]",
-            "--arg",
-            "every=500ms",
-            "--config",
-            "length=2s",
-        ],
-    );
-    assert_eq!(
-        text(&output.stdout),
-        concat!(
-            "1970-01-01T00:00:00.500001Z  1\n",
-            "1970-01-01T00:00:01.000001Z  2\n",
-            "1970-01-01T00:00:01.500001Z  3\n",
-            "ran demo.ticks.paced on hgraph: 3 publications\n",
-        ),
-        "{}",
-        text(&output.stderr)
-    );
-    assert_eq!(output.status.code(), Some(0));
-    let output = run("demo.sides.sided", &["--arg", "side=.sell"]);
-    assert_eq!(
-        text(&output.stdout),
-        concat!(
-            "1970-01-01T00:00:01.000001Z  -1\n",
-            "1970-01-01T00:00:02.000001Z  -2\n",
-            "ran demo.sides.sided on hgraph: 2 publications\n",
-        ),
-        "{}",
-        text(&output.stderr)
-    );
-    let output = run("demo.sides.echoed", &["--arg", "value=4 + 1"]);
-    assert_eq!(
-        text(&output.stdout),
-        "1970-01-01T00:00:01.000001Z  5\nran demo.sides.echoed on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-    let output = run("demo.sides.member", &["--arg", "value=.sell"]);
-    assert_eq!(
-        text(&output.stdout),
-        "1970-01-01T00:00:01.000001Z  Side.sell\nran demo.sides.member on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-    let output = run("demo.sides.real", &["--arg", "value=3"]);
-    assert_eq!(
-        text(&output.stdout),
-        "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.real on hgraph: 1 publication\n",
-        "{}",
-        text(&output.stderr)
-    );
-    // With nothing replaced it runs as it is written.
-    let output = run("demo.ticks.paced", &[]);
-    assert_eq!(
-        text(&output.stdout),
-        concat!(
-            "1970-01-01T00:00:01.000001Z  1\n",
-            "1970-01-01T00:00:02.000001Z  2\n",
-            "1970-01-01T00:00:03.000001Z  3\n",
-            "ran demo.ticks.paced on hgraph: 3 publications\n",
-        )
-    );
-}
-
-/// RUN-3: an interrupt of `hgl` alone, a signal its executable does not
-/// get, stops a run in real time all the same: `hgl` passes it on, and
-/// prints what the run recorded up to then. Needs the SDK, as above, and
-/// a system with `kill`.
-#[cfg(unix)]
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("interrupted");
-    write(&root, "ticks.hgl", TICKS);
-    write(&root, "endless.hgl", ENDLESS);
-    let kept = root.join("build");
-    let results = kept.join("results/app-demo-ticks-endless.run.txt");
-    // Build in the workspace that `run` will reuse so the startup hang
-    // guard excludes compilation and any wait for the toolchain lock.
-    let sources = argument(&root);
-    let workspace = argument(&kept);
-    let built = hgl_in(
-        &["build", &sources, "--target", "hgraph", "--out", &workspace],
-        &[],
-        &[],
-    );
-    assert!(built.status.success(), "{}", text(&built.stderr));
-    let mut child = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["run", &sources, "--target", "hgraph", "--keep", &workspace])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the hgl binary runs");
-    // Only interrupt once the application has recorded its start.
-    let started = std::time::Instant::now();
-    loop {
-        let recorded = fs::read_to_string(&results).unwrap_or_default();
-        if recorded.starts_with("start\n") {
-            break;
-        }
-        if started.elapsed() >= std::time::Duration::from_secs(120)
-            || child.try_wait().expect("hgl can be polled").is_some()
-        {
-            let _ = child.kill();
-            let output = child.wait_with_output().expect("hgl ends");
-            panic!("the application never started: {}", text(&output.stderr));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    // To `hgl` alone: its process, and not its group.
-    let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .expect("`kill` runs");
-    assert!(sent.success());
-    let output = child.wait_with_output().expect("hgl ends");
-    let printed = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{printed}{}",
-        text(&output.stderr)
-    );
-    let lines: Vec<&str> = printed.lines().collect();
-    let (summary, published) = lines.split_last().expect("something is printed");
-    // It counted from 1 for as long as it ran. The host can receive the
-    // stop before the engine publishes its first value.
-    for (position, line) in published.iter().enumerate() {
-        assert!(line.ends_with(&format!("Z  {}", position + 1)), "{printed}");
-    }
-    assert!(
-        summary.starts_with("ran demo.ticks.endless on hgraph until it was stopped: "),
-        "{printed}"
-    );
-}
-
-/// RUN-4 and CRUN-6 on the SDK: a graph wiring failure reports the
-/// construction phase without losing its code or HGL source location.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn a_construction_failure_reports_its_phase_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("construction_failure");
-    let file = write(
-        &root,
-        "audit.construction.hgl",
-        concat!(
-            "application audit.construction\n",
-            "\n",
-            "fn ticks(const value: i64) -> i64 { yield 1us: value }\n",
-            "fn entry() -> i64 {\n",
-            "    inject global_state\n",
-            "    return ticks(value: get<i64>(global_state, \"seed\"))\n",
-            "}\n",
-            "\n",
-            "eval entry()\n",
-        ),
-    );
-    let output = hgl_in(&["run", &argument(&root), "--target", "hgraph"], &[], &[]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let stderr = text(&output.stderr);
-    let last = stderr.lines().last().unwrap_or("");
-    assert!(
-        last.starts_with(
-            "hgl: audit.construction failed: value.missing_key: the global store holds nothing under 'seed'"
-        ),
-        "{stderr}"
-    );
-    assert!(last.contains(", construction, at "), "{stderr}");
-    assert!(last.ends_with(&format!(", raised at {file}:6")), "{stderr}");
-}
-
 /// CAP-6 on the SDK: every ordinary value put in the run's store is got
 /// back as itself, including nullables, structs, tuples, dictionaries,
 /// sets and deltas. Values are written in a node, where a graph is built,
@@ -4046,24 +2487,24 @@ fn store_values_and_failure_places_on_the_sdk() {
     let module = write(
         &root,
         "demo.store.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.hgl"),
     );
     for (name, source) in [
         (
             "demo.store.quotes.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.quotes.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.quotes.hgl"),
         ),
         (
             "demo.store.failing.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.failing.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.failing.hgl"),
         ),
         (
             "demo.store.unbuilt.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl"),
         ),
         (
             "demo.store.nullable.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.nullable.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.nullable.hgl"),
         ),
     ] {
         write(&root, name, source);
@@ -4073,7 +2514,9 @@ fn store_values_and_failure_places_on_the_sdk() {
     let rejection = write(
         &scratch("store_inferred_nullable"),
         "demo.store.inferred_nullable.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.inferred_nullable.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.store.inferred_nullable.hgl"
+        ),
     );
     let kept = root.join("build");
     let output = hgl_in(
@@ -4123,6 +2566,7 @@ fn store_values_and_failure_places_on_the_sdk() {
         )
     };
     let output = run("demo.store.quotes");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(
@@ -4173,7 +2617,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let generic = write(
         &root,
         "demo.store.generic_keys.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl"),
     );
     let output = hgl_in(&["test", &generic], &[], &[]);
     let stdout = text(&output.stdout);
@@ -4185,7 +2629,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let routes = write(
         &root,
         "demo.store.reserved_routes.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl"),
     );
     let output = hgl_in(&["test", &routes, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -4220,7 +2664,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let file = write(
         &root,
         "demo.store.reserved.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.reserved.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.reserved.hgl"),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -4400,7 +2844,7 @@ fn lexical_names_can_hide_module_and_prelude_functions() {
     let file = write(
         &root,
         "src/demo.unit12_shadowing.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.unit12_shadowing.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.unit12_shadowing.hgl"),
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
     let diagnostics = text(&checked.stderr);

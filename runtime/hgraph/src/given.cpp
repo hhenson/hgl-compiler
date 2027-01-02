@@ -442,12 +442,8 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
         include(after);
         facts.parts = std::make_shared<const GivenParts>(std::move(parts));
         facts.candidates = [before, after](const hgraph::ValueView& key, std::vector<GivenSource>& into) {
-            if (before) {
-                part_candidates(before->facts, key, into);
-            }
-            if (after) {
-                part_candidates(after->facts, key, into);
-            }
+            return (!before || part_candidates(before->facts, key, into)) &&
+                   (!after || part_candidates(after->facts, key, into));
         };
         facts.moving_parts = [before, after, selector = condition.selector](hgraph::Wiring& here, const Reach& reach) {
             std::vector<MovingPart> parts;
@@ -502,13 +498,25 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
     return made;
 }
 
+WiringPortRef captured_inside(hgraph::Wiring& child, const WiringPortRef& own) {
+    if (!is_given(own, own.schema)) {
+        return child.capture_outer_source(own);
+    }
+    std::vector<WiringPortRef> children;
+    children.reserve(child_count(own.schema));
+    for (std::size_t at = 0; at < child_count(own.schema); ++at) {
+        children.push_back(captured_inside(child, child_of(own, at)));
+    }
+    return WiringPortRef::structural_source(own.schema, std::move(children));
+}
+
 WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
                            const SchemaMeta* declared) {
     if (!is_given(own, declared)) {
         return boundary;
     }
     if (is_other_struct(own.schema, declared)) {
-        return child.capture_outer_source(own);
+        return captured_inside(child, own);
     }
     std::vector<WiringPortRef> children;
     children.reserve(child_count(declared));
@@ -548,6 +556,224 @@ const SchemaMeta* SelectedStruct::common() const {
     return selected_ != nullptr && is_other_struct(selected_, declared_) ? selected_ : nullptr;
 }
 
+void CarriedStruct::take(const GivenSource& given) {
+    selected_.take(given);
+    const auto* facts = given.facts.get();
+    carried_ = carried_ && (facts == nullptr || facts->none || facts->known == nullptr);
+}
+
+const SchemaMeta* CarriedStruct::own() const {
+    const auto* shared = common();
+    return shared != nullptr && carried_ ? shared : declared_;
+}
+
+GivenFactsRef CarriedStruct::facts() const {
+    const auto* known = carried_ ? nullptr : common();
+    if (known == nullptr && !none()) {
+        return nullptr;
+    }
+    return std::make_shared<const GivenFacts>(GivenFacts{.known = known, .none = none()});
+}
+
+namespace {
+/// Balanced pairs give the switch a fixed set of field names even when
+/// the number of children is known only as the graph is built.
+const SchemaMeta* pair_schema(std::span<const SelectionShape> parts) {
+    if (parts.size() == 1) {
+        return parts.front().transport;
+    }
+    const auto mid = parts.size() / 2;
+    return hgraph::TypeRegistry::instance().un_named_tsb(
+        {{"left", pair_schema(parts.first(mid))}, {"right", pair_schema(parts.subspan(mid))}});
+}
+
+WiringPortRef paired(const SchemaMeta* schema, std::span<WiringPortRef> parts) {
+    if (parts.size() == 1) {
+        return std::move(parts.front());
+    }
+    const auto mid = parts.size() / 2;
+    return WiringPortRef::structural_source(schema, {paired(child_schema(schema, 0), parts.first(mid)),
+                                                       paired(child_schema(schema, 1), parts.subspan(mid))});
+}
+
+WiringPortRef position(WiringPortRef source, std::size_t count, std::size_t at) {
+    while (count > 1) {
+        const auto mid = count / 2;
+        const bool right = at >= mid;
+        source = child_of(source, right ? 1 : 0);
+        count = right ? count - mid : mid;
+        if (right) {
+            at -= mid;
+        }
+    }
+    return source;
+}
+
+/// TIME-9a.1: transport and whole-value admission ask about the same
+/// alternatives. Only transport needs to know whether all fields travel.
+struct Alternatives {
+    CarriedStruct selected;
+    const std::vector<GivenSource>& sources;
+
+    Alternatives(const SchemaMeta* declared, const std::vector<GivenSource>& inputs)
+        : selected{declared}, sources(inputs) {
+        for (const auto& source : sources) {
+            selected.take(source);
+        }
+    }
+
+    bool all_carry(const SchemaMeta* schema) const {
+        return std::ranges::all_of(sources, [schema](const auto& source) {
+            return (source.facts && source.facts->none) || source.source.schema == schema;
+        });
+    }
+
+    std::optional<std::vector<GivenSource>> at_key(const hgraph::ValueView& key) const {
+        std::vector<GivenSource> parts;
+        for (const auto& source : sources) {
+            if (!part_candidates(source.facts, key, parts)) {
+                return std::nullopt;
+            }
+        }
+        return parts;
+    }
+
+    std::vector<GivenSource> at_position(const SchemaMeta* schema, std::size_t at) const {
+        std::vector<GivenSource> parts;
+        for (const auto& source : sources) {
+            if (!source.facts || !source.facts->none) {
+                parts.push_back(given_child(source, at, schema));
+            }
+        }
+        return parts;
+    }
+};
+
+bool nested_abstract(const SchemaMeta* schema) {
+    if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
+        const auto* element = schema->element_ts();
+        return is_abstract(element) || nested_abstract(element);
+    }
+    for (std::size_t at = 0; at < child_count(schema); ++at) {
+        const auto* child = child_schema(schema, at);
+        if (is_abstract(child) || nested_abstract(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+void check_crossing(const GivenSource& given) {
+    if (nested_abstract(given.source.schema)) {
+        fail_uncoded("capture or reduction of a struct with nested abstract fields is not written yet",
+                     std::source_location::current());
+    }
+}
+
+SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
+    const Alternatives choices{declared, sources};
+    const auto& selected = choices.selected;
+    const auto* own = selected.own();
+    SelectionShape shape{declared, own, own, selected.facts(), {}};
+    if (selected.none() || !open_schema(own)) {
+        return shape;
+    }
+    if (own->kind == TSTypeKind::TSD || own->is_unbounded_tsl()) {
+        std::vector<hgraph::Value> names;
+        for (const auto& source : sources) {
+            const auto& facts = source.facts;
+            if (facts && facts->none) {
+                continue;
+            }
+            if (!facts || !facts->parts) {
+                return {declared, own, own, {}, {}};
+            }
+            // TIME-9a.1: the switch can carry a known position even when
+            // a moving write leaves the full collection unknown.
+            shape.open_parts = shape.open_parts || facts->open_parts || facts->has_moving_parts();
+            if (facts->present) {
+                shape.present = facts->present;
+            }
+            for (const auto& [key, part] : *facts->parts) {
+                if (key.has_value() && std::ranges::none_of(names, [&](const auto& prior) {
+                        return prior.equals(key.view());
+                    })) {
+                    names.push_back(key);
+                }
+            }
+        }
+        shape.children.push_back({own, own, own, {}, {}});
+        for (auto& key : names) {
+            if (auto parts = choices.at_key(key.view())) {
+                shape.children.push_back(join(own->element_ts(), *parts));
+                shape.keys.push_back(std::move(key));
+            } else {
+                shape.open_parts = true;
+            }
+        }
+        shape.transport = pair_schema(shape.children);
+    } else if (child_count(own)) {
+        for (std::size_t at = 0; at < child_count(own); ++at) {
+            shape.children.push_back(join(child_schema(own, at), choices.at_position(own, at)));
+        }
+        // Leave a plain selection on its original single terminal.
+        if (std::ranges::all_of(shape.children, [](const auto& child) {
+                return child.declared == child.own && !child.facts && child.children.empty();
+            })) {
+            shape.children.clear();
+        } else {
+            shape.transport = pair_schema(shape.children);
+        }
+    }
+    return shape;
+}
+
+WiringPortRef SelectionShape::pack(hgraph::Wiring& wiring, GivenSource source) const {
+    if (own != declared && source.facts && source.facts->none) {
+        auto silent = struct_wiring(own).never(wiring);
+        source.source = stands_for_none(source.source) ? silent : none_as(source.source, silent);
+    }
+    if (children.empty()) {
+        return declared_view(source.source, own);
+    }
+    std::vector<WiringPortRef> parts;
+    for (std::size_t at = 0; at < children.size(); ++at) {
+        if (own->kind == TSTypeKind::TSD || own->is_unbounded_tsl()) {
+            if (at == 0) {
+                parts.push_back(source.source);
+            } else if (auto entry = given_at_key(wiring, source.facts, keys[at - 1].view())) {
+                parts.push_back(children[at].pack(wiring, *entry));
+            } else {
+                parts.push_back(WiringPortRef::null_source(children[at].transport));
+            }
+        } else {
+            parts.push_back(children[at].pack(wiring, given_child(source, at, own)));
+        }
+    }
+    return paired(transport, parts);
+}
+
+GivenSource SelectionShape::unpack(const WiringPortRef& source, const Sample& sample, bool several, i64 index) const {
+    if (children.empty()) {
+        return {sample(source, index), facts};
+    }
+    std::vector<GivenSource> parts;
+    for (std::size_t at = 0; at < children.size(); ++at) {
+        parts.push_back(children[at].unpack(position(source, children.size(), at), sample, false,
+                                             several ? static_cast<i64>(at) : index));
+    }
+    if (own->kind == TSTypeKind::TSD || own->is_unbounded_tsl()) {
+        auto entries = std::make_shared<GivenParts>();
+        for (std::size_t at = 0; at < keys.size(); ++at) {
+            entries->emplace_back(keys[at], std::move(parts[at + 1]));
+        }
+        return {parts.front().source, std::make_shared<const GivenFacts>(
+            GivenFacts{.parts = std::move(entries), .open_parts = open_parts, .present = present})};
+    }
+    return structural_given(own, std::move(parts));
+}
+
 void not_carried(const SchemaMeta* known, std::source_location where) {
     fail_uncoded("a " + named(known) + " that a moving key or index selects is not read as one yet", where);
 }
@@ -577,29 +803,35 @@ void check_whole(const WiringPortRef& own, std::source_location where) {
     }
 }
 
-void part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into) {
-    if (!facts || facts->none || !facts->parts) {
-        return;
+bool part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into) {
+    if (facts && facts->none) {
+        return true;
+    }
+    if (!facts || !facts->parts) {
+        return false;
     }
     if (facts->candidates) {
-        facts->candidates(key, into);
-    } else if (key.valid()) {
+        return facts->candidates(key, into);
+    }
+    const auto start = into.size();
+    if (key.valid()) {
         for (const auto& [name, part] : *facts->parts) {
-            if (name.equals(key)) {
+            if (name.has_value() && name.equals(key)) {
                 into.push_back(part);
             }
         }
     }
+    // TIME-9a.1: a prior selection may have transported only named
+    // positions. Its missing slots cannot be treated as absent values.
+    return !facts->open_parts || into.size() != start;
 }
 
 namespace {
 /// TIME-9a.1–3: join alternatives at the same position. Different keys
 /// can have different concrete structs, even in a nested collection.
 bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>& sources) {
-    SelectedStruct selected{declared};
-    for (const auto& source : sources) {
-        selected.take(source);
-    }
+    const Alternatives choices{declared, sources};
+    const auto& selected = choices.selected;
     if (selected.none()) {
         return true;
     }
@@ -612,11 +844,8 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
     }
     if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
         const auto whole_at = [&](const hgraph::ValueView& key) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                part_candidates(source.facts, key, parts);
-            }
-            return whole_selection(schema->element_ts(), parts);
+            const auto parts = choices.at_key(key);
+            return parts && whole_selection(schema->element_ts(), *parts);
         };
         bool checked_unnamed = false;
         for (const auto& source : sources) {
@@ -652,16 +881,10 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
             return false;
         }
         if (open_schema(child)) {
-            std::vector<GivenSource> parts;
-            for (const auto& source : sources) {
-                if (!source.facts || !source.facts->none) {
-                    if (source.source.schema != schema && schema != declared) {
-                        return false;
-                    }
-                    parts.push_back(given_child(source, at, schema));
-                }
+            if (schema != declared && !choices.all_carry(schema)) {
+                return false;
             }
-            if (!whole_selection(child, parts)) {
+            if (!whole_selection(child, choices.at_position(schema, at))) {
                 return false;
             }
         }

@@ -1,5 +1,9 @@
 # Parser
 
+`hgl_parser::parse_file` is the one way from source text to a tree: it lexes the
+file, with the checks of its literals, and hands the tokens to the parser.
+The parser is a private function that takes tokens and never runs the lexer.
+
 The recursive descent parser has one hand-written function per production,
 named after it. Parsing is total (any token list gives a `rowan` tree) and
 lossless (its text is the source text, whitespace and comments included).
@@ -92,10 +96,31 @@ readings for the analyser to resolve by name (GEN-14, #1446).
   operator selects the application (GEN-8). Other ordinary bindings
   select comparisons. An invalid generic application keeps its
   diagnostic without fallback (GEN-14).
-- The formatter (planned) runs without the analyser, so it keeps the
+- The first `>` closes an argument list (GEN-14c). For each `>` that
+  could close it, the tokens tell which names in it compare: those whose
+  attached `<` has no `>` of its own before that one. The list is read
+  once with these names comparing, and the first `>` that leaves it whole
+  is taken: `flagged<limit<3>()` has the argument `limit<3`
+  (`grammar/closers.rs`). The number of names has no limit. The
+  tokens that probes read for one `>` in lists of more than 32 `<` have
+  one, so that a long list of attached comparisons takes no quadratic
+  time and stays within the analyser's allowance for overlapping choices.
+- A list that no call directly follows is read by trial first, with each
+  attached `<` in it taken for an opening one. This keeps the report of a
+  call's `(` that stands apart (LEX-27).
+- The formatter runs without the analyser, so it keeps the
   author's spacing inside an undecided node.
 
 The language is exactly GEN-14; only the stage that applies it differs.
+
+## A `return` before a label
+
+`return case default:` returns `case` and begins the default (CTRL-6), and the
+tree holds that reading alone. `name_before_label` tells from the tree whether
+a `return` takes a name with a label behind it on the same line. The analyser
+warns of each.
+
+## A type or a constant
 
 For a bare name like `T` in `Box<T>`, the parser tries a type first.
 The analyser decides whether `T` names a type or a constant. In

@@ -33,6 +33,7 @@ use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
 pub mod follow;
 pub(crate) mod passes;
+use follow::{Designation, Path};
 use passes::PassCount;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
@@ -432,7 +433,57 @@ pub fn map_split_references(
     body: &Body,
     map: &wire::KeyedMap,
 ) -> BTreeSet<usize> {
-    if map.positional {
+    split_readers(program, instances, body, map, false)
+}
+
+/// MAP-7: direct parameter reads in a stop hook. Endpoint operations
+/// store input slots separately from ordinary value expressions.
+pub fn stop_inputs(signature: &Signature, statements: &[Stmt]) -> BTreeSet<usize> {
+    let mut reads = BTreeSet::new();
+    hgl_analyser::hir::walk_statements(statements, &mut |expr| match &expr.kind {
+        // TIME-5: activity alone is always false here, independent of the split.
+        ExprKind::Endpoint {
+            operation: hgl_analyser::hir::EndpointOperation::IsActive,
+            ..
+        } => {}
+        ExprKind::Endpoint {
+            inputs: Some(inputs),
+            ..
+        } => reads.extend(inputs.iter().copied()),
+        ExprKind::Endpoint { inputs: None, .. } => reads.extend(0..signature.parameters.len()),
+        ExprKind::EndpointOf(local) => {
+            reads.insert(*local);
+        }
+        _ => {
+            reads.extend(expr.local_read());
+            reads.extend(crate::nodes::captured_inputs(expr));
+        }
+    });
+    reads.retain(|&local| signature.parameters.get(local).is_some_and(|p| !p.constant));
+    reads
+}
+
+/// MAP-7, MAP-8: split arguments read directly in stop, through graph
+/// parameters and aliases but never through a node's own publication.
+pub fn map_stop_readers(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+) -> BTreeSet<usize> {
+    split_readers(program, instances, body, map, true)
+}
+
+fn split_readers(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+    stopping: bool,
+) -> BTreeSet<usize> {
+    // MAP-7: positions need the original list in stop. Only dictionaries
+    // use the separate route for split reference designations.
+    if map.positional && !stopping {
         return BTreeSet::new();
     }
     let mut demand = DemandGraph::for_body(body);
@@ -445,6 +496,7 @@ pub fn map_split_references(
     let expanded = instances.expansions.borrow();
     let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     analysis.split_entries = true;
+    analysis.stopping = stopping;
     analysis.collect_call(&map.child, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
@@ -462,22 +514,43 @@ pub fn map_split_references(
 /// parameter or whole-parameter follower (FN-16, TIME-10), so the node wiring
 /// layer emits a separate `*_refs_` helper receiving the original `REF` port
 /// for the node input and the value port for its follower(s).
-pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usize> {
+///
+/// `observed` has the lists whose designations the node observes
+/// ([`observed_inputs`](crate::nodes::observed_inputs)), and `designates` what
+/// its result can designate ([`Node::designates`](crate::nodes::Node::designates)).
+pub fn node_split_ref_params(
+    signature: &Signature,
+    observed: &[usize],
+    designates: &[Designation],
+) -> BTreeSet<usize> {
+    let designates = designates.iter().map(|designation| {
+        let whole = matches!(designation.path, Path::Sample | Path::Whole);
+        (designation.local, whole)
+    });
+    split_ref_params(signature, observed, designates)
+}
+
+/// [`node_split_ref_params`], where `designates` has the local of each designation and
+/// whether it is of the whole input.
+fn split_ref_params(
+    signature: &Signature,
+    observed: &[usize],
+    designates: impl Iterator<Item = (usize, bool)>,
+) -> BTreeSet<usize> {
     if !signature.reference {
         return BTreeSet::new();
     }
-    let mut whole = BTreeSet::new();
+    // TIME-10: an observed list keeps its whole designation.
+    let mut whole: BTreeSet<usize> = observed.iter().copied().collect();
     let mut child = BTreeSet::new();
     for (index, param) in signature.parameters.iter().enumerate() {
         if !param.constant && param.reference {
             whole.insert(index);
         }
     }
-    // TIME-10: an observed list keeps its whole designation.
-    whole.extend(crate::nodes::observed_inputs(signature, body));
-    for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
+    for (local, is_whole) in designates {
         if local < signature.parameters.len() {
-            if how == Designated::Whole {
+            if is_whole {
                 whole.insert(local);
             } else {
                 child.insert(local);
@@ -1071,6 +1144,15 @@ struct MappedArgument {
     observed: bool,
 }
 
+/// MAP-2: whether the argument at `index` of `call`, a map, is a set that it
+/// splits, whose members the map's own dictionary holds for its children.
+fn splits_set(call: &Expr, index: usize) -> bool {
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        return false;
+    };
+    wire::split_set(&arguments[index].value.ty).is_some()
+}
+
 /// Key identifying a callable whose [`CalleeRefSummary`] is memoized.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum CalleeKey {
@@ -1118,6 +1200,8 @@ struct RefUseAnalysis<'a> {
     // MAP-2: a split can restore its original endpoint inside the child.
     // A projection of that endpoint does not preclude a reference reader.
     split_entries: bool,
+    // MAP-7: seed the same forwarding edges only at direct stop reads.
+    stopping: bool,
     memo: HashMap<CalleeKey, CalleeRefSummary>,
     stable: BTreeSet<CalleeKey>,
     active: BTreeSet<CalleeKey>,
@@ -1137,6 +1221,7 @@ impl<'a> RefUseAnalysis<'a> {
             instances,
             expanded,
             split_entries: false,
+            stopping: false,
             memo: HashMap::new(),
             stable: BTreeSet::new(),
             active: BTreeSet::new(),
@@ -1194,7 +1279,9 @@ impl<'a> RefUseAnalysis<'a> {
                 continue;
             };
             match source {
-                KeyedMapInput::Split(index) if self.split_entries && !map.positional => {
+                KeyedMapInput::Split(index)
+                    if self.split_entries && !map.positional && !splits_set(expr, *index) =>
+                {
                     let reference = summary.ref_params.contains(&param);
                     uses.insert(
                         *index,
@@ -1563,6 +1650,24 @@ impl<'a> RefUseAnalysis<'a> {
                 self.graph_summary(signature, body).0
             });
         }
+        if self.stopping {
+            let mut summary = CalleeRefSummary::default();
+            if phase == Some(Phase::Node)
+                && let Some(body) = body
+            {
+                for statement in &body.statements {
+                    if let Stmt::Hook {
+                        hook: hgl_analyser::hir::Hook::Stop,
+                        body,
+                        ..
+                    } = statement
+                    {
+                        summary.ref_params.extend(stop_inputs(signature, body));
+                    }
+                }
+            }
+            return summary;
+        }
         // FN-16: a `ref` result is a designation, whatever it is made of.
         let mut summary = CalleeRefSummary {
             designates: signature.reference,
@@ -1575,13 +1680,13 @@ impl<'a> RefUseAnalysis<'a> {
         }
         // TIME-10: a node takes each observed list's designation as a
         // reference input too.
-        if phase == Some(Phase::Node)
-            && let Some(body) = body
-        {
-            summary
-                .ref_params
-                .extend(crate::nodes::observed_inputs(signature, body));
-        }
+        let observed = match body {
+            Some(body) if phase == Some(Phase::Node) => {
+                crate::nodes::observed_inputs(signature, body)
+            }
+            _ => Vec::new(),
+        };
+        summary.ref_params.extend(&observed);
         if signature.reference
             && let Some(body) = body
         {
@@ -1589,9 +1694,10 @@ impl<'a> RefUseAnalysis<'a> {
             // binds that parameter to an internal reference follower input;
             // non-whole followers (`Position`, `Field`, `Element`, `Key`) read
             // the structural value route instead (FN-16).
-            for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
+            let found = designations(&body.locals, Some(signature), &body.statements);
+            for &(local, ref how, _) in &found {
                 if local < signature.parameters.len() {
-                    if how == Designated::Whole {
+                    if *how == Designated::Whole {
                         if !is_reference(&body.locals, Some(signature), local) {
                             summary.ref_params.insert(local);
                         }
@@ -1606,9 +1712,11 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             if phase == Some(Phase::Node) {
-                summary
-                    .split_ref_params
-                    .extend(node_split_ref_params(signature, body));
+                let designates = found
+                    .iter()
+                    .map(|(local, how, _)| (*local, *how == Designated::Whole));
+                let split = split_ref_params(signature, &observed, designates);
+                summary.split_ref_params.extend(split);
             }
         }
         // CTRL-13: every other input of a node is read as it ticks.
@@ -1732,7 +1840,9 @@ impl<'a> RefUseAnalysis<'a> {
                 // A nested split needs its parent's original collection
                 // to preserve the selected element's designation.
                 MapSource::Split(parent) => {
-                    let routed = self.split_entries && !map.positional;
+                    // MAP-2: a split set has no entries to designate.
+                    let routed =
+                        self.split_entries && !map.positional && input.source.split_set().is_none();
                     written.push((parent, routed.then_some(slot)));
                 }
                 MapSource::Whole(parent) => written.push((parent, Some(slot))),
@@ -2029,6 +2139,12 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
+            // TYPE-10: the growing list takes each position of the fixed one.
+            Wired::Unsized { of: Ok(op), .. } => {
+                if let Some(src) = self.operand_node(op, run, locals, demand) {
+                    demand.seed_proj(src);
+                }
+            }
             Wired::Capture { capture, .. } => {
                 // ERR-8, EXPR-2: the option is evaluated before the inputs.
                 if let Some(restart) = &capture.restart {
@@ -2054,6 +2170,17 @@ impl<'a> RefUseAnalysis<'a> {
                     self.read_result(&input.from, run, locals, demand);
                 }
             }
+            // ERR-12, TIME-9: demand on the V of a nullable is demand on it.
+            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload { .. }) => {
+                if let Ok(op) = of
+                    && let Some(node) = self.operand_node(op, run, locals, demand)
+                {
+                    match target {
+                        Some(dst) => demand.both_edge(node, dst),
+                        None => demand.observe(node),
+                    }
+                }
+            }
             Wired::Child { parent, of, by } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
@@ -2075,18 +2202,18 @@ impl<'a> RefUseAnalysis<'a> {
                             demand,
                         );
                     }
-                    wire::Selector::Followed { key, .. } => {
+                    wire::Selector::Followed { key, .. } | wire::Selector::Entry { key, .. } => {
                         self.read_result(key, run, locals, demand);
                     }
-                    wire::Selector::Member { .. } => {}
+                    wire::Selector::Member { .. } | wire::Selector::Payload { .. } => {}
                 }
             }
             Wired::Read { of, other, reads } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
                 {
-                    // ERR-12, TIME-9: follow demand through a projection
-                    // of the present payload.
+                    // ERR-12: follow demand through a projection of the
+                    // present payload.
                     if let ([read], Some(dst)) = (reads.as_slice(), target)
                         && read.kind == wire::ReadKind::Present
                     {
@@ -2153,6 +2280,7 @@ impl<'a> RefUseAnalysis<'a> {
             },
             Wired::Alias { of: Err(_), .. }
             | Wired::View { of: Err(_), .. }
+            | Wired::Unsized { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
         if let Some((local, node)) = write {
@@ -2376,6 +2504,7 @@ impl<'a> RefUseAnalysis<'a> {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
@@ -2408,8 +2537,16 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 demand.bindings = entry;
                 if let Some(default) = default {
-                    self.collect_hir_stmts(default, locals, result_type, track_return, demand);
-                    paths.push(std::mem::take(&mut demand.bindings));
+                    self.collect_hir_stmts(
+                        default,
+                        locals,
+                        result_type,
+                        track_return && !covered,
+                        demand,
+                    );
+                    if !covered {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
                 }
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
@@ -2418,12 +2555,12 @@ impl<'a> RefUseAnalysis<'a> {
                     let arms: Vec<&[Stmt]> = cases
                         .iter()
                         .map(|case| case.body.as_slice())
-                        .chain(default.as_deref())
+                        .chain(default.as_deref().filter(|_| !covered))
                         .collect();
                     demand.selected(
                         arms.iter().any(|arm| crate::graphs::may_return(arm)),
                         arms.iter()
-                            .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
+                            .flat_map(|arm| crate::graphs::escaping_writes(arm, None)),
                     );
                 }
             }
@@ -2517,6 +2654,7 @@ impl<'a> RefUseAnalysis<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } => {
                 self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
                 self.condition(tail, locals, result_type, track_return, demand)
@@ -2604,7 +2742,9 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.observe(node);
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
                 if let Some(value) = value {
                     self.collect_hir_expr(
@@ -2670,7 +2810,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let arms = std::iter::once(&**then).chain(otherwise.as_deref());
                     demand.selected(
                         arms.clone().any(expression_returns),
-                        arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
+                        arms.flat_map(|arm| crate::graphs::escaping_writes(&[], Some(arm))),
                     );
                 }
             }
@@ -3020,10 +3160,20 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Range {
                 lower: left,
                 upper: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
                 self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                let options = within.iter().map(|entry| &entry.value);
+                for part in std::iter::once(&**left).chain(options).chain([&**right]) {
+                    self.collect_hir_expr(part, None, None, locals, result_type, false, demand);
+                }
             }
             ExprKind::Construct { arguments, .. } | ExprKind::Delta { arguments } => {
                 for argument in arguments {
@@ -3352,6 +3502,7 @@ impl<'a> UnchangedReturnAnalysis<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } if statements.is_empty() => self.expr_param(tail, aliases),
             ExprKind::Call {
                 callee,
@@ -3577,6 +3728,42 @@ fn tagged(x: i64) -> result<i64, error> => fallible(checked, x)";
             } else {
                 assert_eq!(summary.observed_params.len(), 1);
             }
+        }
+    }
+
+    // CTRL-6, CTRL-14, FN-16: writes in a nested covered default leave
+    // the incoming designation available after either kind of temporal selection.
+    #[test]
+    fn a_nested_covered_default_preserves_the_returned_designation() {
+        for selection in [
+            "if a { INNER }",
+            "switch a { case true: { INNER } case false: {} }",
+        ] {
+            let selection = selection.replace(
+                "INNER",
+                "switch b { case true: {} case false: {} default: { y = -x } }",
+            );
+            let src = format!(
+                "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    var y = x
+    {selection}
+    return y
+}}
+"
+            );
+            let program = program(&[("m.hgl", &src)]);
+            let instances = Instances::default();
+            let expanded = instances.expansions.borrow();
+            let mut analysis = RefUseAnalysis::new(&program, &instances, &expanded);
+            let module = program.module_index("m").unwrap();
+            let decl = program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == "pick")
+                .unwrap();
+            let summary = analysis.declared_summary(module, decl);
+            assert_eq!(summary.forwarded_params, BTreeSet::from([2]), "{src}");
         }
     }
 

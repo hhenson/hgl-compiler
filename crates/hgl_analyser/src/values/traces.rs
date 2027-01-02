@@ -7,7 +7,7 @@ use super::operands::{SourceOperands, written_null};
 use super::{SourceUse, Typer};
 use crate::body::terms::Operand;
 use crate::hir::{self, Expr, ExprKind, Publication, Value, ValueCategory};
-use crate::types::{ConstantValue, NamedKind, Scalar, TraceStyle, Type};
+use crate::types::{NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
 use easy_ext::ext;
 use hgl_diagnostics::Category;
@@ -22,9 +22,8 @@ impl Typer<'_> {
     pub(super) fn trace(&mut self, items: &[SourceUse], cell: &Type) -> (ExprKind, Type) {
         let timed = items.iter().any(|item| item.direct() && item.view().pair());
         let mut cells = Vec::new();
-        // The kind of key a timed trace has, and its last constant key.
+        // TST-7: trace_order compares keys after instance selection.
         let mut key: Option<Scalar> = None;
-        let mut last: Option<i128> = None;
         for item in items {
             let (time, value) = if timed {
                 // A value among pairs has been reported by the parser.
@@ -40,7 +39,7 @@ impl Typer<'_> {
             } else {
                 (None, item.clone())
             };
-            let time = time.and_then(|time| self.trace_time(&time, &mut key, &mut last));
+            let time = time.and_then(|time| self.trace_time(&time, &mut key));
             let reported = self.results.diagnostics.len();
             let value = if value.hole() {
                 if timed {
@@ -146,16 +145,8 @@ impl Typer<'_> {
         (ExprKind::Trace(cells), ty)
     }
 
-    /// The key of a timed trace's entry: "duration offsets from run
-    /// start or absolute datetime keys. Keys strictly increase" (TST-7).
-    /// `key` is the kind the trace's keys have so far, and `last` its
-    /// last constant key.
-    fn trace_time(
-        &mut self,
-        node: &SourceUse,
-        key: &mut Option<Scalar>,
-        last: &mut Option<i128>,
-    ) -> Option<Expr> {
+    /// TST-7: read a key and check its type against the first key's.
+    fn trace_time(&mut self, node: &SourceUse, key: &mut Option<Scalar>) -> Option<Expr> {
         if node.hole() {
             self.placeholder(
                 node,
@@ -204,34 +195,6 @@ impl Typer<'_> {
             }
             _ => {}
         }
-        // TST-7: "Keys strictly increase". Compare absolute keys by their
-        // UTC instant (TYPE-2), using the same normalization as constants.
-        // A mixed key type is already reported above and has no order here.
-        let now = match self.source_constant(node, None) {
-            Ok(ConstantValue::Duration(now)) if *key == Some(Scalar::Duration) => {
-                Some(i128::from(now))
-            }
-            Ok(ConstantValue::Temporal(parts))
-                if *key == Some(Scalar::Datetime) && time.ty == Type::Scalar(Scalar::Datetime) =>
-            {
-                crate::constant::instant(&parts)
-            }
-            _ => None,
-        };
-        if let Some(now) = now {
-            if last.is_some_and(|before| now <= before) {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TRACE_KEY_ORDER,
-                    time.at,
-                    "this key is not after the one before it: a timed trace's keys \
-                         strictly increase"
-                        .to_string(),
-                    "TST-7",
-                ));
-            }
-            *last = Some(now);
-        }
         Some(time)
     }
 
@@ -273,7 +236,7 @@ fn trace_cell_type(cell: &Type, cells: &[hir::Cell]) -> Type {
     // target's dictionary supplies the parameter's member type from
     // its entries (#838).
     // An `any` cell already has a type: each publication is boxed on its own.
-    let infer_cell = matches!(cell, Type::Unknown | Type::Dict { .. }) && !whole(cell);
+    let infer_cell = matches!(cell, Type::Unknown | Type::Hole | Type::Dict { .. }) && !whole(cell);
     if infer_cell {
         let known: Vec<&Type> = cells
             .iter()

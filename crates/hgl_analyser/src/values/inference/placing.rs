@@ -3,12 +3,12 @@
 //! GEN-13, FN-17). Part of [`super`].
 
 use super::{
-    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, awaited,
-    brackets_select, contains_contextual_leaf, field_needs_argument_place, known_arguments,
+    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, Source,
+    awaited, contains_contextual_leaf, field_needs_argument_place, known_arguments,
     late_callback_types, needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
-use crate::declared::{mentions, names_parameter};
+use crate::declared::{mentions, names_parameter, with_open_deltas};
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::{DeclarationKind, Role};
 use crate::substitution::Specialization;
@@ -16,10 +16,10 @@ use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
+use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
-use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
+use crate::values::shared_packs::{PartialGiven, entries_at_slot, forwards_caller_pack, key_name};
 use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
@@ -28,24 +28,72 @@ use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
 
 /// FN-17c: distinguish a null result from a missing context inside
-/// another expression in the callback, such as a tuple entry.
+/// another expression in the callback, such as a tuple entry. `at` is where
+/// that was reported, so it is no tail that a `return` cuts off (CTRL-5).
 fn null_result_at(value: &Expr, at: Location) -> bool {
+    /// Whether a null at `at`, written or of a missing `else`, is what
+    /// `value` gives on one of its paths (CTRL-10).
+    fn gives_null_at(value: &Expr, at: Location) -> bool {
+        match &value.kind {
+            ExprKind::Literal(hir::Value::Null) => value.at == at,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => gives_null_at(tail, at),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                gives_null_at(then, at)
+                    || match otherwise {
+                        Some(otherwise) => gives_null_at(otherwise, at),
+                        None => value.at == at,
+                    }
+            }
+            _ => false,
+        }
+    }
     let ExprKind::StaticCallable(callee) = &value.kind else {
         return false;
     };
     let hir::Callee::Anonymous(function) = callee.as_ref() else {
         return false;
     };
-    let mut nulls = NullReturns::default();
+    let mut found = false;
     hir::walk_statement_nodes(&function.body.statements, &mut |node| {
         if let hir::Node::Statement(hir::Stmt::Return {
             value: Some(value), ..
         }) = node
         {
-            nulls.record(value);
+            found |= gives_null_at(value, at);
         }
     });
-    nulls.site() == Some(at)
+    found
+}
+
+/// FN-8b, EXPR-2: the entry of `pack` that each of the arguments `assigned`
+/// names, whatever its position. `None` for one given by position, or to
+/// another pack. Empty where no entry of the pack has a name.
+fn named_entries(
+    pack: &hir::TypePackArgument,
+    slots: &[Slot],
+    assigned: &[Assigned],
+) -> Vec<Option<usize>> {
+    if pack.keys.iter().all(|key| key_name(key).is_none()) {
+        return Vec::new();
+    }
+    let name = |argument: usize| {
+        let (_, key) = assigned[argument].pack.as_ref()?;
+        key_name(key)
+    };
+    let mut found = vec![None; assigned.len()];
+    for (slot, _) in (slots.iter().enumerate())
+        .filter(|(_, declared)| declared.type_pack == Some(pack.parameter))
+    {
+        let taken = (assigned.iter()).map(|given| given.slot.filter(|_| !given.omitted));
+        for (argument, entry) in entries_at_slot(&pack.keys, slot, taken, name) {
+            found[argument] = name(argument).map(|_| entry);
+        }
+    }
+    found
 }
 
 impl<'a> Typer<'a> {
@@ -82,6 +130,8 @@ impl<'a> Typer<'a> {
         for index in undecided {
             learned.found[index] = None;
         }
+        // Nothing is bound here. What is open again has no source.
+        learned.record(Source::Argument);
         open_packs
     }
 
@@ -96,7 +146,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> PlacedArguments {
         let generics = places.generics;
-        let unresolved = Argument::Type(Type::Unknown);
+        let unresolved = Argument::Type(Type::Hole);
         let unfound = unfound(generics, &learned.found);
         let awaited = awaited(places, given, &unfound);
         // GEN-8, EXPR-9: where the arguments have said all that the result
@@ -111,7 +161,30 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        let forwards = |types: &[Type]| {
+            #[cfg(test)]
+            super::PACK_INSPECTIONS.set(super::PACK_INSPECTIONS.get() + types.len());
+            forwards_caller_pack(types, &self.env.signature.generics)
+        };
         let placing = Placing {
+            written_forwards: places
+                .written_pack
+                .is_some_and(|(_, types)| forwards(types)),
+            bound_forwards: type_packs
+                .iter()
+                .map(|pack| forwards(&pack.types))
+                .collect(),
+            bound_entries: type_packs
+                .iter()
+                .map(|pack| {
+                    // GEN-17a: the first callback names the inputs for all.
+                    let naming = type_packs
+                        .iter()
+                        .find(|first| first.parameter == pack.parameter)
+                        .unwrap_or(pack);
+                    named_entries(naming, places.slots, &given.assigned)
+                })
+                .collect(),
             places,
             settled,
             assigned: &given.assigned,
@@ -147,6 +220,7 @@ impl<'a> Typer<'a> {
             let contextual = placed.contextual.len();
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
+                _ if assigned.omitted => None,
                 (Some(index), value) => {
                     // EXPR-9, ERR-9: read_without_place already discarded
                     // readings to repeat. Keep a literal that reported a
@@ -186,6 +260,11 @@ impl<'a> Typer<'a> {
                 kept += 1;
             }
             placed.arguments.push(argument);
+        }
+        // CTRL-10: the block can be in an argument that is not kept.
+        let ordered = given.first_block != given.assigned.len();
+        for source in &mut placed.contextual {
+            source.ordered |= ordered;
         }
         placed
     }
@@ -267,9 +346,7 @@ impl<'a> Typer<'a> {
             placeless,
             provisional: facts.is_some()
                 && placing.generic_body
-                && placing.takes == Takes::Parameters
-                && node.ungrouped().callee().is_some()
-                && reads_by_place(self.env.program, node),
+                && super::contextual_result(self.env.program, node),
         };
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
@@ -317,14 +394,12 @@ impl<'a> Typer<'a> {
             let read = (position, &argument.value);
             // GEN-2, EXPR-5: one that has a type already says what it is,
             // and the place that an earlier argument settles can change it.
-            let offers = (facts.is_some()
-                && placing.takes == Takes::Parameters
-                && reads_by_place(self.env.program, node))
-            .then(|| {
-                self.inferred_from(slot.listed, &argument.value, placing.takes)
-                    .clone()
-            })
-            .filter(whole);
+            let offers = (facts.is_some() && reads_by_place(self.env.program, node))
+                .then(|| {
+                    self.inferred_from(slot.listed, &argument.value, placing.takes)
+                        .clone()
+                })
+                .filter(whole);
             placed.contextual.extend(self.keep_contextual(
                 node,
                 (pattern, places.generics),
@@ -385,18 +460,17 @@ impl<'a> Typer<'a> {
         // under `...Us{2}`. One whose place a pack of unknown
         // length may move is not known; the count is held at the
         // call (`pack.cardinality`).
-        let enclosing = &self.env.signature.generics;
         let program = self.env.program;
-        let at_place = |types: &[Type]| {
-            let position = pack.as_ref()?.0;
-            if forwards_caller_pack(types, enclosing) {
+        let at_place = |named: Option<usize>, types: &[Type], forwards: bool| {
+            let position = named.or(pack.as_ref().map(|(position, _)| *position))?;
+            if forwards {
                 Some(
                     i64::try_from(position)
                         .ok()
                         .and_then(|position| {
                             crate::values::pack_lengths::tuple_element(program, types, position)
                         })
-                        .unwrap_or(Type::Unknown),
+                        .unwrap_or(Type::Hole),
                 )
             } else {
                 types.get(position).cloned()
@@ -407,13 +481,18 @@ impl<'a> Typer<'a> {
         places
             .written_pack
             .filter(|(written, _)| *written == generic)
-            .and_then(|(_, types)| at_place(types))
+            .and_then(|(_, types)| at_place(None, types, placing.written_forwards))
             .or_else(|| {
                 placing
                     .type_packs
                     .iter()
-                    .filter(|bound| bound.parameter == generic)
-                    .find_map(|bound| at_place(&bound.types))
+                    .zip(&placing.bound_forwards)
+                    .zip(&placing.bound_entries)
+                    .filter(|((bound, _), _)| bound.parameter == generic)
+                    .find_map(|((bound, &forwards), entries)| {
+                        let named = entries.get(position).copied().flatten();
+                        at_place(named, &bound.types, forwards)
+                    })
             })
     }
 
@@ -445,7 +524,7 @@ impl<'a> Typer<'a> {
         let (ty, form_trace) = match (written, pattern) {
             (Some(ty), Type::Endpoint(_)) => (Type::Endpoint(Box::new(ty.clone())), false),
             (None, Type::Endpoint(_)) if type_pack.is_some() => {
-                (Type::Endpoint(Box::new(Type::Unknown)), false)
+                (Type::Endpoint(Box::new(Type::Hole)), false)
             }
             (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
             (Some(ty), _) => (ty.clone(), false),
@@ -458,15 +537,10 @@ impl<'a> Typer<'a> {
             }
             (None, _) => (resolved_type(pattern), false),
         };
-        // GEN-2b, TYPE-16: a plain value gives a bare delta pattern no
-        // type argument, since several types can publish the same value.
-        let ty = if matches!((&ty, pattern), (Type::Delta(of), Type::Delta(parameter))
-            if **of == Type::Unknown && matches!(**parameter, Type::Parameter { .. }))
-        {
-            Type::Unknown
-        } else {
-            ty
-        };
+        // GEN-2b, TYPE-16: a plain value gives a delta pattern, at any
+        // depth, no type argument, since several types can publish the same
+        // value. The call then reports the parameter it leaves open.
+        let ty = with_open_deltas(ty);
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).
@@ -477,7 +551,7 @@ impl<'a> Typer<'a> {
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
-            && matches!(ty, Type::Unknown)
+            && matches!(ty, Type::Unknown | Type::Hole)
             && let Type::Result { value, error } = pattern
             && has_tuple_equation(pattern, placing.places.generics)
         {
@@ -531,21 +605,16 @@ impl<'a> Typer<'a> {
                     .filter(|at| mentions(pattern, &[**at]))
                     .peekable();
                 let needs_place = in_packs && contains_contextual_leaf(program, node)
+                    || placing.generic_body
+                        && reads_by_place(program, node)
+                        && placing.instance_supplies(position, pattern)
                     || match placing.takes {
                         Takes::Parameters => {
                             needs_argument_place(node)
-                                || placing.generic_body
-                                    && reads_by_place(program, node)
-                                    && placing.instance_supplies(position, pattern)
                                 || matches!(slot.ty, Type::Function(_))
                                     && node.ungrouped().lambda()
                         }
-                        Takes::Fields => {
-                            field_needs_argument_place(node)
-                                || placing.generic_body
-                                    && brackets_select(pattern, node)
-                                    && placing.instance_supplies(position, pattern)
-                        }
+                        Takes::Fields => field_needs_argument_place(node),
                     };
                 // FN-17d, EXPR-9: the place of an ordinary argument can
                 // come from a callback result as well as a direct input.
@@ -646,7 +715,7 @@ impl<'a> Typer<'a> {
             None if defer_callback
                 && self.awaits_callback_template(node, &slot.ty, places.patterns[index]) =>
             {
-                given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
+                given(Expr::unsettled(ExprKind::Unread, Type::Hole, node.at()))
             }
             None if placeless => {
                 let value = self.read_source(node, None);
@@ -672,7 +741,7 @@ impl<'a> Typer<'a> {
             // TST-5: read before its place was known to be a `signal`, and
             // so no trace written out, which is read there again.
             Some(value) if traced && takes_ticks(&slot.ty) => {
-                if !matches!(value.ty, Type::Unknown) {
+                if !matches!(value.ty, Type::Unknown | Type::Hole) {
                     self.bound_ticks(node.at(), slot.name);
                 }
                 given(Expr {
@@ -698,16 +767,27 @@ impl<'a> Typer<'a> {
     }
 
     /// Neither the reference nor its receiving template supplies every generic.
-    pub(in crate::values) fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
+    pub(in crate::values) fn unresolved_reference(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        missing: Option<&str>,
+    ) {
+        let name = name.text.as_ref();
+        let message = match missing {
+            Some(generic) => {
+                format!("the function type leaves generic `{generic}` unresolved in `{name}`")
+            }
+            None => {
+                format!("the function type does not determine every generic argument of `{name}`")
+            }
+        };
         self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 node.at(),
-                format!(
-                    "the function type does not determine every generic argument of `{}`",
-                    name.text.as_ref()
-                ),
+                message,
                 "FN-17",
             )
             .with_note("supply the template's missing generic arguments explicitly"),

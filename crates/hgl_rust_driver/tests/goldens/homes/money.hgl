@@ -1,0 +1,18 @@
+module money
+
+use base::{smaller}
+
+export struct Money {
+    cents: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.cents <=> rhs.cents
+
+export const fn money(cents: i64, note: str) -> Money => Money(cents: cents, note: note)
+export const fn cheaper(a: Money, b: Money) -> Money => smaller(a, b)
+
+test ordered {
+    assert money(1, "a") < money(2, "b")
+    assert money(2, "a") >= money(2, "b")
+    assert cheaper(money(3, "a"), money(2, "b")).note == "b"
+}

@@ -1,0 +1,37 @@
+module examples.pricing.opening_scale
+
+fn rescaled(price: f64, const scale: f64) -> f64 {
+    when { return price * scale }
+}
+
+/** Prices in the units of a desk. The scale is put in the run's store once, as the graph is built. */
+export fn desk_prices(price: f64, const lot: f64) -> f64 {
+    inject global_state
+    put(global_state, "scale", lot)
+    return rescaled(price, get<f64>(global_state, "scale"))
+}
+
+/** A reference price, `every` apart, in the units that the graph around it put in the store. */
+fn references(const price: f64, const count: i64, const every: duration) -> f64 {
+    inject global_state, logger
+    for k in 0..<count {
+        let scale: f64 = get(global_state, "scale")
+        log_debug(logger, format("reference {}", k))
+        yield every: price * scale
+    }
+}
+
+/** The same for a desk, whose scale the graph puts in the store. */
+export fn desk_references(const price: f64, const lot: f64, const count: i64, const every: duration = 1s) -> f64 {
+    inject global_state
+    put(global_state, "scale", lot)
+    return references(price, count, every)
+}
+
+test a_desk_sets_its_scale_as_the_graph_is_built {
+    assert eval desk_prices(price: [1.5, _, 2.0], lot: 10.0) == [15.0, _, 20.0]
+}
+
+test a_source_reads_the_scale_of_its_desk {
+    assert eval desk_references(price: 1.5, lot: 10.0, count: 2, every: 1us) == [_, 15.0, 15.0]
+}

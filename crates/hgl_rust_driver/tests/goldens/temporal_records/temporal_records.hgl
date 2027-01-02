@@ -1,0 +1,80 @@
+# TST-4, TYPE-2, LEX-11, LEX-12: a date, a time and a datetime in each kind of collection
+# and composite is recorded as its literal. The members of a set and the entries of a
+# dictionary are in the order of that text, so `09:30:01Z` comes before `09:30Z`.
+module demo.temporal_records
+
+fn dates(x: set<date>) -> set<date> => x
+fn times(x: set<time>) -> set<time> => x
+fn instants(x: set<datetime>) -> set<datetime> => x
+test sets {
+    assert eval dates([{@2026-11-22, @2026-01-05}, delta<set<date>>(added: {@2026-02-01,}, removed: {@2026-11-22,})])
+        == [{@2026-01-05, @2026-11-22}, {@2026-01-05, @2026-02-01}]
+    assert eval times([{@09:30:01, @09:30:00.25, @09:30}]) == [{@09:30, @09:30:00.25, @09:30:01}]
+    assert eval instants([{@2026-11-22T09:30Z, @2026-11-22T09:30:01Z}]) == [{@2026-11-22T09:30Z, @2026-11-22T09:30:01Z}]
+}
+
+fn closes(x: dict<time, datetime>) -> dict<time, datetime> => x
+fn sessions(x: dict<date, tuple<time, datetime>>) -> dict<date, tuple<time, datetime>> => x
+test dictionaries {
+    assert eval closes([
+        {@09:30:00.25: @2026-11-22T09:30:00.25Z, @09:30: @2026-11-22T09:30Z},
+        delta<dict<time, datetime>>(updated: {@09:30: @2026-11-23T09:30Z}, removed: {@09:30:00.25,}),
+    ]) == [
+        {@09:30: @2026-11-22T09:30Z, @09:30:00.25: @2026-11-22T09:30:00.25Z},
+        {@09:30: @2026-11-23T09:30Z},
+    ]
+    assert eval sessions([{@2026-11-22: (@09:30, @2026-11-22T09:30Z)}]) == [{@2026-11-22: (@09:30, @2026-11-22T09:30Z)}]
+}
+
+fn seen(x: list<datetime>) -> list<datetime> => x
+fn bounds(x: list<time, 2>) -> list<time, 2> => x
+test lists {
+    assert eval seen([
+        [@2026-11-22T09:30Z, @2026-11-22T09:30:01Z],
+        delta<list<datetime>>(updated: {1: @2026-11-22T10:00Z}),
+    ]) == [
+        [@2026-11-22T09:30Z, @2026-11-22T09:30:01Z],
+        [@2026-11-22T09:30Z, @2026-11-22T10:00Z],
+    ]
+    assert eval bounds([[@09:30, @16:00:30]]) == [[@09:30, @16:00:30]]
+}
+
+struct Fix {
+    day: date
+    at: time
+    last: datetime?
+}
+fn paired(x: tuple<date, time>) -> tuple<date, time> => x
+fn fixed(x: Fix) -> Fix => x
+test parts {
+    assert eval paired([(@2026-11-22, @09:30)]) == [(@2026-11-22, @09:30)]
+    assert eval fixed([Fix(day: @2026-11-22, at: @09:30, last: null), delta<Fix>(last: @2026-11-22T09:30Z)])
+        == [Fix(day: @2026-11-22, at: @09:30, last: null), Fix(day: @2026-11-22, at: @09:30, last: @2026-11-22T09:30Z)]
+}
+
+# TYPE-9: one value, with each kind inside it.
+struct Log {
+    instants: set<datetime>
+    closes: dict<date, time>
+    seen: list<datetime>
+    last: datetime?
+    span: tuple<time, duration>
+}
+fn logged(x: atomic<Log>) -> atomic<Log> { when { return x } }
+test an_atomic {
+    assert eval logged([Log(
+        instants: {@2026-11-22T09:30Z, @2026-11-22T09:30:01Z},
+        closes: {@2026-11-22: @16:00},
+        seen: [@2026-11-22T09:30Z],
+        last: @2026-11-22T09:30:00.5Z,
+        span: (@09:30, 1h30m),
+    )]) == [Log(
+        instants: {@2026-11-22T09:30Z, @2026-11-22T09:30:01Z},
+        closes: {@2026-11-22: @16:00},
+        seen: [@2026-11-22T09:30Z],
+        last: @2026-11-22T09:30:00.5Z,
+        span: (@09:30, 1h30m),
+    )]
+}
+
+# eval-run: compiler, 5 tests: dates, times and datetimes inside each kind of value, by one record for both targets

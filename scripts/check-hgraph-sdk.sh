@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--integration|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--integration|--full-parallel|--full [--part I/N]|--release-runtime] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -9,14 +9,29 @@ if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs 
     exit 2
 fi
 unset MAKEFLAGS
-export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
+export CMAKE_BUILD_PARALLEL_LEVEL=$jobs
 
 mode=--gate
-case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
+sanitized=false
+case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) sanitized=true; mode=--full ;; esac
 case "${1:-}" in
-    --gate|--gate-runtime|--gate-rest|--integration|--full|--remaining-fixtures|--remaining-tests|--remaining-documents)
+    --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full|--release-runtime|--remaining-fixtures|--remaining-tests|--remaining-documents)
         mode=$1; shift ;;
 esac
+if [[ $mode = --full-parallel && $sanitized = true ]]; then
+    echo 'SDK --full-parallel needs a plain build' >&2
+    exit 2
+fi
+# The packed pool lists a batch once, then launches one exact case per grant.
+inventory=
+if [[ ${1:-} = --inventory ]]; then
+    inventory=${2:?expected inventory path}
+    shift 2
+elif [[ ${1:-} = --case ]]; then
+    mode=--case
+    selected=${2:?expected case name}
+    shift 2
+fi
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
@@ -25,6 +40,9 @@ if [[ ${1:-} = --part ]]; then
     shift 2
 fi
 gate=crates/hgl_cli/tests/hgraph/gate.txt
+integration=${gate%/*}/integration.txt
+optimisation=build_reuse::native_optimisation_levels_preserve_results_and_reuse
+release_runtime=build_reuse::native_build_ignores_inherited_header_search_paths
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
 
@@ -73,11 +91,6 @@ cancel() {
         trap '' TERM INT
         drain_group "$((stop - 128))"
         cat "$worker_log" || :
-        if [[ -d $results/cases ]]; then
-            for case_log in "$results"/cases/*.log; do
-                if [[ -f $case_log ]]; then cat "$case_log" || :; fi
-            done
-        fi
         exit "$stop"
     fi
 }
@@ -90,15 +103,7 @@ run_logged() {
     [[ $stop -eq 0 ]] || return "$stop"
     worker_log=$log
     : > "$log"
-    (
-        cd "$cwd" || exit
-        if [[ ${1:-} = --timed-cases ]]; then
-            shift
-            timed_cases "$@"
-        else
-            exec "${command[@]}" "$@"
-        fi
-    ) > "$log" &
+    (cd "$cwd" && exec "${command[@]}" "$@") > "$log" &
     worker=$!
     if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
     wait "$worker" || status=$?
@@ -117,11 +122,6 @@ check_run() {
     shift 2
     CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / threads)) run_logged "$log" \
         --ignored --format=pretty --color=never --test-threads="$threads" "$@" || return $?
-    check_log "$log" "$threads"
-}
-
-check_log() {
-    local log=$1 threads=$2
     awk -v threads="$threads" '
         /^test result: ok\. [0-9]+ passed; 0 failed;/ {
             summaries++
@@ -136,30 +136,6 @@ check_log() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-# Run exact filters in independent processes so each case has a wall time.
-# Leave job control to run_logged: the workers share its cancellable group.
-timed_cases() {
-    set +m
-    local lane index status=0 pid name log
-    local names=("$@") workers=()
-    local TIMEFORMAT='%3R'
-    for ((lane = 0; lane < cases; lane++)); do
-        (
-            for ((index = lane; index < ${#names[@]}; index += cases)); do
-                name=${names[index]}
-                log=$results/cases/$name.log
-                { time "${command[@]}" --ignored --format=pretty --color=never \
-                    --test-threads=1 --exact -- "$name" > "$log" 2>&1; } \
-                    2> "$results/cases/$name.seconds" || status=1
-            done
-            exit "$status"
-        ) &
-        workers+=("$!")
-    done
-    for pid in "${workers[@]}"; do wait "$pid" || status=1; done
-    return "$status"
-}
-
 if [[ $mode = --remaining-* ]]; then
     remaining=${gate%/*}/remaining.txt
     [[ -s $remaining ]] || { echo 'missing or empty SDK remaining list' >&2; exit 1; }
@@ -167,25 +143,19 @@ if [[ $mode = --remaining-* ]]; then
         --remaining-fixtures) awk '/^fixtures::/' "$remaining" ;;
         --remaining-documents) awk '/^documents::/' "$remaining" ;;
         --remaining-tests) awk '!/^(documents|fixtures)::/' "$remaining" ;;
-    esac | LC_ALL=C sort > "$results/expected"
+    esac > "$results/expected"
     [[ -s $results/expected ]] || { echo "no SDK cases for $mode" >&2; exit 1; }
     LC_ALL=C sort -cu "$results/expected"
     names=()
     while IFS= read -r name; do names+=("$name"); done < "$results/expected"
-    mkdir "$results/cases"
-    status=0
-    run_logged "$results/log" --timed-cases "${names[@]}" || status=$?
-    for name in "${names[@]}"; do
-        printf '     Running %s\n' "$name"
-        cat "$results/cases/$name.log"
-        check_log "$results/cases/$name.log" 1 || status=1
-        printf '%s %s\n' "$(cat "$results/cases/$name.seconds")" "$name" >> "$results/times"
-    done
-    printf '\nSlowest SDK cases (%s, wall seconds)\n' "$mode"
-    LC_ALL=C sort -nr "$results/times" | sed -n '1,10p'
-    [[ $status -eq 0 ]] || exit "$status"
+    check_run "$results/log" "$cases" --exact -- "${names[@]}"
+elif [[ $mode = --release-runtime ]]; then
+    printf '%s\n' "$release_runtime" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$release_runtime"
+elif [[ $mode = --case ]]; then
+    printf '%s\n' "$selected" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$selected"
 elif [[ $mode = --integration ]]; then
-    integration=${gate%/*}/integration.txt
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"
     LC_ALL=C sort -cu "$results/expected"
@@ -202,7 +172,7 @@ elif [[ $mode = --integration ]]; then
         }
     done
     [[ $status -eq 0 ]] || exit "$status"
-elif [[ $mode != --full ]]; then
+elif [[ $mode != --full && $mode != --full-parallel ]]; then
     # Exact filters do not order libtest. Run the independent runtime
     # builds as a separate batch, even with only one test thread (#3812).
     runtime=${gate%/*}/runtime.txt
@@ -224,6 +194,10 @@ elif [[ $mode != --full ]]; then
     if [[ $mode != --gate ]]; then
         cp "$results/${batches[0]}" "$results/expected"
     fi
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
+    fi
     for batch in "${batches[@]}"; do
         [[ -s $results/$batch ]] || continue
         names=()
@@ -238,23 +212,55 @@ elif [[ $mode != --full ]]; then
     done
     [[ $status -eq 0 ]] || exit "$status"
 else
-    # Libtest ORs its filters. An empty substring lists every ignored test,
-    # even if Cargo forwarded a positional filter.
+    # Libtest ORs its filters. An empty substring overrides positional filters.
     run_logged "$results/list" --list --ignored --format=terse --color=never ""
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
     [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
     LC_ALL=C sort -cu "$results/expected"
-    if [[ -z $part ]]; then
-        check_run "$results/log" "$cases"
-    else
+    # The matrix clears HGL_CPP_FLAGS. The same ignored list feeds the
+    # plain full run, and the exact name must still be in the gate.
+    if ! grep -Fxq "$optimisation" "$results/expected" || ! grep -Fxq "$optimisation" "$gate"; then
+        echo "SDK optimisation case must belong to the full list and the gate: $optimisation" >&2
+        exit 1
+    fi
+    # The ordinary poisoned-CPATH build has its own nightly and release step.
+    {
+        printf '%s\n' "$release_runtime"
+        if [[ $mode = --full-parallel ]]; then
+            [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
+            cat "$integration"
+        elif [[ $sanitized = true ]]; then
+            printf '%s\n' "$optimisation"
+        fi
+    } > "$results/exclusions"
+    LC_ALL=C sort "$results/exclusions" > "$results/excluded"
+    LC_ALL=C sort -cu "$results/excluded"
+    if [[ $mode = --full-parallel ]] && grep -Fxq "$optimisation" "$results/excluded"; then
+        echo 'SDK optimisation case must belong to the parallel plain run' >&2
+        exit 1
+    fi
+    LC_ALL=C comm -13 "$results/expected" "$results/excluded" > "$results/unknown"
+    if [[ -s $results/unknown ]]; then
+        echo 'SDK exclusions must belong to the full list' >&2
+        cat "$results/unknown" >&2
+        exit 1
+    fi
+    LC_ALL=C comm -23 "$results/expected" "$results/excluded" > "$results/parallel"
+    mv "$results/parallel" "$results/expected"
+    if [[ -n $part ]]; then
         # Every N-th name: the parts together hold each case once.
         awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' "$results/expected" > "$results/part"
         mv "$results/part" "$results/expected"
-        [[ -s $results/expected ]] || { echo 'no SDK cases in this part' >&2; exit 1; }
-        names=()
-        while IFS= read -r name; do names+=("$name"); done < "$results/expected"
-        check_run "$results/log" "$cases" --exact -- "${names[@]}"
     fi
+    # Serial and pooled runs must use the same filtered inventory (#5109).
+    [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
+    fi
+    names=()
+    while IFS= read -r name; do names+=("$name"); done < "$results/expected"
+    check_run "$results/log" "$cases" --exact -- "${names[@]}"
 fi
 LC_ALL=C sort "$results/passed" > "$results/sorted"
 diff -u "$results/expected" "$results/sorted"

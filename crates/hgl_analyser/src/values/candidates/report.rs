@@ -7,7 +7,7 @@ use crate::values::Written;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::forms::Taken;
-use crate::values::lifting::{join_categories, no_else_type};
+use crate::values::lifting::join_categories;
 use crate::values::read_results::Event;
 use crate::values::reports::identity;
 use std::rc::Rc;
@@ -51,13 +51,9 @@ impl<'a> Typer<'a> {
         }
         // GEN-5 A1 and FN-17: include visible declarations filtered out
         // by phase or callback shape before the remaining admission steps.
-        let visible = self.selection.candidates(
-            self.env.program,
-            self.env.declaration,
-            operator,
-            true,
-            self.env.test_candidates,
-        );
+        let visible =
+            self.selection
+                .candidates(self.env.program, operator, true, self.env.test_candidates);
         (selection, visible.len() - admitted.into_inner().len())
     }
 
@@ -73,20 +69,51 @@ impl<'a> Typer<'a> {
         let Some(admitted) = options.admitted else {
             return;
         };
-        // GEN-5: the private reader still shares the program. Its
-        // exclusion count must not spend the caller's witness paths.
-        let _report = crate::program::WitnessAllowance::enter(self.env.program);
+        // GEN-5b: a private diagnostic probe must not count a
+        // changing candidate as admitted on a connection.
+        let lifting =
+            options.template_role.is_none() && self.excludes_changing(candidates, given).is_some();
+        let skipped = candidates
+            .iter()
+            .filter(|of| !lifting || !self.cannot_lift(of))
+            .filter(|of| !admitted.borrow().contains(&(of.0, of.1)));
+        self.judge_apart(
+            operator,
+            skipped,
+            (given, wanted),
+            AdmissionOptions {
+                public_condition: None,
+                ..options
+            },
+            |_, _| {},
+        );
+    }
+
+    /// Judges each of `candidates` as the only one of the call, and gives
+    /// `judged` what its admission selects. A private reader does it: it
+    /// spends no allowance of the call and emits no diagnostic. The
+    /// candidates of one call of this share the reader and its allowance.
+    pub(super) fn judge_apart<'c>(
+        &self,
+        operator: OperatorRef,
+        candidates: impl Iterator<Item = &'c Candidate<'a>>,
+        (given, wanted): (&[Given], &Wanted),
+        options: AdmissionOptions<'_>,
+        mut judged: impl FnMut(&Candidate<'a>, &Selection<'_>),
+    ) where
+        'a: 'c,
+    {
+        // GEN-5: the private reader still shares the program. It must not
+        // spend the caller's witness paths.
+        let _apart = crate::program::WitnessAllowance::enter(self.env.program);
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut probe = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
         probe.flow = self.flow.clone();
         probe.modes = self.modes.clone();
         for candidate in candidates {
-            if admitted.borrow().contains(&(candidate.0, candidate.1)) {
-                continue;
-            }
             let mark = probe.mark();
-            probe.with_call_requirements(
+            let (selection, _) = probe.with_call_requirements(
                 operator,
                 given,
                 wanted,
@@ -102,6 +129,7 @@ impl<'a> Typer<'a> {
                 },
             );
             probe.take_back(mark, false);
+            judged(candidate, &selection);
         }
     }
 
@@ -477,7 +505,7 @@ impl Typer<'_> {
 
     /// FN-17: allow result inference, then require a value in the reading.
     fn callback_gives_value(&self, node: &SourceUse, mut valued: FunctionType) -> bool {
-        valued.result = Some(Type::Unknown);
+        valued.result = Some(Type::Hole);
         valued.result_admits_none = true;
         self.callback_fits(node, &valued)
     }
@@ -563,7 +591,7 @@ impl Typer<'_> {
     /// Read in isolation. Roll back shared program state too, including
     /// requirement uses and reported parts. A contextual literal can
     /// report errors on its own, so the caller decides what counts.
-    fn report_probe(&self, read: impl FnOnce(&mut Typer<'_>) -> bool) -> bool {
+    pub(in crate::values) fn report_probe<R>(&self, read: impl FnOnce(&mut Typer<'_>) -> R) -> R {
         let _apart = self.env.program.read_apart();
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
@@ -610,9 +638,8 @@ impl Typer<'_> {
                 return true;
             }
             let value = self.read_source(&node.retain(), None);
-            if let Type::Nullable(payload) = ty
+            if matches!(ty, Type::Nullable(_))
                 && exact::writes_member(node)
-                && !self.member_already_nullable(&value, payload)
                 && self.placed_widening(&value, ty, false, true) == Some(true)
             {
                 return false;
@@ -642,38 +669,6 @@ impl Typer<'_> {
             }
             _ => false,
         }
-    }
-
-    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
-    /// `nullable(Unknown)` stays unknown. Check the branch values for null
-    /// and use the enum payload to classify a missing else in a graph.
-    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
-        if matches!(value.ty, Type::Nullable(_))
-            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-        {
-            return true;
-        }
-        if let ExprKind::If {
-            condition,
-            then,
-            otherwise: None,
-            ..
-        } = &value.kind
-        {
-            if !self.modes.graph() {
-                return true;
-            }
-            let selects = self.category(condition);
-            let ty = no_else_type(payload.clone(), selects, self.category(then));
-            if matches!(ty, Type::Nullable(_)) {
-                return true;
-            }
-        }
-        value.kind.branch_values().is_some_and(|branches| {
-            branches
-                .into_iter()
-                .any(|branch| self.member_already_nullable(branch, payload))
-        })
     }
 }
 

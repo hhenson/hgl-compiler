@@ -3,59 +3,54 @@
 //! structs that cross, equality the author defines, and a dictionary, a
 //! `state`, a `subscribe`, a `publish`, a `response` and a struct of one.
 
-use std::path::Path;
-use std::process::Command;
+use super::common::hgl_at as hgl;
+use super::{scratch, sdk_named, write};
 
-use super::{scratch, sdk_named, text, write};
-
-/// A module of the fixture's `alone`, with its name and its provider.
-macro_rules! alone {
-    ($name:literal) => {
-        (
-            $name,
-            include_str!(concat!(
-                "../fixtures/demo.native_types/alone/",
-                $name,
-                ".hgl"
-            )),
-            include_str!(concat!(
-                "../fixtures/demo.native_types/alone/",
-                $name,
-                ".cpp"
-            )),
-        )
-    };
-}
-
-const WIRES: &str = include_str!("../fixtures/demo.native_types/wires.hgl");
-const WIRES_CPP: &str = include_str!("../fixtures/demo.native_types/wires.cpp");
-const USERS: &str = include_str!("../fixtures/demo.native_types/users.hgl");
-const FORMS: &str = include_str!("../fixtures/demo.native_types/forms.hgl");
-const STRUCTS: &str = include_str!("../fixtures/demo.native_types/structs.hgl");
-const FAILING: &str = include_str!("../fixtures/demo.native_types/failing.hgl");
+const WIRES: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.hgl");
+const WIRES_CPP: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.cpp");
+const USERS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/users.hgl");
+const FORMS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/forms.hgl");
+const STRUCTS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/structs.hgl");
+const FAILING: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/failing.hgl");
 /// Modules with nothing beside what each tries: the name, the module and its
 /// provider.
 const ALONE: [(&str, &str, &str); 4] = [
-    alone!("peers"),
-    alone!("outcomes"),
-    alone!("replies"),
-    alone!("sides"),
+    (
+        "peers",
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/peers.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/peers.cpp"),
+    ),
+    (
+        "outcomes",
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/outcomes.hgl"
+        ),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/outcomes.cpp"
+        ),
+    ),
+    (
+        "replies",
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/replies.hgl"
+        ),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/replies.cpp"
+        ),
+    ),
+    (
+        "sides",
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/sides.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/sides.cpp"),
+    ),
 ];
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
-
-/// Runs `hgl` in `project`: its status, and all it says.
-fn hgl(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .current_dir(project)
-        .env(super::common::PROGRESS, "off")
-        .args(arguments)
-        .output()
-        .unwrap();
-    (
-        output.status.code(),
-        text(&output.stdout) + &text(&output.stderr),
-    )
-}
 
 /// A project of the fixture's provider and `sources`.
 fn project(name: &str, sources: &[(&str, &str)]) -> std::path::PathBuf {

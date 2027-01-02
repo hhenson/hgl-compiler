@@ -15,9 +15,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::origin::{OriginId, TokenSite, WrittenForm};
+use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
+
+use super::operators::UnaryOperator;
+use super::origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{OwnerBody, Slot};
-use super::terms::{Head, Literal, NameKey, Operand, Role, Term, TermId, Use};
+use super::terms::{
+    CoreName, Head, Literal, NameKey, Operand, Primitive, Role, Term, TermId, TypeConstructor, Use,
+};
 
 /// A term reached from the roots of a walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +251,110 @@ pub fn tokens(body: &OwnerBody, used: Use) -> impl Iterator<Item = &TokenSite> {
         .map(|(_, token)| token)
 }
 
+/// The symbol of the operation `used`, `-` or `+` (EXPR-10).
+pub fn operator_token(body: &OwnerBody, used: Use) -> Option<&TokenSite> {
+    body.origin(own(body, used).at)
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+        .map(|(_, token)| token)
+}
+
+/// Whether the unary or binary operation `used` is given configuration,
+/// `-{twice: true} x`: an option may change what it computes.
+/// An empty `{}` is configuration too: its written
+/// node stands among the operation's own, before its last operand.
+pub fn configured(body: &OwnerBody, used: Use) -> bool {
+    let Term::Apply { inputs, .. } = body.term(used.term) else {
+        return false;
+    };
+    if inputs
+        .iter()
+        .any(|input| matches!(input.role, Role::Configuration(_)))
+    {
+        return true;
+    }
+    // The configuration stands after the operator and before the
+    // operand it comes before.
+    let Some(operator) = operator_token(body, used) else {
+        return false;
+    };
+    let Some(after) = inputs.last() else {
+        return false;
+    };
+    let before = body.origin(after.at).span.start;
+    written_within(body, used, operator.span.end, before)
+        .any(|origin| origin.form == WrittenForm::OperatorConfig)
+}
+
+/// The value of an integer literal, an `i64` (TYPE-1). `None` for another
+/// literal, and for one that the lexer has reported.
+pub fn integer(atom: &Literal) -> Option<i64> {
+    match atom {
+        Literal::Integer(text) => decode_integer(text)
+            .ok()
+            .and_then(|value| i64::try_from(value).ok()),
+        _ => None,
+    }
+}
+
+/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
+/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
+/// number. `written` is the cardinality's node, when one is written.
+pub fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
+    let Some(written) = written else {
+        return (0, None);
+    };
+    let tokens = &body.origin(written).tokens;
+    let bounds: Vec<u64> = tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_integer())
+        .filter_map(|token| decode_integer(&token.text).ok())
+        .collect();
+    let colon = tokens.iter().any(|(_, token)| token.is_colon());
+    // `as_slice` lets the `match` look at how many there are and what
+    // they are in one step.
+    match (bounds.as_slice(), colon) {
+        ([exact], false) => (*exact, Some(*exact)),
+        ([minimum], true) => (*minimum, None),
+        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
+        _ => (0, None),
+    }
+}
+
+/// True when `used`, written in `body`, is the integer literal 2^63.
+/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
+/// least `i64` is written as a minus before 2^63, the one magnitude
+/// that is an integer only there.
+pub fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
+    let used = own(body, used);
+    // A literal the lexer rejected has been reported there.
+    body.origin(used.at).form == WrittenForm::Integer
+        && matches!(
+            body.term(used.term),
+            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
+        )
+}
+
+/// The operand of `used` where that is core's own minus, with no
+/// configuration.
+pub fn negated(body: &OwnerBody, used: Use) -> Option<Use> {
+    let used = ungrouped(body, used);
+    let term = body.term(used.term);
+    let minus = matches!(
+        term,
+        Term::Apply {
+            head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
+            ..
+        }
+    );
+    (minus && !configured(body, used))
+        .then(|| term.operand(Operand::Sole))
+        .flatten()
+        .map(|input| input.value)
+}
+
 /// The references under one use (UNIT-10). Walk terms, since several
 /// references can share a written origin, as in a dependent pack.
 pub fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_ {
@@ -256,6 +365,47 @@ pub fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_
             at: body.term_site(term),
         })
     })
+}
+
+/// GEN-30: the type pack that an expansion of `pattern` is of: the first that
+/// the pattern names, in written order, where a type stands, and not inside an
+/// expansion of its own (condition 2). `pack_of` gives the pack that a lone
+/// name means, if it means one. `None` where the pattern names none.
+pub fn pattern_pack<T>(
+    body: &OwnerBody,
+    pattern: Use,
+    pack_of: impl Fn(Use) -> Option<T>,
+) -> Option<T> {
+    let mut waiting = vec![pattern];
+    let mut found: Option<(u32, T)> = None;
+    while let Some(used) = waiting.pop() {
+        let used = own(body, used);
+        match body.term(used.term) {
+            Term::Ref(NameKey::Lexical(path)) if !path.iter().any(TokenSite::is_qualifier) => {
+                if let Some(pack) = pack_of(used) {
+                    let start = body.origin(used.at).span.start;
+                    if found.as_ref().is_none_or(|(first, _)| start < *first) {
+                        found = Some((start, pack));
+                    }
+                }
+            }
+            // `Ps[arg]` is one type and `...{T for f}` an element of a
+            // pack: neither writes its pack where a type stands.
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Type(
+                        TypeConstructor::PackMember | TypeConstructor::Pack,
+                    )),
+                ..
+            } => {}
+            Term::Apply { inputs, .. } => {
+                let own = inputs.iter().filter(|input| !input.is_expansion());
+                waiting.extend(own.map(|input| input.value));
+            }
+            _ => {}
+        }
+    }
+    found.map(|(_, pack)| pack)
 }
 
 /// The identifier a reference uses: of `alias::name` the one after the

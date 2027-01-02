@@ -1,23 +1,35 @@
 //! Discovers source inputs, then snapshots and parses them with core.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use hgl_analyser::{ParsedFile, Program};
-use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
+pub use hgl_analyser::CoreBase;
+use hgl_analyser::core_base::read_core;
+use hgl_analyser::{Kept, ParsedFile, Program};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::ast::{self, AstNode};
-use hgl_parser::{Entry, HasSpan, Limits};
-use hgl_source::{FileId, SourceMap};
+use hgl_parser::{Entry, HasSpan, Limits, parse_file};
+use hgl_source::SourceMap;
+use hgl_stamp_and_path::resolve_path;
 use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
-use crate::tree::{SourcePath, SourceTrees, closeness};
+use crate::tree::{SourcePath, SourceTrees, Tree, closeness, depth_over};
+
+/// The local code of a module outside the names its manifest gives it, or in
+/// those of a library of the build (LIB-16). The specification catalogues
+/// none: the library rules are not its own.
+pub const MODULE_OWNER: &str = "module.owner";
+
+/// The local code of a `use` of a library's module where the manifest of the
+/// file does not name the library (LIB-12). The specification catalogues
+/// none, as for [`MODULE_OWNER`].
+pub const IMPORT_UNDECLARED_LIBRARY: &str = "import.undeclared_library";
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -51,8 +63,35 @@ fn find_sources(roots: &[SourcePath]) -> Result<Vec<SourcePath>, ExitCode> {
 /// first is read (LIB-6).
 pub fn discover_sources(
     roots: &[SourcePath],
+    visit: impl FnMut(&Path, &Path, &Path),
+) -> Result<Vec<SourcePath>, ExitCode> {
+    discover(roots, &BTreeSet::new(), visit)
+}
+
+/// [`discover_sources`] without the files of `libraries`, the canonical
+/// directories of other trees. Such a directory may be inside a root. It is
+/// not entered, and no link that lies in it is followed, also where a link
+/// outside leads there. So nothing in it can fail the search, and what only
+/// its links lead to is not found. A path is a library's where that directory
+/// holds it more closely than the directory of the root's own tree does.
+pub fn discover_own_sources(
+    roots: &[SourcePath],
+    libraries: &BTreeSet<PathBuf>,
+) -> Result<Vec<SourcePath>, ExitCode> {
+    discover(roots, libraries, |_, _, _| {})
+}
+
+/// What [`discover_sources`] and [`discover_own_sources`] share.
+fn discover(
+    roots: &[SourcePath],
+    libraries: &BTreeSet<PathBuf>,
     mut visit: impl FnMut(&Path, &Path, &Path),
 ) -> Result<Vec<SourcePath>, ExitCode> {
+    let in_library = |root: &SourcePath, canonical: &Path| {
+        let depths = libraries.iter().map(|held| depth_over(held, canonical));
+        let library = depths.max().unwrap_or(0);
+        library > 0 && library > closeness(root.tree.as_deref(), canonical)
+    };
     for root in roots {
         root.check_root().map_err(|reason| {
             progress::end();
@@ -74,6 +113,7 @@ pub fn discover_sources(
             {
                 source.tree.clone_from(&root.tree);
             }
+            source.tests |= root.tests;
             index
         } else {
             let index = found.len();
@@ -81,6 +121,7 @@ pub fn discover_sources(
             found.push(SourcePath {
                 path: path.clone(),
                 tree: root.tree.clone(),
+                tests: root.tests,
             });
             index
         };
@@ -91,13 +132,25 @@ pub fn discover_sources(
             add(root.path.clone(), root, &mut found);
             continue;
         }
-        let contains_source = walk_sources(&root.path, |path| add(path, root, &mut found))
-            .map_err(|error| {
+        // A root that holds only a library's files is not a mistaken one.
+        let mut left_out = false;
+        let base = root
+            .tree
+            .as_ref()
+            .map_or(Path::new("."), |tree| &tree.directory);
+        let skip = |path: &Path| {
+            let skipped = !libraries.is_empty()
+                && leads_into(base, path, |canonical| in_library(root, canonical));
+            left_out |= skipped;
+            skipped
+        };
+        let contains_source =
+            walk(&root.path, skip, |path| add(path, root, &mut found)).map_err(|error| {
                 progress::end();
                 eprintln!("hgl: cannot read {}: {error}", root.path.display());
                 ExitCode::from(EXIT_FAILED)
             })?;
-        if !contains_source {
+        if !contains_source && !left_out {
             progress::end();
             eprintln!("hgl: no .hgl file under {}", root.path.display());
             return Err(ExitCode::from(EXIT_FAILED));
@@ -106,10 +159,64 @@ pub fn discover_sources(
     Ok(found)
 }
 
+/// Whether `path` ends at a place that is `held`, or is reached through a link
+/// that lies at one. `canonicalize` gives only the end, so the shared walk
+/// shows each link on the way. `held` is asked of canonical paths. The way
+/// begins at `base` where that holds `path`. A path that cannot be resolved
+/// before it comes to such a place is not one: opening it says what is wrong.
+/// One that cannot be followed further at such a place, as in a directory that
+/// may not be searched, is one. Where nothing is there the link has no target,
+/// which the walk says of it.
+fn leads_into(base: &Path, path: &Path, held: impl Fn(&Path) -> bool) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let way = match path.strip_prefix(base) {
+        Ok(below) => canonical(base).join(below),
+        Err(_) => path.to_path_buf(),
+    };
+    // Where `part` itself lies, not what it leads to. The `..` of a directory
+    // has no name, and is looked up in that directory.
+    let place = |part: &Path| {
+        let directory = canonical(part.parent().unwrap_or(part));
+        match part.file_name() {
+            Some(name) => directory.join(name),
+            None => directory,
+        }
+    };
+    let mut through = false;
+    let end = resolve_path(&way, |part| {
+        let found = part.symlink_metadata().inspect_err(|error| {
+            through = error.kind() != io::ErrorKind::NotFound && held(&place(part));
+        })?;
+        if !found.is_symlink() {
+            return Ok(None);
+        }
+        through = held(&place(part));
+        if through {
+            // Nothing after it matters: the error only ends the walk.
+            return Err(io::Error::other("a link that is held"));
+        }
+        part.read_link().map(Some)
+    });
+    through || end.is_ok_and(|end| held(&canonical(&end)))
+}
+
 /// Visit sources in name order, keeping the written path even through a link.
 /// Each walker handles ordinary directories. A linked directory gets its own
 /// walker so loop detection never needs to open a directory above a root.
-pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+pub fn walk_sources(root: &Path, visit: impl FnMut(PathBuf)) -> io::Result<bool> {
+    walk(root, |_| false, visit)
+}
+
+/// [`walk_sources`] that leaves out each directory and each link for which
+/// `skip` is true, the root among them.
+fn walk(
+    root: &Path,
+    mut skip: impl FnMut(&Path) -> bool,
+    mut visit: impl FnMut(PathBuf),
+) -> io::Result<bool> {
+    if skip(root) {
+        return Ok(false);
+    }
     let entries = |dir: &Path| {
         WalkDir::new(dir)
             .min_depth(1)
@@ -127,6 +234,10 @@ pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<b
         let mut kind = entry.file_type();
         let path = entry.into_path();
         if kind.is_symlink() {
+            // First, as a link left out can be no loop and no fault.
+            if skip(&path) {
+                continue;
+            }
             kind = match fs::metadata(&path) {
                 Ok(target) => target.file_type(),
                 // A link to nothing is no source file: an editor's lock
@@ -166,6 +277,8 @@ pub fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<b
                 }
                 walks.push((parent, entries(&path)));
             }
+        } else if kind.is_dir() && skip(&path) {
+            walk.skip_current_dir();
         }
         if kind.is_file() && is_source_name(&path) {
             found = true;
@@ -180,84 +293,6 @@ fn is_source_name(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "hgl")
 }
 
-/// Use exactly the same front end for a fresh file and a shared one.
-fn parse_input(
-    sources: &SourceMap,
-    file: FileId,
-    limits: Limits,
-    diagnostics: &mut Diagnostics,
-) -> (Vec<hgl_lexer::Token>, hgl_parser::Parse) {
-    let tokens = lex(sources, file, diagnostics);
-    literal::validate_literals(sources, file, &tokens, diagnostics);
-    let tree = hgl_parser::parse(
-        sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        limits,
-        diagnostics,
-    );
-    (tokens, tree)
-}
-
-/// UNIT-11: the silent front end of the bundled core, shared by checks in
-/// this process. The tokens and green trees contain byte spans, independent
-/// of file IDs. The analyser reuses unbound bodies at fixed IDs only.
-pub struct CoreBase {
-    files: Vec<(Vec<hgl_lexer::Token>, Arc<hgl_analyser::CoreInput>)>,
-}
-
-impl CoreBase {
-    /// A failing initialisation is remembered too. With any report, including
-    /// a warning, the caller reads core normally into its own diagnostics.
-    pub fn shared() -> Option<Arc<Self>> {
-        static BASE: OnceLock<Option<Arc<CoreBase>>> = OnceLock::new();
-        BASE.get_or_init(|| Self::read(&hgl_analyser::CORE_FILES).map(Arc::new))
-            .clone()
-    }
-
-    fn read(inputs: &[(&str, &str)]) -> Option<Self> {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut files = Vec::new();
-        for &(name, text) in inputs {
-            let file = sources.add_supplied(name, text).ok()?;
-            let (tokens, tree) = parse_input(&sources, file, Limits::DEFAULT, &mut diagnostics);
-            diagnostics.publish_warnings();
-            if !diagnostics.is_empty() {
-                return None;
-            }
-            let omit = supplied_omissions(&tree.syntax());
-            let input = hgl_analyser::CoreInput::new(sources.file(file).clone(), tree, omit);
-            files.push((tokens, Arc::new(input)));
-        }
-        Some(Self { files })
-    }
-
-    /// Append core after the explicit files, retaining their original IDs.
-    /// Each input carries its own unbound bodies and verification across checks.
-    pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {
-        hgl_analyser::CORE_FILES
-            .iter()
-            .zip(&self.files)
-            .map(|(&(name, text), (_, input))| {
-                let file = sources
-                    .add_supplied(name, text)
-                    .expect("core fit when parsed");
-                input.attach(file)
-            })
-            .collect()
-    }
-}
-
-/// TST-14: only explicit source contributes named tests and their diagnostics.
-fn supplied_omissions(root: &hgl_parser::SyntaxNode) -> Vec<hgl_source::Span> {
-    root.descendants()
-        .filter_map(ast::TestDecl::cast)
-        .map(|test| test.syntax().span())
-        .collect()
-}
-
 /// A program read for checking.
 pub struct Parsed {
     /// Source text for the parsed files and their diagnostics.
@@ -265,6 +300,9 @@ pub struct Parsed {
     /// The parsed files: those found under the roots, in the order
     /// found, and then core's when the compiler supplied them.
     pub files: Vec<ParsedFile>,
+    /// The resolved core that every analysis of the program shares (UNIT-11):
+    /// the surviving source's, its rejection cases' and a run's replacements'.
+    pub kept: Kept,
     /// What the lexer and parser reported.
     pub diagnostics: Diagnostics,
     /// What the parser reported for the documentation examples, where
@@ -310,6 +348,37 @@ pub struct ProgramSources {
     pub trees: SourceTrees,
 }
 
+/// Names shared by diagnostics, test selection and native inventories.
+/// Reserve literal names first, including any that look like escaped paths.
+pub fn source_names(paths: &[SourcePath]) -> Vec<String> {
+    if let Some(names) = paths
+        .iter()
+        .map(|source| source.path.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+    {
+        return names;
+    }
+    let mut reserved: std::collections::HashSet<_> = paths
+        .iter()
+        .filter_map(|source| source.path.to_str())
+        .map(str::to_owned)
+        .collect();
+    paths
+        .iter()
+        .map(|source| {
+            if let Some(name) = source.path.to_str() {
+                return name.to_owned();
+            }
+            // OS string debug formatting quotes the path and escapes its bytes.
+            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            while !reserved.insert(escaped.clone()) {
+                escaped.push('>');
+            }
+            escaped
+        })
+        .collect()
+}
+
 impl ProgramSources {
     /// Discovers a program's sources and reads their bytes once.
     pub fn read(roots: &[SourcePath]) -> Result<Self, ExitCode> {
@@ -322,12 +391,8 @@ impl ProgramSources {
         progress::begin(Phase::Reading);
         let files = paths
             .iter()
-            .map(|source| {
-                Ok((
-                    source.path.display().to_string(),
-                    read_source(&source.path)?,
-                ))
-            })
+            .zip(source_names(paths))
+            .map(|(source, name)| Ok((name, read_source(&source.path)?)))
             .collect::<Result<Vec<_>, ExitCode>>()?;
         progress::read(files.len());
         Ok(Self {
@@ -469,11 +534,6 @@ fn parse_sources_inner(
     let mut diagnostics = Diagnostics::new();
     let mut example_diagnostics = Diagnostics::new();
     let mut files = Vec::new();
-    let parse_file =
-        |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
-            let (_, parse) = parse_input(sources, file, limits, diagnostics);
-            ParsedFile::new(file, &parse).with_source(sources.file(file).clone())
-        };
     for (name, bytes) in &inputs.files {
         let file = match replaced {
             Some((replaced, text)) if replaced == name => sources.add(name, text),
@@ -484,7 +544,9 @@ fn parse_sources_inner(
             eprintln!("hgl: {error}");
             ExitCode::from(EXIT_FAILED)
         })?;
-        let mut parsed = parse_file(&sources, file, limits, &mut diagnostics);
+        let entry = Entry::SourceFile;
+        let tree = parse_file(&sources, file, entry, limits, &mut diagnostics);
+        let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         if examples != Examples::Unread {
             let sink = match examples {
                 Examples::Apart => &mut example_diagnostics,
@@ -500,61 +562,124 @@ fn parse_sources_inner(
         }
         files.push(parsed);
     }
+    check_owners(&inputs.trees, &files, &mut diagnostics);
+    // TST-18: a file that owns a rejection case declares its module for that
+    // case alone.
+    let owns_case = |file: &ParsedFile| {
+        excluding_rejections
+            && hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root)
+    };
+    check_uses(&inputs.trees, &files, owns_case, &mut diagnostics);
     // A program that brings its own `module core` is checked with that
     // one: this is how core itself is checked. A file whose `module core`
     // line is annotated owns a rejection case and is omitted from the
     // surviving source (TST-18), so it does not supply Core for surviving
     // files (UNIT-11).
-    let has_core = files.iter().any(|file| {
-        declared_module(file).as_deref() == Some(CORE_MODULE)
-            && (!excluding_rejections
-                || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
-    });
+    let has_core = files
+        .iter()
+        .any(|file| declared_module(file).as_deref() == Some(CORE_MODULE) && !owns_case(file));
     progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
-    if !has_core && let Some(base) = core() {
-        let core = base.attach(&mut sources);
-        supplied = core.len();
-        files.extend(core);
-    } else if !has_core {
-        for (name, text) in hgl_analyser::CORE_FILES {
-            let file = match sources.add_supplied(name, text) {
-                Ok(file) => file,
-                Err(error) => {
+    if !has_core {
+        let core = match core() {
+            Some(base) => base.attach(&mut sources),
+            None => read_core(&hgl_analyser::CORE_FILES, &mut sources, &mut diagnostics).map_err(
+                |error| {
                     progress::end();
                     eprintln!("hgl: {error}");
-                    return Err(ExitCode::from(EXIT_FAILED));
-                }
-            };
-            // The limits given are for the program's own source. Core's
-            // files are the compiler's, and are read under the default
-            // ones whatever the program is held to.
-            let mut supplied_diagnostics = Diagnostics::new();
-            let mut parsed = parse_file(&sources, file, Limits::DEFAULT, &mut supplied_diagnostics);
-            parsed.compiler_supplied = true;
-            parsed.omit = supplied_omissions(&parsed.root);
-            for diagnostic in supplied_diagnostics.as_slice() {
-                let span = diagnostic.primary.span;
-                if !parsed
-                    .omit
-                    .iter()
-                    .any(|omitted| omitted.start <= span.start && span.end <= omitted.end)
-                {
-                    diagnostics.emit(diagnostic.clone());
-                }
-            }
-            files.push(parsed);
-            supplied += 1;
-        }
+                    ExitCode::from(EXIT_FAILED)
+                },
+            )?,
+        };
+        supplied = core.len();
+        files.extend(core);
     }
     Ok(Parsed {
         sources,
         files,
+        kept: Kept::new(),
         diagnostics,
         example_diagnostics,
         supplied,
         trees: inputs.trees.clone(),
     })
+}
+
+/// LIB-16: a library's modules begin with its name, and a project adds none
+/// to those of a library it uses. A file under a root given on the command
+/// line has no manifest to be held to (LIB-12).
+fn check_owners(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
+    for file in files {
+        let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file)) else {
+            continue;
+        };
+        let Err(message) = tree.owns(&module) else {
+            continue;
+        };
+        let path = ast::SourceFile::cast(file.root.clone())
+            .and_then(|source| source.module_decl()?.path())
+            .expect("a declared module has a path");
+        let at = Location::new(file.file, path.syntax().span());
+        diagnostics.emit(
+            Diagnostic::error(Category::Module, Code::Local(MODULE_OWNER), at, message)
+                .with_rule("LIB-16"),
+        );
+    }
+}
+
+/// LIB-12: a `use` names a module of the file's own manifest, of Core, or of
+/// a library that manifest names. This is the only check: what an exported
+/// declaration reaches is used without an entry, as a file names another
+/// module in a `use` only (UNIT-2, UNIT-3). A module that no file declares is
+/// the analyser's to report, and so is one of a file that `owns_case`: every
+/// other file is read without it. A file under a root given on the command
+/// line has no manifest, and is not checked.
+fn check_uses(
+    trees: &SourceTrees,
+    files: &[ParsedFile],
+    owns_case: impl Fn(&ParsedFile) -> bool,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut owners: HashMap<String, Vec<&Tree>> = HashMap::new();
+    for file in files {
+        if let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file))
+            && !owns_case(file)
+        {
+            owners.entry(module).or_default().push(tree);
+        }
+    }
+    for file in files {
+        let Some(tree) = trees.tree(file.file) else {
+            continue;
+        };
+        let tests = trees.in_tests(file.file);
+        let paths = file
+            .root
+            .children()
+            .filter_map(ast::UseDecl::cast)
+            .filter_map(|import| import.path())
+            .filter(ast::ModulePath::is_complete);
+        for path in paths {
+            let module = path.dotted();
+            let Some(owners) = owners.get(&module) else {
+                continue;
+            };
+            // They differ only where `check_owners` has reported one.
+            if module == CORE_MODULE || owners.iter().any(|owner| tree.may_use(owner, tests)) {
+                continue;
+            }
+            let (message, notes) = tree.refusal(&module, owners[0], trees.all());
+            let mut refused = Diagnostic::error(
+                Category::Module,
+                Code::Local(IMPORT_UNDECLARED_LIBRARY),
+                Location::new(file.file, path.syntax().span()),
+                message,
+            )
+            .with_rule("LIB-12");
+            refused.project_lacks_entry = tree.as_library().is_none();
+            diagnostics.emit(notes.into_iter().fold(refused, Diagnostic::with_note));
+        }
+    }
 }
 
 /// UNIT-1, UNIT-11: only a complete path can supply a module to assembly.
@@ -575,15 +700,4 @@ fn declared_modules(files: &[ParsedFile]) -> usize {
         .filter_map(declared_module)
         .collect::<std::collections::BTreeSet<_>>()
         .len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::CoreBase;
-
-    /// UNIT-11: never publish a partial base or hide a front-end report.
-    #[test]
-    fn a_report_disables_the_whole_base() {
-        assert!(CoreBase::read(&[("ok", "module core\n"), ("bad", "module \n")]).is_none());
-    }
 }

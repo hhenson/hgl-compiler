@@ -35,11 +35,11 @@
 use hgl_analyser::hir::{Argument, ExprKind};
 use hgl_analyser::written::WrittenView;
 use hgl_analyser::{
-    Argument as GenericArgument, Detail, ImportKind, ParsedFile, Program, RUN_CONFIG, Type,
+    Argument as GenericArgument, Detail, GenericKind, ImportKind, ParsedFile, Program, RUN_CONFIG,
+    Signature, Type,
 };
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, SyntaxKind, SyntaxNode};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceMap, Span};
 
 /// One replacement, as the command line gives it: `upto=5`.
@@ -100,16 +100,7 @@ fn one_expression(replacement: &Replacement, limits: Limits) -> Result<(), Strin
         .add(format!("the value of `{name}`"), format!("({value})"))
         .map_err(|error| error.to_string())?;
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let parse = hgl_parser::parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::Statements,
-        limits,
-        &mut diagnostics,
-    );
+    let parse = hgl_parser::parse_file(&sources, file, Entry::Statements, limits, &mut diagnostics);
     if let Some(first) = diagnostics.as_slice().first() {
         return Err(format!(
             "the value of `{name}`, `{value}`, is not one HGL expression: {}",
@@ -154,7 +145,11 @@ fn one_expression(replacement: &Replacement, limits: Limits) -> Result<(), Strin
 /// What stands before an argument added at the `)` at `close`: nothing
 /// after the `(` of an empty list or after a trailing comma, and a
 /// comma otherwise.
-fn separator(root: &SyntaxNode, close: u32) -> Result<&'static str, String> {
+fn separator(
+    root: &SyntaxNode,
+    close: u32,
+    changes: &[(Span, String)],
+) -> Result<&'static str, String> {
     let unread = || "the run statement could not be read for a replacement".to_string();
     let token = root
         .token_at_offset(close.into())
@@ -163,7 +158,12 @@ fn separator(root: &SyntaxNode, close: u32) -> Result<&'static str, String> {
         .ok_or_else(unread)?;
     let mut before = token.prev_token();
     while let Some(token) = &before {
-        if !token.kind().is_trivia() {
+        // RUN-2, GEN-8c, GEN-8d: moving named values into the generic prefix
+        // can leave no argument before the one we are adding.
+        let removed = changes.iter().any(|(span, text)| {
+            text.is_empty() && (span.start..span.end).contains(&token.span().start)
+        });
+        if !token.kind().is_trivia() && !removed {
             break;
         }
         before = token.prev_token();
@@ -230,7 +230,7 @@ impl Written<'_> {
             }
         }
         if !added.is_empty() {
-            let separator = separator(root, self.close)?;
+            let separator = separator(root, self.close, changes)?;
             changes.push((
                 Span::empty(self.close),
                 format!("{separator}{}", added.join(", ")),
@@ -310,9 +310,86 @@ impl EntryCall {
     }
 }
 
-/// The generic arguments of an entry's call that the application left
-/// to be inferred, as text to write after the entry's name, and where
-/// that is: `<i64>` for `echo(value: 3)`. `None` where the call infers
+/// GEN-8c: a label on the call itself can supply a generic value. A label
+/// inside a nested call belongs to that other call.
+fn named_slot(argument: &SyntaxNode, signature: &Signature) -> Option<usize> {
+    let mut tokens = argument
+        .children_with_tokens()
+        .filter(|item| !item.kind().is_trivia());
+    let name = tokens.next()?.into_token()?;
+    if tokens.next()?.kind() != SyntaxKind::Colon {
+        return None;
+    }
+    signature.generics.iter().position(|generic| {
+        matches!(generic.kind, GenericKind::Value(_)) && generic.name == name.text()
+    })
+}
+
+/// GEN-8c: keep trailing named values in place. A named value before
+/// an inferred type must move into the positional prefix to reach that
+/// type. Remove its original entry and one separator, preserving the
+/// spans of ordinary arguments for the replacement pass.
+fn generic_prefix(
+    call: &SyntaxNode,
+    signature: &Signature,
+    count: usize,
+    edits: &mut Vec<(Span, String)>,
+) -> usize {
+    let lists = || {
+        call.children().filter(|list| {
+            matches!(
+                list.kind(),
+                SyntaxKind::ArgList | SyntaxKind::OperatorConfig
+            )
+        })
+    };
+    let mut named = vec![false; count];
+    for argument in lists().flat_map(|list| list.children()) {
+        if let Some(slot) = named_slot(&argument, signature).and_then(|index| named.get_mut(index))
+        {
+            *slot = true;
+        }
+    }
+    let end = named
+        .iter()
+        .rposition(|given| !given)
+        .map_or(0, |last| last + 1);
+    if !named[..end].contains(&true) {
+        return end;
+    }
+    for list in lists() {
+        let moved = |arg: &SyntaxNode| named_slot(arg, signature).is_some_and(|slot| slot < end);
+        let mut arguments = list.children();
+        let Some(first) = arguments.find(|arg| !moved(arg)) else {
+            let span = list.span();
+            // EXPR-10: empty configuration braces are invalid.
+            let remove = if list.kind() == SyntaxKind::OperatorConfig {
+                span
+            } else {
+                Span::new(span.start + 1, span.end - 1)
+            };
+            edits.push((remove, String::new()));
+            continue;
+        };
+        if let Some(start) = list.first_child().filter(|arg| *arg != first) {
+            edits.push((
+                Span::new(start.span().start, first.span().start),
+                String::new(),
+            ));
+        }
+        let mut previous = first.span().end;
+        for arg in arguments {
+            if moved(&arg) {
+                edits.push((Span::new(previous, arg.span().end), String::new()));
+            }
+            previous = arg.span().end;
+        }
+    }
+    end
+}
+
+/// Edits that make inferred generic arguments explicit in the entry call,
+/// such as inserting `<i64>` in `echo(value: 3)`. `None` where the call infers
 /// none: the entry has no generic parameter, or the application wrote
 /// its arguments.
 ///
@@ -329,7 +406,7 @@ pub(crate) fn inferred_generics(
     files: &[ParsedFile],
     program: &Program,
     path: &str,
-) -> Option<(u32, String)> {
+) -> Option<Vec<(Span, String)>> {
     let application = program.modules.iter().find(|module| module.path == path)?;
     let run = application.run_body.as_ref()?;
     let imports = &application
@@ -345,18 +422,38 @@ pub(crate) fn inferred_generics(
         .iter()
         .find(|parsed| parsed.file == run.call.at.file)?
         .root;
-    // `echo(value: 3)` is a call of a name. One that writes its
-    // generic arguments, `echo<i64>(value: 3)`, is another kind of
-    // node, and is left as it is.
+    // RUN-2, GEN-8.2: a typed call can still infer a suffix. Insert it
+    // after the last written argument, ahead of any trailing comma.
     let call = root.descendants().find(|node| {
         let range = node.text_range();
-        node.kind() == SyntaxKind::CallExpr
-            && u32::from(range.start()) == run.call.at.span.start
+        matches!(
+            node.kind(),
+            SyntaxKind::CallExpr | SyntaxKind::TypedConstructor
+        ) && u32::from(range.start()) == run.call.at.span.start
             && u32::from(range.end()) == run.call.at.span.end
     })?;
-    let name = call
-        .children()
-        .find(|node| node.kind() == SyntaxKind::NameExpr)?;
+    let (after, supplied) = if call.kind() == SyntaxKind::TypedConstructor {
+        let args = call
+            .children()
+            .find(|node| node.kind() == SyntaxKind::GenericArgs)?;
+        (args.last_child()?, args.children().count())
+    } else {
+        let name = call
+            .children()
+            .find(|node| node.kind() == SyntaxKind::NameExpr)?;
+        (name, 0)
+    };
+    let Detail::Callable(signature) = program.modules[entry.module]
+        .details
+        .get(entry.declaration)?
+    else {
+        return None;
+    };
+    let mut edits = Vec::new();
+    let end = generic_prefix(&call, signature, entry.generics.len(), &mut edits);
+    if supplied >= end {
+        return None;
+    }
     let alias = |module, name: &str| {
         if imports.iter().any(|import| {
             import.module == Some(module)
@@ -370,15 +467,18 @@ pub(crate) fn inferred_generics(
             .find(|import| import.module == Some(module) && import.kind == ImportKind::Alias)
             .map(|import| import.name.as_str())
     };
-    let written: Vec<_> = entry
-        .generics
+    let written: Vec<_> = entry.generics[supplied..end]
         .iter()
         .map(|given| given.display_with_aliases(&alias).to_string())
         .collect();
-    Some((
-        u32::from(name.text_range().end()),
-        format!("<{}>", written.join(", ")),
-    ))
+    let suffix = written.join(", ");
+    let insertion = if supplied == 0 {
+        format!("<{suffix}>")
+    } else {
+        format!(", {suffix}")
+    };
+    edits.push((Span::empty(after.span().end), insertion));
+    Some(edits)
 }
 
 /// What was replaced in an application's text.
@@ -423,7 +523,7 @@ pub(crate) fn replaced(
     path: &str,
     arguments: &[Replacement],
     config: &[Replacement],
-    generics: Option<&(u32, String)>,
+    generics: Option<&[(Span, String)]>,
     limits: Limits,
 ) -> Result<(FileId, String, SourceEdits), String> {
     let unread = || format!("the run statement of `{path}` could not be read for a replacement");
@@ -446,10 +546,7 @@ pub(crate) fn replaced(
         .find(|parsed| parsed.file == file)
         .ok_or_else(unread)?
         .root;
-    let mut changes: Vec<(Span, String)> = Vec::new();
-    if let Some((after_name, written)) = generics {
-        changes.push((Span::empty(*after_name), written.clone()));
-    }
+    let mut changes = generics.unwrap_or_default().to_vec();
 
     // The entry's call: `counted(upto: 3)`.
     let ExprKind::Call {
@@ -654,6 +751,10 @@ mod tests {
         "export fn echo<T>(const value: T) -> T {\n",
         "    yield 1s: value\n",
         "}\n",
+        "export fn named<T, U, const N: i64>(const tag: T, const value: U) -> U { yield 1s: value }\n",
+        "export fn middle<T, const N: i64, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
+        "export fn emit<const N: i64, const M: i64 = 2>(const value: i64 = 1) -> i64 { yield 1s: value }\n",
+        "export fn second<T, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
         "export const fn square(n: i64) -> i64 => n * n\n",
         "export fn applied(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
         "    yield 1s: g(n)\n",
@@ -676,8 +777,8 @@ mod tests {
     /// the message that says why they are not.
     fn rewritten(statements: &str, arguments: &[&str], config: &[&str]) -> Result<String, String> {
         let application = format!(
-            "application demo.app\nuse demo.ticks::{{counted, once, echo, square, applied, \
-             tagged, listed, kinded}}\nuse demo.ticks as market\n\
+            "application demo.app\nuse demo.ticks::{{counted, once, echo, second, square, applied, \
+             tagged, listed, kinded, named, middle, emit}}\nuse demo.ticks as market\n\
              const opening: datetime = @2026-01-05T09:30:00Z\n{statements}\n"
         );
         let mut sources = SourceMap::new();
@@ -686,12 +787,9 @@ mod tests {
         let program_files = [("ticks.hgl", TICKS), ("app.hgl", application.as_str())];
         for (name, text) in program_files.into_iter().chain(hgl_analyser::CORE_FILES) {
             let file = sources.add(name, text).unwrap();
-            let tokens = lex(&sources, file, &mut diagnostics);
-            literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-            let parse = hgl_parser::parse(
+            let parse = hgl_parser::parse_file(
                 &sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::DEFAULT,
                 &mut diagnostics,
@@ -718,7 +816,7 @@ mod tests {
             "demo.app",
             &read(arguments),
             &read(config),
-            inferred_generics(&files, &program, "demo.app").as_ref(),
+            inferred_generics(&files, &program, "demo.app").as_deref(),
             Limits::DEFAULT,
         )
         .map(|(_, text, _)| text.lines().skip(4).collect::<Vec<_>>().join(" / "))
@@ -873,6 +971,40 @@ mod tests {
             rewritten("eval echo<i64>(value: 3)", &["value=4"], &[]).unwrap(),
             "eval echo<i64>(value: (4))"
         );
+    }
+
+    /// RUN-2, GEN-8.2: pin the inferred suffix before replacing its evidence.
+    #[test]
+    fn a_partial_entry_keeps_its_inferred_suffix() {
+        let replace = |call| rewritten(call, &["value=3"], &[]).unwrap();
+        let explicit = replace("eval second<i64, f64>(1, 2.5)");
+        assert_eq!(explicit, "eval second<i64, f64>(1, (3))");
+        assert_eq!(replace("eval second<i64>(1, 2.5)"), explicit);
+        assert_eq!(
+            replace("eval second<i64,>(1, 2.5)"),
+            "eval second<i64, f64,>(1, (3))"
+        );
+    }
+
+    /// RUN-2, GEN-8c, GEN-8d: moving a named value to reach an inferred
+    /// type or default may leave an empty list for the replacement.
+    #[test]
+    fn a_named_generic_value_is_not_duplicated() {
+        for (call, expected) in [
+            (
+                "eval named<i64>(1, 2.5, N: 4)",
+                "eval named<i64, f64>(1, (3), N: 4)",
+            ),
+            (
+                "eval middle<i64>(1, 2.5, N: 4)",
+                "eval middle<i64, 4, f64>(1, (3))",
+            ),
+            ("eval emit(N: 4)", "eval emit<4, 2>(value: (3))"),
+        ] {
+            let written = rewritten(call, &["value=3"], &[]).unwrap();
+            assert_eq!(written, expected);
+            assert_eq!(rewritten(&written, &[], &[]).unwrap(), expected);
+        }
     }
 
     /// UNIT-2, TYPE-7, TYPE-18: a value argument is written as source of the

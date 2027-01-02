@@ -1,0 +1,34 @@
+# eval-run: compiler, 3 tests: GEN-39c, GEN-39e rank parents and restart a new specialization.
+module demo.dispatch_choices
+
+abstract struct Item { id: str }
+struct A : Item {}
+struct B : Item {}
+dispatch visits(x: atomic<Item>) -> i64
+impl fn visits<T>(x: atomic<T>) -> i64 requires T in {A, B} {
+    state n: i64 = 0
+    when valid(x) {
+        n += 1
+        return n
+    }
+}
+
+test fresh {
+    let a = A(id: "a")
+    assert eval visits(x: [a, A(id: "b"), B(id: "c"), a]) == [1, 2, 1, 1]
+}
+
+# GEN-39c.3, GEN-41. Distance wins in either declaration order.
+abstract struct Root {}
+abstract struct Shape : Root {}
+abstract struct Sided<V> : Shape { sides: V }
+struct Tile : Sided<i64> {}
+dispatch tier(x: atomic<Root>) -> i64
+impl fn tier(x: atomic<Shape>) -> i64 => 1
+impl fn tier<V>(x: atomic<Sided<V>>) -> i64 => 2
+test near { assert eval tier(x: [Tile(sides: 4)]) == [2] }
+
+dispatch reversed(x: atomic<Root>) -> i64
+impl fn reversed<V>(x: atomic<Sided<V>>) -> i64 => 2
+impl fn reversed(x: atomic<Shape>) -> i64 => 1
+test near_reversed { assert eval reversed(x: [Tile(sides: 4)]) == [2] }

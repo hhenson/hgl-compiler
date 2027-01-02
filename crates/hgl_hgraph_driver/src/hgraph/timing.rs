@@ -39,6 +39,15 @@ impl Timing {
         });
     }
 
+    /// A runtime library is ready for a toolchain: `taken` from the kept
+    /// ones, or built. The time holds the key and the copies too, so that
+    /// a cold and a warm run compare (#4138).
+    pub(super) fn library(self, taken: bool) {
+        let kind = if taken { "taken" } else { "built" };
+        let elapsed = self.clock.elapsed().as_millis();
+        self.write(|out| writeln!(out, "runtime-{kind}\t{elapsed}"));
+    }
+
     pub(super) fn header(self) {
         let end = self.start + self.clock.elapsed().as_millis();
         self.write(|out| writeln!(out, "header\t{}\t{end}", self.start));

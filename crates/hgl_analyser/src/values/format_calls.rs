@@ -120,7 +120,7 @@ impl Typer<'_> {
         else {
             return;
         };
-        if pattern.value.ty == Type::Unknown || matches!(pattern.value.kind, ExprKind::Unread) {
+        if pattern.value.ty.is_untold() || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
         let source = self.checked_operand(sites, index);
@@ -197,6 +197,7 @@ impl Typer<'_> {
             return;
         };
         let clock = renderer.clock_argument(arguments);
+        let mut needs_cycle = false;
         let mut used = vec![false; arguments.len()];
         let mut conversions = vec![None; arguments.len()];
         let mut next_position = 0;
@@ -205,6 +206,8 @@ impl Typer<'_> {
             let Piece::Place(place) = part else {
                 continue;
             };
+            // FMT-9: only a parsed place can introduce the implicit clock.
+            needs_cycle |= place.name == "engine_time" && clock.is_none();
             // TST-3 temporarily reads an eval's target as composition,
             // but its trace cells and const operands remain value code.
             if place.name == "engine_time"
@@ -255,7 +258,7 @@ impl Typer<'_> {
             };
             let effective = payload.unwrap_or(ty);
             let text_type = not_null(Some(effective)).unwrap_or(effective);
-            if names_parameter(effective) || effective == &Type::Unknown {
+            if names_parameter(effective) || effective.is_untold() {
                 continue;
             }
             if place.marked && payload.is_none() {
@@ -342,6 +345,7 @@ impl Typer<'_> {
         }
         *planned = Some(Box::new(TextCall {
             pattern: text.to_string(),
+            needs_cycle,
             conversions: conversions.into_boxed_slice(),
         }));
     }
@@ -650,7 +654,9 @@ const fn show() -> str => format(P, 1)
         .observe(Some(&reports), crate::selections::Part::Body);
     let expected = Type::Scalar(Scalar::Str);
     let mark = typer.mark();
-    let (_, clean) = typer.trial_expression(&call, &expected).unwrap();
+    let (_, clean) = typer
+        .trial_reading(&call, &expected, super::read_state::ExpressionFit::Value)
+        .unwrap();
     assert!(clean);
     assert_eq!(program.pattern_mark(), 1);
     // GEN-5: verify the journal itself, before any grouping by source.

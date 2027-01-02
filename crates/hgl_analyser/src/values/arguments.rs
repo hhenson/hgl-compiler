@@ -3,19 +3,20 @@
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
 use super::call_terms::{CallKeys, OperatorOptions, options_of};
-use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
+use super::operands::{argument_place, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
 use crate::declared::MemberTypes;
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
+use crate::near_names::{among_call, call_site};
 use crate::program::Program;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Category, Location, Severity};
+use hgl_diagnostics::{Category, Location, Section, Severity};
 
 use super::Typer;
 use super::dependent_packs::given_generic;
@@ -27,7 +28,7 @@ use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
-use super::unification::bare_parameter;
+use super::unification::whole_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -102,6 +103,17 @@ pub(super) fn tuple_named_parameter(
         .filter(|(i, p)| supplied(*i) && p.pack.is_none())
         .map(|(_, p)| &p.ty);
     tuple_decides_names(inputs, signature.generics[generic].at).then_some(slot)
+}
+
+/// How much a declaration can check before the spread supplies its entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpreadCheck {
+    /// Check only that the names used are bound.
+    Names,
+    /// Check the arguments written before the dependent pack.
+    Prefix,
+    /// A tuple also establishes the pack whose keys are forwarded.
+    Tuple,
 }
 
 /// Pack destinations available after the fixed positional slots.
@@ -182,6 +194,22 @@ impl<'a> Typer<'a> {
         .then_some(source)
     }
 
+    /// FN-19: both assignment and inference leave these entries for the instance.
+    pub(super) fn pending_spread(&self, list: &SourceUse, dependent: bool) -> bool {
+        self.deferred_computed_spread(list) || dependent && self.pending_named_spread(list)
+    }
+
+    /// GEN-7c, FN-19: a dependent pack waits for the callback's keys,
+    /// but the written prefix can already be checked.
+    fn pending_named_spread(&self, list: &SourceUse) -> bool {
+        self.env.inputs.pack_inputs.is_none()
+            && list.spreads().any(|spread| {
+                self.source_local(&spread.ungrouped())
+                    .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+                    .is_some_and(|parameter| parameter.pack == Some(Pack::Named))
+            })
+    }
+
     /// FN-19. Functions and operators use the same declaration-time
     /// spread check. Only braces can supply generics beside a dependent pack.
     pub(super) fn spread_receiver<'s>(
@@ -190,18 +218,36 @@ impl<'a> Typer<'a> {
         unit: &'s crate::Module,
         declaration: usize,
         operator: Option<crate::program::OperatorRef>,
-    ) -> (Option<&'s Type>, bool) {
+    ) -> (Option<&'s Type>, SpreadCheck) {
         let Detail::Callable(signature) = &unit.details[declaration] else {
-            return (None, false);
+            return (None, SpreadCheck::Names);
         };
         if self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none() {
-            return (signature.result.as_ref(), false);
+            return (signature.result.as_ref(), SpreadCheck::Names);
         }
         let braces_only = super::dependent_packs::dependent_slot(unit, signature).is_some();
         let options =
             operator.map(|op| options_of(signature, &self.requirement_candidates(op, true)));
         let spread = self.named_tuple_spread(list, signature, braces_only, options.as_ref());
-        (signature.result.as_ref(), spread.is_some())
+        let check = if spread.is_some() {
+            SpreadCheck::Tuple
+        } else if braces_only && self.pending_named_spread(list) {
+            // EXPR-10, FN-18: check_unreached_parameters diagnoses a
+            // braced duplicate. Reading the ill-placed prefix first
+            // would check the callback against an ordinary parameter.
+            if operator.is_none()
+                && !self
+                    .written_entries(unit, signature, list)
+                    .duplicates
+                    .is_empty()
+            {
+                return (signature.result.as_ref(), SpreadCheck::Names);
+            }
+            SpreadCheck::Prefix
+        } else {
+            SpreadCheck::Names
+        };
+        (signature.result.as_ref(), check)
     }
 
     /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
@@ -536,11 +582,16 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
-            if let Some(index) = bare_parameter(pattern, generics)
+            if let Some(index) = whole_parameter(pattern, generics)
                 && inferred_here[index]
                 && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
             {
-                let later = input(&field.value);
+                // GEN-1c, TYPE-9: compare the payloads. An ordinary
+                // field value already has the payload type.
+                let later = input(&field.value).map(|ty| match (pattern, ty) {
+                    (Type::Atomic(_), Type::Atomic(payload)) => *payload,
+                    (_, ty) => ty,
+                });
                 let widened = self.widened_by(decided, later, &field.value)?;
                 found[index] = Some(Argument::Type(widened));
                 continue;
@@ -572,7 +623,7 @@ impl<'a> Typer<'a> {
             // another field gave its open part a type.
             let partial = source.map_or(&[][..], |source| &source.partial);
             for (pattern, ty) in inputs {
-                if ty == Type::Unknown {
+                if ty.is_untold() {
                     continue;
                 }
                 let ty = without_packs(&pattern, ty, generics, partial);
@@ -618,6 +669,26 @@ impl<'a> Typer<'a> {
         };
         self.assign_dependent(callee, list, slots, takes, aside, routing)
             .0
+    }
+
+    /// Says which names the spreads of the call `list` give, `names`, for its
+    /// unknown names reported after the first `from` (FN-19). A body that is
+    /// read before its packs are known says so of positional packs alone.
+    pub(super) fn note_forwarded(&mut self, from: usize, list: &SourceUse, names: Vec<String>) {
+        if self.results.diagnostics.len() == from || list.spreads().next().is_none() {
+            return;
+        }
+        let known = self.env.inputs.pack_inputs.is_some()
+            || list.spreads().all(|spread| {
+                self.source_local(&spread.ungrouped())
+                    .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+                    .is_some_and(|parameter| parameter.pack == Some(Pack::Positional))
+            });
+        if known {
+            let site = call_site(list.owner, list.used);
+            let reports = &mut self.results.diagnostics;
+            reports.name_forwarded(from, site, names);
+        }
     }
 
     /// A dependent named pack takes the remaining positional arguments
@@ -670,6 +741,7 @@ impl<'a> Typer<'a> {
         // reported as missing (ERR-9).
         let mut unnamed_field = false;
         let mut arguments = Vec::new();
+        let reported = self.results.diagnostics.len();
         let entries = self.call_entries(list);
         // EXPR-2 and EXPR-10: braces can name an ordinary slot, but the
         // parentheses' positional arguments still start at the first
@@ -691,7 +763,7 @@ impl<'a> Typer<'a> {
         };
         // FN-19: written arguments bind first. Forwarded names then
         // bind ahead of forwarded positions, which take the slots left.
-        let computed = self.deferred_computed_spread(list);
+        let computed = self.pending_spread(list, dependent.is_some());
         let spreads = if computed {
             Vec::new()
         } else {
@@ -851,13 +923,26 @@ impl<'a> Typer<'a> {
                             }
                         }
                         None => {
-                            self.results.diagnostics.emit(error(
-                                Category::Name,
-                                codes::ARGUMENT_UNKNOWN,
-                                name_at,
-                                format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
-                                if configuration { "FN-18" } else { "EXPR-2" },
-                            ));
+                            // After the function a name is one of its own.
+                            let section = if brace {
+                                Section::Braces
+                            } else {
+                                Section::Arguments
+                            };
+                            let among = (brace || !function_given).then(|| {
+                                let call = (list.owner, list.used);
+                                among_call(&callee.text, None, call, section)
+                            });
+                            self.results.diagnostics.emit(
+                                error(
+                                    Category::Name,
+                                    codes::ARGUMENT_UNKNOWN,
+                                    name_at,
+                                    format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
+                                    if configuration { "FN-18" } else { "EXPR-2" },
+                                )
+                                .seeking(text, among),
+                            );
                             None
                         }
                     }
@@ -887,12 +972,23 @@ impl<'a> Typer<'a> {
                 (key, entry)
             });
             arguments.push(Assigned {
+                omitted: false,
                 slot,
                 pack,
                 name,
                 value,
                 forwarded,
             });
+        }
+        if !computed && self.results.diagnostics.len() != reported {
+            let keys = arguments.iter().filter_map(|one| one.forwarded.as_ref());
+            let names: Vec<String> = keys
+                .filter_map(|(key, _)| match key {
+                    hir::PackKey::Name(name) => Some(name.clone()),
+                    hir::PackKey::Position(_) => None,
+                })
+                .collect();
+            self.note_forwarded(reported, list, names);
         }
         for (index, slot) in slots.iter().enumerate() {
             if slot.required
@@ -1242,7 +1338,8 @@ impl<'a> Typer<'a> {
             // FN-17: a parameter whose type was rejected may take a function.
             Some((
                 Slot {
-                    ty: Type::Unknown, ..
+                    ty: Type::Unknown | Type::Hole,
+                    ..
                 },
                 _,
             )) if self.deferred_function(node) => self.unknown_operand(node),
@@ -1278,12 +1375,6 @@ impl<'a> Typer<'a> {
                     } else {
                         self.read_source(node, Some(&ordinary))
                     }
-                } else if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
-                    // TST-5, TYPE-9: eval selects its target in graph mode,
-                    // but a constructor in a trace cell builds an ordinary
-                    // value. Shape its literals with the held field type.
-                    let ordinary = ordinary_place(self.env.program, &slot.ty);
-                    self.read_source(node, argument_place(&ordinary, node))
                 } else {
                     let place = argument_place(&slot.ty, node);
                     // FN-12, TYPE-10: a block or branch can supply an
@@ -1412,11 +1503,10 @@ impl<'a> Typer<'a> {
     /// itself, and calls `report` where that is nothing (ERR-9).
     fn unread_unless_reported(&mut self, node: &SourceUse, report: impl FnOnce(&mut Self)) -> Expr {
         let reported = self.results.diagnostics.len();
-        let read = self.unknown_operand(node);
-        // A type that is not known has been reported where it was lost,
-        // but for a form that has none of its own.
-        let known = !matches!(read.ty, Type::Unknown) || takes_its_type(node);
-        if self.results.diagnostics.len() == reported && known {
+        // TST-5: an open place can suppress a contextual error even
+        // when the expression supplies no type of its own.
+        self.unknown_operand(node);
+        if self.results.diagnostics.len() == reported && !self.explained(node.at(), 0) {
             report(self);
         }
         unread_at(node)
@@ -1479,6 +1569,26 @@ impl<'a> Typer<'a> {
             return held_type(self.env.program, given);
         }
         given.clone()
+    }
+
+    /// GEN-5c.6: a window or atomic given as a literal entry keeps its
+    /// connection. TYPE-10's size exception belongs to the parameter itself.
+    pub(super) fn lifted_entry(&self, value: &Expr, expected: &Type) -> bool {
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// EXPR-33, FN-12: the type of the value that lifting passes for `entry`,
+    /// an entry of a set or a dictionary that is a call: an `atomic<V>` is
+    /// its V, and a window the list of its values.
+    pub(super) fn passed_entry(&self, entry: &Expr) -> Type {
+        self.inferred_from(true, entry, Takes::Parameters)
+    }
+
+    /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
+    pub(super) fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        self.lifted_entry(value, expected) || self.lifted_fixed_list(expected, value)
     }
 
     /// TYPE-10, GEN-5d: check size against the connection itself or,
@@ -1613,11 +1723,14 @@ impl<'a> Typer<'a> {
             && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
         // TYPE-14, TST-5: each publication of T can replay at a T? input.
-        // Preserve the trace's original cell type and notation.
+        // Preserve the trace's original cell type and notation. The cells are
+        // compared, as an `atomic<V>` publishes a V and no `delta<V>`: it is
+        // no V as a connection, and its trace is none of a V (TYPE-9).
         let nullable_trace = traced
             && matches!(
-                (slot.ty.trace_payload(), value.ty.trace_payload()),
-                (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
+                (slot.ty.trace_payload(), &value.ty),
+                (Some(Type::Nullable(payload)), Type::Trace { cell, .. })
+                    if Type::trace_cell((*payload).clone()) == **cell
             );
         if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value)) {
             value
@@ -1635,13 +1748,6 @@ impl<'a> Typer<'a> {
                 // held to the declared `atomic<...>` boundary (EXPR-5).
                 let expected = field_value_type(&slot.ty);
                 self.fit(value, &expected, &place)
-            } else if self.modes.graph() && self.env.testing() && !self.admits(&slot.ty, &value.ty)
-            {
-                // TST-5, TYPE-9: a bound field value in a trace cell fits
-                // the same held type as a literal. Delta arguments retain
-                // their written types in ordinary_place.
-                let ordinary = ordinary_place(self.env.program, &slot.ty);
-                self.fit(value, &ordinary, &place)
             } else {
                 self.fit(value, &slot.ty, &place)
             }
@@ -1730,7 +1836,9 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
                 taken.iter().map(move |given| (&generic.kind, given))
             })
             .all(|pair| match pair {
-                (GenericKind::Value(_), Argument::Type(ty)) => matches!(ty, Type::Unknown),
+                (GenericKind::Value(_), Argument::Type(ty)) => {
+                    matches!(ty, Type::Unknown | Type::Hole)
+                }
                 (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
                 (_, Argument::Constant(_)) => false,
             })
@@ -1804,6 +1912,23 @@ impl<'a> Typer<'a> {
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
+        // ERR-14, FN-19: the name of a pack entry gives the entry's endpoint.
+        if self.modes.hook().is_some()
+            && let Some(local) = self.held_entry_named(&named)
+            && let Some(entry) = self.entry_endpoint(local, at)
+        {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+            return Expr {
+                ty: Type::Endpoint(Box::new(entry.ty.clone())),
+                kind: ExprKind::ChildEndpointOf(Box::new(entry)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {

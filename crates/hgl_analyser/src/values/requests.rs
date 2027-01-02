@@ -11,17 +11,20 @@ use super::fit::{
     fitted_input_pattern, fixed_list_for_parameter, negated, no_context, open, placed, whole,
 };
 use super::held::held_type;
-use super::inference::{Misfit, defaulted_argument, infer_from_place, mentions, widening_input};
+use super::inference::{
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions,
+    settle_argument_tuples, widen_inputs,
+};
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
 use super::requirements::{intersect_results, result_sets, trial_arguments};
-use super::shared_packs::with_written_packs;
+use super::shared_packs::{entries_by_name, pack_arguments, with_written_packs};
 use super::slots::Takes;
 use super::unification::{
-    already_found, bare_parameter, has_tuple_equation, infer, infer_key_parts, settle_tuple_inputs,
-    type_pack,
+    already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
+    settle_atomic_result, settle_tuple_inputs, type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
@@ -31,7 +34,7 @@ use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::substitution::Specialization;
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
@@ -217,17 +220,55 @@ pub(super) fn written_packs(
 
 /// What the place a call stands in says of the operator's generic
 /// parameters (GEN-2). The candidate can resolve a result parameter
-/// from its own inputs where the place leaves its type open.
+/// from its own inputs where the place leaves its type open. Of `supplied`,
+/// the type of each input known, one that decides the `T` of an `atomic<T>`
+/// result as a nullable goes before an `i64?` place (TYPE-9).
 pub(super) fn from_place(
     public: &Signature,
     expected: Option<&Type>,
+    supplied: &[Option<&Type>],
     found: &mut [Option<Argument>],
 ) {
-    if let (Some(result), Some(expected)) = (&public.result, expected)
-        && !no_context(expected)
-    {
-        let _ = infer_from_place(result, expected, false, &public.generics, found);
+    let (Some(result), Some(expected)) = (&public.result, expected) else {
+        return;
+    };
+    if no_context(expected) {
+        return;
     }
+    if let Some(index) = atomic_result_input(public, expected, found) {
+        let mut said = found.to_vec();
+        for (parameter, actual) in public.parameters.iter().zip(supplied) {
+            if let Some(actual) = actual
+                && said[index].is_none()
+            {
+                infer(&parameter.ty, actual, &public.generics, &mut said);
+            }
+        }
+        settle_tuple_inputs(
+            &public_tuples(public, supplied),
+            &public.generics,
+            &mut said,
+        );
+        found[index] = said.swap_remove(index);
+        settle_atomic_result(public, expected, index, found);
+        return;
+    }
+    let _ = infer_from_place(result, expected, false, &public.generics, found);
+}
+
+/// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
+/// could not split.
+fn public_tuples<'a>(
+    public: &'a Signature,
+    supplied: &[Option<&'a Type>],
+) -> Vec<(&'a Type, &'a Type)> {
+    public
+        .parameters
+        .iter()
+        .zip(supplied)
+        .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+        .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+        .collect()
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -239,6 +280,47 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
         }
     }
     inputs
+}
+
+/// The parameters of `public` with a homogeneous pack written out, one for
+/// each entry the call gives it, and what `type_of` says each is given, in
+/// declaration order (GEN-2b, FN-8). The first entry of `xs: ...T` then says
+/// what T is, as an argument of a fixed parameter does, whether it is written
+/// or a spread gives it (FN-19).
+pub(super) fn each_public_input<'a>(
+    public: &Signature,
+    given: &'a [Given],
+    type_of: impl Fn(usize, &'a Given) -> &'a Type,
+) -> (Signature, Vec<Option<&'a Type>>) {
+    let pack = public.parameters.iter().position(|parameter| {
+        parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
+    });
+    let input = |key: &Key| match key {
+        Key::ForwardedPosition(None) => pack,
+        key => key.input_parameter(public),
+    };
+    let mut parameters = Vec::new();
+    let mut supplied = Vec::new();
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let before = parameters.len();
+        for (position, argument) in given.iter().enumerate() {
+            if input(&argument.key) == Some(index) {
+                parameters.push(parameter.clone());
+                supplied.push(Some(type_of(position, argument)));
+            }
+        }
+        if parameters.len() == before {
+            parameters.push(parameter.clone());
+            supplied.push(None);
+        }
+    }
+    let inputs = Signature {
+        generics: public.generics.clone(),
+        parameters,
+        result: public.result.clone(),
+        reference: public.reference,
+    };
+    (inputs, supplied)
 }
 
 /// GEN-8: the same destination can occur directly or as a fallible
@@ -276,14 +358,13 @@ impl<'a> Typer<'a> {
             let Some(actual) = *actual else {
                 continue;
             };
-            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
-                && by_argument[generic]
-                && let Some(Argument::Type(decided)) = &found[generic]
-                && self.widens(decided, actual)
-            {
-                found[generic] = Some(Argument::Type(actual.clone()));
-                continue;
-            }
+            widen_inputs(
+                &[(&parameter.ty, actual)],
+                generics,
+                &by_argument,
+                found,
+                &|a, b| self.widens(a, b),
+            );
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
             // GEN-2b.8: one argument leaves the parts of a key open for another.
             let pattern = &parameter.ty;
@@ -293,16 +374,11 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split.
-        let tuples: Vec<(&Type, &Type)> = public
-            .parameters
-            .iter()
-            .zip(supplied)
-            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
-            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-            .collect();
-        settle_tuple_inputs(&tuples, &public.generics, found);
+        let tuples = public_tuples(public, supplied);
+        settle_argument_tuples(&tuples, generics, found, &mut by_argument);
+        widen_inputs(&tuples, generics, &by_argument, found, &|a, b| {
+            self.widens(a, b)
+        });
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
@@ -341,7 +417,7 @@ impl<'a> Typer<'a> {
 
     /// Whether a result of type `result` meets a request for `expected`, a
     /// `probe` of a requirement taking it as written (GEN-16).
-    fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+    pub(super) fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
         self.admits(expected, result)
             || !probe
                 && (matches!(result, Type::Nullable(_))
@@ -448,7 +524,7 @@ impl<'a> Typer<'a> {
     /// The same for a symbol, which writes no type of its operator's result.
     pub(super) fn lifted_symbol_place(&self, public: &Signature, expected: &Type) -> LiftedPlace {
         let mut found = vec![None; public.generics.len()];
-        from_place(public, Some(expected), &mut found);
+        from_place(public, Some(expected), &[], &mut found);
         self.lifted_place(public, expected, &found)
     }
 
@@ -461,6 +537,7 @@ impl<'a> Typer<'a> {
         own: &[Location],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
+        law: impl Fn(&SourceUse) -> Option<crate::types::Constant>,
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
         self.bind_by_requirement(declaration, &public.generics, packs, found);
@@ -472,8 +549,10 @@ impl<'a> Typer<'a> {
                     return None;
                 };
                 let default = generic_default(self.env.program, declaration, generic)?;
-                let read = self.read_default(&default, ty, (own, found));
-                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                // GEN-18a: settle predicates before reading dependent defaults.
+                let constant = law(&default)
+                    .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
+                let value = defaulted_argument(self, (constant, default.owner), index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },
@@ -521,6 +600,7 @@ impl<'a> Typer<'a> {
             &own_generics,
             packs,
             &mut found,
+            |_| None,
         );
         let mut reflected_bindings = Vec::new();
         let mut asked = said;
@@ -580,13 +660,15 @@ impl<'a> Typer<'a> {
         // as the call resolves it. One that is not of the type as it is
         // declared is reported where it is declared, and is none of the
         // call's.
+        let given = known_arguments(&public.generics, &found, None);
+        let scope = (public.generics.as_slice(), given.as_slice());
         for (index, default) in defaulted {
             let GenericKind::Value(declared) = &public.generics[index].kind else {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
             if let Some(Err(Misfit::Type(described))) =
-                self.unfit_default(&default, &resolved, declared)
+                self.unfit_default(&default, &resolved, declared, scope)
             {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,
@@ -620,7 +702,7 @@ impl<'a> Typer<'a> {
                         let result = with_written_packs(result, &output_map, &written_packs);
                         placed(program.normalize_keys(result), &own_generics)
                     })
-                    .filter(|requested| !matches!(requested, Type::Unknown))
+                    .filter(|requested| !matches!(requested, Type::Unknown | Type::Hole))
             })
             .flatten();
         // GEN-4: an operator "owns ... generic relationships, and
@@ -924,12 +1006,17 @@ impl<'a> Typer<'a> {
             let Some(generic) = type_pack(parameter, &public.generics) else {
                 continue;
             };
-            let entries: Vec<_> = given
+            let values = given
                 .iter()
                 .zip(&slots)
                 .filter(|(_, placed)| **placed == Some(slot))
+                .map(|(argument, _)| argument);
+            let names: Vec<_> = values.clone().map(|value| value.key.name()).collect();
+            let inputs = super::shared_packs::fixed_inputs(&resolved.packs, generic, &names);
+            let entries: Vec<_> = values
+                .zip(inputs)
                 .enumerate()
-                .map(|(position, (argument, _))| {
+                .map(|(position, (argument, input))| {
                     let key = argument
                         .key
                         .name()
@@ -938,7 +1025,7 @@ impl<'a> Typer<'a> {
                         });
                     // GEN-3, GEN-4, EXPR-5: supply the leading places
                     // before deciding if the public pack is known.
-                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
+                    let ty = input
                         .map(|ty| self.without_empty_splices_in(ty))
                         .unwrap_or_else(|| argument.ty().clone());
                     (key, ty)
@@ -1010,7 +1097,7 @@ impl<'a> Typer<'a> {
             .zip(&inferred)
             .zip(generics)
             .filter_map(|((generic, before), value)| {
-                (before.is_none() && !matches!(value, Argument::Type(Type::Unknown))
+                (before.is_none() && !matches!(value, Argument::Type(Type::Unknown | Type::Hole))
                     && !matches!(value, Argument::Constant(c) if matches!(c.value, crate::types::ConstantValue::Unknown)))
                     .then_some(generic.at)
             })
@@ -1205,23 +1292,29 @@ impl<'a> Typer<'a> {
             })
             .map(|(_, generic)| generic.at)
             .collect();
-        for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
+        // FN-8b: the entry that each argument of a value pack takes.
+        let mut entries = vec![None; given.len()];
+        for (pack, taken) in pack_arguments(public, &resolved.packs, &slots) {
+            let names = taken.iter().map(|&at| given[at].key.name());
+            for (&at, entry) in taken.iter().zip(entries_by_name(&pack.keys, names)) {
+                entries[at] = Some((pack, entry));
+            }
+        }
+        let placed = given.iter().zip(&slots).zip(places).zip(entries);
+        for (((argument, slot), place), entry) in placed {
             let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
                 continue;
             };
             if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
                 continue;
             }
-            if let (Some(Place::Pack(_, position)), Some(generic)) =
+            if let (Some(Place::Pack(..)), Some(generic)) =
                 (place, type_pack(parameter, &public.generics))
             {
-                let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
-                else {
+                let Some((pack, entry)) = entry else {
                     continue;
                 };
-                let fits = pack
-                    .types
-                    .get(*position)
+                let fits = (pack.types.get(entry))
                     .is_some_and(|ty| !whole(ty) || self.input_fits(argument, ty, &parameter.name));
                 if !fits {
                     failed.push(public.generics[generic].at);

@@ -13,6 +13,7 @@
 //! [`super::pack_slices`] reads a slice of a pack, which is no value.
 
 use crate::values::call_terms::GivenTerms;
+use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
@@ -98,11 +99,14 @@ impl<'a> Typer<'a> {
         let Some(mut given) = self.row_operands(&written, base) else {
             return unread;
         };
-        if sized && given.iter().any(|part| part.value.ty == Type::Unknown) {
+        if sized && given.iter().any(|part| part.value.ty.is_untold()) {
             // Which elements it takes, and so whether it is fixed, is not known.
             return unread;
         }
-        if !stands || !self.check_connection_read(&given[0].value, Projection::Slice) {
+        if !stands
+            || !self.check_connection_read(&given[0].value, Projection::Slice)
+            || self.rejected_part(&given)
+        {
             return (ExprKind::Unread, ty);
         }
         // GEN-21h: the row's value is what is sliced, and the table above
@@ -216,7 +220,7 @@ impl<'a> Typer<'a> {
         if let Some((kind, ty)) = taken {
             // GEN-8: R is the type of the slice.
             return Some(match result {
-                Some(result) if ty == Type::Unknown => (kind, result),
+                Some(result) if ty.is_untold() => (kind, result),
                 Some(result) if !self.is_written(&result, &ty) => {
                     self.written_mismatch(&result, &ty, call.at());
                     (ExprKind::Unread, Type::Unknown)
@@ -237,8 +241,8 @@ impl<'a> Typer<'a> {
     }
 
     /// The operands of a slice of a program's own type, each read as an
-    /// operand of the call it is (GEN-19f, condition 3). `None` where the
-    /// step is rejected.
+    /// operand of the call it is (GEN-19f, condition 3). `None` where one of
+    /// them is rejected.
     fn slice_operands(&mut self, written: &WrittenSlice<'_>, base: Expr) -> Option<Vec<Given>> {
         let mut given = vec![Given::read(0, written.base.retain(), base)];
         for (key, part) in keys(written) {
@@ -249,7 +253,21 @@ impl<'a> Typer<'a> {
             }
             given.push(operand);
         }
-        Some(given)
+        (!self.rejected_part(&given)).then_some(given)
+    }
+
+    /// ERR-9: whether an end, the step or the option of the slice that gives
+    /// `given` has no type because it is rejected itself, as a name that
+    /// nothing binds is. It then says nothing of the candidates (GEN-5). One
+    /// whose type an instance or a later argument settles is not rejected.
+    fn rejected_part(&self, given: &[Given]) -> bool {
+        // What is sliced is judged before its parts are.
+        given.iter().skip(1).any(|part| {
+            let source = part.source().ungrouped();
+            part.value.ty.is_untold()
+                && (self.reported_within(&source)
+                    || source.is_name() && self.binding(&source).is_none())
+        })
     }
 
     /// EXPR-35, conditions 1 and 4: the operands of core's `slice`, the ends
@@ -474,7 +492,16 @@ impl<'a> Typer<'a> {
                 let waits = self.waits_for_its_place(written, element);
                 let statements = Vec::new();
                 let value = Some(Box::new(base.clone()));
-                return waits.map(|ty| (ExprKind::Block { statements, value }, ty));
+                return waits.map(|ty| {
+                    (
+                        ExprKind::Block {
+                            statements,
+                            value,
+                            returns: false,
+                        },
+                        ty,
+                    )
+                });
             }
         };
         // What is no constant is no fault here, so nothing is reported.
@@ -558,6 +585,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Iteration,
             ty: INTEGER.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         index
     }
@@ -630,6 +658,7 @@ impl<'a> Typer<'a> {
         ExprKind::Block {
             statements,
             value: Some(Box::new(made(kind, ty.clone(), at))),
+            returns: false,
         }
     }
 
@@ -676,7 +705,7 @@ impl<'a> Typer<'a> {
                 self.awaits_instance(inner)
             }
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !self.env.generic_locations().is_empty(),
+            Type::Unknown | Type::Hole => !self.env.generic_locations().is_empty(),
             _ => false,
         }
     }
@@ -708,11 +737,24 @@ impl<'a> Typer<'a> {
 
     /// GEN-21h, condition 3: even an empty structural slice cannot
     /// select through a result. Only the lifted call also rejects a T?.
+    /// Neither form can read a tuple that an atomic holds as a T?.
     fn slice_receiver(&mut self, base: &Expr, node: Written<'_>) -> bool {
         if matches!(
             base.kind,
             ExprKind::NullRead { .. } | ExprKind::Raised { .. }
         ) {
+            self.defer_category(base, node);
+        }
+        // TYPE-9: an atomic of a nullable tuple publishes the null itself,
+        // so no child can be selected, and core's `slice` takes no tuple.
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && matches!(&**payload, Type::Nullable(_))
+            && let row @ Type::Tuple(_) = super::places::owner_shape(payload)
+        {
+            if self.composes(base) {
+                self.reject_connection_read(base.at, &base.ty, row, Projection::Slice);
+                return false;
+            }
             self.defer_category(base, node);
         }
         self.check_connection_read(base, Projection::Children)
@@ -802,7 +844,7 @@ impl<'a> Typer<'a> {
         // What is no constant is no fault here, so nothing of it stands.
         self.take_back(mark, false);
         let made = self.built_slice(base, written, parts, (element, length));
-        if later && !matches!(made, Some((_, Type::Unknown))) {
+        if later && !matches!(made, Some((_, Type::Unknown | Type::Hole))) {
             // GEN-7: the parts have been read and judged, and the instance has
             // the size.
             self.defer_slice(written.node);
@@ -850,7 +892,7 @@ impl<'a> Typer<'a> {
         let Some(given) = self.operands_read(written, positions, parts) else {
             return Some((ExprKind::Unread, Type::Unknown));
         };
-        if !stands {
+        if !stands || self.rejected_part(&given) {
             return Some((ExprKind::Unread, ty));
         }
         // A part can assign a `var`, and the row is what it was before that.
@@ -868,7 +910,14 @@ impl<'a> Typer<'a> {
             return Some((kind, ty));
         }
         let value = Some(Box::new(made(kind, ty.clone(), at)));
-        Some((ExprKind::Block { statements, value }, ty))
+        Some((
+            ExprKind::Block {
+                statements,
+                value,
+                returns: false,
+            },
+            ty,
+        ))
     }
 
     /// Whether `value` is written out, and so is the same wherever it stands.
@@ -920,6 +969,7 @@ fn nothing_of(base: Expr, at: Location) -> ExprKind {
                 kind: LocalKind::Parameter,
                 ty: row,
                 category: ValueCategory::Value,
+                holds: None,
             }],
             statements: vec![Stmt::Return {
                 at,
@@ -929,6 +979,7 @@ fn nothing_of(base: Expr, at: Location) -> ExprKind {
         captures: Vec::new(),
         pack_captures: Vec::new(),
         specialization: AnonymousSpecialization::default(),
+        given: false,
     };
     ExprKind::Call {
         callee: Callee::Anonymous(Box::new(function)),

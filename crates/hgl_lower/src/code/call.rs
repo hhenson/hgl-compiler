@@ -10,7 +10,7 @@
 //! A call that cannot be bound is a [`Call`] too: [`Call::target`] or
 //! [`Call::stop`] says why, and the target reports it in its own words.
 
-use super::{Reads, Value, ValueKind, Values};
+use super::{Reads, Value, Values};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
 use crate::graphs::returning;
@@ -21,7 +21,8 @@ use crate::types::unwidened;
 use crate::wire::{anonymous_arguments, anonymous_signature};
 use hgl_analyser::StoreKeys;
 use hgl_analyser::hir::{
-    AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Value as Literal,
+    AnonymousFunction, Argument as Written, Body, Callee, Expr, ExprKind, LocalId, Raise,
+    Value as Literal,
 };
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Program, Signature, TestCandidateScope,
@@ -179,15 +180,78 @@ pub enum Source {
 pub struct Scoped {
     /// The locals its expression binds.
     pub body: Body,
+    /// UNIT-7. The same lowered, indexed independently of the caller.
+    pub locals: Vec<crate::nodes::Local>,
     /// Whose default it is, so that a target can end a default that calls
     /// its own function ([`Pending::expanding`]).
     pub of: Expanding,
+    /// ERR-5, ERR-12. Its first read that can raise.
+    pub raises: Option<DefaultRead>,
 }
 
 impl Scoped {
-    /// UNIT-7. Bindings of this default, indexed independently of the caller.
-    pub fn locals(&self) -> Vec<crate::nodes::Local> {
-        super::locals(&self.body)
+    /// That of `default`, whose locals are those of `body`.
+    fn of(program: &Program, default: &Expr, body: Body, of: Expanding) -> Self {
+        Self {
+            locals: super::locals(program, &body),
+            body,
+            of,
+            raises: DefaultRead::of(default),
+        }
+    }
+}
+
+/// The most defaults of fields that are lowered inside one. Each construction is written out
+/// with its defaults, so a chain of structs that each make two of the one before doubles at
+/// each step. No value has more parts than this in the Rust target either. That target counts
+/// too: a function written in place is lowered where it is written, apart from what is around it.
+pub const MOST_DEFAULTS: usize = 1024;
+
+/// Why the default of a field is not written out (TYPE-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endless {
+    /// It makes a struct that takes this same default, so it has no end.
+    Itself,
+    /// The defaults inside one another are more than are written out, though they end.
+    Count,
+}
+
+/// ERR-5, ERR-12. A read in a default that raises a failure or a null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultRead {
+    /// Where the value read is.
+    pub at: Location,
+    /// The function that declares the default gives a `result`, so that the analyser
+    /// has the failure as that function's own.
+    pub returns: bool,
+}
+
+impl DefaultRead {
+    /// The first such read in the default `value`. One that is recorded as the declaring
+    /// function's own comes before any other.
+    pub fn of(value: &Expr) -> Option<Self> {
+        let mut first: Option<Self> = None;
+        value.walk(&mut |part| {
+            let (ExprKind::Raised { raise, .. } | ExprKind::NullRead { raise, .. }) = part.kind
+            else {
+                return;
+            };
+            let returns = raise == Raise::Return;
+            if first.is_none_or(|first| returns && !first.returns) {
+                first = Some(Self {
+                    at: part.at,
+                    returns,
+                });
+            }
+        });
+        first
+    }
+
+    /// Whether it is not settled where the failure goes. The caller evaluates the
+    /// default, and the analyser has the function that declares it. Where either of the
+    /// two gives a `result`, `caller` for the first, these can disagree (ERR-5).
+    pub fn unsettled(self, caller: bool) -> bool {
+        caller || self.returns
     }
 }
 
@@ -226,8 +290,8 @@ pub enum Pass {
 /// An endpoint given to a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lent {
-    /// The callee is a native function, which borrows it until it returns
-    /// (TIME-9). Any other captures it.
+    /// The callee is a native function or candidate, which borrows it until it
+    /// returns (TIME-9, GEN-6). Any other captures it.
     pub native: bool,
     /// The parameter is `var` (FN-15).
     pub writes: bool,
@@ -262,7 +326,9 @@ impl Endpoint {
 }
 
 impl Pass {
-    /// The callee may change what it is given.
+    /// The callee may change the place it is given, which is looked up after
+    /// the last argument. An endpoint that the callee writes is no such place:
+    /// [`Lent::writes`] says so, and it is evaluated in its turn.
     pub fn assigns(self) -> bool {
         matches!(self, Pass::Place { .. } | Pass::CopyBack)
     }
@@ -327,6 +393,12 @@ pub struct Pending {
     pub updating: Cell<bool>,
     /// UNIT-8: the defaults being written, outermost first.
     pub expanding: RefCell<Vec<Expanding>>,
+    /// TYPE-5: how many defaults of fields enclose what is lowered now.
+    open_fields: Cell<usize>,
+    /// TYPE-5: how many were lowered inside the outermost of them, with that one.
+    field_defaults: Cell<usize>,
+    /// EXPR-7: the indexes that the plans of one expression share.
+    pub(super) selectors: super::part::Selectors,
 }
 
 /// What binding a call reads beside the expression.
@@ -382,6 +454,10 @@ impl Reads for Settled {
     fn checked(&self, _: LocalId) -> bool {
         false
     }
+
+    fn plans_parts(&self) -> bool {
+        true
+    }
 }
 
 impl Pending {
@@ -397,12 +473,89 @@ impl Pending {
         let body = default.body();
         let copies = Copies::of(program, &body);
         let values = Values::settled(program, &body, instances, operations, &copies, self);
+        // The default can be made for this call alone. Its indexes are forgotten before it
+        // is dropped, as another expression can then have their addresses.
+        let before = self.selectors.open();
         let value = if recursive {
             values.typed(default)
         } else {
             values.value(default)
         };
+        self.selectors.close(before);
         (body, value)
+    }
+}
+
+impl Values<'_> {
+    /// UNIT-7. The value of `default`, which is that of the parameter or the field `of`,
+    /// with its scope. The flag is true where `of` is being lowered already: the default
+    /// then has no end, and its value stays typed.
+    pub(super) fn scoped(
+        &self,
+        default: &DefaultValue<'_>,
+        of: Expanding,
+    ) -> (Value, Scoped, bool) {
+        let program = self.program;
+        let expanding = &self.calls.pending.expanding;
+        let recursive = expanding.borrow().contains(&of);
+        if !recursive {
+            expanding.borrow_mut().push(of);
+        }
+        let (body, value) = self.calls.pending.lower_default(
+            program,
+            self.calls.instances,
+            self.calls.operations,
+            default,
+            recursive,
+        );
+        if !recursive {
+            expanding.borrow_mut().pop();
+        }
+        (value, Scoped::of(program, default, body, of), recursive)
+    }
+
+    /// UNIT-7, TYPE-5. The same for the default of the field `of`, which a target reads from
+    /// its plan alone: the statements of a block in it are lowered too (CTRL-10). It says why
+    /// the value stays typed, where no target can write it out.
+    pub(super) fn field_scoped(
+        &self,
+        default: &DefaultValue<'_>,
+        of: Expanding,
+    ) -> (Value, Scoped, Option<Endless>) {
+        let pending = self.calls.pending;
+        let open = pending.open_fields.get();
+        let count = if open == 0 {
+            1
+        } else {
+            pending.field_defaults.get() + 1
+        };
+        pending.field_defaults.set(count);
+        let endless = if pending.expanding.borrow().contains(&of) {
+            Some(Endless::Itself)
+        } else {
+            (count > MOST_DEFAULTS).then_some(Endless::Count)
+        };
+        let body = default.body();
+        // As in `lower_default`, its indexes are forgotten before it is dropped.
+        let before = pending.selectors.open();
+        pending.expanding.borrow_mut().push(of);
+        pending.open_fields.set(open + 1);
+        let value = self.aside(|| {
+            let calls = (self.calls.instances, self.calls.operations, pending);
+            super::standing_alone(self.program, calls, &body, Some(&default.ty), |lower| {
+                let values = lower.values();
+                if endless.is_some() {
+                    values.typed(default)
+                } else {
+                    values.value(default)
+                }
+            })
+        });
+        pending.open_fields.set(open);
+        pending.expanding.borrow_mut().pop();
+        pending.selectors.close(before);
+        let scope = Scoped::of(self.program, default, body, of);
+        (value, scope, endless)
     }
 }
 
@@ -421,10 +574,40 @@ impl<'a> Values<'a> {
             program,
             locals: &body.locals,
             reads: &Settled,
+            shown: &[],
             selected_empty: false,
             calls: Calls::of(instances, operations, copies, pending),
         }
     }
+}
+
+/// `expr` of `body` as value code of its own, with the locals that it can read. Its calls
+/// share no choice and no default with another expression.
+pub(crate) fn isolated(
+    lowered: &crate::Lowered,
+    body: &Body,
+    expr: &Expr,
+) -> (Vec<crate::nodes::Local>, Value) {
+    let pending = Pending::default();
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let value = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.values().value(expr)
+    });
+    (super::locals(lowered.program, body), value)
+}
+
+/// FN-3, EXPR-3. The statements of `body`, of a graph, as value code of its own, with the
+/// locals that they can read and write. They share nothing with another statement.
+pub(crate) fn isolated_statements(
+    lowered: &crate::Lowered,
+    body: &Body,
+) -> (Vec<crate::nodes::Local>, super::Block) {
+    let pending = Pending::default();
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let block = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.block(&body.statements)
+    });
+    (super::locals(lowered.program, body), block)
 }
 
 /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
@@ -432,6 +615,11 @@ impl<'a> Values<'a> {
 /// entries that the parameter takes. A generic native declaration can name
 /// its type parameter in `parameter`; the argument has its concrete element.
 pub fn entries_list(parameter: &Type, argument: &Type) -> Option<Type> {
+    // GEN-5d: keep the null when both sides are nullable. Only the
+    // payload of a present list supplies entries (TYPE-10).
+    if let (Type::Nullable(target), Type::Nullable(source)) = (parameter, argument) {
+        return entries_list(target, source).map(|list| Type::Nullable(Box::new(list)));
+    }
     match (unwidened(parameter), argument) {
         (
             Type::List { size: None, .. },
@@ -534,17 +722,8 @@ impl Binding<'_> {
 }
 
 impl Values<'_> {
-    /// A call with its arguments bound (EXPR-2, FN-15, UNIT-8). `None` for a
-    /// call of formatted text, which keeps its form (FMT-3).
-    pub(super) fn call(
-        &self,
-        whole: &Expr,
-        callee: &Callee,
-        arguments: &[Written],
-    ) -> Option<Call> {
-        if hgl_analyser::formatting::renderer(self.program, callee).is_some() {
-            return None;
-        }
+    /// An ordinary call with its arguments bound (EXPR-2, FN-15, UNIT-8).
+    pub(super) fn call(&self, whole: &Expr, callee: &Callee, arguments: &[Written]) -> Call {
         let program = self.program;
         let pending = self.calls.pending;
         // The first call lowered takes both: those inside it look their
@@ -604,7 +783,7 @@ impl Values<'_> {
                 else {
                     call.target = Err(Open::Unread);
                     call.exits = leaves();
-                    return Some(call);
+                    return call;
                 };
                 let instances = self.calls.instances;
                 let mut instance = None;
@@ -618,7 +797,7 @@ impl Values<'_> {
                         let limit = instances.callable_limit(program, callee, arguments);
                         call.instance = Instance::Missing(limit);
                         call.exits = leaves();
-                        return Some(call);
+                        return call;
                     };
                     call.instance = Instance::Made(position);
                 }
@@ -655,7 +834,7 @@ impl Values<'_> {
                 self.bind(&mut call, whole, callee, arguments, &binding, updating);
             }
         }
-        Some(call)
+        call
     }
 
     /// Gives `call` the arguments written and then those left out.
@@ -702,7 +881,7 @@ impl Values<'_> {
         let native = call.declaration.is_some_and(|(module, declaration)| {
             matches!(
                 program.modules[module].declarations[declaration].kind,
-                DeclarationKind::NativeFunction(_)
+                DeclarationKind::NativeFunction(_) | DeclarationKind::NativeCandidate(..)
             )
         });
         let store_key = program
@@ -765,11 +944,13 @@ impl Values<'_> {
                 && (self.calls.copies.places(program, locals, expr).iter())
                     .any(|place| given.contains(place))
             {
-                held = parameter.ty.clone();
+                // A generic native has no instance: its own signature says
+                // `V`, and what the call fits says the type of this call.
+                held = (binding.fits(slot)).unwrap_or_else(|| parameter.ty.clone());
                 Pass::Copy
             } else if parameter.constant && constant_argument(program, expr) {
                 Pass::Constant
-            } else if self.reads.refers(expr) {
+            } else if self.reads.refers(program, locals, expr) {
                 Pass::Refer
             } else {
                 Pass::Value
@@ -785,6 +966,9 @@ impl Values<'_> {
             };
             // ERR-14: a capture passes the selector and reads no payload.
             value.fails &= !captured;
+            if matches!(pass, Pass::Place { .. }) && self.reads.plans_parts() {
+                value.part = self.place_inside(expr).map(Box::new);
+            }
             call.arguments.push(Argument {
                 parameter: slot,
                 value,
@@ -834,39 +1018,31 @@ impl Values<'_> {
                 Some(LeftOut::Default(default)) => {
                     let (module, declaration) = call.declaration.expect("a named default");
                     let of = (module, declaration, declared);
-                    let expanding = &self.calls.pending.expanding;
-                    let recursive = expanding.borrow().contains(&of);
+                    let (value, scope, recursive) = self.scoped(&default, of);
                     if recursive {
                         stop(Stop::Recursive, default.at);
-                    } else {
-                        expanding.borrow_mut().push(of);
-                    }
-                    let (body, value) = self.calls.pending.lower_default(
-                        program,
-                        self.calls.instances,
-                        self.calls.operations,
-                        &default,
-                        recursive,
-                    );
-                    if !recursive {
-                        expanding.borrow_mut().pop();
                     }
                     // EXPR-5, TYPE-14, UNIT-8: null takes the selected
                     // nullable parameter's type. Its generic source type
                     // need not be concrete here.
-                    let held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
+                    let mut held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
                         && matches!(parameter.ty, Type::Nullable(_))
                     {
                         parameter.ty.clone()
                     } else {
                         default.ty.clone()
                     };
-                    let pass = if parameter.constant && constant_argument(program, &default) {
+                    // UNIT-8, TYPE-10: a nullable fixed default supplies
+                    // entries under the same conditions as a written argument.
+                    let pass = if let Some(list) = entries_list(&parameter.ty, &held) {
+                        held = list;
+                        Pass::Entries
+                    } else if parameter.constant && constant_argument(program, &default) {
                         Pass::Constant
                     } else {
                         Pass::Value
                     };
-                    let source = Source::Default(Box::new(Scoped { body, of }));
+                    let source = Source::Default(Box::new(scope));
                     argument(
                         value,
                         crate::simple::fitted_literal(&default),
@@ -880,16 +1056,7 @@ impl Values<'_> {
                 // default to be omitted: it is taken to have a default of
                 // `null`".
                 Some(LeftOut::Null) => {
-                    let value = Value {
-                        at,
-                        ty: parameter.ty.clone(),
-                        fails: false,
-                        changes: false,
-                        null_only: true,
-                        kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
-                        format: None,
-                        element: None,
-                    };
+                    let value = Value::null(at, parameter.ty.clone());
                     let held = parameter.ty.clone();
                     argument(
                         value,

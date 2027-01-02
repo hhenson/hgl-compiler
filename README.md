@@ -9,8 +9,8 @@ The specification is the authority; this project owns no language rule.
 
 [Release 2026.12.8](docs/releases/2026.12.8.md) uses hgraph 0.9.36.
 A project's `hgl.toml` names its sources and libraries. `hgl fetch`,
-`hgl add` and `hgl update` cache the libraries and lock them in
-`hgl.lock`. On hgraph, `is_ok` and `is_err` lift onto a result connection,
+`hgl add` and `hgl update` cache the libraries, with those they use, and
+lock them in `hgl.lock`. `hgl libraries` lists them. On hgraph, `is_ok` and `is_err` lift onto a result connection,
 and value code can hold `any` and `any?`. The parser reads four of the five
 service interface kinds; the checker still reports services as unsupported.
 The [trading desk](examples/trading-desk/README.md) example runs one desk
@@ -107,6 +107,7 @@ in a checkout of this repository:
 
 ```text
 hgl check examples/pricing
+hgl explain type.mismatch
 hgl test examples/pricing --target hgraph
 hgl run examples/pricing --application examples.pricing.backtest
 ```
@@ -148,10 +149,10 @@ corpus and subprocess tests. Both leave the SDK tests and the check
 that needs a current issue list to their own jobs.
 
 On Linux and macOS with `jq`, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
-builds at optimisation level 1 and splits the threads between the analyser
-and the other crates. The smaller of `RUST_TEST_THREADS` and
-`CARGO_BUILD_JOBS` limits compilation and tests. The analyser's deadline checks run
-alone. Cargo runs the documentation tests last.
+builds at optimisation level 1 and shares the threads among up to four test
+programs at a time, the longest first. The smaller of `RUST_TEST_THREADS` and
+`CARGO_BUILD_JOBS` limits compilation and tests. Cargo runs the documentation
+tests last.
 
 With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
 runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt`. The subset in
@@ -165,13 +166,17 @@ Sanitizer builds run the full suite automatically.
 `hgl tokens` prints one token per line with its position, kind, text and, for
 a literal, the value read from it. `hgl tree` prints the syntax tree, one
 node or token per line; `--fragment declarations` or `--fragment statements`
-parses source that has no `module` line. `hgl check` reads a program, every
+parses source that has no `module` line. `hgl format` rewrites files in
+[one layout](docs/architecture/cli.md#formatting), and `--check` only names
+those that would change. `hgl check` reads a program, every
 `.hgl` file under the source roots given, and reports what is wrong with
 its modules, declarations, imports, names and written types; `--modules`
 lists what it found. Editors can use `--json` for codes, severity, UTF-16
 ranges and related locations; `--open-calls` lists the calls of a library
 that a program's own candidates could redirect or that the analyser cannot settle.
-It exits with status 1 when the list has findings. `--deny debug-print`, on `check`,
+It exits with status 1 when the list has findings. `hgl explain` prints the
+rule or the code that a report names, such as `EXPR-5` or `type.mismatch`, from the
+specification this `hgl` was built with. `--deny debug-print`, on `check`,
 `test`, `run`, `emit` and `build`, rejects each call of core's `debug_print`, so that
 a project can keep it out of production code. Core's module, which every program has and every
 module uses with no `use`, is the one `hgl` is built with unless the
@@ -198,7 +203,8 @@ functions are implemented against, and a build compiles and links them
 `hgl run` builds an application of the program and runs it on
 hgraph, the one `--application PATH` names or the only one, and prints
 its output when the run has stopped: a line for each publication of its
-entry's result. An `eval` application is a simulation; a `run` one is in
+entry's result. What the program itself writes to standard output or
+standard error comes out on the same stream, as the run goes. An `eval` application is a simulation; a `run` one is in
 real time, and an interrupt stops it. `--arg NAME=VALUE` replaces an
 argument of the application's entry, and `--config FIELD=VALUE` supplies
 a field of its run's configuration, `start`, `end` or `length`, over the
@@ -230,8 +236,8 @@ and uses CMake and Ninja. See
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
-This source tree writes for hgraph 0.9.41 (`HGRAPH_TAG`), locked to public
-commit `c1fd3d24781cabf96e0528163e1f466497c14ebf` (`HGRAPH_COMMIT`), whose
+This source tree writes for hgraph 0.9.46 (`HGRAPH_TAG`), locked to public
+commit `4e7c87cc45c9d6ee015563eee3044386629a0e4c` (`HGRAPH_COMMIT`), whose
 files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
 its C++ SDK without Arrow from that commit, and records the tag and commit in
 the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release
@@ -240,7 +246,8 @@ made with micromamba where it does not exist. hgraph's scheduler excludes the
 current delivery from pending wakes and withdraws a cancelled wake.
 
 The compiler reports nesting deeper than 100 levels and a syntax tree deeper
-than 500. `--nesting-limit` and `--tree-depth-limit` raise them.
+than 500. `--nesting-limit` and `--tree-depth-limit` raise them. The
+[limits of lowering](docs/architecture/cli.md#limits-of-lowering) have options too.
 
 The specification and core are pinned under `spec/` as submodules; tests read
 HGL from them.

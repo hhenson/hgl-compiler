@@ -344,7 +344,7 @@ instantiate within_list<Square>
 
 # GEN-2d, GEN-10, CTRL-16: a default and a real pack can coexist with a
 # field guard. Neither copying the pack nor reading its key needs a dummy pack.
-const fn configured_pack<T, ...Ps>(x: T, args: ...{Ps}) -> i64 {
+const fn configured_pack<T, ...Ps>(x: T, args: ...{Ps}) -> i64 requires each P in types(Ps) { P == i64 } {
     let n = helper(x)
     for name, value in POINT {
         if T is Shape && name == "missing" { let s: set<T>? = null }

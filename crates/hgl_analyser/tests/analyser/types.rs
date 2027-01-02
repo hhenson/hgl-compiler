@@ -247,7 +247,7 @@ fn types_are_read_wherever_they_are_written() {
         "        let boxed: Box<i64> = Box<i64>(value: 1)\n",
         "        var total: i64\n",
         "        let change = delta<set<i64>>(added: {,})\n",
-        "        let adder = fn(x: i64) -> i64 => x + 1\n",
+        "        let added = (fn(x: i64) -> i64 => x + 1)(1)\n",
         "        return 0\n",
         "    }\n",
         "}\n",
@@ -612,6 +612,47 @@ fn forwarded_packs_too_long_to_sum_are_still_counted() {
     );
 }
 
+/// GEN-2a, GEN-10c.4, GEN-10d: only a struct whose only parameter is a pack
+/// that admits none may be named bare; a flat written application checks every
+/// pack against the `StructType::taken` split (first pack absorbs remainder,
+/// each later pack takes 1), including ranged pack forwarding at declaration.
+#[test]
+fn a_struct_with_several_packs_is_counted_across_all_of_them() {
+    let checked = module(concat!(
+        "struct Columns<...As, ...Bs> { entry: i64 }\n",
+        "struct RequiredFirst<...As{1}, ...Bs{0:1}> { entry: i64 }\n",
+        "struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }\n",
+        "struct NeedsTwo<...As, ...Bs{2}> { entry: i64 }\n",
+        "const fn bare(x: Columns) -> i64 => x.entry\n",
+        "const fn columns_one(x: Columns<i64>) -> i64 => x.entry\n",
+        "const fn bare_required(x: RequiredFirst) -> i64 => x.entry\n",
+        "const fn req_one(x: RequiredFirst<i64>) -> i64 => x.entry\n",
+        "const fn req_two(x: RequiredFirst<i64, str>) -> i64 => x.entry\n",
+        "const fn req_three(x: RequiredFirst<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn capped_one(x: Capped<i64>) -> i64 => x.entry\n",
+        "const fn capped_two(x: Capped<i64, str>) -> i64 => x.entry\n",
+        "const fn capped_three(x: Capped<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn ranged_over<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry\n",
+        "const fn flat_excluded(x: NeedsTwo<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn spread_excluded<...Us{2:3}>(x: NeedsTwo<...Us>) -> i64 => x.entry\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:18 type/generic.argument_count GEN-2",
+            "m.hgl:8:27 type/generic.argument_count GEN-2",
+            "m.hgl:9:21 type/generic.argument_count GEN-2",
+            "m.hgl:11:23 type/generic.argument_count GEN-2",
+            "m.hgl:14:26 type/generic.argument_count GEN-2",
+            "m.hgl:15:37 type/generic.argument_count GEN-2",
+            "m.hgl:16:27 type/generic.argument_count GEN-2",
+            "m.hgl:17:41 type/generic.argument_count GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-3: "Generic applications are invariant by origin and complete
 /// canonical arguments, a value argument by its value (UNIT-13)." Two
 /// applications are one type when their arguments are the same: a
@@ -806,6 +847,7 @@ fn signal_is_the_whole_type_of_an_input() {
             "m.hgl:6:87 type/signal.position TYPE-12",
             "m.hgl:9:15 type/signal.position TYPE-12",
             "m.hgl:9:24 name/name.unknown UNIT-10",
+            "m.hgl:10:16 type/function.value FN-17",
             "m.hgl:10:22 type/signal.position TYPE-12",
         ]
     );
@@ -1525,6 +1567,7 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
         "    i: set<FloatCyclic>,\n",
         "    j: set<Box<f64>>,\n",
         "    k: set<f64?>,\n",
+        "    l: set<result<i64, f64>>,\n",
         ") {}\n",
         "fn good(\n",
         "    a: dict<str, f64>,\n",
@@ -1551,6 +1594,7 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
             "m.hgl:21:12 type/key.unstable TYPE-1",
             "m.hgl:22:12 type/nullable.key TYPE-14",
             "m.hgl:22:12 type/key.unstable TYPE-1",
+            "m.hgl:23:12 type/key.unstable TYPE-1",
         ]
     );
 }
@@ -2002,7 +2046,7 @@ fn named_arguments_follow_their_ordinary_field_uses() {
     );
 }
 
-/// TYPE-14: nullable generic arguments and value-function locals require
+/// TYPE-12, TYPE-14: nullable generic arguments and value-function locals require
 /// an ordinary base, including when a generic argument is used in a delta.
 #[test]
 fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
@@ -2021,7 +2065,7 @@ fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
         checked.summary(),
         [
             "m.hgl:4:30 type/type.not_ordinary TYPE-14",
-            "m.hgl:6:12 type/type.not_ordinary TYPE-14",
+            "m.hgl:6:12 type/type.not_ordinary TYPE-12",
             "m.hgl:10:23 type/type.not_ordinary TYPE-14",
         ]
     );
@@ -2044,7 +2088,7 @@ const fn insert(what: Deal) {
 }
 const fn lookup(what: Deal, book: dict<Instrument, i64>) -> i64 => book[what]
 const fn edit(what: Deal) {
-    var book: dict<Instrument, i64> = []
+    var book: dict<Instrument, i64> = {:}
     book[what] = 1
 }
 fn client(what: atomic<Deal>) -> f64 => marks(what)
@@ -2516,16 +2560,234 @@ fn key_positions_follow_the_receiving_binder() {
     assert!(signature(&checked, "keep").contains("Wrapped<Bond with key {.id}>"));
 }
 
+/// TYPE-25.8, GEN-10 (#4614): a pack passed on gives each of its entries to
+/// the parameter that takes it, so an entry keeps its key parts where that
+/// parameter stands in a key, and drops them where it does not.
+#[test]
+fn key_parts_follow_each_entry_of_a_forwarded_pack() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Inner<A, ...Xs> { first: A\n rest: set<tuple<...Xs>> }\n",
+        "struct Outer<...Ts> { inner: Inner<...Ts> }\n",
+        "struct Shifted<...Ts> { inner: Inner<i64, ...Ts> }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Ends<...Ts, B> { inner: Last<...Ts>\n other: B }\n",
+        "fn second(x: Outer<i64, Bond with key {.id}>) {}\n",
+        "fn first(x: Outer<Bond with key {.id}, i64>) {}\n",
+        "fn both(x: Outer<Bond with key {.id}, Bond with key {.id}>) {}\n",
+        "fn shifted(x: Shifted<Bond with key {.id}>) {}\n",
+        "fn ends(x: Ends<Bond with key {.id}, Bond with key {.id}, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("second", "Outer<i64, Bond with key {.id}>"),
+        ("first", "Outer<Bond, i64>"),
+        ("both", "Outer<Bond, Bond with key {.id}>"),
+        ("shifted", "Shifted<Bond with key {.id}>"),
+        ("ends", "Ends<Bond, Bond with key {.id}, Bond>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
+/// TYPE-25.8, GEN-30 (#4614): `...tuple<...Ts>` inside a pattern gives the
+/// whole pack in each entry, so an entry reaches the key through the last one
+/// too. A pattern that names no such list gives each entry its own place.
+#[test]
+fn key_parts_follow_a_pack_given_whole_inside_a_pattern() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Nested<...Ts> { inner: Last<...tuple<tuple<...Ts>, Ts>> }\n",
+        "struct Each<...Ts> { inner: Last<...tuple<Ts, i64>> }\n",
+        "fn nested(x: Nested<Bond with key {.id}, i64>) {}\n",
+        "fn first(x: Each<Bond with key {.id}, i64>) {}\n",
+        "fn last(x: Each<i64, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("nested", "Nested<Bond with key {.id}, i64>"),
+        ("first", "Each<Bond, i64>"),
+        ("last", "Each<i64, Bond with key {.id}>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
+/// TYPE-25.8, GEN-17 (#4614): `Ts[k]` is the entry that a known `k` selects,
+/// and no other entry reaches a key through it.
+#[test]
+fn key_parts_follow_the_selected_entry_of_a_pack() {
+    let checked = module(concat!(
+        "const SECOND: i64 = 1\n",
+        "struct Bond { id: str }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Indexed<const k: i64, ...Ts> { inner: Last<...tuple<Ts[k], Ts>> }\n",
+        "struct Through<const n: i64, ...Ts> { inner: Indexed<n, ...Ts> }\n",
+        "struct Fixed<...Ts> { items: set<Ts[SECOND]>\n rest: tuple<...Ts> }\n",
+        "fn other(x: Indexed<1, Bond with key {.id}, i64>) {}\n",
+        "fn chosen(x: Indexed<0, Bond with key {.id}, i64>) {}\n",
+        "fn from_end(x: Indexed<-2, Bond with key {.id}, i64>) {}\n",
+        "fn last(x: Indexed<0, i64, Bond with key {.id}>) {}\n",
+        "fn through(x: Through<1, Bond with key {.id}, i64>) {}\n",
+        "fn named(x: Fixed<Bond with key {.id}, Bond with key {.id}>) {}\n",
+        "const LAST: i64 = -(SECOND)\n",
+        "struct Final<...Ts> { items: set<Ts[LAST]>\n rest: tuple<...Ts> }\n",
+        "fn final_entry(x: Final<Bond with key {.id}, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("other", "Indexed<1, Bond, i64>"),
+        ("chosen", "Indexed<0, Bond with key {.id}, i64>"),
+        ("from_end", "Indexed<-2, Bond with key {.id}, i64>"),
+        ("last", "Indexed<0, i64, Bond with key {.id}>"),
+        ("through", "Through<1, Bond, i64>"),
+        ("named", "Fixed<Bond, Bond with key {.id}>"),
+        ("final_entry", "Final<Bond, Bond with key {.id}>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
+/// TYPE-25.8, GEN-10, GEN-17 (#4614): which entry an index selects, and which
+/// parameter takes an argument, is known once each pack is expanded.
+#[test]
+fn key_parts_wait_for_a_pack_yet_to_be_expanded() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Pick<const k: i64, ...Ts> { keys: set<Ts[k]>\n all: tuple<...Ts> }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Third<...Rest> { inner: Pick<2, ...Rest, Bond with key {.id}> }\n",
+        "struct First<...Rest> { inner: Pick<0, ...Rest, Bond with key {.id}> }\n",
+        "struct End<...Rest> { inner: Last<...Rest, Bond with key {.id}> }\n",
+        "struct Start<...Rest> { inner: Last<Bond with key {.id}, ...Rest> }\n",
+        "const fn third(x: Third<i64, i64>) -> Pick<2, i64, i64, Bond with key {.id}> => x.inner\n",
+        "const fn first(x: First<i64, i64>) -> Pick<0, i64, i64, Bond> => x.inner\n",
+        "const fn end(x: End<i64>) -> Last<i64, Bond with key {.id}> => x.inner\n",
+        // LEX-9: start is reserved for the hook.
+        "const fn from_start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("third", "Pick<2, i64, i64, Bond with key {.id}>"),
+        ("first", "Pick<0, i64, i64, Bond>"),
+        ("end", "Last<i64, Bond with key {.id}>"),
+        ("from_start", "Last<Bond, i64>"),
+    ] {
+        let mut fields = Vec::new();
+        hgl_analyser::hir::walk_statements(&common::body(&checked, name).statements, &mut |expr| {
+            if matches!(expr.kind, hgl_analyser::hir::ExprKind::Field { .. }) {
+                fields.push(expr.ty.to_string());
+            }
+        });
+        assert_eq!(fields, [ty], "{name}");
+    }
+}
+
+/// TYPE-25.8 (#4614): the parts are kept through any number of widths of one
+/// struct, whichever field is read last.
+#[test]
+fn key_parts_survive_many_widths_of_one_struct() {
+    let wide = |index: usize| format!("    f{index}: Last<T{}>\n", ", i64".repeat(index));
+    let fields: String = (1..=300).map(wide).collect();
+    let key = "    key: Last<T>\n";
+    for fields in [format!("{key}{fields}"), format!("{fields}{key}")] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n\
+             struct Last<...Xs, A> {{\n    first: tuple<...Xs>\n    rest: set<A>\n}}\n\
+             struct Many<T> {{\n{fields}}}\n\
+             fn held(x: Many<Bond with key {{.id}}>) {{}}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert!(signature(&checked, "held").contains("Many<Bond with key {.id}>"));
+    }
+}
+
+/// GEN-13, TYPE-25.8 (#4614): a struct that applies itself to an ever longer
+/// pack is reported, and the walk to its keys ends.
+#[test]
+fn an_ever_longer_pack_with_key_parts_is_reported() {
+    for field in [
+        "Grown<...Ts, i64>",
+        // Each step gives every entry of the pack to every place.
+        "Grown<...tuple<tuple<...Ts>, Ts>, i64>",
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n\
+             struct Grown<...Ts> {{ rest: list<{field}> }}\n\
+             fn held(x: Grown<Bond with key {{.id}}>) {{}}\n"
+        ));
+        assert!(
+            (checked.findings.iter()).any(|found| found.rule == "GEN-13" || found.rule == "TYPE-6"),
+            "{field}: {}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-18, FMT-5, TEN-9: reflection uses value text, generated HGL uses literals.
+#[test]
+fn reflected_temporal_arguments_use_value_text() {
+    let checked = module(concat!(
+        "struct Day<const D: date> { value: i64 }\n",
+        "struct TimeOfDay<const T: time> { value: i64 }\n",
+        "struct Stamp<const D: datetime> { value: i64 }\n",
+        "struct Term<const T: tenor> { value: i64 }\n",
+        "fn held(a: Day<@2026-01-02>, b: TimeOfDay<@09:30>, c: TimeOfDay<@09:30:00.25>,\n",
+        "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let Detail::Callable(held) = detail(&checked, "held") else {
+        panic!()
+    };
+    let types = &held.parameters;
+    let text: Vec<_> = types.iter().map(|p| p.ty.canonical_spelling()).collect();
+    assert_eq!(
+        text,
+        [
+            "Day<2026-01-02>",
+            "TimeOfDay<09:30:00>",
+            "TimeOfDay<09:30:00.250000>",
+            "Stamp<2026-01-01T23:30:00Z>",
+            "Term<1Y>",
+            "Term<1Y>",
+            "Term<1W1D>"
+        ]
+    );
+    assert_eq!(types[4].ty.identity(), types[5].ty.identity());
+    assert_eq!(types[4].ty, types[5].ty);
+    let source = |index: usize| {
+        hgl_analyser::Argument::Type(types[index].ty.clone())
+            .display_with_aliases(&|_, _| Some("m"))
+            .to_string()
+    };
+    assert_eq!(source(0), "m::Day<@2026-01-02>");
+    assert_eq!(source(2), "m::TimeOfDay<@09:30:00.25>");
+    assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
+}
+
+/// TYPE-18, TYPE-25.6: reflection follows specialized declaration order.
 #[test]
 fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
     let checked = module(concat!(
         "struct Item { z: str\n a: str }\n",
         "struct Box<T> { item: T }\n",
+        "fn direct(x: set<Item with key {.a, type, .z}>) {}\n",
         "fn held(x: set<Box<Item> with key {.item.a, .item.z}>) {}\n",
         "subscribe prices(x: atomic<Item> with key {.z}) -> i64\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, suffix) in [
+        ("direct", " with key {type, .z, .a}>"),
         ("held", " with key {.item.z, .item.a}>"),
         ("prices", "> with key {.z}"),
     ] {
@@ -2535,6 +2797,8 @@ fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
         let ty = &signature.parameters[0].ty;
         let text = hgl_analyser::canonical::canonical(&checked.program, ty).unwrap();
         assert!(text.ends_with(suffix), "{text}");
+        let reflected = ty.reflected_spelling(&checked.program);
+        assert!(reflected.ends_with(suffix), "{reflected}");
     }
     let Detail::Callable(prices) = detail(&checked, "prices") else {
         panic!()
@@ -2786,6 +3050,156 @@ fn a_struct_holding_a_key_decides_its_parts() {
     assert_eq!(common::locals(&checked, "uses")[3..], expected);
 }
 
+/// TYPE-25.7, GEN-2b.8: a call in the body of a candidate or of a function
+/// gives its callee the key that the instance has, through two helpers, for a
+/// struct and for a type argument that the body writes (#4552).
+#[test]
+fn a_helper_of_an_instance_keeps_the_parts_of_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Bucket<T> { items: set<T> }\n",
+        "struct Box<T> { value: T }\n",
+        "const fn marked<T>(items: set<T>) -> dict<T, bool> {\n",
+        "    var held: dict<T, bool> = {:}\n",
+        "    for x in items { held[x] = true }\n",
+        "    return held\n",
+        "}\n",
+        "const fn counted<T>(items: set<T>) -> i64 => len(marked(items))\n",
+        "const fn bucket_of<T>(items: set<T>) -> Bucket<T> => Bucket(items: items)\n",
+        "const fn boxed<T>(value: T) -> Box<T> => Box<T>(value: value)\n",
+        "operator joined<T>(lhs: T, rhs: T) -> T\n",
+        "impl const fn joined<T>(lhs: set<T>, rhs: set<T>) -> set<T> {\n",
+        "    let held = marked(lhs)\n",
+        "    let count = counted(rhs)\n",
+        "    let written = marked<T>(rhs)\n",
+        "    let bucket = bucket_of(lhs)\n",
+        "    for x in lhs { let one = boxed(x) }\n",
+        "    return rhs\n",
+        "}\n",
+        "const fn outer<T>(items: set<T>) -> i64 => counted(items)\n",
+        "const fn by_operator(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => joined(a, b)\n",
+        "const fn by_function(a: set<Bond with key {.id}>) -> i64 => outer(a)\n",
+        "const fn in_tuple(a: set<tuple<str, Bond with key {.id}>>) -> i64 => outer(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, FN-19: a body that gives its pack on is read again with the types
+/// of its instance. A `list<T>` there has no parts of a key, so a callee that
+/// takes its key from one has the T that the declaration gives it (#4552).
+#[test]
+fn a_list_of_keys_gives_a_helper_the_key_of_the_instance() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "const fn empty_like<K>(like: list<K>) -> dict<K, bool> {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return held\n",
+        "}\n",
+        "const fn spread_like<K, ...As>(like: list<K>, args: ...As) -> dict<K, bool> {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return held\n",
+        "}\n",
+        "const fn spread_count<K, ...As>(held: dict<K, bool>, args: ...As) -> i64 => len(held)\n",
+        "const fn spread_inside<K, ...As>(like: list<K>, args: ...As) -> i64 {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return len(held)\n",
+        "}\n",
+        "const fn spread_all<...As>(args: ...As) -> i64 => 1\n",
+        "operator kept<T, ...As>(items: set<T>, args: ...As) -> i64\n",
+        "impl const fn kept<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let direct = empty_like(none_like<T>())\n",
+        "    let spread = spread_like(none_like<T>(), ...args)\n",
+        "    let ordinary = spread_count(empty_like(none_like<T>()), ...args)\n",
+        "    let nested = spread_count(spread_like(none_like<T>(), ...args), ...args)\n",
+        "    let inside = spread_inside(none_like<T>(), ...args)\n",
+        "    let packed = spread_all(spread_inside(none_like<T>(), ...args), ...args)\n",
+        "    return len(direct) + len(spread) + ordinary + nested + inside + packed\n",
+        "}\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => kept(a, 1, \"x\")\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, CTRL-12: each pass of a loop over fields reads the call with the
+/// type of its field, so the key of one pass is not given to another (#4552).
+#[test]
+fn each_field_gives_a_helper_its_own_type() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "struct Before<T> { first: list<T>\n second: list<i64> }\n",
+        "struct After<T> { first: list<i64>\n second: list<T> }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "const fn spread_size<K, ...As>(like: list<K>, args: ...As) -> i64 => len(like)\n",
+        "const fn before<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let row = Before<T>(first: none_like<T>(), second: [1])\n",
+        "    var total = 0\n",
+        "    for name, value in row { total += spread_size(value, ...args) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn after<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
+        "    let row = After<T>(first: [1], second: none_like<T>())\n",
+        "    var total = 0\n",
+        "    for name, value in row { total += spread_size(value, ...args) }\n",
+        "    return total\n",
+        "}\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => before(a, 1) + after(a, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-25.7, GEN-10: a candidate that the instance selects has the key of the
+/// written `Ts[k]`, where only the pack brings its parts (#4552).
+#[test]
+fn a_pack_gives_a_selected_candidate_the_parts_of_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn none_like<K>() -> list<K> => []\n",
+        "operator size_by<K>(like: list<K>) -> i64\n",
+        "impl const fn size_by<K>(like: list<K>) -> i64 {\n",
+        "    var held: dict<K, bool> = {:}\n",
+        "    return len(held)\n",
+        "}\n",
+        "impl const fn size_by(like: list<i64>) -> i64 => 1\n",
+        "const fn member<const k: i64, ...Ts>(items: set<Ts[k]>) -> i64 => size_by<Ts[k]>(none_like<Ts[k]>())\n",
+        "const fn uses(a: set<Bond with key {.id}>) -> i64 => member<0, Bond with key {.id}, i64>(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// COLL-8, COLL-9, MAP-3, TYPE-25: core's own candidates call helpers with the
+/// key of their arguments (#4552).
+#[test]
+fn core_joins_collections_by_the_parts_of_their_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn total(x: i64, y: i64) -> i64 => x + y\n",
+        "const fn sum(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => a + b\n",
+        "const fn rest(a: set<Bond with key {.id}>, b: set<Bond with key {.id}>) -> set<Bond with key {.id}> => a - b\n",
+        "const fn mapped(a: dict<Bond with key {.id}, i64>, b: dict<Bond with key {.id}, i64>) -> dict<Bond with key {.id}, i64> => map(total, a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-1, TYPE-25.7: a helper that makes a key of a type that came without
+/// parts is still rejected where the call makes the instance.
+#[test]
+fn a_helper_given_a_whole_struct_still_rejects_its_key() {
+    let checked = module(concat!(
+        "struct Bond { id: str\n rate: f64 }\n",
+        "const fn counted<T>(items: list<T>) -> i64 {\n",
+        "    var held: dict<T, bool> = {:}\n",
+        "    for x in items { held[x] = true }\n",
+        "    return len(held)\n",
+        "}\n",
+        "operator size_of<T>(items: list<T>) -> i64\n",
+        "impl const fn size_of<T>(items: list<T>) -> i64 => counted(items)\n",
+        "const fn wrong(a: list<Bond>) -> i64 => size_of(a)\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/key.unstable");
+}
+
 /// GEN-2b.8: a type argument that the call writes leaves no parts open, for a
 /// key inside a struct too.
 #[test]
@@ -2955,4 +3369,62 @@ fn a_large_open_key_is_reported_in_either_order() {
             checked.summary()
         );
     }
+}
+
+/// GEN-7s.2, GEN-7p. The call makes the bad instance, and the related
+/// label identifies the unstable selector written in its body.
+#[test]
+fn a_generic_local_key_reports_the_unstable_selector() {
+    let text = r#"module m
+struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id, .rate}> = {x,}
+    return len(held)
+}
+const fn bad(x: Bond) -> i64 => count(x)
+"#;
+    let mut sources = hgl_source::SourceMap::new();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let files = common::files_with_core(&mut sources, &[("m.hgl", text)], &mut diagnostics);
+    hgl_analyser::analyse(&files, &mut diagnostics);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(error.code.as_str(), "key.unstable");
+    assert_eq!(
+        error.primary.span.start as usize,
+        text.rfind("count(x)").unwrap()
+    );
+    assert!(
+        error
+            .related
+            .iter()
+            .any(|label| &text[label.location.span.range()] == ".rate"),
+        "{error:?}"
+    );
+}
+
+/// GEN-7s.1, TYPE-25.3,10. A generic local keeps its selected key
+/// when T becomes a struct with an unstable field outside the key.
+#[test]
+fn a_generic_local_key_can_select_only_the_stable_field() {
+    let checked = module(
+        r#"struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id}> = {x,}
+    return len(held)
+}
+test stable_part {
+    assert count(Bond(id: "a", rate: 1.5)) == 1
+}
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

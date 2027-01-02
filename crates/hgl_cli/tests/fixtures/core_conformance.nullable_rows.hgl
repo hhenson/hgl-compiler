@@ -1,0 +1,25 @@
+module core_conformance
+
+# RED-2, RED-3, RED-5, TIME-1 (#2351). Run with the pinned Core mapping part.
+# This checks the pin's current null for a partial member. RED-2 requires
+# forwarding that member and leaving whole-value admission to the callback.
+test fixed_nullable_reduction_takes_list_members {
+    assert eval ordered_rows(rows: [
+        delta<list<list<i64, 2>, 3>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
+            2: delta<list<i64, 2>>(updated: {0: 3}),
+        }),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
+    ]) == [1255, 1257, 1255]
+    assert eval tree_rows(rows: [
+        delta<list<list<i64, 2>, 3>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
+            2: delta<list<i64, 2>>(updated: {0: 3}),
+        }),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
+    ]) == [[11, 11], [9, 10], [11, 11]]
+}
+
+# eval-run: compiler, 1 test: Check nullable fixed-list wiring with pinned Core folds until Core includes the #2351 trace.

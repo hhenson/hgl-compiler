@@ -4,6 +4,7 @@
 #include "list_growth.h"
 #include "nested.h"
 
+#include <hglrt/calls.h>
 #include <hglrt/control.h>
 #include <hglrt/run_pools.h>
 #include <hglrt/testing.h>
@@ -29,6 +30,28 @@ std::atomic<std::uint_least32_t> detail::running_line{0};
 thread_local detail::DeadlineStatement* detail::deadline_statement = nullptr;
 
 // ---- Assertions --------------------------------------------------------------
+
+namespace {
+// TST-10, ERR-16: only escape after comparing the original codes. Either
+// the expected code or the description of the actual failure can hold U+0000.
+std::string assertion_text(std::string message) {
+    if (!message.contains('\0')) {
+        return message;
+    }
+    std::string text;
+    for (char byte : message) {
+        if (byte == '\0') {
+            text += "\\u{0}";
+        } else {
+            text += byte;
+        }
+    }
+    return text;
+}
+} // namespace
+
+AssertionFailed::AssertionFailed(std::string message)
+    : std::runtime_error(assertion_text(std::move(message))) {}
 
 void check(bool holds) {
     if (!holds) {
@@ -131,7 +154,7 @@ void detail::unordered_keys() {
 }
 
 void detail::before_start() {
-    fail_uncoded("a timed trace has a key before the run's start");
+    fail(codes::trace_before_start, "a timed trace has a key before the run's start");
 }
 
 void detail::nothing_held() {
@@ -409,6 +432,7 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
             hgraph::Wiring wiring;
             {
                 const hglrt::detail::RootWiring root(wiring);
+                Calls calls;
                 entry(wiring, start);
             }
             hgraph::GraphExecutorBuilder builder;
@@ -468,12 +492,12 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
             // ERR-8, ERR-17: the SDK replaces evaluation failures and
             // some hook failures with canonical exceptions. Preserve its
             // node, phase and time while restoring the first HGL location.
-            if (captures.pending && captures.pending->place.where.line() != 0 && !raised_at(escaped)) {
-                auto carried = carried_error(escaped);
-                if (carried) {
-                    carried->place = captures.pending->place;
-                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->place.where});
-                }
+            const auto carried = raised_at(escaped) ? std::nullopt : carried_error(escaped);
+            const auto event = carried ? captures.raise_of(*carried) : std::nullopt;
+            if (event && event->failure.place.where.line() != 0) {
+                auto located = *carried;
+                located.place = event->failure.place;
+                std::throw_with_nested(Failure{std::move(located), event->failure.place.where});
             }
         } catch (...) {
         }

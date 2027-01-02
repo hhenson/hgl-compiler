@@ -20,7 +20,11 @@ use std::sync::Arc;
 use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
+use crate::keep::After;
+use crate::memory::{
+    Called, FrameMut, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time,
+};
+use crate::numbers::ByNumber;
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
 use crate::views::{Evaluation, NEVER, News};
@@ -44,12 +48,17 @@ pub struct Plan {
     /// `stop`, its designation stamp or dropped wakes. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
+    /// What follows the reference that a node here gives, by `seq`, rising. Where the
+    /// graph is in another and fails, `graph::settle` runs them (ERR-8).
+    pub(crate) follows: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
     pub(crate) begins: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
+    /// How many readers of a node, the first ones, hear also of keys without a value
+    /// (MAP-10), each with the `seq` of that node, rising. Most nodes have none.
+    splitters: Box<[(u32, usize)]>,
     result: Option<AnyLink>,
-    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -60,6 +69,85 @@ pub struct Plan {
     /// begins with a copy.
     pub(crate) globals: Entries,
     pub(crate) services: Box<[crate::services::Service]>,
+}
+
+/// Temporary storage for the reader lists of fixed outputs. All nodes
+/// share one buffer during planning. The lists end up in the records.
+#[derive(Default)]
+struct PartReaders {
+    ranges: ByNumber<u32, std::ops::Range<usize>>,
+    lists: Vec<u32>,
+}
+
+impl PartReaders {
+    fn of(&self, node: u32) -> Option<&[u32]> {
+        self.ranges
+            .get(&node)
+            .map(|range| &self.lists[range.clone()])
+    }
+}
+
+/// TIME-2, TIME-3. Depth-first placement sees all readers together.
+/// In the record keep a separate list for each leaf that has readers.
+/// A seq is below 2^28 (Edge), so UNUSED unambiguously marks these lists.
+/// Each group is its one-based leaf number (zero for the whole), length,
+/// then the readers. That of the whole is the last one, so a capture can leave it out
+/// or name its readers alone (ERR-8).
+fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
+    let mut groups = PartReaders::default();
+    if graph.parts.is_empty() {
+        return groups;
+    }
+    let direct = Readers::new(graph, used, false);
+    let append = |list: &mut Vec<u32>, node, nth| {
+        let start = list.len();
+        list.extend([nth, 0]);
+        list.extend(direct.woken(node).map(|(reader, _)| seqs[reader as usize]));
+        let count = list.len() - start - 2;
+        if count == 0 {
+            list.truncate(start);
+        } else {
+            list[start + 1] = count as u32;
+        }
+    };
+    // Wiring::parts adds all leaves of a producer in one call.
+    for parts in graph
+        .parts
+        .chunk_by(|&a, &b| graph.giver(a) == graph.giver(b))
+    {
+        let giver = graph.giver(parts[0]);
+        if !used[giver as usize] {
+            continue;
+        }
+        let list = &mut groups.lists;
+        let start = list.len();
+        list.push(UNUSED);
+        for &part in parts {
+            let nth = graph.nodes[part as usize].part.expect("a leaf");
+            append(list, part, nth.get());
+        }
+        append(list, giver, 0);
+        groups.ranges.insert(giver, start..list.len());
+    }
+    groups
+}
+
+/// Visit only lists whose leaf changed. A whole write wakes every list.
+pub(crate) fn notify(
+    readers: &[u32],
+    touched: Option<&crate::composite::Touched>,
+    mut wake: impl FnMut(&[u32]),
+) {
+    let Some((&UNUSED, mut groups)) = readers.split_first() else {
+        return wake(readers);
+    };
+    while let [nth, count, rest @ ..] = groups {
+        let (list, next) = rest.split_at(*count as usize);
+        if *nth == 0 || touched.is_none_or(|set| set.has(*nth as usize - 1)) {
+            wake(list);
+        }
+        groups = next;
+    }
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -109,11 +197,42 @@ impl Plan {
         (seq != UNUSED).then_some(seq)
     }
 
+    /// Calls the node whose output lies at that offset of the frame.
+    pub(crate) fn ask(&self, output: u32, job: Job<'_, '_>) {
+        // The records were added in the order of memory.
+        self.records.call_added(self.layout.number(output), job);
+    }
+
+    /// How many of the readers of the node at `seq`, the first ones, hear also of keys
+    /// that come or go without a value.
+    pub(crate) fn splitters(&self, seq: u32) -> usize {
+        let found = self.splitters.binary_search_by_key(&seq, |(seq, _)| *seq);
+        found.map_or(0, |at| self.splitters[at].1)
+    }
+
+    /// The `seq` of the node that holds the output at `offset`. It looks through
+    /// them all: the host of a mesh asks once, as it is made.
+    pub(crate) fn holder(&self, offset: u32) -> u32 {
+        let seq = self.records.number(self.layout.number(offset));
+        seq.expect("every record has its place in the order") as u32
+    }
+
     /// A mesh result may instead be a designation of another member.
     pub(crate) fn result_is<T: Stored>(&self) -> bool {
         self.result
             .as_ref()
             .is_some_and(|link| link.is::<Link<T>>())
+    }
+
+    /// Whether the graph has a result. That of a captured sink has none (ERR-7).
+    pub(crate) fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+
+    /// Takes where the result of a branch lies: see `BranchResult::Links`.
+    pub(crate) fn take_result<L: 'static>(&mut self) -> L {
+        let links: Box<dyn Any> = self.result.take().expect("a branch has a result");
+        *links.downcast().expect("the result has another type")
     }
 
     /// Where the result of the run lies, or `None` where it has none. Panics
@@ -169,7 +288,7 @@ impl<P: Piece> Record<P> {
         resolution: Option<(Link<()>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
-        let (mut changed, mut phase) = (false, Phase::Run);
+        let mut phase = Phase::Run;
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
@@ -197,48 +316,7 @@ impl<P: Piece> Record<P> {
                 }
                 done
             }
-            Job::Run(frame, cx) => {
-                // END-6, TIME-10. The resolver runs later. Read its previous
-                // stamp before splitting the frame for this evaluation.
-                let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
-                cx.says = Says::of::<P>();
-                let (lower, Node { out, own }) = frame.split(*at);
-                #[cfg(test)]
-                let by_hand = cx.woken_by_hand();
-                let reader = Reader::new(&lower, cx);
-                let inputs = P::In::view(links, reader);
-                if let Some(timer) = own.timer() {
-                    timer.before(cx.now());
-                }
-                #[cfg(test)]
-                crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
-                    let active = crate::activity::initial::<P>();
-                    P::In::woke(links, &inputs, reader, active) || is_due(own)
-                });
-                if let Some(activity) = own.activity() {
-                    let input_woke = P::In::woke(links, &inputs, reader, activity.active());
-                    activity.before(input_woke);
-                    // A tick of a passive input alone (TIME-3). Nothing has changed: a
-                    // wake that is pending has its hint still.
-                    if !input_woke && !is_due(own) {
-                        #[cfg(test)]
-                        crate::trial::count(|counts| counts.filtered += 1);
-                        return Flow::Idle;
-                    }
-                }
-                let mut out = Evaluation::new(out, cx.now());
-                out.mesh_result(&lower, at.link());
-                if let Some(stamp) = resolved {
-                    out.last = stamp;
-                }
-                let done = own.run(consts, inputs, &mut out, cx);
-                changed = out.changed();
-                if changed {
-                    cx.record(at.link(), News::Value);
-                }
-                after(own, &done, cx.now() + 1, cx);
-                done
-            }
+            Job::Run(frame, cx) => return self.run(readers, (frame, cx), resolution, None),
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
                 // ERR-5, END-6. The resolver prepared this stamp before the hook.
@@ -281,7 +359,15 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Keep(frame, cx, kept) => {
+                let then = kept.after(at.link());
+                return self.run(readers, (frame, cx), resolution, then.as_ref());
+            }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
+            Job::Beyond(frame, _, into) => {
+                frame.split(*at).1.own.beyond(consts, links, into);
+                Ok(())
+            }
             Job::Describe(node) => {
                 *node = Some(P::DESC);
                 Ok(())
@@ -289,7 +375,64 @@ impl<P: Piece> Record<P> {
         };
         match done {
             Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, phase))),
+            Ok(()) => Flow::Idle,
+        }
+    }
+
+    /// Evaluates the node. Only for a [`Job::Keep`] there is a `then`.
+    #[inline]
+    fn run<'p>(
+        &'p self,
+        readers: &'p [u32],
+        (frame, cx): (FrameMut<'_>, &mut Cx<'_>),
+        resolution: Option<(Link<()>, Link<()>)>,
+        then: Option<&After<'_, P::Out>>,
+    ) -> Flow<'p> {
+        let Record { at, links, consts } = self;
+        // END-6, TIME-10. The resolver runs later. Read its previous
+        // stamp before splitting the frame for this evaluation.
+        let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
+        cx.says = Says::of::<P>();
+        let (lower, Node { out, own }) = frame.split(*at);
+        #[cfg(test)]
+        let by_hand = cx.woken_by_hand();
+        let reader = Reader::new(&lower, cx);
+        let inputs = P::In::view(links, reader);
+        if let Some(timer) = own.timer() {
+            timer.before(cx.now());
+        }
+        #[cfg(test)]
+        crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
+            let active = crate::activity::initial::<P>();
+            P::In::woke(links, &inputs, reader, active) || is_due(own)
+        });
+        if let Some(activity) = own.activity() {
+            let input_woke = P::In::woke(links, &inputs, reader, activity.active());
+            activity.before(input_woke);
+            // A tick of a passive input alone (TIME-3). Nothing has changed: a
+            // wake that is pending has its hint still.
+            if !input_woke && !is_due(own) {
+                cx.count(|work| work.filtered += 1);
+                return Flow::Idle;
+            }
+        }
+        let mut out = Evaluation::with(out, cx.now(), then);
+        if let Some(stamp) = resolved {
+            out.last = stamp;
+        }
+        let done = own.run(consts, inputs, &mut out, cx);
+        let changed = out.changed();
+        let keyed = !changed && out.keyed;
+        if changed {
+            cx.record(at.link(), News::Value);
+        } else if keyed {
+            cx.record(at.link(), News::Keys);
+        }
+        after(own, &done, cx.now() + 1, cx);
+        match done {
+            Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, Phase::Run))),
             Ok(()) if changed => Flow::Ran(readers),
+            Ok(()) if keyed => Flow::Keyed(readers),
             Ok(()) => Flow::Idle,
         }
     }
@@ -327,7 +470,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         services,
         ..
     } = wiring;
-    let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
+    let results = result
+        .iter()
+        .flat_map(|result| result.nodes.iter().copied());
+    let ends = sinks.into_iter().chain(results);
     let mut used = used(&graph, ends);
     kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
@@ -335,22 +481,32 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     for port in ports {
         used[port.node as usize] = false;
     }
+    // Nor has a part of an output a place: it lies in the node that gives it.
+    for &part in &graph.parts {
+        used[part as usize] = false;
+    }
     let clocked = clocked.iter().any(|node| used[*node as usize]);
     let (seqs, count) = by_rank(&graph, &used);
-    let readers = Readers::new(&graph, &used);
+    let readers = Readers::new(&graph, &used, true);
+    let parts = part_readers(&graph, &used, &seqs);
     let order = match storage {
         Storage::DepthFirst => depth_first(&graph, &used, &readers, count),
         Storage::Wired => numbers(&used).collect(),
     };
 
-    let (mut starts, mut stops) = (Vec::new(), Vec::new());
+    let (mut starts, mut stops, mut follows) = (Vec::new(), Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
     layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
-        let woken = readers.woken(node).count();
+        let woken = parts
+            .of(node)
+            .map_or_else(|| readers.woken(node).count(), <[u32]>::len);
         let hooks = kinds.place(wired, woken, &mut layout, &mut room);
+        let resolver = graph.resolver(node).filter(|node| used[*node as usize]);
+        let resolver = resolver.map(|node| seqs[node as usize]);
+        follows.extend(resolver);
         if hooks.starts {
             starts.push(seq);
         }
@@ -358,34 +514,32 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
             stops.push(seq);
             // ERR-5, TIME-10. Stops run in reverse rank order, so a live
             // resolver can prepare the producer's final designation first.
-            if let Some(resolver) = graph.resolver(node)
-                && used[resolver as usize]
-            {
-                stops.push(seqs[resolver as usize]);
-            }
+            stops.extend(resolver);
         }
     }
 
     let mut records = Records::new(&room);
     // The place in memory of each node, by its `seq`.
     let mut places = vec![0; count];
-    let mut woken = Vec::new();
+    let (mut woken, mut splitters) = (Vec::new(), Vec::new());
     for (&node, place) in order.iter().zip(0..) {
-        let heard = readers.hear(node, &seqs, &mut woken);
+        let mut heard = readers.hear(node, &seqs, &mut woken);
+        if let Some(lists) = parts.of(node) {
+            heard.all = lists;
+            heard.grouped = true;
+        } else if heard.splitters > 0 {
+            splitters.push((seqs[node as usize], heard.splitters));
+        }
         kinds.record(&graph, node, heard, &mut records);
         places[seqs[node as usize] as usize] = place;
     }
     records.sort(&places);
+    splitters.sort_unstable();
 
     starts.sort_unstable();
     stops.sort_unstable();
-    let mesh_alias = result
-        .as_ref()
-        .is_some_and(|r| wiring.mesh_aliases.contains(&r.node));
-    let result = result.map(|result| {
-        let node = &graph.nodes[result.node as usize];
-        (result.link)(&kinds, node)
-    });
+    follows.sort_unstable();
+    let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
         let all = all.into();
@@ -409,8 +563,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         levels,
         starts: starts.into(),
         stops: stops.into(),
+        follows: follows.into(),
         seqs: seqs.into(),
-        mesh_alias,
+        splitters: splitters.into(),
         result,
         ports,
         key,
@@ -487,19 +642,26 @@ struct Readers {
 }
 
 impl Readers {
-    fn new(graph: &Graph, used: &[bool]) -> Self {
+    fn new(graph: &Graph, used: &[bool], together: bool) -> Self {
+        let source = |input: &Edge| {
+            if together {
+                graph.giver(input.node())
+            } else {
+                input.node()
+            }
+        };
         // One entry more than nodes, for the end of the last.
         let mut first = vec![0; used.len() + 1];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                first[input.node() as usize] += 1;
+                first[source(input) as usize] += 1;
             }
         }
         let count = running_sum(&mut first);
         let mut edges = vec![Edge::new(0, 0); count as usize];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                let next = &mut first[input.node() as usize];
+                let next = &mut first[source(input) as usize];
                 edges[*next as usize] = Edge::new(node, input.marks());
                 *next += 1;
             }
@@ -568,7 +730,9 @@ impl Readers {
         }
         let [splitters, names, values] = ends;
         Heard {
+            only_names: woken.len() - values,
             all: woken,
+            grouped: false,
             splitters,
             values,
             names,
@@ -598,7 +762,8 @@ fn depth_first(graph: &Graph, used: &[bool], readers: &Readers, count: usize) ->
     for node in numbers(used).rev() {
         // A port has its place elsewhere, and none waits for it.
         let inputs = graph.inputs(node).iter();
-        let inputs = inputs.filter(|input| used[input.node() as usize]).count() as u32;
+        let inputs = inputs.filter(|input| used[graph.giver(input.node()) as usize]);
+        let inputs = inputs.count() as u32;
         waits[node as usize] = inputs;
         if inputs == 0 {
             ready.push(node);

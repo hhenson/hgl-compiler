@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-calc.h"
+#include <hglrt/testing.h>
 
 namespace hgl::demo_hgl::calc_hgl::m_
 {

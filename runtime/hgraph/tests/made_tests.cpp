@@ -1,6 +1,7 @@
 // EXPR-9, EXPR-15, EXPR-17, SET-1, TIME-3, TIME-9: the growing list and the
 // dictionary made of connections, and a fixed list with an element replaced.
 #include "core_nodes.h"
+#include "../src/list_growth.h"
 #include "../src/map_entries.h"
 
 #include <hglrt/made.h>
@@ -63,6 +64,126 @@ struct ObserveList {
     }
 };
 
+// MAP-6, MAP-10, TYPE-16: one change per cycle after the initial sample.
+constexpr std::size_t width = 2000;
+struct Sweep {
+    static constexpr auto name = "test::sweep";
+    static void eval(hgraph::In<"step", Item> step, hgraph::Out<Grown> out) {
+        if (step.value() == 0) {
+            out.resize(width);
+            for (std::size_t i = 0; i < width; ++i) {
+                out[i].set(i64{1});
+            }
+        } else {
+            // Exclude the initial sample and count the next width edits.
+            if (step.value() == 1) {
+                hglrt::detail::copy_visits() = {};
+            }
+            out[static_cast<std::size_t>(step.value() - 1)].set(i64{7});
+        }
+    }
+};
+
+std::vector<std::size_t> edits;
+struct ObserveSweep {
+    static constexpr auto name = "test::observe_sweep";
+    static void eval(hgraph::In<"items", Grown> items) {
+        for (const auto& [index, item] : items.modified_items()) {
+            static_cast<void>(item);
+            if (items[index].value() == 7) {
+                edits.push_back(index);
+            }
+        }
+    }
+};
+
+TEST_CASE("a positional map copies a sparse sweep in order (MAP-6, MAP-10, TYPE-16)") {
+    edits.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        Dense<i64> steps;
+        for (std::size_t i = 0; i <= width; ++i) {
+            steps.emplace_back(static_cast<i64>(i));
+        }
+        const auto children = hgraph::wire<Sweep>(wiring, replayed(wiring, steps)).as<Grown>();
+        hgraph::wire<ObserveSweep>(wiring, hglrt::published_map_positions(wiring, children));
+    });
+    // Each pass must inspect one position per edit, even though a full
+    // scan would produce exactly the same output delta (MAP-6, MAP-10).
+    const auto visits = hglrt::detail::copy_visits();
+    CHECK(visits.withdrawals == width);
+    CHECK(visits.vacancies == width);
+    REQUIRE(edits.size() == width);
+    for (std::size_t i = 0; i < width; ++i) {
+        CHECK(edits[i] == i);
+    }
+}
+
+using Rows = hgraph::TSL<Grown>;
+constexpr std::size_t row_count = 500;
+
+// TIME-7, END-5: after the first sample each cycle writes one row, and then each
+// row but the last loses its value, one in a cycle.
+struct SweepRows {
+    static constexpr auto name = "test::sweep_rows";
+    static void eval(hgraph::In<"step", Item> step, hgraph::Out<Rows> out) {
+        const auto at = static_cast<std::size_t>(step.value());
+        if (at == 0) {
+            out.resize(row_count);
+            for (std::size_t i = 0; i < row_count; ++i) {
+                auto row = out[i];
+                row.resize(1);
+                row[0].set(i64{1});
+            }
+            return;
+        }
+        if (at == 1) {
+            hglrt::detail::copy_visits() = {};
+        }
+        if (at <= row_count) {
+            auto row = out[at - 1];
+            row[0].set(i64{7});
+        } else {
+            const auto row = out[at - row_count - 1];
+            hglrt::fn_invalidate(row[0]);
+        }
+    }
+};
+
+std::vector<std::size_t> valued_rows;
+struct ObserveRows {
+    static constexpr auto name = "test::observe_rows";
+    static void eval(hgraph::In<"items", Rows> items, hgraph::In<"step", Item> step) {
+        // Look at the last cycle alone, so that the reader adds no work.
+        if (step.value() == static_cast<i64>(2 * row_count - 1)) {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (items[i].valid()) {
+                    valued_rows.push_back(i);
+                }
+            }
+        }
+    }
+};
+
+TEST_CASE("a positional map copies list rows by what changed (MAP-6, TIME-7, END-5)") {
+    valued_rows.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        Dense<i64> steps;
+        for (std::size_t i = 0; i < 2 * row_count; ++i) {
+            steps.emplace_back(static_cast<i64>(i));
+        }
+        const auto step = replayed(wiring, steps);
+        const auto children = hgraph::wire<SweepRows>(wiring, step).as<Rows>();
+        hgraph::wire<ObserveRows>(wiring, hglrt::published_map_positions(wiring, children), step);
+    });
+    // Every probe counts: at most the row and its one item for each edit and
+    // each loss. A scan of the rows would be `row_count` times as many.
+    const auto visits = hglrt::detail::copy_visits();
+    CHECK(visits.withdrawals >= 2 * row_count - 1);
+    CHECK(visits.withdrawals <= 4 * row_count);
+    CHECK(visits.vacancies <= 4 * row_count);
+    CHECK(valued_rows == std::vector<std::size_t>{row_count - 1});
+}
+
 struct ObserveEntries {
     static constexpr auto name = "test::observe_entries";
 
@@ -89,11 +210,13 @@ hgraph::Port<Item> second(hgraph::Wiring& wiring) {
         .template as<Item>();
 }
 
-TEST_CASE("a growing list made of connections has each once one is valid, and follows it (EXPR-17, TIME-9)") {
+/// What a node sees of the growing list that `build` makes of `first` and
+/// `second`: each position has its own validity and ticks.
+template <class Build>
+void check_follows_each_position(Build build) {
     seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
-        hgraph::wire<ObserveList>(
-            wiring, hglrt::made_list<Item>(wiring, {first(wiring).erased(), second(wiring).erased()}));
+    (void)hglrt::testing::run([&build](hgraph::Wiring& wiring, hglrt::datetime) {
+        hgraph::wire<ObserveList>(wiring, build(wiring));
     });
     CHECK(seen == std::vector<Seen>{
                       {true, true, 2, {1}},
@@ -101,6 +224,21 @@ TEST_CASE("a growing list made of connections has each once one is valid, and fo
                       {true, true, 2, {2}},
                       {false, false, 2, {}},
                   });
+}
+
+TEST_CASE("a growing list made of connections has each once one is valid, and follows it (EXPR-17, TIME-9)") {
+    check_follows_each_position([](hgraph::Wiring& wiring) {
+        return hglrt::made_list<Item>(wiring, {first(wiring).erased(), second(wiring).erased()});
+    });
+}
+
+TEST_CASE("a fixed list taken as an unsized one has its positions, each with its own validity (TYPE-10, TIME-9)") {
+    check_follows_each_position([](hgraph::Wiring& wiring) {
+        using Fixed = hgraph::TSL<Item, 2>;
+        const auto fixed =
+            hglrt::detail::structural<Fixed>(wiring, {first(wiring).erased(), second(wiring).erased()});
+        return hglrt::unsized_list<Grown, Fixed>(wiring, fixed);
+    });
 }
 
 TEST_CASE("a growing list made of no connection is the empty list, from the start (EXPR-17, FN-3)") {

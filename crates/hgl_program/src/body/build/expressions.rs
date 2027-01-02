@@ -122,7 +122,9 @@ impl Lower<'_> {
             | K::NativeContractBody
             | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
-            K::ReturnType | K::RequiresClause | K::TypeExpansion => self.annotation(node),
+            K::ReturnType | K::RequiresClause | K::TypeExpansion | K::ConstraintArg => {
+                self.annotation(node)
+            }
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
@@ -484,7 +486,7 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let callee = self.written_callee(node, &mut kids);
-        if node.kind() == SyntaxKind::UndecidedConstructor {
+        if self.angles.guards_call(node) {
             self.angles.guards.insert(node.span(), callee);
         }
         let mut inputs = Vec::new();
@@ -980,9 +982,15 @@ impl Lower<'_> {
     /// right operand of `&&` and `||` is conditional (EXPR-6).
     fn binary(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
-        let Some((operator, identity)) = tokens(node)
-            .find_map(|token| binary_identity(token.kind()).map(|identity| (token, identity)))
-        else {
+        let Some((operator, identity)) = tokens(node).find_map(|token| {
+            // EXPR-21: the parser leaves the contextual word as an identifier.
+            let identity = if token.kind() == SyntaxKind::Ident && token.text() == "in" {
+                CoreName::Binary(BinaryOperator::Membership)
+            } else {
+                binary_identity(token.kind())?
+            };
+            Some((token, identity))
+        }) else {
             return self.gap(node);
         };
         let id = self.reserve(site);

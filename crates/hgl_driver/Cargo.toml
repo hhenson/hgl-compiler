@@ -12,13 +12,14 @@ repository.workspace = true
 nightly = []
 
 [dependencies]
+blake3.workspace = true
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
-hgl_lexer.workspace = true
 hgl_lower.workspace = true
 hgl_parser.workspace = true
 hgl_runner.workspace = true
 hgl_source.workspace = true
+hgl_stamp_and_path.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shared_child.workspace = true
@@ -29,10 +30,12 @@ walkdir.workspace = true
 same-file = "1.0.6"
 
 [dev-dependencies]
+# `tests/shared_core.rs` includes the test helpers of `hgl_analyser`, which lex.
+hgl_lexer.workspace = true
 hgl_test_paths.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.32", features = ["process", "signal"] }
+nix = { version = "0.32", features = ["process", "resource", "signal"] }
 
 [lints]
 workspace = true

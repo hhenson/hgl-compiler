@@ -325,6 +325,8 @@ fn nameds_told(step: i64) -> str => named_told(nameds(step), step)
 test a_struct_given_nothing { assert eval nameds_told([0, 1, 2]) == [_, _, "false false {0,}"] }
 
 # A fixed list of no positions is empty, and left alone as a growing one is.
+# Given back in one evaluation it leaves nothing to publish, so the list is no tick
+# either (TIME-7, END-5).
 fn no_positions(step: i64) -> list<list<i64, 0>> {
     inject out
     when {
@@ -334,9 +336,9 @@ fn no_positions(step: i64) -> list<list<i64, 0>> {
 }
 fn no_position_told(xs: list<list<i64, 0>>) -> bool { when { return delta_value(xs).updated == {:} } }
 fn no_positions_told(step: i64) -> bool => no_position_told(no_positions(step))
-test a_list_of_no_positions { assert eval no_positions_told([0, 1]) == [false, true] }
+test a_list_of_no_positions { assert eval no_positions_told([0, 1]) == [false, _] }
 
-# TIME-7, END-5: giving back a fieldless struct wakes the list alone.
+# TIME-7, END-5: giving back a fieldless struct wakes no reader of the list.
 struct Empty {}
 fn restore_empty(step: i64) -> list<Empty> {
     inject out
@@ -347,7 +349,34 @@ fn restore_empty(step: i64) -> list<Empty> {
 }
 fn empty_changed(xs: list<Empty>) -> bool { when modified(xs) { return modified(xs[0]) } }
 fn restored_empty_changed(step: i64) -> bool => empty_changed(restore_empty(step))
-test restored_fieldless_struct { assert eval restored_empty_changed([0, 1]) == [true, false] }
+test restored_fieldless_struct { assert eval restored_empty_changed([0, 1]) == [true, _] }
+
+# TIME-7, END-5: giving back a set with the members it had changes the size of
+# the list alone, and wakes no reader of the position.
+fn restore_set(step: i64) -> list<set<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [{7,}, {9,}] }
+        if step == 1 {
+            out = []
+            out = [{7,}]
+        }
+        if step == 2 {
+            out = []
+            out = delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {7,})})
+        }
+    }
+}
+fn set_updated(xs: list<set<i64>>) -> bool { when modified(xs) { return modified(xs[0]) } }
+fn set_woken(xs: list<set<i64>>) -> bool { when modified(xs[0]) { return valid(xs[0]) } }
+fn restored_set_updated(step: i64) -> bool => set_updated(restore_set(step))
+fn restored_set_woken(step: i64) -> bool => set_woken(restore_set(step))
+test restored_set {
+    assert eval restored_set_updated([0, 1]) == [true, false]
+    assert eval restored_set_updated([0, 2]) == [true, false]
+    assert eval restored_set_woken([0, 1]) == [true, _]
+    assert eval restored_set_woken([0, 2]) == [true, _]
+}
 
 # TIME-3, TIME-7, END-7: empty fields publish on first arrival, also
 # inside a dictionary entry. A vacant sibling changing size stays quiet.
@@ -375,4 +404,227 @@ test first_empty_fields {
     ]) == [true, true, true, true]
 }
 
-# eval-run: compiler, 15 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
+# TYPE-16f.3,7, END-3: the update fits the declared size but contradicts the written size.
+fn write_at(i: i64, n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(updated: {i: 9}, size_modified: n) }
+}
+# TYPE-10, TYPE-16e, ERR-18: a size change alone fails at publication.
+fn resize(n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(size_modified: n) }
+}
+test fixed_update_bounds {
+    assert raises("value.index_out_of_range") { eval write_at(i: [1], n: [1]) }
+    assert raises("value.index_out_of_range") { eval write_at(i: [1], n: [-1]) }
+    assert raises("value.size_mismatch") { eval resize([1]) }
+    assert raises("value.size_mismatch") { eval resize([-1]) }
+}
+
+# TIME-7, TYPE-16, EXPR-9, MAP-1: a row that loses its last value is in
+# `removed` of the list it is a position of, also where each row has a
+# writer of its own (#4170).
+fn feed_row(step: i64) -> list<i64> {
+    when {
+        if step == 0 { return [10] }
+        return delta<list<i64>>(removed: {0,})
+    }
+}
+struct Cell { a: i64 }
+fn feed_cell(step: i64) -> Cell {
+    when {
+        if step == 0 { return Cell(a: 10) }
+        return delta<Cell>(removed: {"a",})
+    }
+}
+fn rows_lost<T, const N: i64>(rows: list<T, N>) -> str {
+    when modified(rows) { return format("{}", delta_value(rows).removed) }
+}
+fn all_rows_lost(rows: list<list<i64>>) -> str {
+    when modified(rows) { return format("{}", delta_value(rows).removed) }
+}
+fn written_rows(step: i64) -> str => rows_lost([feed_row(step), [99]])
+fn written_cells(step: i64) -> str => rows_lost([feed_cell(step), Cell(a: 99)])
+fn mapped_rows(steps: list<i64>) -> str => all_rows_lost(map(feed_row, steps))
+fn mapped_fixed(steps: list<i64, 2>) -> str => rows_lost(map(feed_row, steps))
+struct Shelved {
+    row: list<i64>
+    tag: i64
+}
+fn field_lost(shelved: Shelved) -> str {
+    when modified(shelved) { return format("{}", delta_value(shelved).removed) }
+}
+fn written_field(step: i64) -> str => field_lost(Shelved(row: feed_row(step), tag: 99))
+test a_field_with_its_own_writer_is_lost {
+    assert eval written_field(step: [0, 1]) == ["{,}", "{\"row\",}"]
+}
+# A row published again in the cycle in which another loses its value.
+fn rows_told(rows: list<list<i64>>) -> str {
+    when modified(rows) { return format("{} {}", delta_value(rows).removed, len(delta_value(rows).updated)) }
+}
+fn mapped_told(steps: list<i64>) -> str => rows_told(map(feed_row, steps))
+test a_mapped_row_is_lost_beside_another {
+    assert eval mapped_told(steps: [[0, 0], [1, 0]]) == ["{,} 2", "{0,} 1"]
+}
+test a_row_with_its_own_writer_is_lost {
+    assert eval written_rows(step: [0, 1]) == ["{,}", "{0,}"]
+}
+test a_struct_with_its_own_writer_is_lost {
+    assert eval written_cells(step: [0, 1]) == ["{,}", "{0,}"]
+}
+test a_mapped_row_is_lost {
+    assert eval mapped_rows(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
+}
+# The other row is quiet in the cycle.
+test a_mapped_row_is_lost_alone {
+    assert eval mapped_rows(steps: [[0, 0], delta<list<i64>>(updated: {0: 1})]) == ["{,}", "{0,}"]
+}
+# A growing list made of connections.
+fn grown_rows(step: i64) -> str => all_rows_lost([feed_row(step), [99]])
+test a_row_of_a_made_list_is_lost {
+    assert eval grown_rows(step: [0, 1]) == ["{,}", "{0,}"]
+}
+test a_mapped_row_of_a_fixed_list_is_lost {
+    assert eval mapped_fixed(steps: [[0, 0], [1, 0]]) == ["{,}", "{0,}"]
+}
+
+# TIME-7, END-5: a position with no part, removed and given back in one
+# evaluation, is as it was. Its reader sees no change (#4170).
+fn unit_row(step: i64) -> list<tuple<>, 1> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<tuple<>, 1>>(removed: {0,}) }
+        out = [()]
+    }
+}
+fn no_rows(step: i64) -> list<list<i64>, 1> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<list<i64>, 1>>(removed: {0,}) }
+        out = [[]]
+    }
+}
+fn empty_row(step: i64) -> list<Empty> {
+    inject out
+    when {
+        if step == 1 { out = delta<list<Empty>>(removed: {0,}) }
+        out = [Empty()]
+    }
+}
+# Of two such positions removed, one is given back.
+fn two_rows(step: i64) -> list<Empty> {
+    inject out
+    when {
+        if step == 0 { out = [Empty(), Empty()] }
+        if step == 1 {
+            out = delta<list<Empty>>(removed: {0, 1})
+            out[0] = Empty()
+        }
+    }
+}
+fn two_lost(rows: list<Empty>) -> str {
+    when modified(rows) { return format("{}", delta_value(rows).removed) }
+}
+fn two_told(step: i64) -> str => two_lost(two_rows(step))
+test one_of_two_removed_is_given_back {
+    assert eval two_told(step: [0, 1]) == ["{,}", "{1,}"]
+}
+fn part_changed<T>(step: i64, held: T) -> bool {
+    when valid([]) && modified(step) { return modified(held) }
+}
+fn unit_changed(step: i64) -> bool => part_changed(step, unit_row(step)[0])
+fn rows_changed(step: i64) -> bool => part_changed(step, no_rows(step)[0])
+fn empty_part_changed(step: i64) -> bool => part_changed(step, empty_row(step)[0])
+test a_removed_empty_list_given_back { assert eval rows_changed(step: [0, 1]) == [true, false] }
+test a_removed_unit_given_back { assert eval unit_changed(step: [0, 1]) == [true, false] }
+test a_removed_fieldless_struct_given_back { assert eval empty_part_changed(step: [0, 1]) == [true, false] }
+
+# A position that held nothing before the cycle lost nothing, whatever the cycle
+# gave it and took again (TYPE-16e.1, TIME-7).
+fn transient(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 0 { out = [1] }
+        if step == 1 {
+            out = delta<list<i64>>(updated: {0: 2, 1: 3})
+            invalidate(out[1])
+        }
+        if step == 2 {
+            out = delta<list<i64>>(updated: {0: 2, 1: 3})
+            out = delta<list<i64>>(removed: {1,})
+        }
+        if step == 3 { out = delta<list<i64>>(updated: {1: 4}) }
+        if step == 4 { out = delta<list<i64>>(removed: {1,}) }
+        if step == 5 {
+            out = delta<list<i64>>(updated: {1: 3})
+            invalidate(out[1])
+        }
+    }
+}
+fn transient_pairs(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { out = [Pair(a: 1, b: 1)] }
+        if step == 1 {
+            out = delta<list<Pair>>(updated: {0: delta<Pair>(a: 2), 1: delta<Pair>(a: 3)})
+            invalidate(out[1])
+        }
+    }
+}
+test a_position_that_came_and_went_is_not_removed {
+    let grown = delta<list<i64>>(updated: {0: 2}, size_modified: 2)
+    assert eval transient([0, 1]) == [[1], grown]
+    assert eval transient([0, 2]) == [[1], grown]
+    assert eval transient([1]) == [grown]
+    assert eval transient([2]) == [grown]
+    # It is there with no value, and comes and goes: alone, that is no tick.
+    assert eval transient([0, 1, 2, 5]) == [[1], grown, delta<list<i64>>(updated: {0: 2}), _]
+    # One that held a value is named.
+    assert eval transient([0, 1, 3, 4]) == [
+        [1], grown, delta<list<i64>>(updated: {1: 4}), delta<list<i64>>(removed: {1,}),
+    ]
+    assert eval transient([0, 1, 3, 5]) == [
+        [1], grown, delta<list<i64>>(updated: {1: 4}), delta<list<i64>>(removed: {1,}),
+    ]
+    assert eval transient_pairs([0, 1]) == [
+        [Pair(a: 1, b: 1)], delta<list<Pair>>(updated: {0: delta<Pair>(a: 2)}, size_modified: 2),
+    ]
+}
+
+# A shrink names each position that it drops, one with no value too (TYPE-16e.6).
+fn cut(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 0 { out = [1, 2] }
+        if step == 1 { out = delta<list<i64>>(removed: {1,}) }
+        if step == 2 { out = delta<list<i64>>(size_modified: 1) }
+    }
+}
+fn cut_pairs(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { out = [Pair(a: 1, b: 2), Pair(a: 3, b: 4)] }
+        if step == 1 { out = delta<list<Pair>>(removed: {1,}) }
+        if step == 2 { out = delta<list<Pair>>(size_modified: 1) }
+    }
+}
+fn cut_lists(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [[1], [2]] }
+        if step == 1 { out = delta<list<list<i64>>>(removed: {1,}) }
+        if step == 2 { out = delta<list<list<i64>>>(size_modified: 1) }
+    }
+}
+test a_shrink_names_an_empty_position {
+    assert eval cut([0, 1, 2]) == [
+        [1, 2], delta<list<i64>>(removed: {1,}), delta<list<i64>>(removed: {1,}, size_modified: 1),
+    ]
+    assert eval cut_pairs([0, 1, 2]) == [
+        [Pair(a: 1, b: 2), Pair(a: 3, b: 4)],
+        delta<list<Pair>>(removed: {1,}), delta<list<Pair>>(removed: {1,}, size_modified: 1),
+    ]
+    assert eval cut_lists([0, 1, 2]) == [
+        [[1], [2]], delta<list<list<i64>>>(removed: {1,}), delta<list<list<i64>>>(removed: {1,}, size_modified: 1),
+    ]
+}
+
+# eval-run: compiler, 31 tests: generated guards and deltas when hgraph reuses, clears or drops positions or writes empty children (#2744, #2757, #4407, #5346)

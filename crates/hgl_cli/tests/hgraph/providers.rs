@@ -15,9 +15,11 @@ use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+use hgl_driver::case_results::CaseResult;
 #[cfg(unix)]
 use walkdir::WalkDir;
 
+use super::checked::{cheat_sheet, unexpected_results};
 use super::{scratch, sdk_named, text, write};
 
 #[cfg(unix)]
@@ -173,7 +175,7 @@ eval both(from: "a,b", square: 81.0)
 fn runs(directory: &Path, arguments: &[&str], wanted: &str) {
     let (status, output, errors) = hgl(directory, arguments);
     assert_eq!(status, Some(0), "{output}{errors}");
-    let both = format!("updated: [0: \"{wanted}\", 1: \"{wanted}\"]");
+    let both = format!("updated: {{0: \"{wanted}\", 1: \"{wanted}\"}}");
     assert!(output.contains(&both), "{both} in {output}");
 }
 
@@ -319,6 +321,39 @@ fn a_failed_build_runs_no_older_executable() {
     assert!(executable.is_file());
     assert!(!kept.join(".hgl-built.json").exists());
     assert!(!result.exists());
+}
+
+/// #5722: a source of the cheat sheet with a name like `not_yet_twice.hgl` holds
+/// what the target refuses for a form. One whose provider does not compile is
+/// not run either, and is no such refusal.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_provider_that_does_not_compile_is_no_refusal_of_a_document() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/no_refusal");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    let source = TWICE.replace("demo.twice", "demo.not_yet_twice");
+    write(&root, "src/not_yet_twice.hgl", &source);
+    prepared(&root);
+    write(
+        &root,
+        "native/hgraph/demo/not_yet_twice.cpp",
+        "#error controlled provider failure\n",
+    );
+    let arguments = ["test", "--target", "hgraph", "--results-json", "cases.json"];
+    let (status, stdout, stderr) = hgl(&root, &arguments);
+    assert_eq!(status, Some(2), "{stdout}{stderr}");
+    assert!(stdout.contains("controlled provider failure"), "{stdout}");
+    let rows = fs::read(root.join("cases.json")).unwrap();
+    let rows: Vec<CaseResult> = serde_json::from_slice(&rows).unwrap();
+    let problems = unexpected_results(&cheat_sheet(), &rows);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("`demo.not_yet_twice::probe`: the target is to refuse"),
+        "{problems:?}"
+    );
 }
 
 /// Checks a successful build's reuse decision and names the test phase on failure.
@@ -617,6 +652,7 @@ test lifted {
             ),
         );
     }
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let near = root.join("local");
     let before = (files(&near), files(&far));
     {
@@ -640,6 +676,7 @@ test lifted {
     let header = far.join("native/hgraph/far.hpp");
     let right = fs::read_to_string(&header).unwrap();
     fs::write(&header, right.replace("format 1:", "format 99:")).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let (passed, said) = tested(&root);
     assert!(
         !passed
@@ -651,6 +688,7 @@ test lifted {
     );
 
     fs::remove_file(header).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     fs::remove_file(root.join("local/native/hgraph/local.cpp")).unwrap();
     let (passed, said) = tested(&root);
     assert!(!passed, "{said}");
@@ -990,10 +1028,12 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_build_that_no_longer_holds_is_not_reused() {
     use std::os::unix::fs::PermissionsExt as _;
+    // #4831: clear a previous run's links even if this run lacks the SDK.
+    let root = scratch("providers/a|b $c");
     if !sdk_named() {
+        fs::remove_dir(&root).unwrap();
         return;
     }
-    let root = scratch("providers/a|b $c");
     let (both, moved) = (
         "source = ['src', 'cases']\n",
         "source = ['src']\ntests = ['cases']\n",
@@ -1008,6 +1048,15 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         assert!(passed, "{said}");
     };
     passes();
+
+    // LIB-16: changing the owner alone invalidates the previous success.
+    write(
+        &root,
+        "hgl.toml",
+        &format!("{both}[library]\nname = 'pricing'\n"),
+    );
+    let (passed, said) = tested(&root);
+    assert!(!passed && said.contains("module.owner"), "{said}");
 
     write(&root, "hgl.toml", moved);
     let (passed, said) = tested(&root);
@@ -1071,6 +1120,8 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         "{said}"
     );
     passes();
+    // The next test step walks this tree and cannot follow "through".
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// NATIVE-7, LIB-15f, #3477: a workspace under `toolchains` still needs

@@ -2,7 +2,7 @@
 //! (ERR-12, ERR-15). Include reached instances and anonymous bodies.
 
 use super::reads::reader_chain;
-use super::{Reading, reader_inner, reader_operand};
+use super::{Read, ReadKind, Reading, reader_inner, reader_operand};
 use crate::calls::runtime_arguments;
 use crate::instances::Instances;
 use hgl_analyser::hir::{Callee, Expr, ExprKind, NodeMut, Stmt, Value, walk_statement_nodes_mut};
@@ -100,6 +100,11 @@ impl Collector {
         variants.number(wanted.places(), wanted, Work::VariantCompared)
     }
 
+    /// Whether no node wired with it has such an input.
+    pub(super) fn is_empty(&self) -> bool {
+        self.variants.borrow().is_empty()
+    }
+
     /// After wiring, only the numbered reads are needed for node planning.
     pub fn finish(self) -> Readers {
         let variants = self
@@ -190,11 +195,11 @@ pub(super) fn node_reads(
             {
                 return None;
             }
-            let reading = Reading {
-                parameter,
-                reads: reader_chain(&argument.value),
-            };
-            Some((Form::of(&argument.value), reading))
+            let reads = reader_chain(&argument.value);
+            if is_shared_nullable(&reads) {
+                return None;
+            }
+            Some((Form::of(&argument.value), Reading { parameter, reads }))
         })
         .unzip();
     if reads.is_empty() {
@@ -202,6 +207,14 @@ pub(super) fn node_reads(
     }
     let suffix = instance.map(|instance| instance.suffix.clone());
     Some(((module, declaration, suffix), Variant { forms, reads }))
+}
+
+/// FN-3, ERR-15: a held result taken as its nullable. The read cannot fail,
+/// so it needs no place at the consumer. A step of its own gives the
+/// connection that a call taken as its nullable gives, and the consumers of
+/// either are then equal calls.
+fn is_shared_nullable(reads: &[Read]) -> bool {
+    matches!(reads, [read] if read.kind == ReadKind::OrNull)
 }
 
 /// Whole publications and their deltas can be read directly for

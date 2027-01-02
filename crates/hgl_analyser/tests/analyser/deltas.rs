@@ -1340,3 +1340,56 @@ fn missing_and_empty_delta_argument_lists_are_distinct() {
         empty.report
     );
 }
+
+/// TYPE-8, TYPE-16a, TYPE-16d, GEN-7 (#2082): `delta<any>` is `any`, which has
+/// no constructor, written or as an instance gives it. `delta<any?>` is a type
+/// of its own, and has one.
+#[test]
+fn the_delta_of_a_box_has_no_constructor() {
+    let checked = module(concat!(
+        "const fn made<T>() -> delta<T> => delta<T>()\n",
+        "const fn good() -> delta<any?> => delta<any?>()\n",
+        "const fn good_value() -> delta<any?> => delta<any?>(value: 1)\n",
+        "const fn good_instance() -> delta<any?> => made<any?>()\n",
+        "const fn empty() -> any => delta<any>()\n",
+        "const fn named() -> any => delta<any>(value: 1)\n",
+        "const fn instance() -> any => made<any>()\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 3, "{}", checked.report);
+    for report in &summary {
+        assert!(
+            report.ends_with("name/delta.argument_name TYPE-16"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-10, TYPE-16e, ERR-18: a position error takes precedence in the same phase.
+#[test]
+fn a_constant_size_change_rejects_a_fixed_delta() {
+    let checked = module(
+        "test t {
+    let kept = delta<list<i64, 2>>(size_modified: 2)
+    let smaller = delta<list<i64, 2>>(size_modified: 1)
+    let reduced = delta<list<i64, 2>>(size_modified: -1)
+    let outside = delta<list<i64, 2>>(updated: {1: 9}, size_modified: 1)
+}",
+    );
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "type/delta.size_mismatch",
+            "type/delta.size_mismatch",
+            "type/delta.index_bounds"
+        ],
+        "{}",
+        checked.report
+    );
+}

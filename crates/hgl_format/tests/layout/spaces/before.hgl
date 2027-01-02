@@ -1,0 +1,19 @@
+module layout.spaces
+use   std.math :: { sqrt,floor }
+
+struct  Priced<T>:Quote,Base{price:T=0.0}
+export enum Side{buy,sell}
+errors{"order.lot","order.price"}
+const fn apart<T>( a :T,b : i64=- 1 )->i64=>a[ 1 : b+1 ]*-b
+const fn limits(xs: list< i64 >, rest: ...i64) -> bool {return(xs[0]<1)&&! (b>=2)}
+const fn total(xs: list<i64>)->i64{
+	var sum:i64=0
+	for x in 0 ..< 10{sum+=x}
+	let none:dict<str,i64> ={:}
+	let one={ "a":1 }
+	let ones={ 1, }
+	let pair=( 1, )
+	let safe=sum+{ zero : .error }x
+	return sum
+}
+fn nothing(){ }

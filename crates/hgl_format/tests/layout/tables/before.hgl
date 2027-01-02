@@ -1,0 +1,42 @@
+module layout.tables
+
+# TST-4, TST-5, TST-6. The positions are the ticks of a dense trace.
+test totals {
+    assert eval total(bid:[10,_,12,9],size:[100,200,_,1000],)==[1000,_,3400,12400]
+    assert eval total_for_all_venues_for_the_day(bid:[10,_,12,9],size:[100,200,_,1000],fee:[1,2,3,4])==[1000,_,3400,12400]
+    assert eval total(bid: [10, _, 12, 9], size: [100, 200, _, 1000]) == [1000, _, 3400, 12400]
+}
+
+test each_sensor_warms_up_independently {
+    assert eval sensor_average(
+        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
+    ) == [_, _, 3.0, 12.0]
+}
+
+test different_lengths {
+    assert eval echo(value:[1,_,3],)!=[10,_,30]
+    assert eval mix(
+        flag:true, a:[1,22,333], # first
+        # A shorter trace.
+        other:[1000,2], # second
+        last:[4], # third
+    )==[1,_,333,4444]
+    assert eval echo(value: [1, 2, 3,],) == [1, 2, 3]
+}
+
+test wide {
+    assert eval wide(
+        a: ["abcdefghijklmnopqrstuvwxyzabcd", 1, 2, 3], b: [1, "abcdefghijklmnopqrstuvwxyzabcd", 2, 3],
+        c: [1, 2, "abcdefghijklmnopqrstuvwxyzabcd", 3], d: [1, 2, 3, "abcdefghijklmnopqrstuvwxyzabcd"],
+    ) == [1, 2, 3, 4]
+}
+
+test ordinary {
+    assert eval sum(a:[1,22,333],b:[],)==[f(1),f(2),f(3)]
+    assert eval sum(a:[1,2,3],b:[4,offset(5),6],)==[5,7,9]
+    assert eval watched_market(order:[Order(id:"a1",instrument:"AAPL",quantity:300,limit:2.5),Order(id:"a2",instrument:"AAPL",quantity:250,limit:2.5),_,],market:[2.0,_,2.2],)==[2.0,_,2.2]
+    assert eval sum(a:[1,2,3],b:[4,5,6],)==[total(5),total(7),total(9)]
+    assert eval sum(a:[1,2,3],b:[4,5,6],)==[5,7,9,]
+}
+
+# eval-run: compiler, 5 tests: trace layouts for `eval` assertions parsed by the formatter

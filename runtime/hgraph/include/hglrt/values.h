@@ -4,13 +4,10 @@
 // name them as HGL does. `bytes` is this library's own (bytes.h). A list is `hglrt::list<T>`, which is a
 // `std::vector<T>` that hgraph can hash, and a tuple is a `std::tuple`.
 // hgraph holds a list as one opaque value (an atomic): it stores, copies
-// and compares it and never looks inside. A list it holds as configuration,
-// a source's items, takes part in hgraph's interning of identical nodes,
-// which hashes it; hgraph hashes a value through `std::hash`, which the
-// standard library gives no `std::vector`, and which no program may give
-// it for one. So a list is a type of this library until hgraph hashes a
-// value through a trait of its own.
-//
+// and compares it and never looks inside. The SDK needs a scalar hash
+// for registration. FN-3 call identity uses the complete typed value
+// separately (calls.h).
+
 // An enum is a C++ enumeration of its members (TYPE-7), and names itself
 // through `hgl_enum`, which the compiler writes beside it (`EnumNames`): the
 // library names it, prints its members and registers it with hgraph, an
@@ -42,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -98,9 +96,7 @@ struct type_value {
 /// and its canonical diagnostic spelling for generic structs parameterized by
 /// `const Kind: Type` (TYPE-18, GEN-13, FMT-5).
 /// A `str` or `duration` value argument is carried the same way: its
-/// identity is the value's key, its spelling the text FMT-5 gives. A `str`'s key and
-/// text carry the compiler's Rust `Debug` escapes, not HGL's literal writer
-/// (#1667).
+/// identity is the value's key, its spelling the text FMT-5 gives.
 template <std::size_t N, std::size_t M = N>
 struct type_tag {
     char identity[N]{};
@@ -227,6 +223,20 @@ struct delta_of<applied<V, D>> {
     using type = D;
 };
 
+/// A generic struct's type argument that holds a window (TYPE-3, TYPE-11,
+/// TYPE-16), as the struct and its delta are both given it: `V` is the C++ type
+/// of a value of it, the samples of a `rolling_window<f64, 3>` as a
+/// `list<f64>`, `D` its delta, the `f64` that arrives, and `Identity` the
+/// `type_tag` of the HGL type, which keeps the bounds: two windows of `f64` are
+/// two types. A name for a type alone: no value is one.
+template <class V, class D, auto Identity>
+struct windowed {};
+
+template <class V, class D, auto Identity>
+struct delta_of<windowed<V, D, Identity>> {
+    using type = D;
+};
+
 namespace detail {
 template <class T>
 struct held_of {
@@ -236,10 +246,25 @@ template <class V, class D>
 struct held_of<applied<V, D>> {
     using type = V;
 };
+template <class V, class D, auto Identity>
+struct held_of<windowed<V, D, Identity>> {
+    using type = V;
+};
+
+template <std::int64_t I, class... Ts>
+struct member_of {
+    static constexpr std::int64_t position = I < 0 ? I + static_cast<std::int64_t>(sizeof...(Ts)) : I;
+    using type = std::tuple_element_t<static_cast<std::size_t>(position), std::tuple<Ts...>>;
+};
 } // namespace detail
 
+/// `Ts[I]` (GEN-17): the type argument at position `I` of a struct's type pack,
+/// counted from the end where `I` is negative.
+template <std::int64_t I, class... Ts>
+using member_t = typename detail::member_of<I, Ts...>::type;
+
 /// The C++ type of a value of the type argument `T`: T itself, and the V of an
-/// `applied<V, D>`.
+/// `applied<V, D>` or a `windowed<V, D, Identity>`.
 template <class T>
 using held_t = typename detail::held_of<T>::type;
 
@@ -692,6 +717,36 @@ D published_value(const T& value) {
 
 } // namespace detail
 
+/// GEN-13, TYPE-10: materialize the dimensions proved for a named list.
+/// An outer dimension may stay open, and a nullable row may be absent.
+/// Construct array elements in place, including structs with no default.
+template <class To, class From>
+To sized_constant(const From& source) {
+    // A const vector<bool> entry can be a proxy on libc++.
+    if constexpr (std::is_same_v<To, From> || std::is_same_v<To, bool>) {
+        return source;
+    } else if constexpr (detail::is_optional<To>::value) {
+        if (!source) return std::nullopt;
+        return To{sized_constant<typename To::value_type>(*source)};
+    } else if constexpr (detail::is_fixed_list<To>::value) {
+        constexpr auto count = std::tuple_size_v<To>;
+        if (source.size() != count) {
+            throw std::logic_error("constant list extent disagrees with its type");
+        }
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return To{sized_constant<typename To::value_type>(source[I])...};
+        }(std::make_index_sequence<count>{});
+    } else {
+        static_assert(detail::is_list<To>::value);
+        To result;
+        result.reserve(source.size());
+        for (const auto& entry : source) {
+            result.push_back(sized_constant<typename To::value_type>(entry));
+        }
+        return result;
+    }
+}
+
 template <class T>
 std::size_t hash_of(const T& value) {
     if constexpr (std::is_floating_point_v<T>) {
@@ -786,6 +841,12 @@ template <class V, class D>
 struct type_named<applied<V, D>> {
     using type_arguments = std::tuple<V>;
     static std::string name() { return detail::member_name<V, D>(); }
+};
+
+/// The name of a type argument that holds a window, `rolling_window<f64, 3>`.
+template <class V, class D, auto Identity>
+struct type_named<windowed<V, D, Identity>> {
+    static std::string name() { return std::string{Identity.spelling, sizeof(Identity.spelling) - 1}; }
 };
 
 /// The name of the HGL type that the C++ type `T` holds, as HGL writes it
@@ -1045,6 +1106,16 @@ template <class D>
               hglrt::detail::is_tuple_delta<D>::value ||
               hglrt::detail::is_nullable_delta<D>::value)
 struct hgraph::scalar_descriptor<D> : hglrt::detail::named_scalar_descriptor<D> {};
+
+/// TYPE-6: a recursive nullable is registered with hgraph as an atomic, as any
+/// other nullable is (nullables.h): the endpoint of an `atomic<Node?>`, and a
+/// position of an atomic tuple.
+template <class T>
+struct std::hash<hglrt::recursive<T>> {
+    std::size_t operator()(const hglrt::recursive<T>& value) const { return ::hglrt::hash_of(value); }
+};
+template <class T>
+struct hgraph::scalar_descriptor<hglrt::recursive<T>> : hglrt::detail::named_scalar_descriptor<hglrt::recursive<T>> {};
 
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.

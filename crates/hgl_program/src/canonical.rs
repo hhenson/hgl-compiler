@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 
+use crate::types::{FunctionParameter, FunctionType};
 use crate::{Argument as GenericArgument, ConstantValue, Program, Type};
 
 /// A type as text that no other type is written as: part of the key of
@@ -14,7 +15,8 @@ use crate::{Argument as GenericArgument, ConstantValue, Program, Type};
 /// whose values TYPE-3 tells apart by "complete canonical arguments". A named
 /// type includes its module's path and, for a test-local type, its
 /// test's name (TST-1). `None` for a type that is not whole as the module is
-/// written: one that names a generic parameter, or is not known.
+/// written: one that names a generic parameter, or is not known. A function
+/// type (FN-17) stands in a type pack beside the entry it is the type of.
 pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
     let mut out = String::new();
     write_canonical(program, ty, &mut out)?;
@@ -146,17 +148,18 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
             write_canonical(program, inner, out)?;
             out.push_str(&key_suffix(program, inner, parts));
         }
+        Type::Function(function) => write_function(program, function, out)?,
         Type::Error => out.push_str("error"),
         Type::ErrorContext => out.push_str("error context"),
         Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Trace { .. }
-        | Type::Function(_)
         // GEN-3: resolved before it can reach a transpiler; a surviving
         // wrapper is not whole as the module is written.
         | Type::StripNull(_)
         | Type::Expansion { .. }
-        | Type::Unknown => {
+        | Type::Unknown
+        | Type::Hole => {
             return None;
         }
         Type::List { .. }
@@ -169,6 +172,49 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
     }
     for suffix in suffixes.into_iter().rev() {
         out.push_str(&suffix);
+    }
+    Some(())
+}
+
+/// Writes a function type (FN-17) with what reflection reads of it (GEN-17):
+/// each input's name, modes, pack bounds and type, and what it gives.
+fn write_function(program: &Program, function: &FunctionType, out: &mut String) -> Option<()> {
+    use std::fmt::Write;
+    // The inputs that a pack reflects are not told by its name.
+    if function.named_pack.is_some() {
+        return None;
+    }
+    out.push_str(if function.value { "const fn(" } else { "fn(" });
+    write_separated(&function.parameters, out, |input, out| {
+        if let FunctionParameter::Declared(parameter) = input {
+            for (marked, word) in [
+                (parameter.configuration, "option "),
+                (parameter.constant, "const "),
+                (parameter.var, "var "),
+                (parameter.reference, "ref "),
+                (parameter.has_default, "default "),
+            ] {
+                if marked {
+                    out.push_str(word);
+                }
+            }
+            if let Some(pack) = parameter.pack {
+                write!(out, "{pack:?} {:?} ", parameter.pack_bounds).ok()?;
+            }
+        }
+        if let Some(name) = input.name() {
+            write!(out, "{name}: ").ok()?;
+        }
+        write_canonical(program, input.ty(), out)
+    })?;
+    out.push(')');
+    if let Some(result) = &function.result {
+        out.push_str(if function.reference {
+            " -> ref "
+        } else {
+            " -> "
+        });
+        write_canonical(program, result, out)?;
     }
     Some(())
 }
@@ -226,8 +272,8 @@ pub fn canonical_value(program: &Program, value: &ConstantValue) -> Option<Strin
 pub enum KeyPathError {
     /// A selector traversed a non-struct.
     Form,
-    /// The struct has no field of this name.
-    Missing(String),
+    /// The struct of this module and declaration has no field of this name.
+    Missing(String, (usize, usize)),
 }
 
 /// TYPE-25.6,10. Use the same nullable traversal and member indices for
@@ -260,7 +306,9 @@ pub fn key_path(
         } = current
         else {
             return match current {
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole => {
+                    Ok(None)
+                }
                 _ => Err(KeyPathError::Form),
             };
         };
@@ -275,7 +323,7 @@ pub fn key_path(
             .members
             .iter()
             .position(|field| field.name == name)
-            .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
+            .ok_or_else(|| KeyPathError::Missing(name.to_string(), (module, declaration)))?;
         order.push(index);
         let Some(field) = member(read, arguments, widths.as_deref(), index) else {
             return Ok(None);
@@ -290,7 +338,7 @@ pub fn key_path(
 /// A type discriminator has no member indices, so it sorts first.
 /// The analyser supplies the indices after specializing every member.
 /// A type printed before validation can still use its declared fields.
-fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
+pub(crate) fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
     let mut ordered = parts.to_vec();
     let identity = base.identity();
     ordered.sort_by_cached_key(|path| {
@@ -349,6 +397,18 @@ mod tests {
             let argument = GenericArgument::Type(ty);
             assert_eq!(argument.display_with_aliases(&alias).to_string(), written);
         }
+    }
+
+    // ERR-9 is of what was reported, which a hole was not.
+    #[test]
+    fn a_hole_is_not_an_unknown_and_is_written_as_one() {
+        let program = Program::default();
+        for hole in [Type::Hole, Type::Set(Box::new(Type::Hole))] {
+            assert_eq!(hole.clone(), hole);
+            assert_eq!(canonical(&program, &hole), None);
+        }
+        assert_ne!(Type::Hole, Type::Unknown);
+        assert_eq!(Type::Hole.to_string(), Type::Unknown.to_string());
     }
 
     // GEN-13: iterative wrapper peeling keeps canonical formatting O(1) stack

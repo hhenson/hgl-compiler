@@ -240,6 +240,18 @@ pub(crate) type Provider = (String, &'static [&'static str]);
 /// core declares it (NATIVE-7): the functions that bind to another operation
 /// are private there.
 pub(crate) fn operation(row: &Operation) -> Provider {
+    // COLL-1, CORE-11: only a registered signature can use a size provider.
+    if row.form == Form::Function {
+        let provider = match row.name {
+            "_list_len" => Some("len_list_T_"),
+            "_set_len" => Some("len_set_T_"),
+            "_dict_len" => Some("len_dict_K__V_"),
+            _ => None,
+        };
+        if let Some(provider) = provider {
+            return (provider.into(), &[]);
+        }
+    }
     named(row.form, row.name, row.parameters, row.result, true)
 }
 
@@ -270,13 +282,11 @@ pub(super) fn provider(
     let private = !written.exported && !written.test_only;
     if let Some(id) = operations.get(module, declaration) {
         let row = id.get();
-        return Some(named(
-            row.form,
-            row.name,
-            row.parameters,
-            row.result,
-            private,
-        ));
+        return Some(if private {
+            operation(row)
+        } else {
+            named(row.form, row.name, row.parameters, row.result, false)
+        });
     }
     let native = Declared::of(program, module, declaration)?;
     let found = named(
@@ -305,7 +315,10 @@ fn named(
         return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
             "_dict_get" if private => ("get_dict_result".into(), &[]),
-            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]), // SET-1
+            // COLL-3, COLL-11: use the same key check and lookup as set membership.
+            "_set_has" if private => ("has_set_T__T".into(), &[]),
+            "_set_insert" if private => ("insert_set_member".into(), &[]), // COLL-8, COLL-11
+            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]),    // SET-1
             "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
             // TEN-8, TYPE-7: read the declared number from the generated
             // enum metadata. The provider deduces Rolling from the value.
@@ -544,8 +557,18 @@ pub(super) fn template_parameter(written: &str) -> String {
     format!("{}_p_", written.replace('_', "_1"))
 }
 
-/// A string as a C++ narrow string literal, for text the target writes
-/// itself: a test's identity.
+/// ERR-16, LEX-24: a decoded code for a C++ string view or string.
+/// A literal alone would end at the first zero byte.
+pub(super) fn error_code(code: &str) -> String {
+    let literal = string(code);
+    if code.contains('\0') {
+        format!("::std::string_view{{{literal}, {}}}", code.len())
+    } else {
+        literal
+    }
+}
+
+/// A string as a C++ narrow string literal.
 pub(crate) fn string(text: &str) -> String {
     let mut out = String::from("\"");
     for character in text.chars() {
@@ -680,6 +703,15 @@ mod tests {
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
     }
 
+    /// ERR-16, LEX-24: count decoded UTF-8 bytes, including U+0000.
+    #[test]
+    fn a_code_with_a_zero_byte_has_an_explicit_length() {
+        assert_eq!(
+            super::error_code("a\0é"),
+            r#"::std::string_view{"a\000\303\251", 4}"#
+        );
+    }
+
     /// NATIVE-7: a named operator takes one `_` before its parameter types
     /// (`sqrt_f64`, NUM-14), and a symbol's, whose HGL name ends with `_`, two
     /// (`neg__f64`). Two operations share a name only where the library's
@@ -708,11 +740,83 @@ mod tests {
                 assert!(
                     (row.name, row.parameters) == (other.name, other.parameters)
                         || same("_dict_get", "get")
+                        || (row.parameters == other.parameters
+                            && (same("_list_len", "len")
+                                || same("_set_len", "len")
+                                || same("_dict_len", "len")))
+                        || same("_set_has", "has")
                         || same("_dict_keys", "keys")
                         || same("_store_put", "put")
                         || same("rolling_number", "convert"),
                     "{name}: {row:?} and {other:?}"
                 );
+            }
+        }
+    }
+
+    /// COLL-1, FN-15, NATIVE-7: a private provider requires its declared
+    /// parameter modes, generic binders and result.
+    #[test]
+    fn private_providers_require_their_declared_contracts() {
+        for (name, signature, matched, fallback) in [
+            (
+                "_set_insert",
+                "<T>(var values: set<T>, member: T)",
+                true,
+                None,
+            ),
+            ("_set_insert", "<T>(values: set<T>, member: T)", false, None),
+            (
+                "_set_insert",
+                "<T>(var values: set<T>, var member: T)",
+                false,
+                None,
+            ),
+            ("_list_len", "<Item>(values: list<Item>) -> i64", true, None),
+            (
+                "_list_len",
+                "<T>(values: list<T>) -> bool",
+                false,
+                Some("fn__list_len"),
+            ),
+            (
+                "_list_len",
+                "<T>(const values: list<T>) -> i64",
+                false,
+                Some("fn__list_len"),
+            ),
+            (
+                "_list_len",
+                "<T, const N: i64>(values: list<T>) -> i64",
+                false,
+                Some("fn__list_len"),
+            ),
+        ] {
+            let source =
+                format!("module core part provider_contract\nnative const fn {name}{signature}\n");
+            let (sources, program, diagnostics) =
+                super::input::read_bundled_program(&[("provider_contract.hgl", &source)]);
+            assert!(
+                !diagnostics.has_errors(),
+                "{}",
+                hgl_diagnostics::render::to_string(&sources, &diagnostics)
+            );
+            let core = program.core().unwrap();
+            let declaration = program.modules[core]
+                .declarations
+                .iter()
+                .position(|item| item.name == name)
+                .unwrap();
+            let operations = super::Operations::of(&program);
+            assert_eq!(
+                operations.get(core, declaration).is_some(),
+                matched,
+                "{source}"
+            );
+            if let Some(fallback) = fallback {
+                let (provider, _) =
+                    super::provider(&program, &operations, core, declaration).unwrap();
+                assert_eq!(provider, fallback, "{source}");
             }
         }
     }
@@ -895,6 +999,7 @@ mod tests {
             ty: Type::Scalar(Scalar::I64),
             at: Location::new(file, Span::new(0, 0)),
             category: ValueCategory::Connection,
+            holds: None,
         };
         let locals = vec![
             make("unique"),

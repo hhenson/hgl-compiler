@@ -24,6 +24,8 @@ pub enum CaseOutcome {
     Unsupported {
         /// Unwritten form.
         form: String,
+        /// The refusal's name in its catalogue, where it has one.
+        reason: Option<String>,
         /// Full source-located message.
         details: String,
     },
@@ -63,16 +65,21 @@ impl CaseOutcome {
         }
     }
 
-    /// A test blocked by a source diagnostic before execution.
+    /// A test blocked by a source diagnostic before execution. The notes of
+    /// one follow its message: the issue that tracks an unwritten form.
     pub fn blocked(diagnostic: &Diagnostic, sources: &SourceMap) -> Self {
-        let details = format!(
+        let mut details = format!(
             "{}: {}",
             place(sources, diagnostic.primary),
             diagnostic.message
         );
+        for note in &diagnostic.notes {
+            let _ = write!(details, " ({note})");
+        }
         match &diagnostic.unsupported_form {
             Some(form) => Self::Unsupported {
                 form: form.to_string(),
+                reason: diagnostic.unsupported_reason.map(str::to_owned),
                 details,
             },
             None => Self::NotRun(details),
@@ -129,4 +136,38 @@ impl CaseOutcome {
 pub fn place(sources: &SourceMap, at: Location) -> String {
     let source = sources.file(at.file);
     format!("{}:{}", source.name(), source.line_col(at.span.start))
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_diagnostics::{Category, Code};
+    use hgl_source::Span;
+
+    use super::*;
+
+    /// A test that a form stops shows the issue that tracks it (#4758).
+    #[test]
+    fn a_blocked_case_shows_the_notes_of_its_diagnostic() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "module m\n").expect("one file");
+        let at = Location::new(file, Span::new(0, 6));
+        let mut diagnostic =
+            Diagnostic::error(Category::Build, Code::Local("some.code"), at, "not written")
+                .with_note("tracked by an issue");
+        diagnostic.unsupported_form = Some("a form".into());
+        assert_eq!(
+            CaseOutcome::blocked(&diagnostic, &sources),
+            CaseOutcome::Unsupported {
+                form: "a form".to_string(),
+                reason: None,
+                details: "m.hgl:1:1: not written (tracked by an issue)".to_string(),
+            }
+        );
+        diagnostic.unsupported_reason = Some("A_FORM");
+        let named = CaseOutcome::blocked(&diagnostic, &sources);
+        assert!(
+            matches!(&named, CaseOutcome::Unsupported { reason: Some(name), .. } if name == "A_FORM"),
+            "{named:?}"
+        );
+    }
 }

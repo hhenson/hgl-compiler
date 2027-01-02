@@ -80,6 +80,14 @@ void Wake::only_at(std::optional<datetime> when, datetime now) const {
 
 // ---- A `request` -----------------------------------------------------------------
 
+#ifdef HGLRT_COUNT_WITHDRAWALS
+namespace {
+thread_local std::size_t addition_keys_compared = 0;
+} // namespace
+
+std::size_t withdrawal_comparisons() { return addition_keys_compared; }
+#endif
+
 RequestBook::RequestBook(std::shared_ptr<Ids> ids, Feedbacks feedbacks)
     : ids_(std::move(ids)), feedbacks_(feedbacks) {
     if (feedbacks_.response && !feedbacks_.request) {
@@ -108,10 +116,19 @@ void RequestBook::withdraw(const Outstanding& request, datetime now, Change& int
     if (!request.entered || request.due <= now) {
         return;
     }
-    // One sent in this very cycle, whose client then goes, never joins.
-    if (std::erase_if(into.added, [&](const Added& added) { return added.key == request.key; }) == 0) {
-        into.removed.push_back(request.key);
+    // CSVC-14, CSVC-36: only a direct send can already have entered
+    // while still in this cycle's additions. Feedback additions get new
+    // ids and close filters cancellations before marking them entered.
+    const auto same_key = [&](const Added& added) {
+#ifdef HGLRT_COUNT_WITHDRAWALS
+        ++addition_keys_compared;
+#endif
+        return added.key == request.key;
+    };
+    if (!feedbacks_.request && std::erase_if(into.added, same_key) != 0) {
+        return;
     }
+    into.removed.push_back(request.key);
 }
 
 void RequestBook::leave(requestor_id client, datetime now) {
@@ -336,22 +353,23 @@ PublishBook::Change PublishBook::entries() {
 
 void PublishBook::rekey(requestor_id client, datetime now) {
     if (held_.contains(client.number)) {
+        static_cast<void>(rekeyed(now));
         rekeyed_.insert(client.number);
         copied_.at(now);
         cross_.at(now);
     }
 }
 
-std::vector<requestor_id> PublishBook::rekeyed() {
-    std::vector<requestor_id> clients;
-    for (const std::uint64_t number : std::exchange(rekeyed_, {})) {
-        clients.push_back(requestor_id{number});
+const std::set<std::uint64_t>& PublishBook::rekeyed(datetime now) {
+    if (rekeyed_at_ != now) {
+        rekeyed_.clear();
+        rekeyed_at_ = now;
     }
-    return clients;
+    return rekeyed_;
 }
 
 void PublishBook::cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
-    if (std::optional<Crossing> crossing = captured(near, far)) {
+    if (std::optional<Crossing> crossing = captured(near, far, rekeyed(near.evaluation_time()))) {
         crossing_ = std::make_shared<const Crossing>(std::move(*crossing));
         crossed_.at(near.evaluation_time() + hgraph::MIN_TD);
     }
@@ -378,7 +396,7 @@ bool holds_collection(const hgraph::TSValueTypeMetaData& schema) {
 }
 
 void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
-                  const std::vector<requestor_id>& rekeyed) {
+                  const std::set<std::uint64_t>& rekeyed) {
     const auto now = own.evaluation_time();
     const auto from = entries.as_dict();
     auto mutation = own.as_dict().begin_mutation(now);
@@ -399,8 +417,8 @@ void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& en
             keyed_detail::forward_map_entry(entry, argument);
         }
     }
-    for (const requestor_id& client : rekeyed) {
-        const hgraph::Value key{client};
+    for (const auto number : rekeyed) {
+        const hgraph::Value key{requestor_id{number}};
         if (from.contains(key.view()) && own.as_dict().contains(key.view())) {
             keyed_detail::forward_silent_keys(own.as_dict().at(key.view()), from.at(key.view()));
         }
@@ -494,12 +512,6 @@ CallSite* site_of(std::string_view name, std::size_t site) {
     return sites == nullptr ? nullptr : &sites->all.at(site);
 }
 
-void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send) {
-    if (current && current->building) {
-        current->sent_beside[{std::string{name}, site}] = send;
-    }
-}
-
 CallSite* composed_site(std::string_view name, std::size_t site) {
     CallSites* sites = sites_of(name, site);
     if (sites == nullptr) {
@@ -514,15 +526,6 @@ CallSite* composed_site(std::string_view name, std::size_t site) {
     here.composed = true;
     choose(here);
     return &here;
-}
-
-Shared<Chosen> the_one_site() {
-    return {std::make_shared<Chosen>(Chosen{.call = true})};
-}
-
-Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
-    const CallSite* const at = site_of(name, site);
-    return at == nullptr ? the_one_site() : Shared<Chosen>{at->chosen};
 }
 
 /// SVC-39 item 4 judges even a call whose result is unused.
@@ -597,17 +600,6 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
     instance.reads = reads;
 }
 
-hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, hgraph::NodeBuilder builder,
-                                 std::span<const hgraph::WiringPortRef> inputs, hgraph::Value scalars) {
-    // SVC-51, EXPR-9: build the input endpoint from the sources as `wire` does,
-    // so a structural port (e.g. a struct literal at a `publish` call) wires
-    // each field's source rather than assuming one peered output.
-    const auto* node = builder.type().schema();
-    builder.input_endpoint(hgraph::graph_wiring_detail::input_endpoint_for_sources(
-        node != nullptr ? node->input_schema : nullptr, inputs));
-    return wiring.add_unique_node(type, std::move(builder), inputs, std::move(scalars));
-}
-
 } // namespace detail
 
 detail::NotedComposition::NotedComposition() : set_(current) {
@@ -667,7 +659,7 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     }
 }
 
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
+void holds(const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
     // ERR-8: both hosts can contain clients. The result follows both
     // hosts, so service books can close after it regardless of activation.
     const auto* result = child;
@@ -685,14 +677,6 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
             // An ordinary value left it out, or another is the call (CTRL-15).
             continue;
         }
-        // SVC-40 item 6: only the composed site contributes its send.
-        // Follow it for SVC-23 without ranking the child after the send.
-        if (set && child && !set->sent_beside.empty()) {
-            const auto send = set->sent_beside.find({std::string{name}, place});
-            if (send != set->sent_beside.end()) {
-                set->arguments[child].push_back(send->second);
-            }
-        }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
             detail::ChannelSite& site = channel->second;
@@ -704,11 +688,6 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
                     detail::misused(name, "is called before its graph says how it receives");
                 }
                 site.called();
-            }
-            // The child does not read what is sent beside it, and says
-            // whether the call is live.
-            for (const auto* beside : site.beside) {
-                wiring.add_rank_dependency(beside, result);
             }
             continue;
         }
@@ -828,9 +807,8 @@ void end_adaptor(hgraph::Wiring& wiring) {
     auto& set = *detail::composing();
     const auto group = std::exchange(set.group, {});
     set.building.reset();
-    set.sent_beside.clear();
-    // SVC-23: an argument leads to the result of its own request
-    // and a send beside a child leads to the results of that child.
+    // SVC-23: an argument leads to the result of its own request. What a
+    // channel call in a child sends is an input of that child (SVC-40 item 6).
     // Channel arrivals have no such edge. Do not cross into another
     // adaptor's graph by following the ranks installed at close.
     const auto arguments = std::exchange(set.arguments, {});
@@ -894,9 +872,6 @@ void check_cycles() {
             send(child);
             receive(child);
         }
-        for (Node beside : instance.beside) {
-            send(beside);
-        }
         if (instance.kind == detail::Kind::publish && instance.trace) {
             joins[instance.trace].push_back(instance.reads);
         }
@@ -953,13 +928,6 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
             rank(instance.reads, receiver);
         }
     }
-    // It asks whether the call is live once the child has run (SVC-25).
-    for (const auto* beside : instance.beside) {
-        for (const auto* child : instance.children) {
-            rank(child, beside);
-        }
-        rank(beside, instance.entries);
-    }
     rank(instance.clock, instance.entries);
     rank(instance.entries, instance.close);
     if (request || channel) {
@@ -970,7 +938,6 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
     instance.senders.clear();
     instance.receivers.clear();
     instance.children.clear();
-    instance.beside.clear();
 }
 
 } // namespace hglrt::services

@@ -8,6 +8,7 @@
 //! | --- | --- |
 //! | `struct Point { x: f64 }` | An aggregate `struct Point { ::hgraph::Float x; }` with `==` of each field (OPS-2), in the module's types header; `hglrt::fields<Point>` naming its members, `std::hash<Point>`, and its delta, `d_::Point` |
 //! | `struct Row<...Ts> { cells: tuple<str, Ts> }` | `template <class... Ts_> struct Row { ::std::tuple<::hgraph::Str, Ts_...> cells; }` (GEN-10); `Row<str, i64>` is `Row<::hgraph::Str, ::hgraph::Int>` |
+//! | `struct Changes<...Ts> { first: Ts[FIRST] }` | `::hglrt::member_t<0, Ts_...> first;` (GEN-17), where `FIRST` is 0 |
 //! | `struct Box<T> { value: T }` | A class template, `template <class T_> struct Box`; `Box<i64>` is `Box<::hgraph::Int>` |
 //! | `abstract struct Shape { id: i64 }` | A class holding any struct that inherits from it, with a function of each field's name, `id()`; `hglrt::parents<Round>` lists what `Round` inherits from |
 //! | `Point(y: 2.0, x: 1.0)` | `Point{1.0, 2.0}`, its fields in their order; each held first, in the order written, where that order shows (TYPE-5, EXPR-2) |
@@ -23,26 +24,26 @@
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
 //! A recursive struct can have a value without a delta (TYPE-6, TYPE-16).
-//! A pack not last among a struct's parameters, or used other than as a
-//! tuple's position, is not written yet.
+//! A struct's second pack, or one used other than in a tuple's positions, as a
+//! whole argument list or by a constant index, is not written yet.
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{Argument, Detail, NamedKind, Program, ScalarProperty, Type};
 use hgl_lower::types::inherits;
 
 use super::Emitter;
-use super::calls::changes;
 use super::equality::Written;
 use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
-use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name};
+use super::types::{Declaring, cpp_type_in_with, enum_member, enum_name, template_argument};
 use crate::runtime;
 
 use self::layouts::struct_delta_type;
 pub(super) use self::layouts::{
-    Keeps, has_delta, indirect_payload, integer_expression, names_pack, nominal_layout, struct_type,
+    Keeps, has_delta, indirect_payload, integer_expression, names_pack, nominal_layout,
+    struct_type, takes_windows,
 };
 pub(crate) use self::layouts::{Layout, specialized_leaf};
 pub(super) use hgl_lower::types::parent_structs as abstract_structs;
@@ -159,7 +160,7 @@ fn delta_type(
         // In a generic struct's delta layout, `atomic<T>`'s template only
         // instantiates for a T whose value is no nullable
         // (`template_keeps`), whose delta is that value whole.
-        Type::Atomic(inner) if within.is_some() && matches!(&**inner, Type::Parameter { .. }) => {
+        Type::Atomic(inner) if within.is_some() && template_argument(program, inner).is_some() => {
             cpp_type_in_with(program, inner, within, keeps)?
         }
         Type::Named {
@@ -169,15 +170,21 @@ fn delta_type(
             kind: NamedKind::Struct,
             ..
         } => struct_delta_type(program, (*module, *declaration), arguments, within, keeps)?,
-        Type::Parameter { name, .. } if within.is_some() => format!(
+        Type::Parameter { .. } | Type::PackMember { .. } if within.is_some() => format!(
             "::{}::delta_t<{}>",
             runtime::NAMESPACE,
-            names::template_parameter(name)
+            template_argument(program, of)?
         ),
-        // TYPE-16a: once T is known, delta<T> is either T itself or a
-        // delta that publishes itself. Both use the same template type.
-        Type::Delta(inner) if within.is_some() && matches!(**inner, Type::Parameter { .. }) => {
-            cpp_type_in_with(program, of, within, keeps)?
+        // TYPE-16a: once T is known, delta<T> is most often T itself or a
+        // delta that publishes itself, and its own delta is no other type. A
+        // window's is the arrival (TYPE-11), and a set that arrives has a
+        // delta of its own. `delta_t` of a delta is that delta.
+        Type::Delta(inner) if within.is_some() && template_argument(program, inner).is_some() => {
+            format!(
+                "::{}::delta_t<{}>",
+                runtime::NAMESPACE,
+                cpp_type_in_with(program, of, within, keeps)?
+            )
         }
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
@@ -238,7 +245,10 @@ fn member_delta(
 /// `Box<Quote>`. A generic struct's own parameter may be given either.
 pub(super) fn changes_whole(ty: &Type) -> bool {
     match ty {
-        Type::Atomic(_) | Type::RollingWindow { .. } | Type::Parameter { .. } => true,
+        Type::Atomic(_)
+        | Type::RollingWindow { .. }
+        | Type::Parameter { .. }
+        | Type::PackMember { .. } => true,
         Type::Named {
             arguments,
             kind: NamedKind::Struct,
@@ -307,7 +317,7 @@ impl Emitter<'_> {
     /// two nullables are equal where both are null or both hold equal
     /// values. C++'s comparison of optionals is that. The two are
     /// evaluated in the order written (EXPR-2), each held as a value of its
-    /// own where either runs statements or both may fail. `None` for
+    /// own where either may assign or both may fail. `None` for
     /// operands of any other types.
     pub(super) fn nullable_equality(
         &mut self,
@@ -346,7 +356,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         let by_parts = if Self::compares_argument_boxes(left, right) {
-            if !self.check_argument_boxes(left.at) {
+            if !self.check_argument_boxes(left, right) {
                 return Some("0".to_string());
             }
             None
@@ -362,11 +372,11 @@ impl Emitter<'_> {
             }
         };
         let negation = if equal { "" } else { "!" };
-        // Either side running statements may change what the other reads,
+        // Either operand may change what the other reads,
         // a field of an abstract struct read by reference among it: both
         // are then held as values, in the order written.
-        let ordered = changes(left)
-            || changes(right)
+        let ordered = self.changes(scope, left)
+            || self.changes(scope, right)
             || (self.may_fail_here(left) && self.may_fail_here(right));
         let mut left_text = self.expression(scope, left);
         let mut right_text = self.expression(scope, right);

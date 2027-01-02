@@ -1,21 +1,23 @@
-//! The function a call gives to a function parameter (FN-17, layer 11): a
+//! The function a call gives to a function parameter (FN-17, layer 12): a
 //! lambda, whose body is read here, or what a name or a reference stands
 //! for, which [`super::function_arguments`] checks. Part of the typing pass
 //! ([`super`]).
 
-use super::callback_evidence::CallbackInputs;
-use super::fit::takes_input_count;
+use super::callback_evidence::{CallbackInputs, ReadingFailure};
+use super::dependent_packs::PackTypes;
+use super::fit::{function_type, operator_callback_type, takes_input_count};
 use super::modes::Modes;
 use super::read_state::{Expected, Read};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
+use std::borrow::Cow;
 
 use super::Typer;
 use crate::hir::{AnonymousFunction, AnonymousSpecialization, Callee, ExprKind, ValueCategory};
 use crate::program::{DeclarationKind, OperatorRef, Phase, Role};
 use crate::types::{FunctionParameter, FunctionType, Type};
-use crate::{codes, error};
+use crate::{Detail, codes, error};
 
 impl<'a> Typer<'a> {
     /// The function a call gives to a parameter that takes `template`, with
@@ -28,7 +30,16 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.lambda() {
-            return self.memoised_callback(node, template);
+            // A kept reading goes by the completed template, so one for
+            // another candidate's types never stands for it (GEN-34).
+            // What is ambiguous stays unresolved, and the reading reports it.
+            // A search that the allowance ended has its own report (EXPR-5).
+            let completed = match self.reflected_template(node, template, inputs) {
+                Ok((completed, _)) => completed,
+                Err(ReadingFailure::Limit) => return None,
+                Err(_) => Cow::Borrowed(template),
+            };
+            return self.memoised_callback(node, &completed);
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()
@@ -39,6 +50,14 @@ impl<'a> Typer<'a> {
                 if node.configuration().next().is_some() {
                     self.options_of_no_service(node, &name);
                     return None;
+                }
+                if self.modes.given_functions()
+                    && actual.named_pack.is_some()
+                    && let Some(given) = self.given_function(local)
+                {
+                    // GEN-39g.2: placement sees no parameter here.
+                    self.results.record_forwarded_call(node.at());
+                    return Some(given);
                 }
                 let callee = Callee::Parameter {
                     parameter: local,
@@ -81,6 +100,41 @@ impl<'a> Typer<'a> {
         None
     }
 
+    /// The function that this instance is given at the parameter `slot`, with
+    /// its type (FN-17). A parameter whose type names a pack reflects its
+    /// inputs, and only the function given says what they are (GEN-17): a
+    /// call that passes the parameter on selects by them (GEN-7).
+    fn given_function(&self, slot: usize) -> Option<(Callee, FunctionType)> {
+        let program = self.env.program;
+        let mut given = self.env.inputs.pack_functions.iter();
+        let (_, target) = given.find(|(parameter, _)| *parameter == slot)?;
+        if let Callee::Anonymous(function) = target {
+            return Some((target.clone(), function.template.clone()));
+        }
+        let (module, declaration) = target.declaration()?;
+        let owner = &program.modules[module];
+        let Detail::Callable(signature) = &owner.details[declaration] else {
+            return None;
+        };
+        let map: Vec<_> = (signature.generics.iter())
+            .map(|generic| generic.at)
+            .zip(target.generics())
+            .collect();
+        let packs = PackTypes::new(&signature.generics, target.type_packs());
+        let taken = packs.signature_in_instance(program, signature, target.generics(), &map);
+        let value = owner.declarations[declaration].kind.role() == Some(Role::Value);
+        let actual = match target {
+            Callee::Candidate { operator, .. }
+                if let Detail::Callable(public) =
+                    &program.modules[operator.0].details[operator.1] =>
+            {
+                operator_callback_type(public, &taken, value)
+            }
+            _ => function_type(&taken, value),
+        };
+        Some((target.clone(), actual))
+    }
+
     /// FN-4 and FN-17: the temporal template lets a callback compose.
     /// Determine whether the callback uses a connection or a temporal
     /// call, even when its committed read will report another error.
@@ -100,11 +154,9 @@ impl<'a> Typer<'a> {
         let Some((Callee::Anonymous(function), _)) = read else {
             return ValueCategory::Value;
         };
-        let captured = function
-            .captures
-            .iter()
-            .map(|&local| self.flow.locals()[local].category)
-            .fold(ValueCategory::Value, super::lifting::join_categories);
+        let captured = super::lifting::captured_category(&function, |local| {
+            self.flow.locals()[local].category
+        });
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
             if let ExprKind::Call { callee, .. } = &value.kind {
@@ -225,8 +277,8 @@ impl<'a> Typer<'a> {
         for ((_, written), expected) in parameters.iter_mut().zip(&template.parameters) {
             written.get_or_insert_with(|| expected.ty().clone());
         }
-        // FN-17: a reflected pack gives no type to an unwritten
-        // anonymous input beyond the template's fixed parameters.
+        // FN-17: a reflected pack gives no type to an unwritten anonymous
+        // input that no argument resolved (`Typer::reflected_template`).
         if let Some((name, _)) = parameters
             .iter()
             .skip(template.parameters.len())
@@ -320,6 +372,7 @@ impl<'a> Typer<'a> {
                 pack_pass_keys: self.anonymous_pass_keys(),
                 ..Default::default()
             },
+            given: false,
         }));
         Some((callee, actual))
     }

@@ -18,7 +18,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::run;
-use hgl_parser::{Entry, SyntaxKind};
+use hgl_parser::{Entry, SyntaxKind, SyntaxNode, allows_last_comma};
 
 /// The chapter whose productions are the lexer's: tokens, not syntax.
 const LEXICAL_CHAPTER: &str = "source-text.md";
@@ -239,6 +239,9 @@ operator pass<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 # GEN-16h: a requirement names options in braces before its types.
 const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b
 
+# GEN-16g: a requirement asks that the candidate takes a place, and a constant.
+const fn twice<T>(var total: T, by: T) requires bump(var T, const T) { bump(total, 1) }
+
 instantiate add<i64>, convert<_, f64>
 
 export native type Handle
@@ -347,6 +350,9 @@ fn body(
     if quote is Priced<f64> { return 2 }
     if x == null { return 0 } else { return 1 }
 }
+
+# GEN-45: a comparison can explicitly refuse order.
+impl const fn compare_{ordered: false}(a: Flag, b: Flag) -> CmpResult => .unordered
 "#;
 
 /// An application's file: what a module's file has not (UNIT-14).
@@ -391,4 +397,65 @@ fn every_kind_of_node_is_reached() {
         missing.is_empty(),
         "no node of kind {missing:?} in the tour"
     );
+}
+
+/// The kind of each node under `root` in order, but for commas.
+fn shape(root: &SyntaxNode) -> Vec<SyntaxKind> {
+    root.descendants().map(|node| node.kind()).collect()
+}
+
+#[test]
+fn a_last_comma_is_allowed_where_the_table_says_so() {
+    // Each list of the tour is given a comma before its closing bracket. The
+    // grammar allows it where the text still parses to the same nodes. The
+    // comma of a set or a tuple of one item is part of the value, so the tour
+    // has longer ones.
+    let brackets = [
+        SyntaxKind::RParen,
+        SyntaxKind::RBracket,
+        SyntaxKind::RBrace,
+        SyntaxKind::Gt,
+    ];
+    let mut allowed = BTreeSet::new();
+    let mut refused = BTreeSet::new();
+    for source in [TOUR, APPLICATION] {
+        let tree = run(Entry::SourceFile, source).tree;
+        for node in tree.descendants() {
+            let tokens = node.children_with_tokens();
+            let closing = tokens.filter_map(|child| child.into_token());
+            let closing = closing.filter(|token| brackets.contains(&token.kind()));
+            let Some(closing) = closing.last() else {
+                continue;
+            };
+            let end = usize::from(closing.text_range().start());
+            let before = source[..end].trim_end();
+            if before.ends_with(',') {
+                allowed.insert(node.kind());
+            }
+            if before.ends_with([',', '(', '[', '{', '<']) {
+                continue;
+            }
+            let with = format!("{before},{}", &source[end..]);
+            let changed = run(Entry::SourceFile, &with);
+            // GEN-14: `a<b>(c,)` is no comparison, whatever list this is.
+            let undecided = |node: &SyntaxNode| node.kind() == SyntaxKind::UndecidedConstructor;
+            if node.ancestors().any(|node| undecided(&node)) {
+                continue;
+            }
+            if changed.findings.is_empty() && shape(&changed.tree) == shape(&tree) {
+                allowed.insert(node.kind());
+            } else {
+                // Or it is read otherwise there: `f<T,>` is no comparison
+                // (GEN-14).
+                refused.insert(node.kind());
+            }
+        }
+    }
+    let said: BTreeSet<SyntaxKind> = SyntaxKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| allows_last_comma(*kind))
+        .collect();
+    assert_eq!(allowed, said);
+    assert!(refused.contains(&SyntaxKind::ConstraintCall));
 }

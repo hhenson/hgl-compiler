@@ -8,7 +8,8 @@ use crate::nodes::{
     Act::{Lose, Write},
     Join, Pass, Play, Run, fail, log, say,
 };
-use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wire, Wiring, stored};
+use hgl_engine::types::Str;
+use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Place, Wire, Wiring, stored};
 
 node! {
     /// Reports the loss visible to the innermost stop hook.
@@ -394,6 +395,263 @@ fn scalar_samples_and_fresh_state() {
     shows("_ 1 3 - 2", branches::in_branch);
 }
 
+/// CTRL-2, CTRL-6, CTRL-15. A text selects. Two texts with no case of their own
+/// are two values, so the default starts fresh. One that repeats keeps it.
+#[test]
+fn a_text_selects() {
+    let long = "a text that lies outside the value itself";
+    shows("5 1 1 _", |w| {
+        let texts = [(0, "buy"), (1, long), (2, "other"), (3, "other")];
+        let side = w.replay(texts.map(|(at, text)| (at, Str::from(text))).to_vec());
+        let x = row(w, "5");
+        w.switch(SWITCH, side, |cases| {
+            cases.case("buy".into(), |b| b.outer(x));
+            cases.default(|b| {
+                let x = b.outer(x);
+                b.node::<crate::common::keyed::Counted>((), (x,))
+            });
+        })
+    });
+}
+
+/// CTRL-13, ERR-4. A branch gives a text, and a failure in one names the text
+/// that selected it.
+#[test]
+fn a_text_is_given_and_named() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, Str::from("name")), (1, Str::from("fail"))]);
+    let name = w.replay(vec![(0, Str::from("held"))]);
+    let zero = row(&mut w, "0");
+    let result = w.switch(SWITCH, side, |cases| {
+        cases.case("name".into(), |b| b.outer(name));
+        cases.default(|b| {
+            let zero = b.outer(zero);
+            b.node::<branches::Check>((), (zero,));
+            b.outer(name)
+        });
+    });
+    w.result(result);
+    let mut seen = Vec::new();
+    let failed = drive(
+        w,
+        |_| {},
+        |_, text: In<'_, Str>| seen.push(text.value().cloned()),
+    );
+    assert!(seen == [Some(Str::from("held"))]);
+    let steps = failed.unwrap_err().first.path.steps;
+    assert_eq!(&*steps[0].key, "fail");
+}
+
+/// TIME-2 item 3, FN-3 item 5. What a branch takes and no node reads keeps its
+/// producer, also through a selection inside. Its ticks
+/// change no result.
+#[test]
+fn an_unread_argument_keeps_its_producer() {
+    for nested in [false, true] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        let x = row(&mut w, "7");
+        let source = row(&mut w, "1 2");
+        let unread = w.node::<Pass>(1, (source,));
+        let result = w.if_then(IF, side, |a| {
+            let (side, x, unread) = (a.outer(side), a.outer(x), a.outer(unread));
+            if nested {
+                a.if_then(IF, side, |b| {
+                    b.outer(unread);
+                    b.outer(x)
+                })
+            } else {
+                x
+            }
+        });
+        w.result(result);
+        fail(&["run 1"]);
+        let failed = drive::<i64>(w, |_| {}, |_, _| {}).unwrap_err();
+        fail(&[]);
+        log();
+        assert_eq!(failed.first.at.line, 1, "nested {nested}");
+        assert!(failed.first.path.steps.is_empty());
+    }
+    shows("7 _", |w| {
+        let side = w.replay(vec![(0, true)]);
+        let x = row(w, "7");
+        let unread = row(w, "1 2");
+        w.if_then(IF, side, |b| {
+            b.outer(unread);
+            b.outer(x)
+        })
+    });
+}
+
+/// TIME-2, FN-3, CTRL-14. A `var` that no branch reads before it has another value
+/// keeps no producer. One that a branch reads or gives on does, also where only an
+/// inner selection does so.
+#[test]
+fn a_held_wire_counts_where_it_is_read() {
+    for (reads, runs) in [
+        ("none", false),
+        ("read", true),
+        ("given", true),
+        ("inner", true),
+    ] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        let x = row(&mut w, "7");
+        let source = row(&mut w, "1");
+        let old = w.node::<Pass>(1, (source,));
+        let result = w.if_else(
+            IF,
+            side,
+            |a| {
+                let (side, x, old) = (a.outer(side), a.outer(x), a.held(old));
+                match reads {
+                    "read" => a.reads(old),
+                    "given" => return old,
+                    "inner" => {
+                        a.if_then(IF, side, |b| {
+                            let old = b.held(old);
+                            b.reads(old);
+                            b.outer(x)
+                        });
+                    }
+                    _ => {}
+                }
+                x
+            },
+            |a| {
+                a.held(old);
+                a.outer(x)
+            },
+        );
+        w.result(result);
+        fail(&["run 1"]);
+        let ended = drive::<i64>(w, |_| {}, |_, _| {});
+        fail(&[]);
+        log();
+        assert_eq!(ended.is_err(), runs, "{reads}");
+    }
+}
+
+/// CTRL-5, ERR-17, FN-3. Each branch that goes on has a copy of what follows the
+/// selection. A failure there comes after one in the work of a later branch, and
+/// one in the branch itself before. A failure leaves with its graph.
+#[test]
+fn what_follows_a_selection_fails_last() {
+    let fault = |code| {
+        let Place { file, .. } = SWITCH.at;
+        Fault::new(code, Place { file, line: 1 })
+    };
+    for (follows, second, expected) in [
+        (false, true, "first"),
+        (true, true, "second"),
+        (true, false, "first"),
+    ] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        w.if_else(
+            IF,
+            side,
+            |b| {
+                if follows {
+                    b.continues(1);
+                }
+                b.fail(fault("first"));
+                b.replay::<i64>(vec![])
+            },
+            |b| {
+                if second {
+                    b.fail(fault("second"));
+                }
+                b.replay(vec![])
+            },
+        );
+        assert_eq!(w.failure().unwrap().code, expected);
+    }
+}
+
+/// CTRL-5, FN-3, FN-9. Each branch that goes on has a copy of what follows the selection,
+/// whose calls of the store are made once. A selection in it has copies of its own.
+#[test]
+fn what_follows_a_selection_acts_once() {
+    fn count(w: &Wiring) -> i64 {
+        let store = w.global_state();
+        let seen = store.get::<i64>("seen", IF.at).unwrap();
+        store.put("seen", seen + 1, IF.at).unwrap();
+        seen
+    }
+    let mut w = Wiring::new();
+    w.global_state().put("seen", 0_i64, IF.at).unwrap();
+    let side = w.replay(vec![(0, true)]);
+    let inner = |w: &mut Wiring| {
+        assert!(w.continues(1));
+        assert_eq!(count(w), 1);
+        w.replay::<i64>(vec![])
+    };
+    let outer = |w: &mut Wiring| {
+        let side = w.outer(side);
+        assert!(w.continues(1));
+        assert_eq!(count(w), 0);
+        w.if_else(IF, side, inner, inner)
+    };
+    w.if_else(IF, side, outer, outer);
+    assert_eq!(count(&w), 2);
+}
+
+/// CTRL-5, FN-3, ERR-17. In order, the work of every branch comes before what follows, which
+/// the first has a copy of, also where a selection in a branch leads there. Each call is made
+/// once. What follows a branch that fails is not wired.
+#[test]
+fn every_branch_comes_before_what_follows() {
+    fn mark(w: &Wiring, digit: i64) {
+        let store = w.global_state();
+        let seen = store.get::<i64>("order", IF.at).unwrap();
+        store.put("order", seen * 10 + digit, IF.at).unwrap();
+    }
+    for (fails, expected) in [(false, 123_456), (true, 12_345)] {
+        let mut w = Wiring::new();
+        w.global_state().put("order", 0_i64, IF.at).unwrap();
+        let side = w.replay(vec![(0, true)]);
+        let silent = |w: &mut Wiring| w.replay::<i64>(vec![]);
+        // What follows the inner selection, and then the outer one.
+        let inner = |w: &mut Wiring, digit| {
+            mark(w, digit);
+            if !w.continues(1) {
+                return silent(w);
+            }
+            mark(w, 4);
+            if w.continues(2) {
+                mark(w, 6);
+            }
+            silent(w)
+        };
+        w.switch_in_order(IF, side, |cases| {
+            cases.case(true, |w| {
+                let side = w.outer(side);
+                mark(w, 1);
+                w.switch_in_order(IF, side, |cases| {
+                    cases.case(true, |w| inner(w, 2));
+                    cases.case(false, |w| inner(w, 3));
+                })
+            });
+            cases.case(false, |w| {
+                mark(w, 5);
+                if fails {
+                    w.fail(Fault::new("own", IF.at));
+                    return silent(w);
+                }
+                if w.continues(1) {
+                    mark(w, 6);
+                }
+                silent(w)
+            });
+        });
+        assert_eq!(w.failure().map(|fault| fault.code), fails.then_some("own"));
+        let order = w.global_state().get::<i64>("order", IF.at).unwrap();
+        // The tail of the inner selection is work of its branch.
+        assert_eq!(order, expected);
+    }
+}
+
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
 /// the counter starts fresh with the held input. The hgraph SDK gate
 /// checks the same sequence separately (#3524).
@@ -616,4 +874,33 @@ fn further_walks_do_not_repeat_the_sample() {
 #[test]
 fn random_branches() {
     super::run_model(0, branches::random);
+}
+
+/// CTRL-5, ERR-17. A nested branch of a later arm can do its own work.
+/// Only the continuation of the outer selection has already failed.
+#[test]
+fn a_nested_branch_stops_at_the_failed_continuation() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, true)]);
+    let mut visited = false;
+    w.if_else(
+        IF,
+        side,
+        |b| {
+            assert!(b.continues(1));
+            b.fail(Fault::new("after", IF.at));
+            b.replay::<i64>(vec![])
+        },
+        |b| {
+            let inner = b.outer(side);
+            b.if_then(IF, inner, |c| {
+                visited = true;
+                assert!(c.continues(1));
+                assert!(!c.continues(2));
+                c.replay(vec![])
+            })
+        },
+    );
+    assert!(visited);
+    assert_eq!(w.failure().unwrap().code, "after");
 }

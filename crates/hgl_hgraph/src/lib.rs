@@ -52,7 +52,6 @@ use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
-use hgl_lower::instances::CallableLimits;
 use provider::{Committed, Provider, ProviderFiles, no_provider};
 
 /// First line of each generated C++ source and header, also used to identify older build outputs.
@@ -61,20 +60,6 @@ pub const GENERATED_HEADER: &str =
 
 /// The name `hgl emit --target` takes for this target.
 pub const TARGET: &str = "hgraph";
-
-/// FN-17: bound copies per request and across the pass, nesting and how many
-/// deeper requests a declaration can make along one request chain.
-pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
-    size: 200_000,
-    total: 2_000_000,
-    depth: 512,
-    growth: 64,
-};
-
-/// CTRL-5: the passes of loops that return that one graph may hold. Each is
-/// a selection in the one before it, so a flat range in the source makes
-/// calls as deep as it is long.
-pub const RETURNING_PASSES: usize = 128;
 
 /// The codes of this target's own diagnostics. They are local to the
 /// compiler: the specification catalogues what source is rejected, and
@@ -306,7 +291,7 @@ pub fn unit_path(module: &str) -> String {
 }
 
 /// The file stem shared by a module's test entry unit, executable and results.
-fn test_stem(module: &str) -> String {
+pub fn test_stem(module: &str) -> String {
     path_stem("test-", module)
 }
 
@@ -353,7 +338,8 @@ pub fn application_path(path: &str) -> String {
 /// application that can be.
 ///
 /// `lowered` is [`hgl_lower::lower`]'s value for a program the analyser
-/// accepted, made under [`CALLABLE_LIMITS`]. A form this target does not
+/// accepted, made under the limits that its caller gives
+/// ([`Lowered::limits`]). A form this target does not
 /// write yet is reported to `diagnostics`, and the declaration or the
 /// test it is in is left out of its file, with all that reaches it. The
 /// files are then no whole program; each test says whether it can still
@@ -547,32 +533,30 @@ fn transpile_with(
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
     let equality = emit::equality::Boxes::new(lowered);
+    // FN-3, UNIT-1: number specializations in emission order across all
+    // modules. File IDs and byte offsets stay out of the generated units.
+    let mut lift_numbers = std::collections::HashMap::new();
     let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
-            if Some(index) == core {
-                emit::module(
-                    lowered,
-                    index,
-                    provides,
-                    &natives,
-                    &equality,
-                    positions,
-                    &mut unwritten_in_core,
-                )
+            let module_diagnostics = if Some(index) == core {
+                &mut unwritten_in_core
             } else {
-                emit::module(
-                    lowered,
-                    index,
-                    provides,
-                    &natives,
-                    &equality,
-                    positions,
-                    diagnostics,
-                )
-            }
+                &mut *diagnostics
+            };
+            emit::module(
+                lowered,
+                index,
+                provides,
+                &natives,
+                &equality,
+                positions,
+                &mut lift_numbers,
+                module_diagnostics,
+            )
         })
         .collect();
     emit::add_window_overloads(&mut written);
+    emit::register_struct_constants(program, &mut written);
     assemble::check_entry_boxes(program, &mut written, &equality, library, diagnostics);
     let (output, blocking) = assemble::output(
         program,
@@ -585,9 +569,7 @@ fn transpile_with(
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {
-        if unwritten_in_core.as_slice().contains(&diagnostic)
-            && !diagnostics.as_slice().contains(&diagnostic)
-        {
+        if unwritten_in_core.contains(&diagnostic) {
             diagnostics.emit(diagnostic);
         }
     }

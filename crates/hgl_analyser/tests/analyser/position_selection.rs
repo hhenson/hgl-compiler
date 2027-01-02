@@ -46,6 +46,66 @@ fn whole_values_and_split_entries_are_selected() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// MAP-2, MAP-7, FN-1: a whole ordinary argument reaches the const
+/// parameter in each fixed-position call. A connection still rejects (FN-3).
+#[test]
+fn whole_constant_inputs_keep_their_category() {
+    const SOURCE: &str = concat!(
+        "fn save(value: i64, const tag: str) -> i64 { when { return value } }\n",
+        "fn all(values: list<i64, 2>) -> list<i64, 2> => map(save, values, \"mine\")\n",
+        "fn named(values: list<i64, 2>, const tag: str) -> list<i64, 2> => map(save, values, tag: tag)\n",
+    );
+    let accepted = module(SOURCE);
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{SOURCE}fn live(values: list<i64, 2>, tag: str) -> list<i64, 2> => map(save, values, tag)\n"
+    ));
+    let findings = rejected.summary();
+    assert!(!findings.is_empty(), "{}", rejected.report);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.starts_with("m.hgl:5:")
+                && finding.ends_with("phase/connection.as_constant FN-3")),
+        "{}",
+        rejected.report,
+    );
+}
+
+/// MAP-7, FN-1, UNIT-13: distinct patterns make distinct callback instances
+/// even when the types of the arguments passed to map are the same.
+#[test]
+fn whole_constants_supply_child_specialization() {
+    let checked = module(concat!(
+        "fn render(value: i64, const pattern: str) -> str { when { return format(pattern, value) } }\n",
+        "const fn pattern() -> str => \"[{}]\"\n",
+        "const PATTERN: str = pattern()\n",
+        "fn bracketed(values: list<i64, 2>) -> list<str, 2> => map(render, values, PATTERN)\n",
+        "fn labelled(values: list<i64, 2>) -> list<str, 2> => map(render, values, \"value {}\")\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    let mut patterns: Vec<_> = made
+        .instances()
+        .iter()
+        .filter(|instance| {
+            let (module, declaration) = instance.key.declaration;
+            checked.program.modules[module].declarations[declaration].name == "render"
+        })
+        .flat_map(|instance| &instance.key.constants)
+        .map(|input| input.key.as_str())
+        .collect();
+    patterns.sort_unstable();
+    assert_eq!(
+        patterns,
+        ["fixed-store:str:4:[{}]", "fixed-store:str:8:value {}"]
+    );
+}
+
 /// MAP-2 and FN-17 (hgl_spec#406): a function given for the child's own
 /// function parameter is given whole. The selection passes on the
 /// function the call fixed, by position or by name, and the result is
@@ -68,6 +128,25 @@ fn a_whole_function_reaches_its_function_parameter() {
         locals(&checked, "fixed_local"),
         ["items: list<i64, 3>", "r: list<i64, 3>"]
     );
+}
+
+/// MAP-2, TYPE-14 (hgl-compiler#1564): a parameter of `T?` takes a `T` whole
+/// and an entry of a `list<T, N>`, a fixed list among the Ts. Core's own
+/// candidates select neither.
+#[test]
+fn a_nullable_parameter_takes_a_whole_value_and_an_entry() {
+    let checked = with_fixture(
+        false,
+        concat!(
+            "const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a\n",
+            "const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a\n",
+            "fn whole(pair: tuple<i64, i64>) -> i64 => first(pair_or, 1, pair)\n",
+            "fn split(pairs: list<tuple<i64, i64>, 2>) -> i64 => first(pair_or, 1, pairs)\n",
+            "fn row(row: list<i64, 2>) -> i64 => first(row_or, 1, row)\n",
+            "fn rows(rows: list<list<i64, 2>, 3>) -> i64 => first(row_or, 1, rows)\n",
+        ),
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// MAP-7 and MAP-2: the fixed-size form with no result gives the whole

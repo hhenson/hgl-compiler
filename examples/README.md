@@ -14,7 +14,7 @@ check that the code shown is the code in its sources
 
 - [Pricing](pricing/): a fair price from a two-sided quote. A struct,
   value functions lifted into a graph, a node that remembers, a source,
-  tests, and an application run with and without `--arg`.
+  one calculation for each instrument with `map`, tests, and an application run with and without `--arg`.
 
 ## Windows
 
@@ -25,7 +25,8 @@ check that the code shown is the code in its sources
 
 - [Positions](positions/): net positions and exposure by instrument from
   fills and prices. A dictionary written one key at a time, a child graph
-  for each key with `map`, a join by key, and `keys`.
+  for each key with `map`, a join by key, `keys`, and a set that its node
+  reads between two writes.
 
 ## Errors
 
@@ -37,8 +38,21 @@ check that the code shown is the code in its sources
 
 - [Generic statistics](generic-stats/): one running summary for `i64`,
   `f64` and a user struct `Money`. Operator candidates, named operator
-  requirements, a generic struct and node, a `const` generic list size
-  with `requires`, and a compile-time rejection.
+  requirements, a generic struct and node, a currency held in a type, and
+  a compile-time rejection. Two more modules use `Money`: audit rows from a
+  loop over a struct's fields, and quotes and trades with a price.
+
+- [Audit records](audit-records/): labels, headings and tags for values of
+  mixed types. Named packs, `any`, and a generic record of a change.
+
+- [Trades and quotes](trades-and-quotes/): readings and quotes that inherit
+  from abstract structs. A `dispatch`, a mesh keyed by type, keys checked by
+  their concrete type, a list of optional quotes, an enum's own member, and a
+  native signature.
+
+- [Sized batches](sized-batches/): batches whose size is part of their type.
+  `const` generic sizes with `requires`, sizes tied by a formula, nullable
+  batches, and callbacks.
 
 - [Order side replay](order-side-replay/): replay a buy or sell signal
   with a contextual enum argument and a module alias.
@@ -69,7 +83,8 @@ check that the code shown is the code in its sources
 ## Native C++
 
 - [Native symbols](native-symbols/): a value function declared in HGL and
-  written in C++, with `hgl prepare` and the project's own provider.
+  written in C++, with `hgl prepare` and the project's own provider, and one
+  C++ function that reads the fields of any struct.
 
 ## Dates and calendars
 

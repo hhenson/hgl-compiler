@@ -256,6 +256,32 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
     Ok(())
 }
 
+/// UNIT-1: a source behind a link is one of the suite, as it is for the
+/// runner. A link to nothing is none.
+#[cfg(unix)]
+#[test]
+fn linked_sources_are_in_the_inventory() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir()?;
+    let (suite, apart) = (root.path().join("suite"), root.path().join("apart"));
+    fs::create_dir(&suite)?;
+    let mut cases = rows(&apart, "programs")?;
+    symlink(apart.join("programs"), suite.join("linked"))?;
+    symlink(root.path().join("gone"), suite.join(".#lock.hgl"))?;
+    assert_eq!(inventory_problems(&suite, &[])?.len(), 2);
+    for case in &mut cases {
+        case.site.place.file = suite.join("linked/bell.hgl").display().to_string();
+    }
+    assert!(inventory_problems(&suite, &cases)?.is_empty());
+    assert!(inventory_problems(&root.path().join("gone"), &cases).is_err());
+    // A link to a directory above it ends the walk.
+    symlink(&suite, suite.join("loop"))?;
+    let error = inventory_problems(&suite, &cases).unwrap_err();
+    assert!(error.to_string().contains("loop"), "{error}");
+    Ok(())
+}
+
 /// SDOC-9, TST-13: a rejected declaration takes its member's example with it.
 #[test]
 fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result<()> {
@@ -283,10 +309,55 @@ fn member_examples_survive_only_outside_rejected_items_in_their_file() -> Result
     let at = |file: &str, line| {
         cases
             .iter()
-            .any(|(_, p)| p.file.ends_with(file) && p.line == line)
+            .any(|(_, site)| site.place.file.ends_with(file) && site.place.line == line)
     };
     assert_eq!(cases.len(), 3, "{cases:?}");
     assert!(at("members.hgl", 3) && at("members.hgl", 17) && at("other.hgl", 7));
+    Ok(())
+}
+
+/// TST-14, TST-15, SDOC-9: a result counts for the case at its place only under
+/// the name that the source gives it: of a test, a rejection and an example.
+#[test]
+fn a_result_under_another_name_is_no_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut cases = Vec::from(rows(root.path(), "programs")?);
+    let example = "/** Value.\n\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/";
+    let file = root.path().join("documented.hgl");
+    fs::write(
+        &file,
+        format!("module conformance.runtime.more\n{example}\nconst fn one() -> i64 => 1\n"),
+    )?;
+    let parsed =
+        parse_program_as_written(&[SourcePath::given(file)], Default::default(), true).unwrap();
+    let found = hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false);
+    let [(kind, site)] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    // As `hgl test` names it.
+    assert_eq!(
+        (site.module.as_str(), site.name.as_str(), site.place.line),
+        ("conformance.runtime.more", "one#example-1", 5)
+    );
+    cases.push(CaseResult {
+        site: site.clone(),
+        kind: *kind,
+        outcome: Passed,
+        reason: None,
+        cause: None,
+    });
+    let problems = inventory_problems(root.path(), &cases)?;
+    assert!(problems.is_empty(), "{problems:?}");
+    for index in 0..cases.len() {
+        let name = std::mem::replace(&mut cases[index].site.name, "earlier".into());
+        let problems = inventory_problems(root.path(), &cases)?;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(&format!("::{name}, and its result is of")),
+            "{problems:?}"
+        );
+        cases[index].site.name = name;
+    }
     Ok(())
 }
 
@@ -298,8 +369,11 @@ fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let runner = root.path().join("runner");
-    fs::write(&runner, "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     assert!(!check(
         &runner,
         root.path(),
@@ -336,8 +410,11 @@ fn regeneration_requires_complete_reports() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
     let runner = dir.join("runner");
-    fs::write(&runner, "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     let path = dir.join("unsupported_cases.toml");
     let original = "# Header\n\nold = [\"conformance.runtime::ok\"]\n";
     fs::write(&path, original)?;

@@ -22,8 +22,8 @@
 //!   ([`example_sections`]);
 //! * `examples/README.md` links each example once, under a feature-area
 //!   heading ([`index`]);
-//! * the code each table row of the cheat sheet begins with is in its
-//!   sources, and a row says "not yet" where it is only in what the
+//! * the code each table row of the cheat sheet's pages begins with is in
+//!   its sources, and a row says "not yet" where it is only in what the
 //!   release refuses ([`table_code`]).
 //!
 //! Every check gives the problems it found, each as `path:line: what`;
@@ -37,12 +37,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
 
+use hgl_driver::case_outcome::Status;
+use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
+use hgl_manifest::Manifest;
+use hgl_parser::ast::{AstNode, TestDecl};
+use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::workspace;
+use super::common::{TestRun, copy_directory, test_paths, test_run, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -101,6 +106,22 @@ pub fn checked_documents() -> Vec<Checked> {
 /// The cheat sheet, with the sources its tables take their code from.
 pub fn cheat_sheet() -> Checked {
     Checked::new("docs/cheat-sheet.md", "docs/cheat-sheet")
+}
+
+/// The pages of the cheat sheet: its index, and the page of each topic.
+/// [`checked_documents`] has the index alone, so that the sources, which
+/// all pages share, run once.
+pub fn cheat_sheet_pages() -> Vec<Checked> {
+    pages(&cheat_sheet())
+}
+
+/// The document of `checked` and each `.md` in the directory of its
+/// sources, in name order, each paired with those sources.
+pub fn pages(checked: &Checked) -> Vec<Checked> {
+    let topics = markdown_in(&checked.sources)
+        .into_iter()
+        .map(|page| Checked::new(page, &checked.sources));
+    std::iter::once(checked.clone()).chain(topics).collect()
 }
 
 /// Each release note, `docs/releases/VERSION.md`, with its programs in
@@ -440,12 +461,17 @@ impl Document {
     }
 }
 
+/// `path` with `/` between its parts on every platform.
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// A path as messages show it: relative to the workspace, with `/`.
 fn relative_name(path: &Path) -> String {
     let Ok(relative) = path.strip_prefix(workspace()) else {
         return path.display().to_string();
     };
-    relative.to_string_lossy().replace('\\', "/")
+    slash_path(relative)
 }
 
 /// Lines without the indentation they all share, blank lines as empty.
@@ -470,11 +496,18 @@ fn without_common_indentation<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 
 /// Every `.hgl` file under `directory`, with its lines.
 fn source_files(directory: &Path) -> Vec<(PathBuf, String)> {
+    files_that(directory, |path| {
+        path.extension().is_some_and(|found| found == "hgl")
+    })
+}
+
+/// Each file under `directory` that `wanted` takes, with its lines.
+fn files_that(directory: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<(PathBuf, String)> {
     WalkDir::new(directory)
         .sort_by_file_name()
         .into_iter()
         .map(|entry| entry.expect("a directory entry").into_path())
-        .filter(|path| path.extension().is_some_and(|found| found == "hgl"))
+        .filter(|path| wanted(path))
         .map(|path| {
             let text = read_text(&path);
             (path, text)
@@ -755,19 +788,6 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     problems
 }
 
-/// Copies every file under `from` to the same place under `to`.
-fn copy_directory(from: &Path, to: &Path) {
-    for entry in WalkDir::new(from) {
-        let entry = entry.expect("a directory entry");
-        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target).expect("a directory of the copy");
-        } else {
-            fs::copy(entry.path(), &target).expect("a file of the copy");
-        }
-    }
-}
-
 /// Item 4, and the document's own links: each word of its prose that has
 /// the form of a rule ID of a family the pinned documents define is a
 /// rule they define, and is the text of a link to the chapter that
@@ -815,11 +835,7 @@ pub fn links(document: &Document) -> Vec<String> {
 /// is read on GitHub: `spec/hgl_spec/spec/language/types-and-values.md`
 /// is `https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md`.
 fn chapter_url(chapter: &Path) -> String {
-    let path = chapter
-        .strip_prefix("spec")
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let path = slash_path(chapter.strip_prefix("spec").unwrap());
     let (repository, rest) = path.split_once('/').unwrap();
     format!("https://github.com/hhenson/{repository}/blob/main/{rest}")
 }
@@ -949,7 +965,7 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
 
 /// How the name of a source begins that holds what the release refuses
 /// or cannot run: `not_yet_checked.hgl`.
-const NOT_YET: &str = "not_yet";
+const NOT_YET: &str = "not_yet_";
 
 /// A row of a table of a document.
 #[derive(Default, Debug)]
@@ -979,16 +995,17 @@ fn stands_in(source: &str, code: &str) -> bool {
 /// The cheat sheet's own check: each code span in the first cell of a
 /// table row is in a source, the line breaks and indentation of either
 /// aside, and a row says "not yet" where, and only where, its code is in
-/// no source but those named `not_yet...`.
+/// no source but those named `not_yet_*.hgl`.
 pub fn table_code(checked: &Checked) -> Vec<String> {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (not_yet, held): (Vec<_>, Vec<_>) = source_files(&checked.sources)
         .into_iter()
+        // A row may show a setting of the manifest.
+        .chain(files_that(&checked.sources, |path| {
+            path.ends_with("hgl.toml")
+        }))
         .map(|(path, text)| (path, one_line(&text)))
-        .partition(|(path, _)| {
-            path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(NOT_YET))
-        });
+        .partition(|(path, _)| is_not_yet(path));
     let shown_in = |sources: &[(PathBuf, String)], code: &str| {
         sources.iter().any(|(_, text)| stands_in(text, code))
     };
@@ -1016,7 +1033,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
         if says_not_yet && !refused {
             problems.push(format!(
                 "{}:{}: the row says \"not yet\", and none of its code is in a source named \
-                 `{NOT_YET}...`",
+                 `{NOT_YET}*.hgl`",
                 checked.name(),
                 row.line
             ));
@@ -1025,50 +1042,305 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
     problems
 }
 
+/// The tests of an example that none of the commands in its README runs, each as
+/// its source and name. A change that edits one relies on the commands for it
+/// (#5379).
+pub fn tests_not_run(document: &Document) -> Vec<String> {
+    let commands = match commands(document) {
+        Ok(commands) => commands,
+        Err(problems) => return problems,
+    };
+    let kinds: Vec<_> = commands
+        .iter()
+        .map(|command| tests_run_by(document, command))
+        .collect();
+    let run = [0, 1].map(|kind| kinds.iter().any(|kinds| kinds[kind]));
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let mut problems = Vec::new();
+    for file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
+        for test in file.root.descendants().filter_map(TestDecl::cast) {
+            if let Some(name) = test.name()
+                && !run[usize::from(test.is_integration())]
+            {
+                problems.push(format!(
+                    "{}: the test `{}` is run by no command of the document that takes all \
+                     its sources",
+                    parsed.sources.file(file.file).name(),
+                    name.text()
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Whether `command` runs every unit test of the document, and whether it runs
+/// every integration test. It is `hgl test` on a target over the whole folder: with
+/// the root `.`, or with none where the document's `hgl.toml` names that root. An
+/// option not known here may select fewer tests, so a command with one counts for
+/// none.
+fn tests_run_by(document: &Document, command: &Command) -> [bool; 2] {
+    let mut arguments = command.arguments.iter().map(String::as_str);
+    if arguments.next() != Some("test") || command.status != 0 {
+        return [false; 2];
+    }
+    let mut roots = Vec::new();
+    let mut target = false;
+    let mut kinds = [true, false];
+    while let Some(argument) = arguments.next() {
+        match argument {
+            "--target" => {
+                target = true;
+                arguments.next();
+            }
+            "--jobs" | "--optimise" | "--results-json" => {
+                arguments.next();
+            }
+            "--integration" => kinds = [true, true],
+            "--integration-only" => kinds = [false, true],
+            option if option.starts_with('-') => return [false; 2],
+            root => roots.push(PathBuf::from(root)),
+        }
+    }
+    if roots.is_empty()
+        && let Ok(project) = Manifest::read_project(&document.sources.join("hgl.toml"))
+    {
+        let Manifest { source, tests, .. } = project.manifest;
+        roots.extend(source.into_iter().chain(tests).flatten());
+    }
+    let whole = roots.iter().any(|root| root == Path::new("."));
+    if target && whole { kinds } else { [false; 2] }
+}
+
 /// Runs the tests of the sources of `checked` on hgraph, in a copy made
-/// in `scratch`. Each passes, but those of a source named `not_yet...`,
+/// in `scratch`. Each passes, but those of a source named `not_yet_*.hgl`,
 /// which the target declines: one that comes to run is a problem, so
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .args(["test", ".", "--target", "hgraph"])
-        .current_dir(scratch)
-        .output()
-        .expect("the hgl binary runs");
-    let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let problems = unexpected_results(&output);
-    if problems.is_empty() {
-        return problems;
+    let ran = HglTest::of(
+        test_run(scratch, Some("."), &["--target=hgraph".to_owned()]),
+        scratch,
+    );
+    let mut problems = ran.problems(checked);
+    let passed =
+        |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
+    if !ran.rows.iter().any(passed) {
+        problems.push("no test passed".to_owned());
     }
-    vec![format!(
-        "{}: {}\n{output}{}",
-        checked.name(),
-        problems.join("\n"),
-        String::from_utf8_lossy(&ran.stderr)
-    )]
+    ran.explain(checked, problems)
 }
 
-/// The lines of `output`, what `hgl test --target hgraph` prints, that
-/// [`run_sources`] does not expect.
-pub fn unexpected_results(output: &str) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut passed = 0;
-    for line in output.lines() {
-        let declined = line.starts_with("not run  executable ");
-        let ran = line.starts_with("passed   executable ");
-        let not_yet = line.contains(&format!(".{NOT_YET}"));
-        passed += usize::from(ran);
-        if line.starts_with("FAILED") || declined && !not_yet {
-            problems.push(format!("`{line}`: it is to pass"));
-        } else if ran && not_yet {
-            problems.push(format!(
-                "`{line}`: it runs now, and the page says \"not yet\""
-            ));
+/// Runs `cases` of the sources of `checked` on hgraph, in a copy made in
+/// `scratch`, and gives each that did not end as [`unexpected_results`] says.
+/// A rejection case that a declaration owns has no name to select it by, and
+/// each one in the files of `cases` runs (TST-14). The commands of the document
+/// are not run. An example with a manifest runs as its project, so that its
+/// natives have their providers (LIB-12, LIB-15).
+pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
+    copy_directory(&checked.sources, scratch);
+    // LIB-12: an example with a manifest keeps its providers beside `hgl.toml`,
+    // so omit the source root for it. The cheat sheet's manifest is shown only.
+    let manifest = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
+    let root = (!manifest).then_some(".");
+    let is = |row: &CaseResult, case: &WrittenCase| {
+        row.kind == case.kind && row.site.place == case.place
+    };
+    let files: BTreeSet<_> = cases.iter().map(|case| case.place.file.clone()).collect();
+    let files = Vec::from_iter(files);
+    let mut arguments = test_paths(&files);
+    let named: Vec<_> = cases
+        .iter()
+        .filter(|case| case.selection != CaseSelection::Always)
+        .collect();
+    if named.is_empty() {
+        arguments.push("--rejections-only".to_owned());
+    } else {
+        let names = match names_of(&named, scratch, manifest) {
+            Ok(names) => names,
+            Err(problem) => return vec![format!("{}: {problem}", checked.name())],
+        };
+        // Without a name, a run would select every test of the files.
+        if names.is_empty() {
+            let name = checked.name();
+            return vec![format!("{name}: the sources list no such test")];
+        }
+        arguments.extend(names.iter().map(|name| format!("--test={name}")));
+    }
+    arguments.push("--target=hgraph".to_owned());
+    let ran = HglTest::of(test_run(scratch, root, &arguments), scratch);
+    let mut problems = ran.problems(checked);
+    for case in cases {
+        if !ran.rows.iter().any(|row| is(row, case)) {
+            let Place { file, line, .. } = &case.place;
+            problems.push(format!("the case at {file}:{line} did not run"));
         }
     }
-    if passed == 0 {
-        problems.push("no test passed".to_owned());
+    ran.explain(checked, problems)
+}
+
+/// `path` relative to `directory` (or its canonical path, or `.`), stripped of
+/// any leading `.` and written with `/` on every platform.
+fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Option<String> {
+    let strip = |candidate: &Path| {
+        let mut inside = canonical
+            .and_then(|root| candidate.strip_prefix(root).ok())
+            .or_else(|| candidate.strip_prefix(directory).ok())
+            .or_else(|| candidate.strip_prefix(".").ok())?;
+        while let Ok(trimmed) = inside.strip_prefix(".") {
+            inside = trimmed;
+        }
+        Some(slash_path(inside))
+    };
+    strip(path).or_else(|| {
+        if !path.is_absolute() {
+            return None;
+        }
+        strip(&path.canonicalize().ok()?)
+    })
+}
+
+/// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
+/// That of a documentation example counts those of its whole module (SDOC-9), so
+/// every source of the project is parsed using the same root resolution as
+/// `hgl test` (LIB-6, LIB-12, LIB-13). No rejection case is checked for it
+/// (#5992).
+fn names_of(
+    cases: &[&WrittenCase],
+    copy: &Path,
+    manifest: bool,
+) -> Result<BTreeSet<String>, String> {
+    let roots = if manifest {
+        hgl_cli::project_roots::test_roots(copy)?
+    } else {
+        vec![SourcePath::given(copy.to_owned())]
+    };
+    let parsed = parse_program_as_written(&roots, Default::default(), true)
+        .map_err(|_| "the copied sources could not be read".to_owned())?;
+    let canonical = copy.canonicalize().ok();
+    Ok(
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
+            .into_iter()
+            .filter(|(kind, site)| {
+                let Some(file) =
+                    relative_in(Path::new(&site.place.file), copy, canonical.as_deref())
+                else {
+                    return false;
+                };
+                let place = Place {
+                    file,
+                    ..site.place.clone()
+                };
+                cases
+                    .iter()
+                    .any(|case| case.kind == *kind && case.place == place)
+            })
+            .map(|(_, site)| format!("{}::{}", site.module, site.name))
+            .collect(),
+    )
+}
+
+/// What one `hgl test` of a copy of a document's sources gave, to be judged by
+/// the document.
+struct HglTest {
+    /// The results of `--results-json`. None where the run was stopped. The
+    /// files are paths in the copy.
+    rows: Vec<CaseResult>,
+    status: ExitStatus,
+    /// What it printed, standard error last.
+    printed: String,
+}
+
+impl HglTest {
+    /// What `run` gave, a [`test_run`] in `directory`, with each file's path
+    /// made relative to `directory`.
+    fn of(run: TestRun, directory: &Path) -> HglTest {
+        let TestRun { output, results } = run;
+        let mut rows = results.unwrap_or_default();
+        let canonical = directory.canonicalize().ok();
+        for row in &mut rows {
+            // `.` is the given root, and a manifest resolves from the canonical
+            // directory (LIB-12).
+            let file = &mut row.site.place.file;
+            if let Some(relative) = relative_in(Path::new(&*file), directory, canonical.as_deref())
+            {
+                *file = relative;
+            }
+        }
+        let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
+        HglTest {
+            rows,
+            status: output.status,
+            printed: printed.concat().replace("\r\n", "\n"),
+        }
+    }
+
+    /// Each result, and a status, that the run of `checked` is not to give.
+    fn problems(&self, checked: &Checked) -> Vec<String> {
+        let mut problems = unexpected_results(checked, &self.rows);
+        // A test that the target declines makes the status 2.
+        let declined = self.rows.iter().any(|row| row.outcome == Status::NotRun);
+        let expected = if declined { 2 } else { 0 };
+        if self.status.code() != Some(expected) {
+            problems.push(format!("{}, not exit status {expected}", self.status));
+        }
+        problems
+    }
+
+    /// `problems`, if there are any, with what the run printed.
+    fn explain(&self, checked: &Checked, problems: Vec<String>) -> Vec<String> {
+        if problems.is_empty() {
+            return problems;
+        }
+        vec![format!(
+            "{}: {}\n{}",
+            checked.name(),
+            problems.join("\n"),
+            self.printed
+        )]
+    }
+}
+
+/// The name that `--test` takes for a case (TST-14).
+fn identity(row: &CaseResult) -> String {
+    format!("{}::{}", row.site.module, row.site.name)
+}
+
+/// Whether the file at `path` of a cheat sheet's sources holds what the release
+/// refuses or cannot run. The name of the file says so, `not_yet_*.hgl`, and not
+/// its module.
+fn is_not_yet(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(".hgl"))
+        .is_some_and(|stem| stem.starts_with(NOT_YET))
+}
+
+/// The results of a run of the sources of `checked` that are not as the
+/// document has them. Each case is to pass, but an executable one in a source
+/// of the cheat sheet named `not_yet_*.hgl`: the target is to refuse that for a
+/// form that it does not write. A build that failed is no such refusal.
+pub fn unexpected_results(checked: &Checked, rows: &[CaseResult]) -> Vec<String> {
+    let cheat_sheet = checked.document == cheat_sheet().document;
+    let mut problems = Vec::new();
+    for row in rows {
+        let name = identity(row);
+        let not_yet = cheat_sheet
+            && row.kind == CaseKind::Executable
+            && is_not_yet(Path::new(&row.site.place.file));
+        let refused =
+            row.outcome == Status::NotRun && matches!(row.cause, Some(Cause::Unsupported(_)));
+        match (not_yet, row.outcome) {
+            (false, Status::Passed) => {}
+            (true, _) if refused => {}
+            (false, _) => problems.push(format!("`{name}`: it is to pass")),
+            (true, Status::Passed) => problems.push(format!(
+                "`{name}`: it runs now, and the page says \"not yet\""
+            )),
+            (true, _) => problems.push(format!(
+                "`{name}`: the target is to refuse a form of it, and it ended otherwise"
+            )),
+        }
     }
     problems
 }
@@ -1191,30 +1463,28 @@ fn check_doc_links(
     problems
 }
 
-/// Checks that `architecture_index` links every `.md` stage document in
-/// `stage_dir`, so no split stage file is left unlinked.
-pub fn architecture_stage_links(architecture_index: &Path, stage_dir: &Path) -> Vec<String> {
-    let dir = architecture_index
-        .parent()
-        .expect("architecture index is in a directory");
-    let doc = Document::read(&Checked::new(architecture_index, dir));
+/// Checks that `index` links every `.md` in `parts`, the directory of the
+/// pages it was split into, so that none is left unlinked.
+pub fn part_links(index: &Path, parts: &Path) -> Vec<String> {
+    let dir = index.parent().expect("an index is in a directory");
+    let doc = Document::read(&Checked::new(index, dir));
     let linked: BTreeSet<PathBuf> = doc
         .links
         .iter()
         .filter_map(|link| local_path(&link.destination))
         .filter_map(|path| dir.join(path).canonicalize().ok())
         .collect();
-    markdown_in(stage_dir)
+    markdown_in(parts)
         .into_iter()
-        .filter_map(|stage| {
-            let canonical = stage.canonicalize().unwrap_or_else(|_| stage.clone());
+        .filter_map(|part| {
+            let canonical = part.canonicalize().unwrap_or_else(|_| part.clone());
             (!linked.contains(&canonical)).then(|| {
                 doc.at(
                     1,
                     format!(
                         "{} is not linked from {}",
-                        relative_name(&stage),
-                        relative_name(architecture_index)
+                        relative_name(&part),
+                        relative_name(index)
                     ),
                 )
             })

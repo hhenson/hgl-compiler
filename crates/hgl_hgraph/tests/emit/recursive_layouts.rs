@@ -129,13 +129,89 @@ fn nullable_layout_checks_storage_instead_of_argument_names() {
         "struct Link { tag: Tag<Link>? = null }\n",
     ));
     assert!(header.contains("::std::optional<::hgl::m_hgl::m_::Tag_hgl<"));
+    // An `atomic<Link>?` stores a `Link?`, and so a `Link` indirectly.
+    let header = types("module m\nstruct Link { tail: atomic<Link>? = null }\n");
+    assert!(header.contains("::hglrt::recursive<::hgl::m_hgl::m_::Link_hgl> tail_hgl"));
+}
+
+/// TYPE-6, TYPE-9: hgraph cannot hold a dictionary or a list that leads back to
+/// the struct that has it, so the bundle holds that field opaque. A collection
+/// of the same parent that leads back to nothing keeps its schema.
+#[test]
+fn a_collection_of_a_structs_own_kind_is_opaque_in_its_bundle() {
+    let header = types(concat!(
+        "module m\n",
+        "abstract struct Shape { area: f64 }\n",
+        "struct Round: Shape { radius: f64 }\n",
+        "struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }\n",
+        "struct Stack: Shape { layers: list<atomic<Shape>> = [] }\n",
+        "struct Sample { shape: Shape }\n",
+        "abstract struct Report { title: str }\n",
+        "struct Page: Report {\n",
+        "    shapes: dict<str, atomic<Shape>>\n",
+        "    rows: list<atomic<Shape>>\n",
+        "}\n",
+        "fn area(sample: atomic<Sample>) -> f64 { when { return sample.shape.area } }\n",
+        "fn whole(group: atomic<Group>) -> f64 { when { return group.area } }\n",
+    ));
+    let shape = "::hgl::m_hgl::m_::Shape_hgl";
+    for field in [
+        format!("Field<\"parts\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, {shape}>>>"),
+        format!("Field<\"layers\", ::hglrt::configured<::hglrt::list<{shape}>>>"),
+        format!("Field<\"rows\", ::hglrt::list_value<{shape}>>"),
+        format!("Field<\"shape\", {shape}>"),
+        format!("Field<\"shapes\", ::hgraph::Map<::hgraph::Str, {shape}>>"),
+    ] {
+        assert!(header.contains(&field), "no {field} in\n{header}");
+    }
+}
+
+/// TYPE-6, TYPE-3: the cycle can pass through another parent. Each dictionary
+/// on it is opaque, and an inherited one is so in the parent's schema too.
+#[test]
+fn a_dictionary_on_a_longer_cycle_is_opaque_for_parent_and_leaf() {
+    let header = types(concat!(
+        "module m\n",
+        "abstract struct Shape { area: f64 }\n",
+        "abstract struct Holder { shapes: dict<str, atomic<Shape>> = {:} }\n",
+        "struct Tray: Holder { }\n",
+        "struct Case: Shape { trays: dict<str, atomic<Holder>> = {:} }\n",
+    ));
+    // GEN-39d–f: the abstract Holder's silent storage repeats its schema.
+    for (field, held, count) in [("shapes", "Shape", 3), ("trays", "Holder", 1)] {
+        let written = format!(
+            "Field<\"{field}\", ::hglrt::configured<::hglrt::dict<::hgraph::Str, \
+             ::hgl::m_hgl::m_::{held}_hgl>>>"
+        );
+        assert_eq!(
+            header.matches(&written).count(),
+            count,
+            "{written} in\n{header}"
+        );
+    }
+}
+
+/// TYPE-9: a plain connection has a child for each field, which an opaque
+/// field has not, so it is reported and not left to fail as the graph is built.
+#[test]
+fn a_plain_connection_of_a_struct_with_its_own_kind_is_reported() {
     let emitted = emit(&[(
         "m.hgl",
-        "module m\nstruct Link { tail: atomic<Link>? = null }\n",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { area: f64 }\n",
+            "struct Group: Shape { parts: dict<str, atomic<Shape>> = {:} }\n",
+            "fn area(group: Group) -> f64 { when valid(group.area) { return group.area } }\n",
+        ),
     )]);
-    assert_eq!(
-        emitted.reported,
-        ["m.hgl:2:8 the hgraph target does not write a struct that holds itself yet"]
+    assert!(
+        !emitted.reported.is_empty()
+            && emitted
+                .reported
+                .iter()
+                .all(|line| line.starts_with("m.hgl:4:")),
+        "{:?}",
+        emitted.reported
     );
 }
 
@@ -244,4 +320,26 @@ fn shared_applied_delta_dependencies_are_visited_once() {
     }
     source.push_str("struct Root { d: D40<i64> }\n");
     assert!(types(&source).contains("// delta<Root> (TYPE-16)"));
+}
+
+/// TYPE-5, TYPE-6, TYPE-9: the atomic link ends the schema and carries a
+/// whole chain. Its outer mark still allows omission.
+#[test]
+fn an_optional_atomic_link_stops_at_its_own_struct() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Chain {
+    value: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn linked(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"next\", ::hglrt::omitted_value<::hglrt::configured<::hgl::m_hgl::m_::Chain_hgl>>>",
+        "::hgraph::Field<\"next\", ::hgraph::TS<::hglrt::configured<::hgl::m_hgl::m_::Chain_hgl>>>",
+    ]);
 }

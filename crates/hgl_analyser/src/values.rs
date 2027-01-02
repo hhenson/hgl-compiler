@@ -32,7 +32,6 @@
 //! again where it is used (ERR-9).
 
 use crate::instance_set::walk_body_calls;
-use crate::values::reports::EqualityRecords;
 use crate::values::tables::InstanceSiteReads;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -59,21 +58,16 @@ use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::{
-    check_instance_switch_labels, covers_every_value, resolve_placed_switch_labels,
-};
+pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
-    instance_name, warn_unmatched,
+    instance_name, past_the_limit, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
 pub(crate) use anonymous::{remap_locals, used_function_parameters};
-// The modules' declarations as each application sees them (UNIT-14).
-mod application_views;
-pub(crate) use application_views::declared_in_view;
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -93,11 +87,14 @@ mod call_reads;
 mod candidate_contracts;
 #[cfg(test)]
 pub(crate) use candidate_contracts::take_core_searches;
-pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts};
+pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_ties};
 // The candidate of an operator a call selects (GEN-5).
 mod binds;
 mod candidates;
+pub(crate) use candidates::instance_default;
 mod channels;
+#[cfg(test)]
+pub(crate) use channels::CHANNEL_SCANS;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
 // The read of a child of a type with children, and the endpoint a child is
@@ -106,9 +103,11 @@ mod children;
 // The values a body reads as compile-time constants (UNIT-8, UNIT-13, GEN-8).
 mod collection_constants;
 mod constants;
+#[cfg(test)]
+pub(crate) use constants::SCOPES;
 // Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
 mod defaults;
-pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
+pub(crate) use defaults::{ParameterDefaultRead, reread_generic_default, reread_parameter_default};
 // Blocks, `if`, `while`, `for` and `switch` (CTRL-5, CTRL-10 to CTRL-15).
 mod braces;
 mod callback_evidence;
@@ -120,6 +119,7 @@ pub(crate) use crate::pack_types::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
+mod equal_types;
 // A declaration's `expect` lines, read where it is declared (FN-20).
 mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
@@ -128,6 +128,10 @@ mod evals;
 mod traces;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
+// The central reader: each form handed to its module, and `capture` (EXPR-5, ERR-7).
+mod expression_reader;
+#[cfg(test)]
+pub(crate) use expression_reader::READS;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
 mod fit;
 mod format_calls;
@@ -142,8 +146,10 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+mod held_entries;
 pub(crate) use held::{
-    check_omission_limits, connection_in_ordinary, written_struct_with_a_window,
+    check_omission_limits, connection_in_ordinary, is_ordinary, struct_with_a_window,
+    written_struct_with_a_window,
 };
 pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).
@@ -158,6 +164,8 @@ mod shared_packs;
 pub(crate) mod dispatch;
 pub use dispatch::entry_name;
 pub(crate) mod instance_checks;
+// The walk over the instances that calls make (GEN-3, GEN-7, GEN-16).
+pub(crate) mod instance_walk;
 // The request for an instance, made once for its key (GEN-2, GEN-13).
 mod instance_requests;
 // Materializing concrete callable and operator-candidate `instantiate` requests (GEN-8).
@@ -175,6 +183,7 @@ mod members;
 mod operands;
 // The entries of a pack that a call passes on, read one by one (FN-19).
 mod pack_entries;
+pub(crate) use pack_entries::pack_guard_inputs;
 // How many types a type pack has in the body of its declaration (GEN-10).
 mod pack_lengths;
 pub(crate) use pack_lengths::resolved_tuple_position;
@@ -191,6 +200,8 @@ pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+// Where the code being read stands, by the flags of its modes.
+mod place;
 pub(crate) use expectations::has_dependent_failure;
 #[cfg(test)]
 pub(crate) use members::INDEX_VISITS;
@@ -199,7 +210,9 @@ pub(crate) use members::has_dependent_index;
 mod node;
 mod publications;
 pub(crate) use publications::republished;
-// Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
+// The walk over the defaults that calls and constructions leave out (UNIT-8, TYPE-5).
+mod omitted_defaults;
+// The defaults an operator gives its candidates, read and fitted (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
     applied_parameter, fit_operator_default, fit_required_configuration, operator_default_answers,
@@ -214,10 +227,18 @@ mod open_cases;
 mod operators;
 // What `==` selects for each part a structural `==` compares (OPS-2).
 pub(crate) mod part_equalities;
+// What the program declares for the parts of a held struct that core orders (OPS-14).
+pub(crate) mod part_orders;
 // Which argument of a call takes which parameter or field (EXPR-2, TYPE-5).
 mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
+// What a core `map` or `reduce` gives its callback (CTRL-7, MAP-2, MAP-7).
+mod callback_bindings;
+pub(crate) use callback_bindings::{
+    collection_callback, fixed_map_bindings, map_bindings, native_collection_callback, set_member,
+    takes,
+};
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
@@ -236,7 +257,6 @@ pub(crate) use read_results::Reports;
 // Methods that the units outside `values` call too.
 pub(crate) use call_terms::SelectingTerms;
 pub(crate) use constants::{ConstantExpressions, FieldDefaults};
-pub(crate) use control::CaseLabels;
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
@@ -244,7 +264,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
+pub(crate) use operator_defaults::{InheritedDefault, OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;
@@ -259,7 +279,7 @@ pub(crate) use crate::instance_set::bounded_instance_key;
 pub(crate) use requirements::check_requirement_operands;
 // What a call asks of an operator before a candidate is selected (GEN-5, GEN-8).
 mod requests;
-// The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
+// The result forms, and the parts of a result and of an error (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
 mod sizes;
@@ -276,14 +296,22 @@ mod pack_slices;
 mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).
 mod statements;
+// What the labels of a `switch` cover, and which repeat (CTRL-6).
+mod switch_judge;
+// The values of those labels, as the judge takes them (GEN-13).
+mod label_values;
+pub(crate) use label_values::{CaseLabels, Knows, switch_coverage};
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;
 #[cfg(test)]
 pub(crate) use tables::INDEX_BUILDS;
+// One tentative reading, taken back where it ends: `Trial`, `Typer::trial` (layer 7).
+mod trial;
 mod type_queries;
 pub(crate) use type_queries::{
-    query_type_of, resolve_declared_type_queries, settle_served_arguments,
+    query_type_of, resolve_declared_type_queries, settle_declared_comparisons,
+    settle_served_arguments,
 };
 // A type matched against a pattern that names generic parameters (GEN-2, GEN-10).
 mod unification;
@@ -305,14 +333,35 @@ use {
 /// GEN-5, CTRL-6: only fixed value candidates with configuration can
 /// supply a label. A body with its own switch needs the ordinary flow
 /// pass and cannot be evaluated as a single return by the label reader.
-fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+fn label_candidates(program: &Program) -> EarlyBodies {
+    use crate::body::{OwnerRole, Slot};
+
     let tree = &program.body_tree;
+    if !tree
+        .owners
+        .iter()
+        .any(|owner| control::switch_labels(owner).next().is_some())
+    {
+        return Default::default();
+    }
+    // UNIT-13, TYPE-5: labels and their implementations can both
+    // follow constants and omitted fields. Before name resolution of
+    // the bodies, include those initializer roots conservatively.
     let mut pending: Vec<_> = tree
         .owners
         .iter()
-        .flat_map(|owner| control::configured_symbols(owner, control::switch_labels(owner)))
+        .flat_map(|owner| {
+            let initializers = owner.roots.iter().filter_map(|&(slot, root)| {
+                matches!(
+                    (owner.declaration.role, slot),
+                    (OwnerRole::Constant, Slot::Value) | (OwnerRole::Struct, Slot::MemberValue(_))
+                )
+                .then_some(root)
+            });
+            control::configured_symbols(owner, control::switch_labels(owner).chain(initializers))
+        })
         .collect();
-    let mut candidates = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
+    let mut candidates = EarlyBodies::new();
     if pending.is_empty() {
         return candidates;
     }
@@ -370,6 +419,138 @@ fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, Hash
         }
     }
     candidates
+}
+
+/// UNIT-13, FMT-9: a module constant can get its pattern through a chain
+/// of value functions. Publish their typed bodies before a graph decides
+/// whether the result is a connection (FN-3, GEN-5). The constant reader
+/// still decides which calls it can evaluate.
+fn pattern_helpers(program: &Program) -> EarlyBodies {
+    let mut pending = Vec::new();
+    for module in &program.modules {
+        for constant in module.constants.iter().flatten() {
+            constant.value.walk(&mut |value| {
+                if let ExprKind::Call { callee, .. } = &value.kind
+                    && let Some(target) = callee.declaration()
+                {
+                    pending.push(target);
+                }
+            });
+        }
+    }
+    with_called(program, pending, |declaration| {
+        declaration.kind == DeclarationKind::Function(Role::Value)
+    })
+}
+
+/// GEN-8c, OPS-12: a comparison of constants can be a generic argument, whose
+/// value a call needs as it is read. Publish each `compare_` and `eq_` the
+/// program declares, with the value functions and the program's own candidates
+/// of the operators that they call, before the bodies that may compare so. A
+/// generic one is not evaluated there.
+fn comparison_helpers(program: &Program) -> EarlyBodies {
+    let compares = |declaration: &Declaration| {
+        matches!(
+            declaration.kind,
+            DeclarationKind::Implementation(Role::Value, _)
+        ) && matches!(declaration.name.as_str(), "compare_" | "eq_")
+    };
+    let declared = (program.modules.iter().enumerate())
+        .filter(|(index, _)| Some(*index) != program.core())
+        .flat_map(|(index, module)| {
+            (module.declarations.iter().enumerate())
+                .filter(move |(_, declaration)| compares(declaration))
+                .map(move |(position, _)| (index, position))
+        })
+        .collect();
+    with_called(program, declared, |declaration| {
+        matches!(
+            declaration.kind,
+            DeclarationKind::Function(Role::Value)
+                | DeclarationKind::Implementation(Role::Value, _)
+        )
+    })
+}
+
+/// The bodies typed and published before the others, by module.
+type EarlyBodies = std::collections::BTreeMap<usize, HashSet<usize>>;
+
+/// The declarations `pending` that `takes` admits and that have no generic
+/// parameter, and those that their bodies name, through any number of them. A
+/// body that names an operator names each value candidate of it outside core:
+/// which one a call selects is known once the body is typed (GEN-5).
+fn with_called(
+    program: &Program,
+    mut pending: Vec<(usize, usize)>,
+    takes: impl Fn(&Declaration) -> bool,
+) -> EarlyBodies {
+    let mut helpers = EarlyBodies::new();
+    // Index each reached module once. A helper may call another helper
+    // declared in a later module, or refer back to itself.
+    let mut dependencies = HashMap::new();
+    let mut operators = HashSet::new();
+    while let Some((index, position)) = pending.pop() {
+        let module = &program.modules[index];
+        let declaration = &module.declarations[position];
+        if declaration.kind == DeclarationKind::Operator {
+            if operators.insert((index, position)) {
+                let operator = crate::program::OperatorRef {
+                    module: index,
+                    declaration: position,
+                };
+                pending.extend(
+                    crate::test_candidates::operator_candidates(program, operator, false)
+                        .map(|(module, declaration, _)| (module, declaration))
+                        .filter(|(module, _)| Some(*module) != program.core()),
+                );
+            }
+            continue;
+        }
+        if !takes(declaration)
+            || !matches!(&module.details[position], Detail::Callable(s) if s.generics.is_empty())
+            || !helpers.entry(index).or_default().insert(position)
+        {
+            continue;
+        }
+        let edges = dependencies.entry(index).or_insert_with(|| {
+            let mut edges = HashMap::<OwnerId, Vec<_>>::new();
+            for (owner, _, usage) in module.resolved_names() {
+                if let crate::Binding::Declarations {
+                    module,
+                    declarations,
+                } = &usage.binding
+                {
+                    edges
+                        .entry(owner)
+                        .or_default()
+                        .extend(declarations.iter().map(|&target| (*module, target)));
+                }
+            }
+            edges
+        });
+        if let Some(called) = edges.remove(&declaration.typing_owner()) {
+            pending.extend(called);
+        }
+    }
+    helpers
+}
+
+/// The bodies to publish early, in order: what a `switch` label needs, what a
+/// comparison of constants does, and what a module's pattern does. Each body
+/// is typed once, so a later set leaves out what an earlier one has.
+fn early_bodies(program: &Program) -> Vec<(usize, HashSet<usize>)> {
+    let mut taken = HashSet::new();
+    let sets = [
+        label_candidates(program),
+        comparison_helpers(program),
+        pattern_helpers(program),
+    ];
+    (sets.into_iter().flatten())
+        .filter_map(|(index, mut positions)| {
+            positions.retain(|&position| taken.insert((index, position)));
+            (!positions.is_empty()).then_some((index, positions))
+        })
+        .collect()
 }
 
 /// TYPE-3, GEN-2: infer a concrete struct from one of its ancestor
@@ -446,6 +627,7 @@ pub(crate) fn check(
 ) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
+    program.comparisons.settle();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
     }
@@ -463,13 +645,14 @@ pub(crate) fn check(
         reference: false,
     };
     read_constants(program, &empty, diagnostics, reports);
-    // CTRL-6: publish configured implementations before judging switch
-    // flow. Each declaration keeps its original slot and is typed once.
-    let candidates = label_candidates(program);
-    let early_modules = candidates.keys().map(|&index| (index, true));
-    let modules = (0..program.modules.len()).map(|index| (index, false));
+    // CTRL-6, FMT-9: helpers may use configured switch labels, and
+    // graphs may use helpers. Publish in that order, typing each body once.
+    let early = early_bodies(program);
+    let early_modules = early.iter().map(|(index, set)| (*index, Some(set)));
+    let modules = (0..program.modules.len()).map(|index| (index, None));
+    let mut published = HashMap::<usize, HashSet<usize>>::new();
     for (index, early) in early_modules.chain(modules) {
-        let published = candidates.get(&index);
+        let positions = early.or_else(|| published.get(&index));
         let selected = std::mem::take(&mut program.modules[index].selecting);
         let module = &program.modules[index];
         let (written, calls) = tables(module);
@@ -492,22 +675,14 @@ pub(crate) fn check(
             direct: &direct,
             resolved_written: &resolved_written,
         };
-        let mut declarations = read.read_declarations(early, published, selected, &mut headers);
-        if early {
-            for body in declarations.bodies.iter_mut().flatten() {
-                lifting::record(program, body, false);
-            }
+        let mut declarations =
+            read.read_declarations(early.is_some(), positions, selected, &mut headers);
+        if let Some(positions) = early {
+            declarations.publish_early(program, index, positions);
+            published.entry(index).or_default().extend(positions);
             let module = &mut program.modules[index];
-            module.bodies = declarations.bodies;
-            module.selecting = declarations.selected;
             module.direct_anonymous.extend(direct.into_inner());
             apply_resolved_written(module, resolved_written.into_inner());
-            program
-                .deferred_type_fits
-                .extend(declarations.deferred_type_fits);
-            program
-                .generic_field_loops
-                .extend(declarations.generic_field_loops);
             continue;
         }
         let mut other = read.read_other_bodies(&tree);
@@ -515,9 +690,14 @@ pub(crate) fn check(
         declarations.lift_bodies(program, module);
         other.lift(program);
         declarations.lift_conditions_and_defaults(program);
-        if let Some(positions) = published {
+        if let Some(positions) = positions {
             for &position in positions {
                 declarations.bodies[position] = program.modules[index].bodies[position].take();
+                let module = &mut program.modules[index];
+                declarations.expectations[position] =
+                    std::mem::take(&mut module.expectations[position]);
+                declarations.expect_selected[position] =
+                    std::mem::take(&mut module.expect_selecting[position]);
             }
         }
         apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
@@ -607,6 +787,18 @@ fn read_constants(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The declarations and tests whose bodies were read on this test thread,
+    /// each by its module and name.
+    pub(crate) static BODY_READS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn count_body(module: &Module, name: &str) {
+    BODY_READS.with_borrow_mut(|read| read.push(format!("{}::{name}", module.path)));
+}
+
 /// The readers of one module share its lexical tables and report to
 /// the same diagnostics sink in the order in which they are called.
 struct ModuleRead<'a> {
@@ -622,7 +814,7 @@ struct ModuleRead<'a> {
 }
 
 /// Results kept by declaration slot until the module can be updated.
-/// The early pass publishes just the candidate bodies and their calls.
+/// Each early pass publishes just its selected bodies and their calls.
 struct DeclarationBodies {
     bodies: Vec<Option<Body>>,
     selected: Vec<Vec<Selecting>>,
@@ -692,11 +884,16 @@ impl ModuleRead<'_> {
                 candidates::record_tag_tests(body, &mut calls);
             }
             results.selected[position].extend(calls);
-            if early {
-                continue;
+            if !early {
+                results.graph_return_checks.push(check_return);
             }
-            results.graph_return_checks.push(check_return);
-            self.read_expectations(position, declaration, &mut results);
+            if candidate && !early {
+                // Read with the early body, and put back with it.
+                results.expectations.push(hir::Expectations::default());
+                results.expect_selected.push(Vec::new());
+            } else {
+                self.read_expectations(position, declaration, &mut results);
+            }
         }
         results
     }
@@ -747,6 +944,11 @@ impl ModuleRead<'_> {
     ) -> Option<crate::program_tables::GraphReturnCheck> {
         let module = self.module;
         let program = self.program;
+        if program.left_out.contains(&declaration.typing_owner()) {
+            return None;
+        }
+        #[cfg(test)]
+        count_body(module, &declaration.name);
         let index = self.index;
         let found = self.found;
         let reports = self.reports;
@@ -950,6 +1152,12 @@ impl ModuleRead<'_> {
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
+            if program.left_out.contains(&test.owner) {
+                test_bodies.push(None);
+                continue;
+            }
+            #[cfg(test)]
+            count_body(module, &test.name);
             let mut stand_in = stand_in(tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
@@ -968,6 +1176,21 @@ impl ModuleRead<'_> {
                 .test();
             test_bodies.push(body);
         }
+        // UNIT-14: the statements an application sets its run's store
+        // with are no declaration either. They are read together, as
+        // the statements of one block are.
+        let store_stand_ins = store_stand_ins(tree, module);
+        let store_body = store_stand_ins.first().and_then(|first| {
+            let env = Env {
+                body: BodyKind::ApplicationStore,
+                ..Env::new(program, module, first, self.empty, found)
+            };
+            Typer::read(env, found.selecting, diagnostics)
+                .report_calls(reports, Part::Body)
+                .record_resolved_written(self.resolved_written)
+                .record_direct_anonymous(self.direct)
+                .store(&module.store, &store_stand_ins)
+        });
         // SVC-11: a `bind` is no declaration either. Each is read alone,
         // under its own owner, with what its test declares in reach.
         let bind_bodies: Vec<Option<hir::Body>> = module
@@ -985,24 +1208,9 @@ impl ModuleRead<'_> {
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(self.resolved_written)
                     .record_direct_anonymous(self.direct)
-                    .bind_statement()
+                    .bind_statement_for(None, store_body.as_ref())
             })
             .collect();
-        // UNIT-14: the statements an application sets its run's store
-        // with are no declaration either. They are read together, as
-        // the statements of one block are.
-        let store_stand_ins = store_stand_ins(tree, module);
-        let store_body = store_stand_ins.first().and_then(|first| {
-            let env = Env {
-                body: BodyKind::ApplicationStore,
-                ..Env::new(program, module, first, self.empty, found)
-            };
-            Typer::read(env, found.selecting, diagnostics)
-                .report_calls(reports, Part::Body)
-                .record_resolved_written(self.resolved_written)
-                .record_direct_anonymous(self.direct)
-                .store(&module.store, &store_stand_ins)
-        });
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
         let run_body = module.run.as_ref().and_then(|run| {
@@ -1091,6 +1299,33 @@ impl ModuleRead<'_> {
 }
 
 impl DeclarationBodies {
+    /// Gives the program the bodies at `positions` of module `index`, which
+    /// were read before the others, each with its `expect` lines (FN-20): a
+    /// reader that evaluates a call of one needs both.
+    fn publish_early(mut self, program: &mut Program, index: usize, positions: &HashSet<usize>) {
+        for body in self.bodies.iter_mut().flatten() {
+            lifting::record(program, body, false);
+        }
+        self.lift_conditions_and_defaults(program);
+        let module = &mut program.modules[index];
+        let count = module.declarations.len();
+        module.bodies.resize_with(count, || None);
+        module.expectations.resize_with(count, Default::default);
+        module.expect_selecting.resize_with(count, Vec::new);
+        // The lines were read in the order of the declarations.
+        let mut ordered: Vec<_> = positions.iter().copied().collect();
+        ordered.sort_unstable();
+        let lines = self.expectations.into_iter().zip(self.expect_selected);
+        for (position, (lines, calls)) in ordered.into_iter().zip(lines) {
+            module.bodies[position] = self.bodies[position].take();
+            module.expectations[position] = lines;
+            module.expect_selecting[position] = calls;
+        }
+        module.selecting = self.selected;
+        program.deferred_type_fits.extend(self.deferred_type_fits);
+        program.generic_field_loops.extend(self.generic_field_loops);
+    }
+
     fn lift_bodies(&mut self, program: &Program, module: &Module) {
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
@@ -1248,11 +1483,7 @@ pub(crate) fn reread_instance_expectations(
                     }
                 });
             }
-            for report in reports.as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(reports.as_slice().iter().cloned());
             dropped.extend(condition_drops(facts));
             (!failed).then_some(lines)
         },
@@ -1316,25 +1547,20 @@ pub(crate) fn applied_bind(
         applications: &calls,
         selecting: &selecting,
     };
-    let before = diagnostics.len();
     let env = Env {
         body: bind_kind(bind),
         ..Env::new(program, unit, &declared, &empty, found)
     };
-    let mut body =
-        Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
+    // A sink of its own says whether this reading is refused: the caller's
+    // does not grow by a report that it has already (ERR-9).
+    let mut reports = Diagnostics::new();
+    let body = Typer::read(env, found.selecting, &mut reports)
+        .bind_statement_for(Some(generics), unit.store_body.as_ref());
+    let accepted = reports.is_empty();
+    diagnostics.absorb(reports);
+    let mut body = body.filter(|_| accepted)?;
     lifting::record(program, &mut body, false);
-    (diagnostics.len() == before).then_some(body)
-}
-
-/// Checks `GEN-7` body obligations for the adaptor instantiations in `calls`
-/// (SVC-35, GEN-7).
-pub(crate) fn check_bind_instances(
-    program: &Program,
-    calls: &[&hir::Expr],
-    diagnostics: &mut Diagnostics,
-) {
-    requirements::check_bind_instances(program, calls, diagnostics);
+    Some(body)
 }
 
 /// Gives `read` the environment, the tables and the signature that
@@ -1392,9 +1618,11 @@ fn in_instance<R>(
         })
         .collect();
     let settled_results = settled_results(program, (module, declaration), map);
+    let settled_keys = settled_keys(program, (module, declaration), (map, &pack_types), project);
     let env = Env {
         inputs: InstanceInputs {
             settled_results: Some(&settled_results),
+            settled_keys: Some(&settled_keys),
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             absent_type_uses: Some(&projected.absent_type_uses),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
@@ -1434,7 +1662,8 @@ pub(crate) fn walk_declared_calls(
 /// parameter and that type. In the declaration the place `V` said what the
 /// result is. In the instance the same place is an `i64?`, which leaves a
 /// bare result parameter open (GEN-2), so the instance takes the answer the
-/// declaration has.
+/// declaration has. The place `atomic<V?>` of a result `atomic<T>` said that
+/// `T` is `V?`, and is an `i64?` in the instance too (TYPE-9).
 fn settled_results(
     program: &Program,
     (module, declaration): (usize, usize),
@@ -1448,7 +1677,8 @@ fn settled_results(
         })
         .collect();
     let mut settled = HashMap::new();
-    if nullable.is_empty() {
+    let is_type = |argument: &crate::Argument| matches!(argument, crate::Argument::Type(_));
+    if !map.iter().any(|(_, argument)| is_type(argument)) {
         return settled;
     }
     walk_declared_calls(&program.modules[module], declaration, &mut |call| {
@@ -1475,11 +1705,20 @@ fn settled_results(
         let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
             return;
         };
-        let (Some(index), Some(result)) =
-            (operators::bare_result_parameter(callee), &callee.result)
-        else {
+        let Some(result) = &callee.result else {
             return;
         };
+        let success = match result {
+            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
+            other => other,
+        };
+        let Some(index) = unification::whole_parameter(success, &callee.generics) else {
+            return;
+        };
+        let atomic = matches!(success, Type::Atomic(_));
+        if !atomic && nullable.is_empty() {
+            return;
+        }
         let mut found = vec![None; callee.generics.len()];
         unification::infer(result, &call.ty, &callee.generics, &mut found);
         if let Some(crate::Argument::Type(Type::Parameter { at, .. })) = &found[index]
@@ -1487,7 +1726,60 @@ fn settled_results(
         {
             let parameter = callee.generics[index].at;
             settled.insert(call.at, (parameter, (*ty).clone()));
+        } else if atomic && let Some(crate::Argument::Type(ty @ Type::Nullable(_))) = &found[index]
+        {
+            let ty = crate::declared::substitute_within(ty, map);
+            settled.insert(call.at, (callee.generics[index].at, ty));
         }
+    });
+    settled
+}
+
+/// TYPE-25.7, GEN-7: the types with the parts of a key that the body and the
+/// `expect` lines of a declaration give the type parameters of each function
+/// they call, in the instance of `map` and `packs`: by the call, the callee's
+/// parameter and its type. The declaration passes `K` on in a `list<K>`. In
+/// the instance that list has no parts, so the instance takes the answer the
+/// declaration has.
+fn settled_keys(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    (map, packs): (&[(Location, &crate::Argument)], &PackTypes<'_>),
+    project: &dyn Fn(&Type) -> Type,
+) -> crate::program::KeyArguments {
+    let mut settled = crate::program::KeyArguments::new();
+    if !packs.brings_key_parts(map) {
+        return settled;
+    }
+    let in_instance = |parameter: Location, ty: &Type| {
+        if !crate::type_facts::names_parameter(ty) {
+            return None;
+        }
+        let ty = packs.place_argument(ty, map, project);
+        (fit::whole(&ty) && ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false))
+            .then_some((parameter, ty))
+    };
+    // FN-19: a call that was put off until its pack is known. The body keeps no
+    // argument of one, so a call inside another is found here alone.
+    let owner = program.modules[module].declarations[declaration].owner;
+    let deferred = owner.map(|owner| program.keys_deferred_in(owner));
+    for (at, given) in deferred.iter().flatten() {
+        let given = given.iter();
+        let found = given.filter_map(|(parameter, ty)| in_instance(*parameter, ty));
+        settled.insert(*at, found.collect());
+    }
+    walk_declared_calls(&program.modules[module], declaration, &mut |call| {
+        let Some(arguments) = forwarded_packs::call_key_arguments(program, call) else {
+            return;
+        };
+        let found: Vec<_> = arguments
+            .filter_map(|(at, ty)| in_instance(at, ty))
+            .collect();
+        // A body can hold several readings of one call. They have to agree.
+        settled
+            .entry(call.at)
+            .and_modify(|known| known.retain(|one| found.contains(one)))
+            .or_insert(found);
     });
     settled
 }
@@ -1539,10 +1831,12 @@ fn read_instance_body<'e>(
             ReadSources::default(),
         )
     };
-    if let Some((scope, reports)) = comparison
-        && let Some(equalities) = &mut program.instance_set.borrow_mut().test_equalities
-    {
-        equalities.record(scope, reports);
+    if let Some((scope, reports)) = comparison {
+        // The table is free again before it is written.
+        let wanted = program.instances().test_equalities.is_some();
+        if wanted {
+            program.observe_equalities(reports::direct_equalities(scope, reports));
+        }
     }
     let mut branches = Vec::new();
     let mut branch_types = Vec::new();
@@ -1641,10 +1935,7 @@ fn retry_module_patterns(
         // application's store, one for each statement (#1469).
         // FMT-4, FN-10: a directly invoked anonymous function's typed call
         // holds no body; its kept body is retried where the call is.
-        let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
-        for (kept, function) in module.direct_anonymous.iter().enumerate() {
-            direct_at.entry(function.at).or_default().push(kept);
-        }
+        let direct_at = direct_index(module);
         let mut direct_updates: Vec<(usize, Vec<hir::Stmt>)> = Vec::new();
         let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
             let direct = direct_bodies(module, &direct_at, &body.statements);
@@ -1911,6 +2202,41 @@ fn retry_module_patterns(
     }
 }
 
+/// FN-7: index each reading of a direct anonymous call by its call site.
+pub(crate) fn direct_index(module: &crate::Module) -> HashMap<Location, Vec<usize>> {
+    let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
+    for (kept, function) in module.direct_anonymous.iter().enumerate() {
+        direct_at.entry(function.at).or_default().push(kept);
+    }
+    direct_at
+}
+
+/// FN-7, TIME-12: visit the separately kept bodies reached from this
+/// reading of the enclosing body and its conditions (FN-20).
+pub(crate) fn walk_direct_calls(
+    module: &crate::Module,
+    direct_at: &HashMap<Location, Vec<usize>>,
+    body: &Body,
+    lines: Option<&hir::Expectations>,
+    visit: &mut dyn FnMut(&hir::Expr),
+) {
+    if direct_at.is_empty() {
+        return;
+    }
+    let mut read = |body: &Body| {
+        for kept in direct_bodies(module, direct_at, &body.statements) {
+            crate::instance_set::walk_nested_calls(
+                &module.direct_anonymous[kept].statements,
+                visit,
+            );
+        }
+    };
+    read(body);
+    if let Some(lines) = lines {
+        read(&lines.as_body());
+    }
+}
+
 /// FMT-4, FN-10: the positions in `Module::direct_anonymous` of the kept
 /// bodies of the anonymous functions `statements` invokes directly, and
 /// of those their bodies invoke in turn. Each location is expanded once,
@@ -1986,8 +2312,8 @@ fn stand_in(
 /// for each statement, in order (UNIT-14).
 ///
 /// Each statement is an owner of its own, with its own site index, so
-/// each is read under its own owner, and `Typer::node_at` finds a
-/// statement's written nodes in that statement's syntax (#1469). The
+/// each is read under its own owner, and a statement's written nodes
+/// are found in that statement (#1469). The
 /// statements still share one block: one reader, one flow.
 fn store_stand_ins(tree: &BodyStore, module: &Module) -> Vec<Declaration> {
     module

@@ -1,0 +1,52 @@
+target hgraph
+test demo.branches::two_arms
+eval 35
+cell 0 2
+cell 1 4
+cell 2 1
+cell 3 2
+ended
+passed
+test demo.branches::one_arm
+eval 39
+cell 1 2
+cell 2 6
+ended
+passed
+test demo.branches::by_label
+eval 43
+cell 0 2
+cell 1 4
+cell 2 1
+ended
+passed
+test demo.branches::an_if_in_a_case
+eval 47
+cell 0 2
+cell 1 1
+cell 2 2
+cell 3 3
+ended
+passed
+test demo.branches::back_to_a_branch_with_state
+eval 52
+cell 0 1
+cell 1 2
+cell 2 12
+cell 3 1
+cell 4 2
+ended
+passed
+test demo.branches::the_same_value_again
+eval 57
+cell 0 1
+cell 2 2
+ended
+passed
+test demo.branches::an_input_without_a_value
+eval 61
+cell 1 1
+cell 2 6
+cell 3 8
+ended
+passed

@@ -1,10 +1,14 @@
-//! `hgl fetch`, `hgl add` and `hgl update` (LIB-10 to LIB-14).
+//! `hgl fetch`, `hgl add` and `hgl update`, and the locked libraries that a
+//! build command fetches and `hgl libraries` lists (LIB-10 to LIB-14).
 //!
 //! Every address is a git repository made in a temporary directory, so no
 //! test uses the network, and the cache is a temporary directory too
 //! (`HGL_LIBRARY_CACHE`). One Unix test wraps git to move a tag after listing it.
 
 mod common;
+#[cfg(unix)]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -373,30 +377,121 @@ fn a_tree_with_another_name_is_refused() {
     assert!(world.lock_text().is_none());
 }
 
-/// Item 4 (#1928 is later): a library with `[dependencies]` of its own is
-/// refused in this slice.
-#[test]
-fn a_library_with_libraries_of_its_own_is_refused() {
-    let world = World::new();
-    let (pricing, _) = world.repository(
-        "hgl_pricing",
-        &format!(
-            "{}\n[dependencies]\nstd = \"2026.12.1\"\n",
-            library("pricing")
-        ),
-    );
-    world.git(&pricing, &["tag", "2026.12.1"]);
-    world.manifest(&format!(
-        "[dependencies]\npricing = {{ git = {}, release = \"2026.12.1\" }}\n",
-        literal(&pricing)
-    ));
+/// `manifest` with `[dependencies]` that name each library by its repository
+/// and release.
+fn uses(manifest: &str, libraries: &[(&str, &PathBuf, &str)]) -> String {
+    let mut text = format!("{manifest}\n[dependencies]\n");
+    for (name, repository, release) in libraries {
+        let git = literal(repository);
+        text.push_str(&format!(
+            "{name} = {{ git = {git}, release = \"{release}\" }}\n"
+        ));
+    }
+    text
+}
 
+/// LIB-3, LIB-9, LIB-10: the project names A1 and B1, B1 names A2, A1 names
+/// C2 and A2 names C1. The greatest named of each is locked, and a lock in
+/// step is kept.
+#[test]
+fn a_librarys_own_libraries_are_resolved_and_locked() {
+    let world = World::new();
+    let (one, two) = ("2026.1.1", "2026.1.2");
+    let (c, _) = world.repository("c", &library("c"));
+    world.git(&c, &["tag", one]);
+    let c2 = world.commit(&c, &format!("{}# 2\n", library("c")));
+    world.git(&c, &["tag", two]);
+    let (a, _) = world.repository("a", &uses(&library("a"), &[("c", &c, two)]));
+    world.git(&a, &["tag", one]);
+    let a2 = world.commit(&a, &uses(&library("a"), &[("c", &c, one)]));
+    world.git(&a, &["tag", two]);
+    let (b, b1) = world.repository("b", &uses(&library("b"), &[("a", &a, two)]));
+    world.git(&b, &["tag", one]);
+    world.manifest(&uses("", &[("a", &a, one), ("b", &b, one)]));
+
+    let output = world.fetch(&[]);
+    assert_status(&output, 0);
+    // The releases that are not used are not said to be of the build.
+    let short = |commit: &str| commit[..8].to_owned();
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "a {two}  fetched  ({})\nb {one}  fetched  ({})\nc {two}  fetched  ({})\n\
+             wrote hgl.lock\n",
+            short(&a2),
+            short(&b1),
+            short(&c2)
+        )
+    );
+    let lock = world.lock();
+    assert_eq!(lock.libraries.len(), 3);
+    for (name, commit) in [("a", &a2), ("b", &b1), ("c", &c2)] {
+        assert_eq!(locked_commit(&lock, name), *commit);
+    }
+    assert!(lock.libraries.iter().all(|library| !library.test));
+
+    let text = world.lock_text();
+    for arguments in [&[][..], &["--offline"]] {
+        let again = world.fetch(arguments);
+        assert_status(&again, 0);
+        assert!(!stdout(&again).contains("wrote"), "{}", stdout(&again));
+        assert_eq!(world.lock_text(), text);
+    }
+    // A tree only a library names is fetched again at the locked commit.
+    fs::remove_dir_all(world.cache().join("c")).unwrap();
+    let again = world.fetch(&[]);
+    assert_status(&again, 0);
+    assert!(stdout(&again).contains("c 2026.1.2  fetched"));
+    assert_eq!(world.trees("c"), std::slice::from_ref(&c2));
+
+    // A lock whose rows are not what the libraries name is resolved anew.
+    let old = text.clone().unwrap();
+    let without = old.split("\n[[library]]\nname = \"c\"").next().unwrap();
+    assert_ne!(without, old);
+    fs::write(world.lock_file(), without).unwrap();
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(world.lock_text(), text);
+}
+
+/// LIB-9: two libraries that name one library at two addresses are refused,
+/// naming both, until the project's own entry decides.
+#[test]
+fn a_conflict_between_libraries_is_refused_until_the_project_decides() {
+    let world = World::new();
+    let one = "2026.1.1";
+    let (c, pinned) = world.repository("c", &library("c"));
+    let (fork, _) = world.repository("fork", &library("c"));
+    let mut entries = Vec::new();
+    for (name, at) in [("a", &c), ("b", &fork)] {
+        world.git(at, &["tag", one]);
+        let (repository, _) = world.repository(name, &uses(&library(name), &[("c", at, one)]));
+        world.git(&repository, &["tag", one]);
+        entries.push((name, repository));
+    }
+    let named: Vec<(&str, &PathBuf, &str)> = entries
+        .iter()
+        .map(|(name, repository)| (*name, repository, one))
+        .collect();
+    let manifest = uses("", &named);
+    world.manifest(&manifest);
     let output = world.fetch(&[]);
     assert_status(&output, 1);
     let message = stderr(&output);
-    assert!(message.contains("library `pricing`"), "{message}");
-    assert!(message.contains("not supported yet"), "{message}");
+    for part in [
+        "library `b`".to_owned(),
+        c.display().to_string(),
+        fork.display().to_string(),
+    ] {
+        assert!(message.contains(&part), "{message}");
+    }
     assert!(world.lock_text().is_none());
+
+    world.manifest(&format!(
+        "{manifest}c = {{ git = {}, rev = \"{pinned}\" }}\n",
+        literal(&c)
+    ));
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(locked_commit(&world.lock(), "c"), pinned);
 }
 
 /// Item 4 and LIB-10, a tag moved after the lock was written: while the
@@ -1187,19 +1282,39 @@ fn no_compatible_release_leaves_the_manifest_and_lock_alone() {
     assert_eq!(world.lock_text(), before);
 }
 
-/// LIB-9, LIB-10, LIB-12: until #1928, the first compatible tag with
-/// dependencies must fail before publication, even with a usable older tag.
+/// LIB-7, LIB-9, LIB-12: a release that names a directory beside itself is of
+/// no use once fetched, and must fail before publication, even with a usable
+/// older tag.
 #[test]
-fn unsupported_dependencies_refuse_the_selection_before_editing() {
+fn a_local_dependency_refuses_the_selection_before_editing() {
     let world = World::new();
     let (repo, _) = world.repository("rates", &library("rates"));
     world.git(&repo, &["tag", "2026.1.1"]);
     world.commit(
         &repo,
-        &format!("{}[dependencies]\nstd = '2026.1.1'\n", library("rates")),
+        &format!(
+            "{}[dependencies]\nstd = {{ path = '../std' }}\n",
+            library("rates")
+        ),
     );
     world.git(&repo, &["tag", "2026.1.2"]);
-    assert_candidate_refused(&world, "libraries that use libraries are not supported yet");
+    assert_candidate_refused(&world, "names a local directory");
+}
+
+/// LIB-9, LIB-12: add takes a library with its own libraries.
+#[test]
+fn add_brings_the_librarys_own_libraries() {
+    let world = World::new();
+    let (rates, _) = world.repository("rates", &library("rates"));
+    world.git(&rates, &["tag", "2026.1.1"]);
+    let pricing = uses(&library("pricing"), &[("rates", &rates, "2026.1.1")]);
+    let (pricing, _) = world.repository("pricing", &pricing);
+    world.git(&pricing, &["tag", "2026.1.1"]);
+    world.manifest("source = ['src']\n");
+    assert_status(&world.run("add", &["--git", "../pricing"]), 0);
+    assert!(!world.manifest_text().contains("rates"));
+    let names: Vec<String> = world.lock().libraries.into_iter().map(|l| l.name).collect();
+    assert_eq!(names, ["pricing", "rates"]);
 }
 
 /// LIB-2, LIB-8: a repository can be fetched successfully yet have no
@@ -1364,7 +1479,7 @@ fn a_tag_moved_to_a_tree_without_a_manifest_names_both_commits() {
     let second = world.git(&repo, &["rev-parse", "HEAD"]);
 
     let wrapper = world.path("git");
-    fs::write(
+    executable::publish_executable(
         &wrapper,
         r#"#!/bin/sh
 set -e
@@ -1374,10 +1489,10 @@ for arg do
         "$REAL_GIT" -C "$REPO" tag -f 2026.1.1 >/dev/null
     fi
 done
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+"#
+        .as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
     let path = std::env::join_paths(
         std::iter::once(world.path(""))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -1397,4 +1512,367 @@ done
         "{message}"
     );
     assert_eq!(locked_commit(&world.lock(), "rates"), first);
+}
+
+/// A project that uses `pricing`, which uses `rates`, each with a module, and
+/// names `probe` for its tests. All are fetched and locked. Gives the
+/// repository of `rates` and its commit.
+fn locked_project(world: &World) -> (PathBuf, String) {
+    let one = "2026.1.1";
+    let publish = |name: &str, manifest: &str, module: &str| {
+        let (repository, _) = world.repository(name, manifest);
+        fs::create_dir(repository.join("hgl")).unwrap();
+        fs::write(repository.join("hgl/m.hgl"), module).unwrap();
+        let commit = world.commit(&repository, manifest);
+        world.git(&repository, &["tag", "-a", one, "-m", "a release"]);
+        (repository, commit)
+    };
+    let (rates, commit) = publish(
+        "rates",
+        &library("rates"),
+        "module rates\nexport fn rate() {}\n",
+    );
+    let (pricing, _) = publish(
+        "pricing",
+        &uses(&library("pricing"), &[("rates", &rates, one)]),
+        "module pricing\nuse rates::{rate}\nexport fn quote() {}\n",
+    );
+    let (probe, _) = publish("probe", &library("probe"), "module probe\n");
+    world.manifest(&format!(
+        "{}[test-dependencies]\nprobe = {{ git = {}, release = \"{one}\" }}\n",
+        uses("source = ['src']\n", &[("pricing", &pricing, one)]),
+        literal(&probe)
+    ));
+    fs::create_dir(world.project().join("src")).unwrap();
+    fs::write(
+        world.project().join("src/app.hgl"),
+        "module app\nuse pricing::{quote}\n",
+    )
+    .unwrap();
+    assert_status(&world.fetch(&[]), 0);
+    (rates, commit)
+}
+
+/// LIB-11, LIB-12: a build command fetches a missing tree at the commit the
+/// lock holds, whatever its tag is at now, and only a tree it reads.
+#[test]
+fn a_build_command_fetches_a_missing_tree_at_the_locked_commit() {
+    let world = World::new();
+    let (rates, commit) = locked_project(&world);
+    let lock = world.lock_text();
+    world.commit(&rates, "not a manifest");
+    world.git(&rates, &["tag", "--force", "2026.1.1"]);
+    for name in ["rates", "probe"] {
+        fs::remove_dir_all(world.cache().join(name)).unwrap();
+    }
+    fs::remove_file(world.project().join(hgl_fetch::FETCH_LOCK_FILE)).unwrap();
+
+    let output = world.run("check", &["--offline"]);
+    assert_status(&output, 2);
+    assert!(stderr(&output).contains(&commit), "{}", stderr(&output));
+    assert!(world.trees("rates").is_empty());
+
+    let output = world.run("check", &["--json"]);
+    assert_status(&output, 0);
+    let line = format!("hgl: rates 2026.1.1  fetched  ({})\n", &commit[..8]);
+    assert_eq!(stderr(&output), line);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report["diagnostics"].is_array());
+    assert_eq!(world.trees("rates"), std::slice::from_ref(&commit));
+    assert!(world.trees("probe").is_empty(), "only `hgl test` reads it");
+    // Nothing in the project is written.
+    assert_eq!(world.lock_text(), lock);
+    let fetch_lock = world.project().join(hgl_fetch::FETCH_LOCK_FILE);
+    assert!(!fetch_lock.exists());
+
+    let again = world.run("check", &["--offline"]);
+    assert_status(&again, 0);
+    assert!(!stderr(&again).contains("fetched"));
+    fs::remove_dir_all(world.cache().join("rates")).unwrap();
+    let quiet = world.run("check", &["--quiet"]);
+    assert_status(&quiet, 0);
+    assert!(!stderr(&quiet).contains("fetched"));
+    assert_eq!(world.trees("rates").len(), 1);
+    world.run("test", &[]);
+    assert_eq!(world.trees("probe").len(), 1);
+}
+
+/// LIB-10, LIB-11: a lock whose commit is not what is there is refused, and
+/// so is one out of step, which no build command repairs.
+#[test]
+fn a_build_command_refuses_a_lock_that_does_not_match() {
+    let world = World::new();
+    let (rates, commit) = locked_project(&world);
+    let good = world.lock_text().unwrap();
+    let tag = world.git(&rates, &["rev-parse", "2026.1.1"]);
+    assert_ne!(tag, commit);
+    fs::write(world.lock_file(), good.replace(&commit, &tag)).unwrap();
+    let output = world.run("check", &[]);
+    assert_status(&output, 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains(&tag) && message.contains(&commit),
+        "{message}"
+    );
+    assert_eq!(world.trees("rates"), std::slice::from_ref(&commit));
+
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    fs::write(world.lock_file(), good.replace(&commit, absent)).unwrap();
+    let output = world.run("check", &[]);
+    assert_status(&output, 2);
+    assert!(stderr(&output).contains("library `rates` cannot be fetched"));
+
+    let marked = good.replace(
+        &format!("commit = \"{commit}\"\n"),
+        &format!("commit = \"{commit}\"\ntest = true\n"),
+    );
+    assert_ne!(marked, good);
+    fs::write(world.lock_file(), &marked).unwrap();
+    let output = world.run("check", &[]);
+    assert_status(&output, 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("`rates`") && message.contains("run `hgl fetch`"),
+        "{message}"
+    );
+    assert_eq!(world.lock_text().unwrap(), marked);
+}
+
+/// LIB-9 to LIB-11: a row that no manifest accounts for is not fetched. A
+/// build command refuses the lock, and `hgl fetch` writes it anew, though the
+/// row's repository is not there.
+#[test]
+fn a_locked_library_that_nothing_names_is_not_fetched() {
+    let world = World::new();
+    locked_project(&world);
+    let good = world.lock_text().unwrap();
+    let extra = format!(
+        "{good}\n[[library]]\nname = \"zeta\"\nrelease = \"2026.1.1\"\ngit = \"../absent\"\n\
+         commit = \"{}\"\n",
+        "0".repeat(40)
+    );
+    fs::write(world.lock_file(), &extra).unwrap();
+    let output = world.run("check", &[]);
+    assert_status(&output, 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("`zeta`, which no manifest names") && message.contains("run `hgl fetch`"),
+        "{message}"
+    );
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(world.lock_text().unwrap(), good);
+}
+
+/// LIB-10, LIB-14: `--std-address` stands for std's address only where the
+/// entry that counts leaves it out, also where a locked tree is fetched again.
+/// The lock holds the same address for both forms.
+#[test]
+fn a_locked_std_is_fetched_from_the_address_its_entry_means() {
+    let world = World::new();
+    let (repository, first) = world.repository("hgl_std", &library("std"));
+    world.git(&repository, &["tag", "2026.12.1"]);
+    let second = world.commit(&repository, &format!("{}# 2\n", library("std")));
+    world.git(&repository, &["tag", "2026.12.2"]);
+    // git takes the test's repository for std's own address.
+    let config = format!(
+        "[url \"{}\"]\n\tinsteadOf = {STD_ADDRESS}\n",
+        repository.display().to_string().replace('\\', "/")
+    );
+    fs::write(world.git_config(), config).unwrap();
+    let absent = world.path("absent").display().to_string();
+    let bare = |release: &str| format!("std = \"{release}\"\n");
+    let explicit =
+        |release: &str| format!("std = {{ git = \"{STD_ADDRESS}\", release = \"{release}\" }}\n");
+    let (one, two) = ("2026.12.1", "2026.12.2");
+    for (ordinary, test, commit, status) in [
+        (explicit(one), String::new(), &first, 0),
+        (bare(one), String::new(), &first, 2),
+        (bare(one), explicit(two), &second, 0),
+        (explicit(one), bare(two), &second, 2),
+        (explicit(two), bare(one), &second, 0),
+        (bare(two), explicit(one), &second, 2),
+    ] {
+        world.manifest(&format!(
+            "[dependencies]\n{ordinary}[test-dependencies]\n{test}"
+        ));
+        assert_status(&world.fetch(&[]), 0);
+        assert_eq!(locked_commit(&world.lock(), "std"), *commit);
+        fs::remove_dir_all(world.cache().join("std")).unwrap();
+        assert_status(&world.fetch(&["--std-address", &absent]), status);
+    }
+}
+
+/// LIB-12: each library of the build, what names it in either table, its
+/// source, commit, directory and state, with nothing fetched.
+#[test]
+fn libraries_lists_what_the_lock_holds() {
+    let world = World::new();
+    let (rates, commit) = locked_project(&world);
+    let list = |arguments: &[&str]| {
+        let output = world.run("libraries", arguments);
+        assert_status(&output, 0);
+        output
+    };
+    let read = |output: &Output| -> serde_json::Value {
+        serde_json::from_slice(&output.stdout).expect("JSON")
+    };
+    let report = read(&list(&["--json"]));
+    assert_eq!(report["version"], 1);
+    let libraries = report["libraries"].as_array().unwrap();
+    let names: Vec<&str> = libraries
+        .iter()
+        .map(|library| library["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["pricing", "probe", "rates"]);
+    let directory = world.cache().join("rates").join(&commit);
+    assert_eq!(
+        libraries[2],
+        serde_json::json!({
+            "name": "rates",
+            "namedBy": [{ "library": "pricing", "table": "dependencies" }],
+            "source": {
+                "kind": "release",
+                "release": "2026.1.1",
+                "git": rates.display().to_string(),
+            },
+            "commit": commit,
+            "directory": directory.display().to_string(),
+            "state": "cached",
+            "test": false,
+        })
+    );
+    for (index, table, test) in [(0, "dependencies", false), (1, "test-dependencies", true)] {
+        assert_eq!(
+            libraries[index]["namedBy"],
+            serde_json::json!([{ "library": null, "table": table }])
+        );
+        assert_eq!(libraries[index]["test"], test);
+    }
+
+    let printed = stdout(&list(&[]));
+    for part in [
+        format!(
+            "rates 2026.1.1  {}\n  named by   pricing\n  commit     {commit}\n  directory  {}\n  \
+             state      cached\n",
+            rates.display(),
+            directory.display()
+        ),
+        "named by   hgl.toml [dependencies]\n".to_owned(),
+        "(tests only)\n  named by   hgl.toml [test-dependencies]\n".to_owned(),
+    ] {
+        assert!(printed.contains(&part), "{printed}");
+    }
+
+    // A missing tree is said to be missing, and stays so.
+    fs::remove_dir_all(world.cache().join("pricing")).unwrap();
+    let output = list(&["--json"]);
+    let report = read(&output);
+    assert_eq!(report["libraries"][0]["state"], "missing");
+    assert_eq!(report["libraries"][2]["namedBy"], serde_json::json!([]));
+    assert!(stderr(&output).contains("`pricing` is missing from the cache"));
+    assert!(world.trees("pricing").is_empty());
+}
+
+/// LIB-10, LIB-12: a path library has no commit, a project with no library
+/// lists none, and a lock out of step is not listed.
+#[test]
+fn libraries_lists_a_path_and_refuses_a_stale_lock() {
+    let world = World::new();
+    world.manifest("source = ['src']\n");
+    let none = world.run("libraries", &[]);
+    assert_status(&none, 0);
+    assert_eq!(stdout(&none), "no libraries\n");
+
+    let local = world.path("local");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("hgl.toml"), library("local")).unwrap();
+    world.manifest("[dependencies]\nlocal = { path = \"../local\" }\n");
+    let stale = world.run("libraries", &["--json"]);
+    assert_status(&stale, 2);
+    assert!(stdout(&stale).is_empty());
+    assert!(stderr(&stale).contains("run `hgl fetch`"));
+
+    assert_status(&world.fetch(&[]), 0);
+    let output = world.run("libraries", &["--json"]);
+    assert_status(&output, 0);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let library = &report["libraries"][0];
+    assert_eq!(
+        library["source"],
+        serde_json::json!({ "kind": "path", "path": "../local" })
+    );
+    assert_eq!(library["commit"], serde_json::Value::Null);
+    assert_eq!(library["state"], "path");
+}
+
+/// A pinned library with a source file consumed by the project.
+fn pricing_project(setup: impl FnOnce(&Path)) -> (World, String, &'static str) {
+    let world = World::new();
+    let manifest = library("pricing");
+    let (repo, _) = world.repository("pricing", &manifest);
+    fs::create_dir(repo.join("hgl")).unwrap();
+    let source = "module pricing\nexport const fn answer() -> i64 => 42\n";
+    fs::write(repo.join("hgl/answer.hgl"), source).unwrap();
+    setup(&repo);
+    let commit = world.commit(&repo, &manifest);
+    world.manifest(&format!(
+        "source = ['src']\n[dependencies]\npricing = {{ git = {}, rev = '{commit}' }}\n",
+        literal(&repo)
+    ));
+    fs::create_dir(world.project().join("src")).unwrap();
+    fs::write(
+        world.project().join("src/app.hgl"),
+        "module app\nuse pricing::{answer}\ntest first { assert answer() == 42 }\n",
+    )
+    .unwrap();
+    (world, commit, source)
+}
+
+/// LIB-11: a dangling sibling is inventoried by its spelling. The source
+/// walker still reports it when the cached checkout is used offline.
+#[cfg(unix)]
+#[test]
+fn a_dangling_source_link_survives_fetch_and_offline_reuse() {
+    let (world, commit, _) = pricing_project(|repo| {
+        std::os::unix::fs::symlink("missing.hgl", repo.join("hgl/old.hgl")).unwrap();
+    });
+    assert_status(&world.fetch(&[]), 0);
+    assert_status(&world.fetch(&["--offline"]), 0);
+    let output = world.run("check", &["--offline"]);
+    assert_status(&output, 0);
+    assert!(
+        stderr(&output).contains("old.hgl: its link has no target"),
+        "{}",
+        stderr(&output)
+    );
+    let link = world
+        .cache()
+        .join("pricing")
+        .join(commit)
+        .join("hgl/old.hgl");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("another.hgl", link).unwrap();
+    assert_status(&world.fetch(&["--offline"]), 2);
+}
+
+/// LIB-10, LIB-11: a good manifest alone cannot vouch for the locked source.
+#[test]
+fn a_changed_cached_module_is_refused_offline_and_restored_online() {
+    let (world, commit, source) = pricing_project(|_| {});
+    assert_status(&world.fetch(&[]), 0);
+    assert_status(&world.run("check", &["--offline"]), 0);
+    let cached = world
+        .cache()
+        .join("pricing")
+        .join(&commit)
+        .join("hgl/answer.hgl");
+    fs::write(&cached, source.replace("42", "41")).unwrap();
+    assert_status(&world.fetch(&["--offline"]), 2);
+    assert_status(&world.run("check", &["--offline"]), 2);
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), source);
+    fs::write(&cached, source.replace("42", "41")).unwrap();
+    assert_status(&world.run("check", &[]), 0);
+    assert_eq!(fs::read_to_string(&cached).unwrap(), source);
+    assert_eq!(locked_commit(&world.lock(), "pricing"), commit);
 }

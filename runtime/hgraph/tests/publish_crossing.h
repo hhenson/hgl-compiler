@@ -264,8 +264,8 @@ inline std::map<std::string, Places> before;
 
 /// Checks that `change`, the delta of the entry `view`, names what the entry held
 /// and does not hold now, but for what a place that is lost had in it
-/// (TYPE-16, END-5). A tuple's delta names a scalar position alone that lost its
-/// value (#2026), and a list's here none, so what was in one is left out.
+/// (TYPE-16, END-5). `lost` reads no position that a tuple's or a list's delta
+/// removes, so what was in one is left out.
 template <class T>
 void check_lost(const std::string& entry, const hgraph::TSInputView& view, const T& change) {
     Places now;

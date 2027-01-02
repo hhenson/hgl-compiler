@@ -6,13 +6,16 @@
 use super::Written;
 use crate::body::terms::Aggregate;
 use crate::declared::MemberTypes;
+use crate::near_names::{among_members, among_names};
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location};
 
 use super::Typer;
 use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
+use super::held::omission_removed;
 use super::list_extent::ListConstant;
+use crate::constant::CompareConstants;
 use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
@@ -41,8 +44,8 @@ impl Program {
         // A wholly unknown payload does not yet say what shape its
         // delta has. A written generic parameter still has a symbolic delta.
         let property_delta = |ty: &Type| {
-            if *ty == Type::Unknown {
-                Type::Unknown
+            if ty.is_untold() {
+                ty.clone()
             } else {
                 Type::delta(ty.clone())
             }
@@ -126,10 +129,12 @@ impl Program {
                         let ty = placed(ty, &own);
                         // A field whose type is not known has a
                         // delta that is not known either.
-                        let delta = if ty == Type::Unknown {
+                        let delta = if ty.is_untold() {
                             ty
                         } else {
-                            nullable(Type::delta(ty))
+                            // TYPE-14, TYPE-16a: the `?` of an optional
+                            // field of no ordinary type is not published.
+                            nullable(Type::delta(omission_removed(self, &ty).clone()))
                         };
                         (member.name.clone(), delta)
                     })
@@ -170,7 +175,8 @@ impl<'a> Typer<'a> {
                     format!("`{}` has no property `{}`", base.ty, name),
                     "TYPE-16",
                 )
-                .with_note(format!("it has {}", listed(&properties))),
+                .with_note(format!("it has {}", listed(&properties)))
+                .seeking(name, among_properties(&base.ty, &properties)),
             );
             return (ExprKind::Unread, Type::Unknown);
         };
@@ -285,9 +291,7 @@ impl<'a> Typer<'a> {
     /// `size_modified` written in the same delta gives contradicts it:
     /// where the compiler sees both ... it rejects (`delta.index_bounds`
     /// ...)". A negative `size_modified` is a count the size reduces
-    /// by, whose new size the compiler does not see, so it rejects
-    /// nothing. A position known only as the program runs is checked
-    /// then.
+    /// by. TYPE-16f.7 checks positions against reductions at publication.
     ///
     /// TYPE-16f.1, GEN-7: a bound that names a generic value parameter
     /// is held in each instance, which reads this body again with the
@@ -297,6 +301,7 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -319,26 +324,28 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let mut constants = Vec::new();
-        // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
-        // written for `size_modified` gives, when it is no reduction.
-        let given = written
+        // TYPE-16e.2–3: a reduction stops at zero. Only a fixed
+        // list has a known size before the write.
+        let resize = written
             .iter()
             .find(|(position, _, _)| *position == 2)
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
                 constants.push((*value, constant.clone()));
-                match constant {
-                    ConstantValue::Int(size) if size >= 0 => Some(size),
-                    _ => None,
-                }
+                let ConstantValue::Int(size) = constant else {
+                    return None;
+                };
+                Some((value.at(), size))
             });
+        // TYPE-16f.7 checks only nonreductions against constant positions.
+        let given = resize.map(|(_, size)| size).filter(|size| *size >= 0);
         // A list's `updated` is keyed by position, and its `removed`
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
             for (entry, value) in
-                self.delta_entries(written, position, &[], &mut KeyPool::default())
+                self.delta_entries(written, position, &[], &mut KeyPool::new(select))
             {
                 let at = entry.at();
                 constants.push((entry, value.clone()));
@@ -399,6 +406,24 @@ impl<'a> Typer<'a> {
                 "TYPE-16",
             ));
         }
+        // TYPE-10, TYPE-16e.2, ERR-18: a position failure wins in this phase.
+        if !rejected && let (Some(size), Some((at, written))) = (fixed, resize) {
+            let after = if written < 0 {
+                (size + written).max(0)
+            } else {
+                written
+            };
+            if size != after {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::DELTA_SIZE_MISMATCH,
+                    at,
+                    format!("`{of}` has fixed size {size}, but the delta gives size {after}"),
+                    "TYPE-16e",
+                ));
+                return;
+            }
+        }
         // GEN-7: what a generic value parameter decides is no rejection
         // here. The declaration leaves the check to its instances, and
         // each reads this body again with the parameter's argument in
@@ -445,6 +470,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -457,9 +483,18 @@ impl<'a> Typer<'a> {
         // collection does when the graph runs: `-1`, an enum's member
         // however it is written, a module's constant, `60s` and `1m`
         // alike.
-        let mut pool = KeyPool::default();
+        let mut pool = KeyPool::new(select);
         let removed = self.delta_entries(written, 1, arguments, &mut pool);
         let changed = self.delta_entries(written, 0, arguments, &mut pool);
+        // END-11, TIME-7: let the handler compare an explicit update
+        // with a bracket index, including a key in parentheses (EXPR-1).
+        if matches!(**of, Type::Dict { .. }) && self.flow.out().is_some() {
+            for (entry, _) in &changed {
+                for key in [*entry, entry.ungrouped()] {
+                    self.retain_read(super::Read::Key, key.at(), key);
+                }
+            }
+        }
         let own = self.value_parameters();
         if let Some((entry, _)) = changed
             .iter()
@@ -497,6 +532,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -519,7 +555,7 @@ impl Typer<'_> {
         };
         let own = self.value_parameters();
         let mut symbolic = None;
-        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::default()) {
+        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::new(select)) {
             let gone = entry.at();
             let ConstantValue::Str(name) = name else {
                 if name.names_one_of(&own) {
@@ -528,13 +564,16 @@ impl Typer<'_> {
                 continue;
             };
             let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    gone,
-                    format!("`{of}` has no field `{name}`"),
-                    "TYPE-16",
-                ));
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        gone,
+                        format!("`{of}` has no field `{name}`"),
+                        "TYPE-16",
+                    )
+                    .seeking(&name, among_members(of)),
+                );
                 continue;
             };
             let given = arguments
@@ -566,6 +605,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -573,7 +613,7 @@ impl Typer<'_> {
         let Type::Tuple(positions) = &**of else {
             return;
         };
-        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::default());
+        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::new(select));
         let packed = positions.iter().any(|position| {
             matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
         });
@@ -654,7 +694,11 @@ fn has_a_value(value: &Expr) -> bool {
     !matches!(value.kind, ExprKind::Literal(Value::Null))
         && !matches!(
             value.ty,
-            Type::Nullable(_) | Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+            Type::Nullable(_)
+                | Type::Parameter { .. }
+                | Type::PackMember { .. }
+                | Type::Unknown
+                | Type::Hole
         )
 }
 
@@ -679,6 +723,12 @@ fn fixed_bounds(size: Option<i64>) -> String {
     }
 }
 
+/// What an unknown property of a delta, `ty`, may be: one of `properties`.
+pub(super) fn among_properties(ty: &Type, properties: &[(String, Type)]) -> Among {
+    let names = properties.iter().map(|(name, _)| name);
+    among_names(format!("`{ty}`"), "a property", names)
+}
+
 /// The names of a delta's properties, for a message: `` `added` and
 /// `removed` ``.
 pub(super) fn listed(properties: &[(String, Type)]) -> String {
@@ -690,5 +740,22 @@ pub(super) fn listed(properties: &[(String, Type)]) -> String {
         [] => "no property".to_string(),
         [only] => only.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// TYPE-16, ERR-9: a delta's property keeps a hole apart from a type that was
+/// reported, and so does a delta whose form is still open.
+#[test]
+fn a_delta_of_a_hole_is_a_hole() {
+    let program = Program::default();
+    for open in [Type::Hole, Type::Unknown] {
+        let list = Type::list(open.clone(), None);
+        let properties = program.delta_properties(&list).unwrap();
+        let Type::Dict { value, .. } = &properties[0].1 else {
+            panic!("`updated` is a dictionary")
+        };
+        assert_eq!(**value, open);
+        let delta = Type::Delta(Box::new(open.clone()));
+        assert_eq!(crate::declared::with_open_deltas(delta), open);
     }
 }

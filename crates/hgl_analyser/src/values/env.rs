@@ -11,6 +11,7 @@ use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
 use crate::program::{Declaration, Module, Phase, Program};
+use crate::substitution::Specialization;
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -42,11 +43,21 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) absent_type_uses: Option<&'a HashMap<TermKey, Location>>,
     /// Written pack lookups reported only when their guard selects them (CTRL-16).
     pub(super) guarded_pack_faults: Option<&'a GuardedPackFaults>,
+    /// The written types that are read as unknown, as a size in each is at
+    /// fault, with what each is but for that (ERR-9).
+    pub(super) faulty_sizes: Option<&'a HashMap<TermKey, Type>>,
+    /// Annotations in unjudged branches of a default whose written type can
+    /// still fail a size check once a loop pass supplies its bindings
+    /// (ERR-9, GEN-7j, #5925).
+    pub(super) branch_size_candidates: Option<&'a HashSet<TermKey>>,
     /// Call results unavailable when reading a body for independent calls.
     pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
     /// The nullable types the declared body settled for its calls' result
     /// parameters, each with that parameter of the callee, by call (GEN-8).
     pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
+    /// The types with the parts of a key that the declared body gave the type
+    /// parameters of its calls' callees, by call and parameter (TYPE-25.7).
+    pub(super) settled_keys: Option<&'a crate::program::KeyArguments>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// GEN-7j: a branch trial can know some entries and still need
@@ -101,6 +112,13 @@ impl<'a> Env<'a> {
     /// The written type of `key` in this reading.
     pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
         self.annotations.get(&key).copied()
+    }
+
+    /// GEN-3, ERR-9: the type written at `key`, for the structs it applies:
+    /// also one that [`Self::written_at`] gives as unknown for a faulty size.
+    pub(super) fn applied_at(&self, key: TermKey) -> Option<&'a Type> {
+        let faulty = self.inputs.faulty_sizes.and_then(|types| types.get(&key));
+        faulty.or_else(|| self.written_at(key))
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
@@ -212,6 +230,17 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Supplies the type packs of an instance (GEN-7e, GEN-17).
+    pub(super) fn with_type_packs(self, packs: &'a PackTypes<'a>) -> Self {
+        Self {
+            inputs: InstanceInputs {
+                type_packs: Some(packs),
+                ..self.inputs
+            },
+            ..self
+        }
+    }
+
     /// True when a body read in `other` reads as one read in this: the
     /// same declaration, anonymous scope and inputs, the instance's or a
     /// trial's arguments compared by value (GEN-3, GEN-7), the rest by
@@ -250,6 +279,8 @@ impl<'a> Env<'a> {
             && mine.partial_pack_entries == theirs.partial_pack_entries
             && same(mine.absent_type_uses, theirs.absent_type_uses)
             && same(mine.guarded_pack_faults, theirs.guarded_pack_faults)
+            && same(mine.faulty_sizes, theirs.faulty_sizes)
+            && same(mine.branch_size_candidates, theirs.branch_size_candidates)
             && same(mine.unsettled_results, theirs.unsettled_results)
             && std::ptr::eq(mine.const_inputs, theirs.const_inputs)
             && same(
@@ -287,6 +318,12 @@ impl<'a> Env<'a> {
     /// The instance's generic arguments, empty for a lexical read.
     pub(super) fn instance(&self) -> &[(Location, Argument)] {
         self.inputs.arguments.as_deref().unwrap_or_default()
+    }
+
+    /// `ty` with what the instance gives each generic parameter in place.
+    pub(super) fn instance_type(&self, ty: &Type) -> Type {
+        let map: Vec<_> = self.instance().iter().map(|(at, arg)| (*at, arg)).collect();
+        self.program.specialize_type(ty, &map)
     }
 
     /// The lexical identities of the declaration's generic parameters, in signature order.

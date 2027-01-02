@@ -90,6 +90,23 @@ fn an_ordinary_choice_can_end_the_calls() {
     }
 }
 
+/// FN-3, EXPR-2. An argument can return before the call. An earlier
+/// argument is still wired, and reports keep the outer call first.
+#[test]
+fn arguments_precede_the_call() {
+    assert_eq!(
+        found(
+            "fn f(x: i64, const done: bool) -> i64 => f(if done { return x } else { x }, true)\nfn g(x: i64) -> i64 => f(x, false)"
+        ),
+        NONE
+    );
+    rejects("fn f(x: i64) -> i64 => f(f(x))", "2:24");
+    rejects(
+        "fn f(x: i64, y: i64) -> i64 => f(f(x, y), if true { return x } else { y })",
+        "2:34",
+    );
+}
+
 /// What a loop iterates is evaluated even with no pass.
 #[test]
 fn a_loops_sequence_is_always_evaluated() {
@@ -215,31 +232,5 @@ fn a_tests_candidate_closes_a_round_among_its_own_graphs_alone() {
     ] {
         let text = format!("{lib}{accepted}");
         assert_eq!(check(&[("lib.hgl", &text)]).summary(), NONE, "{accepted}");
-    }
-}
-
-/// UNIT-14: an application's candidate closes a round among its own graphs.
-/// The module's check does not depend on the applications.
-#[test]
-fn an_applications_candidate_closes_a_round_among_its_own_graphs_alone() {
-    let lib = "module lib\nexport operator o<T>(x: T) -> T\nimpl fn o<T>(x: T) -> T => x\nexport fn w(x: i64) -> i64 => o(x)\n";
-    let application = |name: &str, candidate: &str| {
-        format!(
-            "application {name}\nuse lib::{{o, w}}\n{candidate}\nfn g() -> i64 => 1\neval g()\n"
-        )
-    };
-    let p = application("p", "");
-    let through_module = application("q", "impl fn o(x: i64) -> i64 => w(x)");
-    let own = application(
-        "q",
-        "impl fn o(x: i64) -> i64 => h(x)\nfn h(x: i64) -> i64 => o(x)",
-    );
-    for (q, rejected) in [(&through_module, false), (&own, true)] {
-        for (order, file) in [([&p, q], "2.hgl"), ([q, &p], "1.hgl")] {
-            let files = [("lib.hgl", lib), ("1.hgl", order[0]), ("2.hgl", order[1])];
-            let expected = format!("{file}:3:29 type/graph.recursive FN-3");
-            let expected = if rejected { vec![expected] } else { Vec::new() };
-            assert_eq!(check(&files).summary(), expected);
-        }
     }
 }

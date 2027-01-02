@@ -17,13 +17,15 @@ use super::{
     strip_null_where_resolved, substitute_within,
 };
 use crate::body::terms::Predicate;
+use crate::declared::symbolic_argument;
 use crate::hir::TypePackArgument;
 use crate::program::{Binding, Declaration};
 use crate::substitution::{EqualConstants, Equalities};
 use crate::type_facts::mentions_any;
 use crate::types::{
-    Argument, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
 };
+use crate::values::equal_types::{Slots, resolve_nested_shapes};
 use crate::values::{SourceUse, Typer};
 
 /// The arguments available to a positive quantifier during one
@@ -40,11 +42,11 @@ struct WitnessInputs<'a> {
 
 /// GEN-7c, GEN-7d: parameters whose choices must be tried together.
 #[derive(Default)]
-pub(super) struct ParameterLinks(HashMap<Location, Vec<Location>>);
+pub(in crate::values) struct ParameterLinks(HashMap<Location, Vec<Location>>);
 
 impl ParameterLinks {
     /// Link a conjunct or equality class through its first parameter.
-    pub(super) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
+    pub(in crate::values) fn connect(&mut self, mut reads: impl Iterator<Item = Location>) {
         let Some(first) = reads.next() else {
             return;
         };
@@ -55,7 +57,10 @@ impl ParameterLinks {
     }
 
     /// All parameters reachable from the given ones, including themselves.
-    pub(super) fn related(&self, seeds: impl IntoIterator<Item = Location>) -> HashSet<Location> {
+    pub(in crate::values) fn related(
+        &self,
+        seeds: impl IntoIterator<Item = Location>,
+    ) -> HashSet<Location> {
         let mut pending: Vec<_> = seeds.into_iter().collect();
         let mut related = HashSet::new();
         while let Some(at) = pending.pop() {
@@ -331,7 +336,9 @@ impl Typer<'_> {
             && (!bound[slot]
                 || matches!(
                     found[slot],
-                    Some(Argument::Type(Type::PackMember { .. } | Type::Unknown))
+                    Some(Argument::Type(
+                        Type::PackMember { .. } | Type::Unknown | Type::Hole
+                    ))
                 )) {
             if let Some(Argument::Type(ty)) = &shapes[slot]
                 && callee.bare_name() == Some(crate::FIELD_TYPES)
@@ -390,7 +397,13 @@ impl Typer<'_> {
                 return !mentions(&expected, caller);
             }
             return self
-                .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                .instance_value_with_keys(
+                    crate::values::part_equalities::compare_constants,
+                    other.view(),
+                    &expected,
+                    (&[], &[]),
+                    keys,
+                )
                 .is_ok();
         }
         true
@@ -442,7 +455,7 @@ impl Typer<'_> {
                             aliases[alias].push(slot);
                         }
                     }
-                    Type::Unknown | Type::StripNull(_) | Type::PackMember { .. } => {}
+                    Type::Unknown | Type::Hole | Type::StripNull(_) | Type::PackMember { .. } => {}
                     ty if shapes[slot].is_none() => {
                         shapes[slot] = Some(Argument::Type(ty));
                         pending.push(slot);
@@ -468,10 +481,34 @@ impl Typer<'_> {
     /// `requires` says of them, before its body is.
     pub(in crate::values) fn bind_required(&mut self) {
         let bound = self.bindings();
+        self.state_bound(bound);
+    }
+
+    /// The same for the side of the `requires` that is being tried
+    /// ([`super::sides`]), within the loop passes that are being read.
+    pub(super) fn bind_side(&mut self) {
+        let mut bound = self.bindings();
+        for (at, given) in self.flow.bound() {
+            if !bound.iter().any(|(known, _)| known == at) {
+                bound.push((*at, given.clone()));
+            }
+        }
+        self.state_bound(bound);
+    }
+
+    /// States what follows where the parameters are `bound`.
+    fn state_bound(&mut self, bound: Vec<(Location, Argument)>) {
         let equated = self.equated(&bound);
         self.bind_generics(bound, equated);
         // Judged with what is bound in place.
-        let structs = self.structs_stated();
+        let mut structs = self.structs_stated();
+        // GEN-7d: a parent can name an equated constant even when the
+        // argument and its destination do not, as in T is Sized<N>.
+        for (_, parent) in &mut structs {
+            if let Some(placed) = self.flow.equated().placed_in(parent) {
+                *parent = placed;
+            }
+        }
         self.flow.state_structs(structs);
         self.refresh_conversion_bounds();
     }
@@ -480,24 +517,36 @@ impl Typer<'_> {
     /// when a field loop introduces a new type for the current field.
     pub(in crate::values) fn refresh_conversion_bounds(&mut self) {
         let domains = self.conversion_domains();
-        let slots: Vec<_> = self
-            .env
-            .signature
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
-            .map(|generic| (generic.at, generic.name.as_str()))
-            .chain(
-                self.flow
-                    .fields()
-                    .iter()
-                    .map(|field| (field.at, field.label.as_str())),
+        let generics = &self.env.signature.generics;
+        let is_pack = |at: Location| {
+            (generics.iter())
+                .any(|slot| slot.at == at && matches!(slot.kind, GenericKind::Pack { .. }))
+        };
+        let types = generics.iter().filter(|generic| match &generic.kind {
+            GenericKind::Type | GenericKind::Plain => true,
+            GenericKind::Value(ty) => equal_as_one_constant(ty),
+            GenericKind::Pack { .. } => false,
+        });
+        // GEN-10h: a selected field participates like a type parameter.
+        let fields = self.flow.fields().iter().map(|field| {
+            let name = field.label.clone();
+            (
+                field.at,
+                Argument::Type(Type::Parameter { name, at: field.at }),
             )
-            .collect();
-        let symbolic = domains.symbolic_types(&slots);
-        let trials = self.trials_stated(&domains, &symbolic);
+        });
+        let slots = Slots {
+            parameters: types
+                .map(|generic| (generic.at, symbolic_argument(generic)))
+                .chain(fields)
+                .collect(),
+            is_pack: &is_pack,
+        };
+        let equal = domains.equal_types(self.equal_values(), &slots);
+        // GEN-3b.5: equalities that exclude each other leave no combination.
+        let trials = (equal.as_ref()).and_then(|equal| self.trials_stated(&domains, equal));
         self.flow.state_trials(trials);
-        self.flow.state_conversion_types(symbolic);
+        self.flow.state_equal_types(equal.unwrap_or_default());
     }
 
     /// The constants that the `requires` says are the same: a generic value
@@ -533,7 +582,7 @@ impl Typer<'_> {
         for (at, argument) in bound {
             state(*at, argument);
         }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return equalities.follow();
         };
         // A membership binds nothing (GEN-3), and one that leaves a single
@@ -543,23 +592,63 @@ impl Typer<'_> {
                 state(at, choice);
             }
         }
+        self.add_equalities(&condition, &mut equalities, false);
+        equalities.follow()
+    }
+
+    /// GEN-3, GEN-7, GEN-10: charge each pair before reading the next.
+    /// A short name may stand for a long constant many times.
+    fn add_equalities(
+        &self,
+        condition: &SourceUse,
+        equalities: &mut Equalities,
+        only_parameters: bool,
+    ) {
         let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
+        conjoined_relations(condition, &mut relations);
         for relation in relations {
             if relation.predicate() == Some(Predicate::Equal)
                 && let Some((left, right)) = relation.predicate_pair()
+                && (!only_parameters
+                    || self.own_value_parameter(&left).is_some()
+                    || self.own_value_parameter(&right).is_some())
                 && let Some((one, other)) = self.equal_constants(&left, &right)
             {
                 equalities.add(one, other, left.text().len() + right.text().len());
             }
         }
-        equalities.follow()
+    }
+
+    /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
+    /// parameter on one side or both: `N == M`, `N == 2`.
+    fn equal_values(&self) -> Vec<(Argument, Argument)> {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
+            return Vec::new();
+        };
+        let mut equalities = Equalities::new();
+        // GEN-3b.5: seed the same direct bindings as equated(). A value
+        // already held for the body costs no extra budget, and a second
+        // parameter bound to it shares the first one's identity.
+        for (at, argument) in self.flow.bound() {
+            if let Argument::Constant(constant) = argument
+                && let Some(generic) = self.env.signature.generics.iter().find(|g| g.at == *at)
+                && matches!(&generic.kind, GenericKind::Value(ty) if equal_as_one_constant(ty))
+            {
+                equalities.add(itself(generic), constant.value.clone(), usize::MAX);
+            }
+        }
+        self.add_equalities(&condition, &mut equalities, true);
+        equalities
+            .into_pairs()
+            .into_iter()
+            .map(|(one, other)| (unwritten(one), unwritten(other)))
+            .collect()
     }
 
     /// GEN-3, GEN-7: the constants that the operands of an equality come to,
     /// still naming the parameters they are computed from, where both are of
     /// one type whose `==` holds of one constant alone (GEN-3c, condition 4).
-    fn equal_constants(
+    pub(super) fn equal_constants(
         &self,
         left: &SourceUse,
         right: &SourceUse,
@@ -573,16 +662,7 @@ impl Typer<'_> {
             Some(_) => return None,
             None => self.typed_value(left.view(), None).ok()?.ty()?.clone(),
         };
-        // TYPE-7: two members of one enum are equal where they are the same
-        // member.
-        if !matches!(
-            ty,
-            Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
-                | Type::Named {
-                    kind: NamedKind::Enum,
-                    ..
-                }
-        ) {
+        if !equal_as_one_constant(&ty) {
             return None;
         }
         let read = |operand: &SourceUse, own: Option<&GenericParameter>| {
@@ -603,53 +683,33 @@ impl Typer<'_> {
     }
 }
 
+/// `value` as an argument, for a comparison that does not read its text.
+pub(super) fn unwritten(value: ConstantValue) -> Argument {
+    Argument::Constant(Constant {
+        text: String::new(),
+        value,
+    })
+}
+
+/// GEN-3c, condition 4: whether `==` of two values of `ty` holds of one
+/// constant alone. It does not for an `f64`, which has two zeros and a NaN.
+/// TYPE-7: two members of one enum are equal where they are the same member.
+fn equal_as_one_constant(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Scalar(Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration)
+            | Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            }
+    )
+}
+
 /// A generic value parameter as the constant that names it.
 fn itself(generic: &GenericParameter) -> ConstantValue {
     ConstantValue::Parameter {
         name: generic.name.clone(),
         at: generic.at,
-    }
-}
-
-/// GEN-3c: substitute inner shapes before their enclosing patterns.
-/// Only a slot with no remaining dependencies enters the queue. A cycle
-/// thus keeps its written outer shapes without expanding recursively.
-pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option<Argument>]) {
-    let mut dependents = vec![Vec::new(); shapes.len()];
-    let mut needs = vec![Vec::new(); shapes.len()];
-    let mut ready = Vec::new();
-    for (slot, shape) in shapes.iter().enumerate() {
-        let Some(Argument::Type(ty)) = shape else {
-            continue;
-        };
-        if mentions_any(ty) {
-            for (inner, at) in locations.iter().enumerate() {
-                if shapes[inner].is_some() && mentions(ty, std::slice::from_ref(at)) {
-                    needs[slot].push(inner);
-                    dependents[inner].push(slot);
-                }
-            }
-        }
-        if needs[slot].is_empty() {
-            ready.push(slot);
-        }
-    }
-    let mut remaining: Vec<_> = needs.iter().map(Vec::len).collect();
-    while let Some(inner) = ready.pop() {
-        for &slot in &dependents[inner] {
-            remaining[slot] -= 1;
-            if remaining[slot] == 0
-                && let Some(Argument::Type(ty)) = &shapes[slot]
-            {
-                let map: Vec<_> = needs[slot]
-                    .iter()
-                    .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
-                    .collect();
-                let resolved = strip_null_where_resolved(substitute_within(ty, &map));
-                shapes[slot] = Some(Argument::Type(resolved));
-                ready.push(slot);
-            }
-        }
     }
 }
 

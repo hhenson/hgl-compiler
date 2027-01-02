@@ -1,16 +1,16 @@
 //! Account for every case reported by the C++ core conformance runs (TST-14, TST-15).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 
 use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_runner::{CaseKind, Place};
+use hgl_runner::{CaseKind, CaseSite, Place};
 use serde::Deserialize;
 
 use crate::Result;
@@ -95,40 +95,164 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
     Ok(gaps)
 }
 
-/// TST-14, TST-15: account for every selected source location exactly once.
+/// What a walk for sources finds.
+#[derive(Default)]
+pub(crate) struct Sources {
+    pub(crate) files: Vec<SourcePath>,
+    /// The directory of the walk, and each link to a directory that it
+    /// followed: a new file in one of them with the name of a source is one.
+    pub(crate) trees: Vec<PathBuf>,
+    /// The links to nothing, by any name: one can lead to a directory later.
+    pub(crate) dangling: Vec<PathBuf>,
+}
+
+/// Whether a file at `path` has the name of a source.
+pub(crate) fn names_source(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "hgl")
+}
+
+/// Adds each source under `directory` by name, also behind a link, as the
+/// runner's own walk does. `linked` has the links being followed, by target.
+/// `check` is given each link that leads somewhere, before it is followed, and
+/// its error ends the walk.
+///
+/// `WalkDir` can follow links itself. To find a loop it then opens each
+/// directory, which macOS can refuse although the directory may be listed.
+fn add_sources(
+    directory: &Path,
+    linked: &mut Vec<PathBuf>,
+    found: &mut Sources,
+    check: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    found.trees.push(directory.to_path_buf());
+    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
+        let entry = entry?;
+        let mut kind = entry.file_type();
+        // `WalkDir` enters its root also where that is a link.
+        let link = entry.depth() > 0 && kind.is_symlink();
+        let path = entry.into_path();
+        if link {
+            kind = match fs::metadata(&path) {
+                Ok(target) => target.file_type(),
+                // A link to nothing, such as an editor's lock, is no source.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    found.dangling.push(path);
+                    continue;
+                }
+                Err(error) => return Err(format!("{}: {error}", path.display()).into()),
+            };
+            check(&path)?;
+            if kind.is_dir() {
+                let target = path.canonicalize()?;
+                if linked.contains(&target) {
+                    return Err(format!("{}: its link is a loop", path.display()).into());
+                }
+                linked.push(target);
+                add_sources(&path, linked, found, check)?;
+                linked.pop();
+            }
+        }
+        if kind.is_file() && names_source(&path) {
+            found.files.push(SourcePath::given(path));
+        }
+    }
+    Ok(())
+}
+
+/// The sources under `directory`, as [`add_sources`] finds them.
+pub(crate) fn sources(directory: &Path) -> Result<Sources> {
+    checked_sources(directory, |_| Ok(()))
+}
+
+/// [`sources`], where `check` can refuse a link below `directory`, also one
+/// behind another link. It is not asked of a link to nothing.
+pub(crate) fn checked_sources(
+    directory: &Path,
+    mut check: impl FnMut(&Path) -> Result<()>,
+) -> Result<Sources> {
+    let mut found = Sources::default();
+    add_sources(directory, &mut Vec::new(), &mut found, &mut check)?;
+    Ok(found)
+}
+
+/// TST-14, TST-15: what [`problems_in`] finds for the sources under `directory`.
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
-    let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
-        let entry = entry?;
-        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "hgl") {
-            files.push(SourcePath::given(entry.into_path()));
-        }
-    }
-    let parsed = parse_program_as_written(&files, Default::default(), true)
+    problems_in(&sources(directory)?.files, cases)
+}
+
+/// TST-14, TST-15: account for every selected source location exactly once, and
+/// for the name that the source gives the case there. A result under another
+/// name, such as an earlier one, is none of the case that is written.
+pub(crate) fn problems_in(files: &[SourcePath], cases: &[CaseResult]) -> Result<Vec<String>> {
+    let parsed = parse_program_as_written(files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
-    let mut inventory: HashSet<_> =
+    let mut inventory: HashMap<(CaseKind, Place), CaseSite> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
+            .map(|(kind, site)| ((kind, site.place.clone()), site))
             .collect();
     let mut problems = Vec::new();
     for case in cases {
         let site = &case.site;
         let Place { file, line, column } = &site.place;
-        if !inventory.remove(&(case.kind, site.place.clone())) {
-            problems.push(format!(
+        match inventory.remove(&(case.kind, site.place.clone())) {
+            None => problems.push(format!(
                 "unexpected or duplicate case at {file}:{line}:{column}"
-            ));
+            )),
+            Some(written) if written != *site => problems.push(format!(
+                "the case at {file}:{line}:{column} is {}::{}, and its result is of {}::{}",
+                written.module, written.name, site.module, site.name
+            )),
+            Some(_) => {}
         }
     }
-    for (kind, at) in inventory {
+    for (kind, at) in inventory.into_keys() {
         problems.push(format!(
             "missing {kind:?} case at {}:{}:{}",
             at.file, at.line, at.column
         ));
     }
     Ok(problems)
+}
+
+/// Runs `hgl test` on `directory` and gives its exit status and the rows that
+/// it wrote to `json`, a file not there yet (TST-15). Its record goes to
+/// `record` where that is given. What the results mean is for the caller.
+pub(crate) fn run_tests(
+    hgl: &Path,
+    directory: &Path,
+    target: &str,
+    json: &Path,
+    record: Option<&Path>,
+) -> io::Result<(ExitStatus, io::Result<Vec<CaseResult>>)> {
+    let mut command = Command::new(hgl);
+    command
+        .arg("test")
+        .arg(directory)
+        .args(["--target", target])
+        .arg("--results-json")
+        .arg(json);
+    if let Some(record) = record {
+        command.arg("--record").arg(record);
+    }
+    let status = command.status()?;
+    let results =
+        fs::read(json).and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other));
+    Ok((status, results))
+}
+
+/// The exit status of an `hgl test` that reports `cases` (TST-15).
+pub(crate) fn exit_code(cases: &[CaseResult]) -> i32 {
+    let has = |status| cases.iter().any(|case| case.outcome == status);
+    if has(Status::Failed) {
+        1
+    } else if has(Status::NotRun) {
+        2
+    } else {
+        0
+    }
 }
 
 /// TST-14, TST-15: compare the selected source positions with the results,
@@ -205,14 +329,7 @@ fn verify(
             .keys()
             .map(|name| format!("listed case passed or is missing: {name}")),
     );
-    let has = |status| cases.iter().any(|case| case.outcome == status);
-    let code = if has(Status::Failed) {
-        1
-    } else if has(Status::NotRun) {
-        2
-    } else {
-        0
-    };
+    let code = exit_code(cases);
     if status != Some(code) {
         problems.push(format!(
             "unexpected runner exit status {status:?}, expected {code}"
@@ -349,22 +466,9 @@ fn check_with_list(
         println!("Running the {} pack: {root}", suite.pack);
         io::stdout().flush()?;
         let json = scratch.path().join(format!("{}.json", suite.module));
-        let mut command = Command::new(&hgl);
-        command
-            .arg("test")
-            .arg(&directory)
-            .args(["--target", target.word()])
-            .arg("--results-json")
-            .arg(&json);
-        if let Some(records) = records {
-            command
-                .arg("--record")
-                .arg(records.join(format!("{}.txt", suite.module)));
-        }
-        let status = command.status()?;
-        let report = fs::read(&json).and_then(|bytes| {
-            serde_json::from_slice::<Vec<CaseResult>>(&bytes).map_err(io::Error::other)
-        });
+        let record = records.map(|records| records.join(format!("{}.txt", suite.module)));
+        let (status, report) =
+            run_tests(&hgl, &directory, target.word(), &json, record.as_deref())?;
         match report {
             Ok(cases) => problems.extend(verify(
                 suite,

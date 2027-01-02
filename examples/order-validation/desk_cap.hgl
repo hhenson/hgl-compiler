@@ -1,0 +1,25 @@
+/** A cap on the size of each order, by a desk that states what it expects. */
+module examples.order_validation.desk_cap
+
+errors {
+    /** The cap leaves no room for an order. */
+    "desk.cap",
+    /** A count of lots is negative. */
+    "desk.lots",
+}
+
+/** The lots of each order, and at most `most` of them. */
+export fn capped_lots(count: i64, const most: i64) -> i64
+    expect most > 0 raises "desk.cap"
+    expect count >= 0 raises "desk.lots"
+{
+    when { return if count > most { most } else { count } }
+}
+
+fn desk(count: i64, const most: i64) -> i64 => capped_lots(count, most)
+
+test a_desk_caps_each_order {
+    assert eval desk(count: [3, _, 1], most: 2) == [2, _, 1]
+    assert raises("desk.cap") { eval desk(count: [3], most: 0) }
+    assert raises("desk.lots") { eval desk(count: [3, -1], most: 2) }
+}

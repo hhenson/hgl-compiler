@@ -1,8 +1,9 @@
 //! The syntax tree the parser produces.
 //!
 //! The tree is *lossless*: every token of the file is in it, whitespace and
-//! comments included, so the tree's text is the source text exactly. That is
-//! what lets the formatter work from the tree alone.
+//! comments included, so the tree's text is [`hgl_source::SourceFile::text`]
+//! exactly. That leaves out a byte order mark (LEX-16), and is what lets the
+//! formatter work from the tree alone.
 //!
 //! The tree types come from the `rowan` crate, which stores a tree in two
 //! layers:
@@ -85,12 +86,27 @@ pub struct Parse {
     green: GreenNode,
     /// GEN-14 comparison subtrees for analysis, separate from the lossless file.
     pub comparisons: crate::Comparisons,
+    has_errors: bool,
 }
 
 impl Parse {
     /// Wraps a finished green tree.
-    pub(crate) fn new(green: GreenNode, comparisons: crate::Comparisons) -> Parse {
-        Parse { green, comparisons }
+    pub(crate) fn new(
+        green: GreenNode,
+        comparisons: crate::Comparisons,
+        has_errors: bool,
+    ) -> Parse {
+        Parse {
+            green,
+            comparisons,
+            has_errors,
+        }
+    }
+
+    /// True when the parser reported an error, so the grammar does not
+    /// allow the source. What the lexer reported is not counted.
+    pub fn has_errors(&self) -> bool {
+        self.has_errors
     }
 
     /// The root node. Its kind is [`SyntaxKind::SourceFile`] or

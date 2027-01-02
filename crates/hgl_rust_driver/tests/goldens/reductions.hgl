@@ -1,0 +1,100 @@
+# `reduce` over lists of a fixed size (RED-1 to RED-6, RED-9).
+module demo.reductions
+
+# RED-3: in the order of the positions, from the first that has a value.
+fn digits(total: i64, digit: i64) -> i64 {
+    when valid(total, digit) { return total * 10 + digit }
+}
+fn joined(a: i64, b: i64, c: i64) -> i64 => reduce{associative: true}(digits, [a, b, c])
+test members_arrive_one_by_one {
+    assert eval joined([_, _, 1, _], [_, 2, _, _], [_, _, _, 4]) == [_, 2, 12, 124]
+}
+
+# RED-2, RED-6: the `zero` counts only while no member is valid, and then ticks too.
+fn total(a: i64, b: i64, zero: i64) -> i64 => reduce(add_, [a, b], zero)
+test an_identity_gives_way_to_a_member {
+    assert eval total([_, 1, _, _], [_, _, _, 2], [10, _, 20, _]) == [10, 1, _, 3]
+}
+
+# RED-2: a member that loses its value leaves those that remain.
+fn shown(x: i64) -> i64 {
+    inject out
+    when {
+        if x > 0 { return x }
+        invalidate(out)
+    }
+}
+fn live(a: i64, b: i64, c: i64, zero: i64) -> i64 =>
+    reduce{associative: true}(digits, [shown(a), shown(b), shown(c)], zero)
+test members_leave_and_come_back {
+    assert eval live([1, 0, _, 5, 0], [2, _, 0, _, _], [3, _, _, _, 0], [9, _, _, _, _]) == [123, 23, 3, 53, 9]
+}
+
+# FN-14: what the function captures wakes the steps.
+fn weighted(a: i64, b: i64, by: i64) -> i64 =>
+    reduce{associative: true}(fn(x: i64, y: i64) => x + y * by, [a, b])
+test a_captured_connection {
+    assert eval weighted([1, _], [2, _], [10, 100]) == [21, 201]
+}
+
+# RED-5: from the `zero`, which it waits for, past a position without a value.
+fn number(a: i64, b: i64, zero: i64) -> i64 => reduce(digits, [a, shown(b)], zero)
+test the_ordered_form {
+    assert eval number([1, _, _, _], [_, _, 2, 0], [_, 9, _, _]) == [_, 91, 912, 91]
+}
+
+# RED-1: what is accumulated has a type of its own.
+fn above(count: i64, price: f64) -> i64 {
+    when valid(count, price) {
+        if price > 1.0 { return count + 1 }
+        return count
+    }
+}
+fn how_many(p: f64, q: f64) -> i64 => reduce(above, [p, q], 0)
+test another_type_of_member {
+    assert eval how_many([2.0, _], [0.5, 3.0]) == [1, 2]
+}
+
+# RED-2, CTRL-2: a step keeps its state while both sides have a value, and then starts
+# fresh.
+fn counted(total: i64, x: i64) -> i64 {
+    state n: i64 = 0
+    when valid(total, x) {
+        n += 1
+        return total + x + n * 100
+    }
+}
+fn stepped(a: i64, b: i64) -> i64 => reduce{associative: true}(counted, [a, shown(b)])
+test a_step_has_state {
+    assert eval stepped([1, 2, _, _], [5, _, 0, 6]) == [106, 207, 2, 108]
+}
+
+# RED-2: a function that has no result for its members gives no `zero` either.
+fn agreed(x: i64, y: i64) -> i64 {
+    inject out
+    when valid(x, y) {
+        if x == y { return x }
+        invalidate(out)
+    }
+}
+fn one_view(a: i64, b: i64, zero: i64) -> i64 => reduce{associative: true}(agreed, [a, b], zero)
+test a_step_without_a_result {
+    assert eval one_view([1, 2, _], [1, _, 2], [7, _, _]) == [1, _, 2]
+}
+
+# ERR-1: a value function that fails.
+const fn ratio(x: i64, y: i64) -> i64 => x // y
+fn ratios(a: i64, b: i64) -> i64 => reduce{associative: true}(ratio, [a, b])
+test a_step_fails {
+    assert raises("numeric.division_by_zero") {
+        eval ratios([6, _], [3, 0])
+    }
+}
+
+# RED-2: one member alone is the result, and no call is made.
+fn alone(a: i64, zero: i64) -> i64 => reduce(add_, [a], zero)
+test one_position {
+    assert eval alone([_, 4], [3, _]) == [3, 4]
+}
+
+# eval-run: compiler, 10 tests: reduce over lists of a fixed size, by one record for both targets

@@ -49,8 +49,8 @@
 //!
 //! Nothing printed is an address or the order of a hash table.
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Write};
 
 use hgl_analyser::Program;
@@ -80,7 +80,7 @@ mod tests;
 
 pub use nodes::{functions, nodes};
 #[cfg(test)]
-pub(crate) use nodes::{node_actions, node_headers};
+pub(crate) use nodes::{node_actions, node_headers, typed_forms, typed_forms_of};
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -248,12 +248,37 @@ pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
     out
 }
 
-/// How many statements and values of value code were printed as `typed`:
-/// lowering has not moved them (#3782).
+/// The statements and values of value code that were printed as `typed`: lowering
+/// has not moved them (#3782). Each is counted by the plan beside it, and a value with
+/// two plans by both names. What a plan holds is counted too, though it is not printed.
 #[derive(Default)]
 struct Typed {
-    statements: Cell<usize>,
-    values: Cell<usize>,
+    statements: RefCell<Forms>,
+    values: RefCell<Forms>,
+}
+
+/// How many there are with each plan, by the name of that. [`UNPLANNED`] has none.
+type Forms = BTreeMap<String, usize>;
+
+/// The name for what only the typed tree says.
+const UNPLANNED: &str = "none";
+
+impl Typed {
+    /// The end of a heading: all of them, and then those of two readings, the typed
+    /// tree and a plan (#5559).
+    fn heading(&self) -> String {
+        let all = |forms: &RefCell<Forms>| forms.borrow().values().sum::<usize>();
+        let planned = |forms: &RefCell<Forms>| {
+            all(forms) - forms.borrow().get(UNPLANNED).copied().unwrap_or(0)
+        };
+        format!(
+            "typed statements {} values {} planned statements {} values {}",
+            all(&self.statements),
+            all(&self.values),
+            planned(&self.statements),
+            planned(&self.values)
+        )
+    }
 }
 
 /// Prints lowering's per-place values: runs, steps, graphs and their
@@ -550,7 +575,7 @@ impl<'a> Printer<'a> {
     fn key(&self, line: &mut Line, key: &Key) -> String {
         match key {
             Key::Condition(value) => value.to_string(),
-            Key::Label(label) => format!("case {}", line.payload("label", label)),
+            Key::Label(label, _) => format!("case {}", line.payload("label", label)),
             Key::Default => "default".to_string(),
             Key::Unmatched => "unmatched".to_string(),
         }
@@ -655,18 +680,29 @@ impl<'a> Printer<'a> {
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
             Wired::Ask { ask } => self.ask(line, ask),
-            Wired::Constant { value, ty } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+            } => {
                 let value = self.operand(line, value);
-                format!("constant {value}: {}", self.ty(ty))
+                let silent = if *silent_null { " silent if null" } else { "" };
+                format!("constant {value}: {}{silent}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
-            Wired::Struct { of, ty, operation } => {
+            Wired::Struct {
+                of, ty, operation, ..
+            } => {
                 let of = self.result(line, of);
                 format!("struct {operation:?} {of} as {}", self.ty(ty))
             }
             Wired::View { of, ty } => {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))
+            }
+            Wired::Unsized { of, from, ty } => {
+                let of = self.result(line, of);
+                format!("unsized {of}: {} as {}", self.ty(from), self.ty(ty))
             }
         }
     }
@@ -819,6 +855,9 @@ impl<'a> Printer<'a> {
 
     fn selector(&self, line: &mut Line, selector: &Selector) -> String {
         match selector {
+            Selector::Payload { save_parent } => {
+                format!("payload{}", if *save_parent { " saved" } else { "" })
+            }
             Selector::Member {
                 save_parent,
                 index,
@@ -839,9 +878,24 @@ impl<'a> Printer<'a> {
                 let by = match by {
                     Follow::Position => "position".to_string(),
                     Follow::Offset(ty) => format!("offset {}", self.ty(ty)),
-                    Follow::Key => "key".to_string(),
+                    Follow::Key(_) => "key".to_string(),
                 };
                 format!("followed {by} {} {}", self.result(line, key), at(*from))
+            }
+            Selector::Entry {
+                key,
+                at: from,
+                path,
+                ty,
+                ..
+            } => {
+                let path: String = path.iter().map(|index| format!(".{index}")).collect();
+                format!(
+                    "entry {}{path}: {} {}",
+                    self.result(line, key),
+                    self.ty(ty),
+                    at(*from)
+                )
             }
         }
     }
@@ -906,6 +960,7 @@ impl<'a> Printer<'a> {
 
     fn position(&self, line: &mut Line, position: &Position) -> String {
         match position {
+            Position::Payload => "payload".to_string(),
             Position::Member(index) => index.to_string(),
             Position::Indexed { key, source, .. } => {
                 format!("index {source:?} {}", self.result(line, key))
@@ -1002,6 +1057,11 @@ impl<'a> Printer<'a> {
 
     fn reduction(&self, out: &mut String, indent: usize, reduction: &Reduction) {
         let mut line = Line::default();
+        let kind = match reduction.list.binding.ty.omission_removed() {
+            Type::Set(_) => "set",
+            Type::Dict { .. } => "dictionary",
+            _ => "list",
+        };
         let list = self.parent(&mut line, &reduction.list);
         let seed = reduction
             .seed
@@ -1014,7 +1074,7 @@ impl<'a> Printer<'a> {
             .map(|binding| self.binding(&mut line, binding))
             .collect();
         line.text = format!(
-            "{} = reduction list {list} seed {seed} member {} captures [{}] {}",
+            "{} = reduction {kind} {list} seed {seed} member {} captures [{}] {}",
             self.output(&reduction.gives),
             self.ty(&reduction.member),
             captures.join(", "),
@@ -1218,7 +1278,9 @@ impl<'a> Printer<'a> {
             Operand::Temp { name } => format!("%{}", name.0),
             Operand::Input { index } => format!("in#{index}"),
             Operand::Value { value } => format!("value {}", self.ordinary(line, "value", value)),
-            Operand::Default { parameter, value } => {
+            Operand::Default {
+                parameter, value, ..
+            } => {
                 format!("default p{parameter} {}", line.payload("default", value))
             }
             Operand::Null {} => "null".to_string(),

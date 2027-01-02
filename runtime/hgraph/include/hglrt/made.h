@@ -2,7 +2,9 @@
 // dictionary written out in a graph with an entry that is a connection
 // (TYPE-5, EXPR-8, EXPR-9), a list that a loop makes (EXPR-17), and a fixed
 // list with one element replaced (EXPR-15). A write through a dictionary
-// or growing list follows its key or index as the inputs change (IDX-7).
+// or growing list follows its key or index as the inputs change (IDX-7), and so
+// does one at a live index of a fixed list. A write through a `V?` keeps the null
+// only while nothing under it has a value (GEN-21g).
 //
 // A struct, a tuple and a fixed list are structural ports: each child is the
 // connection given, and no node is made. hgraph has no structural port of a
@@ -16,6 +18,7 @@
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/nullables.h>
 #include <hglrt/references.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
@@ -28,12 +31,18 @@
 #include <source_location>
 #include <span>
 #include <type_traits>
+#include <typeindex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace hglrt {
 
 namespace detail {
+
+/// MAP-6: index a complete split by position, independently of the join.
+hgraph::WiringPortRef index_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list,
+                                      const hgraph::WiringPortRef* moved);
 
 /// The structural port of `S` whose children are `children`, in order.
 template <class S>
@@ -142,9 +151,10 @@ struct PartPresent {
         const auto key = moving ? hgraph::Port<Key>{wiring, moving->key}
                                 : constant<K, Key>(wiring, name.template checked_as<K>());
         const auto keys = list_schema<S>::value ? collection : key_sets_detail::dictionary_keys(collection);
-        return hgraph::wire<PartPresent>(wiring, hgraph::Port<S>{wiring, collection},
-                                          hgraph::Port<S>{wiring, moving ? moving->parent : collection}, key,
-                                          hgraph::Port<void>{wiring, keys}, moving ? moving->site : Caller{}).erased();
+        return ::hglrt::shared_node<PartPresent>(wiring, hgraph::Port<S>{wiring, collection},
+                                                 hgraph::Port<S>{wiring, moving ? moving->parent : collection}, key,
+                                                 hgraph::Port<void>{wiring, keys}, moving ? moving->site : Caller{})
+            .erased();
     }
 };
 
@@ -168,6 +178,16 @@ hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
     return detail::structural<S>(wiring, std::move(children));
 }
 
+/// The connection `held` of a struct, a tuple or a collection where its nullable
+/// is expected (TYPE-14): the same connection beside a null mark that is never
+/// valid, so each part keeps its own validity and delta (TYPE-9, TIME-9). The mark
+/// has a source, as a branch can give the nullable on (CTRL-2), and hgraph has
+/// nothing to bind there for a position with none.
+template <class S>
+hgraph::Port<null_or<S>> as_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& held) {
+    return made<null_or<S>>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), held);
+}
+
 /// The field of the schema `S` that a constructor leaves out, whose default is
 /// `value` (TYPE-5): `constant` of it, or, where it is null, "a child that is
 /// never valid". `T` is the nullable the default is held as.
@@ -177,6 +197,67 @@ hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
         return never<S>(wiring);
     }
     return constant(value);
+}
+
+namespace detail {
+
+/// Wires the struct at `held` as a constant, and gives its source.
+using StructConstant = GivenSource (*)(hgraph::Wiring& wiring, const void* held);
+
+/// How each struct that the program makes is wired, by its type.
+inline std::unordered_map<std::type_index, StructConstant>& struct_constants() {
+    static std::unordered_map<std::type_index, StructConstant> wired;
+    return wired;
+}
+
+} // namespace detail
+
+/// FN-3, TIME-9a.1: split an ordinary composite at its abstract children.
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value);
+
+/// Has `given_constant` wire the struct of the schema `Leaf` (TIME-9a.1). The
+/// compiler calls it as the program starts, in each unit that makes one.
+template <class Leaf>
+bool register_constant() {
+    using T = detail::struct_of_schema_t<Leaf>;
+    detail::struct_constants().try_emplace(
+        std::type_index{typeid(T)}, +[](hgraph::Wiring& wiring, const void* held) {
+            detail::register_given<Leaf>();
+            return GivenSource{own_source(composite_constant<Leaf>(wiring, *static_cast<const T*>(held)))};
+        });
+    return true;
+}
+
+/// `value`, of an abstract struct, wired as a connection of `S` (FN-3, TIME-9a.1:
+/// "The value's own"): the constant of the struct that it holds, given for an `S`.
+template <class S>
+hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_schema_t<S>& value,
+                               std::source_location where = std::source_location::current()) {
+    const auto& wired = detail::struct_constants();
+    const auto found = value.held_ ? wired.find(std::type_index{value.held_->struct_type_()}) : wired.end();
+    if (found == wired.end()) {
+        fail_uncoded("a constant connection of this struct is not written yet", where);
+    }
+    return hgraph::Port<S>{wiring, found->second(wiring, value.held_->struct_())};
+}
+
+/// The cast `cast` as a connection of `S?`, `Form` (EXPR-34, condition 9): "`x`
+/// itself where its struct is an S, and else one that holds a null". The struct's
+/// own children are the nullable's (`null_or`), beside a null mark that is never
+/// valid, so no node is made of them and some may be valid alone (TYPE-9). One of
+/// an abstract struct keeps the struct given (TIME-9a.1).
+template <class Form, class R>
+hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
+                             std::source_location = std::source_location::current()) {
+    // Condition 3: a type that is no struct is never present.
+    if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
+        if (cast.present()) {
+            return made<Form>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), cast.value());
+        }
+    }
+    // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
+    return composite_constant<Form>(wiring, schema_value_t<Form>{});
 }
 
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
@@ -240,6 +321,376 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
     }
     return made;
 }
+
+/// The fixed-size list `held` given to a temporal parameter of an unsized list
+/// (TYPE-10, GEN-5d): the connection of the growing list `To` whose elements are
+/// those of `held`, of the form `From`. Either can be a nullable's: a null stays
+/// one, and a list that is no null is widened (TYPE-14).
+template <class To, class From>
+hgraph::Port<To> unsized_list(hgraph::Wiring& wiring, const std::type_identity_t<hgraph::Port<From>>& held) {
+    if constexpr (detail::null_or_schema<To>::value) {
+        using Grown = typename detail::null_or_schema<To>::held;
+        if constexpr (detail::null_or_schema<From>::value) {
+            using Fixed = typename detail::null_or_schema<From>::held;
+            return made<To>(wiring, field_port<0>(held), unsized_list<Grown, Fixed>(wiring, field_port<1>(held)));
+        } else {
+            return as_nullable<Grown>(wiring, unsized_list<Grown, From>(wiring, held));
+        }
+    } else {
+        using List = detail::list_schema<From>;
+        using C = typename List::element;
+        static_assert(!List::growing && std::is_same_v<To, hgraph::TSL<C>>);
+        std::vector<detail::child_source_t<C>> children;
+        children.reserve(List::size);
+        for (std::size_t at = 0; at < List::size; ++at) {
+            children.push_back(own_source(element_port(held, static_cast<i64>(at))));
+        }
+        return made_list<C>(wiring, std::move(children));
+    }
+}
+
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return constant<schema_value_t<S>, S>(wiring, value);
+    } else if constexpr (detail::plain_abstract<S>) {
+        return given_constant<S>(wiring, value);
+    } else if constexpr (detail::null_or_schema<S>::value) {
+        // TIME-9a.1: "A null has none": its V is a connection that stands for none.
+        using Held = typename detail::null_or_schema<S>::held;
+        using Mark = hgraph::TS<hgraph::Bool>;
+        if (!value.has_value()) {
+            return made<S>(wiring, constant<hgraph::Bool, Mark>(wiring, true), never<Held>(wiring));
+        }
+        return made<S>(wiring, never<Mark>(wiring), composite_constant<Held>(wiring, *value));
+    } else if constexpr (detail::bundle<S>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            const auto field = [&]<std::size_t J>() {
+                using C = typename detail::field_of<J, S>::schema;
+                const auto& part = detail::held_part<J>(value);
+                if constexpr (detail::may_be_left_out<V, J>()) {
+                    if (!part) {
+                        return never<C>(wiring);
+                    }
+                    return composite_constant<C>(wiring, *part);
+                } else {
+                    return composite_constant<C>(wiring, part);
+                }
+            };
+            return made<S>(wiring, field.template operator()<I>()...);
+        }(std::make_index_sequence<detail::field_count<S>>{});
+    } else if constexpr (detail::list_schema<S>::value) {
+        using C = typename detail::list_schema<S>::element;
+        std::vector<GivenSource> parts;
+        for (const auto& part : value) {
+            parts.push_back(composite_constant<C>(wiring, part).given());
+        }
+        if constexpr (detail::list_schema<S>::growing) {
+            return made_list<C>(wiring, std::move(parts));
+        } else {
+            return detail::structural<S>(wiring, std::move(parts));
+        }
+    } else {
+        using C = typename detail::dict_schema<S>::entry;
+        auto result = constant<schema_value_t<S>, S>(wiring, value);
+        detail::GivenParts parts;
+        for (const auto& [key, entry] : value) {
+            parts.emplace_back(hgraph::Value{key}, composite_constant<C>(wiring, entry).given());
+        }
+        result.set_parts(std::move(parts), &detail::PartPresent<S, hgraph::TS<typename V::key_type>>::wire);
+        return result;
+    }
+}
+
+namespace detail {
+/// IDX-7: resolve each surviving write against the list before that write.
+/// A masked write has no destination, represented by -1 after resolution.
+template <class S>
+struct MovingPosition {
+    static constexpr auto name = "hgl.moving_position";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"active", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> active,
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<hgraph::TS<i64>> out) {
+        i64 position = -1;
+        if (active.valid() && active.value()) {
+            position = write_index(whole<hgraph::TS<i64>>::read(key),
+                                   original.base().data_view().indexed_child_count(), site.value()).value_or(-1);
+        }
+        if (!out.valid() || out.value().template checked_as<i64>() != position) {
+            out.set(position);
+        }
+    }
+};
+
+/// TIME-9a.1, IDX-7: parts name possible producers. Only the live
+/// collection determines the length, including gaps and a selected prefix.
+template <class S, class C>
+struct LivePositions {
+    static constexpr auto name = "hgl.live_positions";
+
+    static void eval(hgraph::In<"extent", S, hgraph::InputValidity::Unchecked> extent,
+                     hgraph::In<"slots", hgraph::TSL<C>, hgraph::InputValidity::Unchecked> slots,
+                     hgraph::In<"moving", hgraph::TSL<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> moving,
+                     hgraph::Scalar<"indices", configured<list<i64>>> indices, hgraph::Out<hgraph::TSL<C>> out) {
+        if (!fn_valid(extent)) {
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const bool sample = !out.valid() || extent.base().delta_is_sampled_rebind();
+        if (out.size() != extent.size() || !out.valid()) {
+            resized(out, extent.size());
+        }
+        const auto& keys = indices.value().held;
+        std::vector<std::optional<std::size_t>> producers(extent.size());
+        for (std::size_t i = 0; i < moving.size(); ++i) {
+            if (fn_valid(moving[i])) {
+                const auto index = static_cast<std::size_t>(endpoint_read<hgraph::TS<i64>>::delta(moving[i]));
+                if (index < producers.size()) {
+                    producers[index] = keys.size() + i;
+                }
+            }
+        }
+        // A fixed reader already follows all writes to its position.
+        for (std::size_t slot = 0; slot < keys.size(); ++slot) {
+            const auto index = static_cast<std::size_t>(keys[slot]);
+            if (index < producers.size()) {
+                producers[index] = slot;
+            }
+        }
+        for (std::size_t index = 0; index < producers.size(); ++index) {
+            const auto slot = producers[index].value_or(slots.size());
+            const auto target = out[index];
+            if (slot >= slots.size() || !fn_valid(slots[slot])) {
+                if (fn_valid(target)) {
+                    invalidated(target);
+                }
+            } else if (sample || !fn_valid(target) || fn_modified(slots[slot]) ||
+                       (slot >= keys.size() && fn_modified(moving[slot - keys.size()]))) {
+                publisher<C>::change(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
+            }
+        }
+    }
+};
+
+/// Wire the known producers by key, independent of their enumeration order.
+/// Each slot is a scalar whole value or a field sample for an ordered step.
+template <class C, class S, class Convert>
+hgraph::Port<hgraph::TSL<C>> live_positions(hgraph::Wiring& wiring, const hgraph::Port<S>& source, Convert convert) {
+    list<i64> indices;
+    std::vector<hgraph::WiringPortRef> slots;
+    if (source.parts()) {
+        for (const auto& [name, part] : *source.parts()) {
+            if (name.has_value()) {
+                const auto index = name.view().template checked_as<i64>();
+                indices.push_back(index);
+                slots.push_back(convert(element_port(source, index)).erased());
+            }
+        }
+    }
+    std::vector<hgraph::WiringPortRef> moving;
+    if (const auto& facts = source.facts(); facts && facts->has_moving_parts()) {
+        if (!facts->moving_parts) {
+            fail(codes::struct_unknown, "a moving list position has no known producer", std::source_location::current());
+        }
+        for (const auto& write : facts->moving_parts(wiring, facts->reach)) {
+            auto index = hgraph::wire<MovingPosition<S>>(wiring, hgraph::Port<S>{wiring, write.parent},
+                hgraph::Port<hgraph::TS<i64>>{wiring, write.key},
+                hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, write.active}, write.site);
+            moving.push_back(index.erased());
+            slots.push_back(convert(given_port<part_schema_t<S>>(&wiring, write.value)).erased());
+        }
+    }
+    auto values = made_list<C>(wiring, std::move(slots));
+    auto positions = made_list<hgraph::TS<i64>>(wiring, std::move(moving));
+    return hgraph::wire<LivePositions<S, C>>(wiring, source, values, positions,
+                                             configured<list<i64>>{std::move(indices)});
+}
+
+/// FN-11: read the children of a lifted argument after each abstract
+/// child has been wired as its concrete value. The tuple is internal to
+/// this node and never changes the declared shape seen by a user node.
+template <class S, class Parts>
+struct CompositeValue {
+    static constexpr auto name = "hgl.whole_parts";
+    using Value = schema_value_t<S>;
+
+    static void eval(hgraph::In<"parts", Parts, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Out<hgraph::TS<Value>> out) {
+        if (admits_whole(parts)) {
+            if constexpr (bundle<S> && !tuple_schema<S>) {
+                Value held{};
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    ((held_part<I>(held) = value_of(child<I>(parts))), ...);
+                }(std::make_index_sequence<field_count<S>>{});
+                hglrt::publish(out, held);
+            } else {
+                hglrt::publish(out, value_of(parts));
+            }
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// A `V?` of a V with a plain abstract struct in it, of its null mark and the
+/// whole values of the V, as a lifted call reads it (TIME-9a.2). One whose V is not
+/// whole has no value.
+template <class N>
+struct NullableWhole {
+    static constexpr auto name = "hgl.nullable_whole";
+    using V = typename N::value_type;
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"held", hgraph::TS<V>, hgraph::InputValidity::Unchecked> held,
+                     hgraph::Out<hgraph::TS<N>> out) {
+        if (null.valid()) {
+            hglrt::publish(out, N{});
+        } else if (held.valid()) {
+            hglrt::publish(out, N{std::in_place, value_of(held)});
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class S>
+using WholeChild = std::conditional_t<holds_abstract<S>, hgraph::TS<schema_value_t<S>>, S>;
+
+/// The same of a child of what a lifted call takes. A `V?` keeps its null mark
+/// beside the whole value of its V, so one that is not valid reads as null (TIME-1)
+/// and gives its parent no value (END-7).
+template <class S>
+struct whole_part {
+    using type = WholeChild<S>;
+};
+template <class S>
+    requires holds_abstract<S>
+struct whole_part<null_or<S>> {
+    using type = null_or<WholeChild<S>>;
+};
+template <class S>
+using WholePart = typename whole_part<S>::type;
+} // namespace detail
+
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where);
+
+/// TIME-9a.2: a lifted value function needs each concrete field, including
+/// fields invisible to a reader of the declared structure.
+template <class S>
+hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                 std::source_location where) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return port;
+    } else if constexpr (detail::plain_abstract<S>) {
+        return whole_port(wiring, port, where);
+    } else if constexpr (detail::null_or_schema<S>::value) {
+        return ::hglrt::shared_node<detail::NullableWhole<schema_value_t<S>>>(
+            wiring, field_port<0>(port), composite_port(wiring, field_port<1>(port), where));
+    } else {
+        if (port.stands_for_none()) {
+            return never<detail::WholeChild<S>>(wiring);
+        }
+        if (!detail::is_whole(port.given())) {
+            fail(codes::struct_unknown, "a connection has no whole value to give", where);
+        }
+        if constexpr (detail::bundle<S>) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                using Parts = hgraph::UnNamedTSB<hgraph::Field<detail::position_name<I>,
+                    detail::WholePart<typename detail::field_of<I, S>::schema>>...>;
+                auto parts = made<Parts>(wiring, composite_part(wiring, field_port<I>(port), where)...);
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }(std::make_index_sequence<detail::field_count<S>>{});
+        } else if constexpr (detail::list_schema<S>::value) {
+            using List = detail::list_schema<S>;
+            using C = detail::WholePart<typename List::element>;
+            if constexpr (List::growing) {
+                auto parts = detail::live_positions<C>(wiring, port, [&](const auto& child) {
+                    return composite_part(wiring, child, where);
+                });
+                return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
+            } else {
+                std::vector<hgraph::WiringPortRef> children;
+                for (std::size_t i = 0; i < List::size; ++i) {
+                    children.push_back(composite_part(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+                }
+                using Parts = hgraph::TSL<C, List::size>;
+                auto parts = detail::structural<Parts>(wiring, std::move(children));
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }
+        } else {
+            fail_uncoded("a whole dictionary with abstract entries is not written yet", where);
+        }
+    }
+}
+
+/// `composite_port` of a child of what the function takes (`WholePart`).
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where) {
+    if constexpr (detail::null_or_schema<S>::value && detail::holds_abstract<S>) {
+        return made<detail::WholePart<S>>(wiring, field_port<0>(port),
+                                          composite_port(wiring, field_port<1>(port), where));
+    } else {
+        return composite_port(wiring, port, where);
+    }
+}
+
+namespace detail {
+/// `CompareNullable` of two nullables of a plain abstract struct, each given as its
+/// whole values and as whether it is held back: valid, and no null, with a V that
+/// is not whole (LIFT-11). `S` is the form of the whole values.
+template <class S, bool Equal, class Same>
+struct CompareGiven {
+    using comparison = CompareGiven<S, Equal, void>;
+    using predicate = Same;
+    using Held = hgraph::TS<hgraph::Bool>;
+    static constexpr auto name = "hgl.compare_given";
+
+    static void eval(hgraph::In<"lhs", S, hgraph::InputValidity::Unchecked> lhs,
+                     hgraph::In<"rhs", S, hgraph::InputValidity::Unchecked> rhs,
+                     hgraph::In<"lhs_held", Held, hgraph::InputValidity::Unchecked> lhs_held,
+                     hgraph::In<"rhs_held", Held, hgraph::InputValidity::Unchecked> rhs_held,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if ((lhs_held.valid() && lhs_held.value()) || (rhs_held.valid() && rhs_held.value())) {
+            return;
+        }
+        CompareNullable<S, Equal, Same>::eval(std::move(lhs), std::move(rhs), std::move(out));
+    }
+};
+} // namespace detail
+
+/// `a == b` of two connections of `Shape?`, `Shape` a plain abstract struct (OPS-2,
+/// TIME-9a.2): the values that the two were given, whole.
+template <class S, bool Equal, class Same = void, class Form>
+auto compare_given(hgraph::Wiring& wiring, const hgraph::Port<Form>& lhs, const hgraph::Port<Form>& rhs,
+                   std::source_location where) {
+    return ::hglrt::shared_node<detail::CompareGiven<S, Equal, Same>>(
+        wiring, composite_port(wiring, lhs, where), composite_port(wiring, rhs, where),
+        held_back_port(wiring, held_port(lhs), where), held_back_port(wiring, held_port(rhs), where));
+}
+
+/// MAP-2, SET-1: a dictionary within a position can gain a key without a
+/// value tick on the list. Watch those changes while copying the split.
+template <class V>
+hgraph::WiringPortRef position_entries(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list) {
+    using List = hgraph::TSL<V>;
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        const auto moved = key_ticks::KeyTicks<List>::of(wiring, hgraph::Port<List>{wiring, list}).erased();
+        return detail::index_positions(wiring, list, &moved);
+    } else {
+        return detail::index_positions(wiring, list, nullptr);
+    }
+}
+
+/// MAP-6, MAP-10: restore list order from the children of a positional join.
+hgraph::WiringPortRef position_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                   const hgraph::WiringPortRef& positions);
 
 /// MAP-6, END-10: a map's result over positions, published by HGL's own writer.
 /// hgraph drops the end of its own list and tells no reader, so a reader of a
@@ -341,10 +792,11 @@ void follow_selected(hgraph::Port<V>& reader, const GivenSource& source) {
     reader.set_selected(present_source<V>(wiring, present.erased(), source));
 }
 
-/// A connection that `select` wires, selected from every one of `parts`
-/// (TIME-9a.1).
-template <class V, class S, class Key, class Select>
-hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+/// A connection that `select` wires, selected from every one of the parts of
+/// `collection` (TIME-9a.1). `live` gives the part that is selected as the
+/// program runs, and wires what it needs only where the parts share a struct.
+template <class V, class S, class Select, class Live>
+hgraph::Port<V> selected_by(const hgraph::Port<S>& collection, const Select& select, const Live& live) {
     hgraph::Port<V> made = select();
     if constexpr (plain_abstract<V>) {
         SelectedStruct selected{hgraph::schema_descriptor<V>::ts_meta()};
@@ -358,10 +810,16 @@ hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::P
     }
     // A concrete container can itself have abstract children. Join each
     // child independently, even when the container has no derived type.
-    if (auto source = live_part(collection, key)) {
+    if (auto source = live()) {
         follow_selected(made, *source);
     }
     return made;
+}
+
+/// The same at `key`, in the graph that `collection` is in.
+template <class V, class S, class Key, class Select>
+hgraph::Port<V> selected_from(const hgraph::Port<S>& collection, const hgraph::Port<Key>& key, const Select& select) {
+    return selected_by<V>(collection, select, [&] { return live_part(collection, key); });
 }
 
 /// A connection that `select` wires, selected from `whole`, whose parts the graph
@@ -393,6 +851,28 @@ hgraph::Port<part_schema_t<S>> fixed_part(const hgraph::Port<S>& collection, con
     return select();
 }
 } // namespace detail
+
+/// MAP-6, MAP-7, TIME-10: a selector can first designate a list whose
+/// positions are all vacant. Wake the copy on that designation too, so the
+/// positional map sees a resize on its own input even without a value tick.
+/// A direct list already reports its own resizes.
+template <class V>
+hgraph::WiringPortRef map_list_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& source) {
+    using List = hgraph::TSL<V>;
+    const hgraph::Port<List> list{wiring, source};
+    const auto* node = list.node();
+    const auto* type = node ? node->builder.type().schema() : nullptr;
+    if (!type || !type->output_schema || type->output_schema->kind != hgraph::TSTypeKind::REF) {
+        return source;
+    }
+    const auto selected = hgraph::wire<detail::SelectedEntryPresent<List>>(wiring, list);
+    std::vector<hgraph::Port<void>> ticks{{wiring, selected.erased()}};
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        ticks.push_back(key_ticks::KeyTicks<List>::of(wiring, list));
+    }
+    const auto moved = key_ticks::all_key_ticks(wiring, ticks).erased();
+    return detail::copied_positions(wiring, source, &moved);
+}
 
 /// `xs[index]` in a graph of a growing list whose elements have a plain abstract
 /// struct in them, as [`given_entry`]. `index` is null for a live one.
@@ -457,6 +937,12 @@ struct IndexedWrite {
         auto& previous = saved.modify().held;
         auto current = whole<Key>::read(key);
         if constexpr (list_schema<S>::value) {
+            if constexpr (!list_schema<S>::growing) {
+                // IDX-7: "any index outside a `list<V, N>`" fails the write.
+                if (current) {
+                    current = static_cast<i64>(list_position(*current, list_schema<S>::size, site.value().where));
+                }
+            }
             write_position(out.base(), original.base(), current, previous, part.base(), site.value());
         } else {
             const auto wanted = current ? hgraph::Value{*current} : hgraph::Value{};
@@ -523,9 +1009,10 @@ hgraph::WiringPortRef active_write(const MovingPart& part, const hgraph::Port<S>
     auto& wiring = parent.checked_wiring();
     using Flag = hgraph::TS<hgraph::Bool>;
     const hgraph::Port<Flag> prior{wiring, part.active};
-    return hgraph::wire<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
-                                                  hgraph::Port<Key>{wiring, part.key}, parent, key, prior,
-                                                  part.site, next_site).erased();
+    return ::hglrt::shared_node<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
+                                                          hgraph::Port<Key>{wiring, part.key}, parent, key, prior,
+                                                          part.site, next_site)
+        .erased();
 }
 
 /// TIME-9a.1: carry the concrete fields through a live selection. A
@@ -589,12 +1076,14 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
     facts.candidates = [fixed, old = original.facts(), value = part.given()](
                            const hgraph::ValueView& name, std::vector<GivenSource>& into) {
         const bool replaces = fixed && name.valid() && name.template checked_as<K>() == *fixed;
-        if (!replaces) {
-            part_candidates(old, name, into);
+        // IDX-7: only a fixed replacement rules out an unknown prior source.
+        if (!replaces && !part_candidates(old, name, into)) {
+            return false;
         }
         if (!fixed || replaces) {
             into.push_back(value);
         }
+        return true;
     };
     facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased(),
                           result = made.erased(), site](hgraph::Wiring& wiring, const Reach& reach) {
@@ -645,7 +1134,7 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
         const hgraph::Port<Key> key_port{wiring, reach ? reach(index) : index};
         const auto here =
-            hgraph::wire<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted}, site);
+            ::hglrt::shared_node<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted}, site);
         const auto next = incoming();
         const auto choice = key_ticks::watch_choice<V>(wiring, {here.erased(), std::nullopt},
                                                       prior ? &prior->source : nullptr, &next.source);
@@ -655,6 +1144,42 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
 }
 
 } // namespace detail
+
+namespace detail {
+/// GEN-21g.5: the null mark of a `V?` with a part of its V written. It is valid
+/// while the original holds a null and the new V, `held`, has no value: under a
+/// null no other child has one, so a valid value written takes the null away.
+template <class S>
+struct KeptNull {
+    static constexpr auto name = "hgl.kept_null";
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"held", S, hgraph::InputValidity::Unchecked> held,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (null.valid() && !fn_valid(held)) {
+            // TYPE-16: a null published again is a tick.
+            if (!out.valid() || fn_modified(null)) {
+                out.set(true);
+            }
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+} // namespace detail
+
+/// GEN-21c.7, IDX-7: `whole`, a connection of a `V?` with parts, with its V from
+/// `held`, which is the V of `whole` with a part written. Each child of `held` is
+/// its own connection, and no cycle reads the null.
+template <class S>
+hgraph::Port<S> replaced_held(const hgraph::Port<S>& whole,
+                              const hgraph::Port<typename detail::null_or_schema<S>::held>& held) {
+    using Held = typename detail::null_or_schema<S>::held;
+    auto& wiring = whole.checked_wiring();
+    const hgraph::Port<hgraph::TS<hgraph::Bool>> mark =
+        ::hglrt::shared_node<detail::KeptNull<Held>>(wiring, field_port<0>(whole), held);
+    return made<S>(wiring, mark, held);
+}
 
 /// EXPR-15, IDX-7: the new binding, leaving earlier aliases untouched.
 template <class S, class Key>
@@ -689,7 +1214,8 @@ template <class Reader, class S, class Key>
 hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
                                                    const schema_value_t<Key>* ordinary, IndexSource source) {
     const auto read = [&] {
-        return hgraph::wire<Reader>(original.checked_wiring(), original, key).template as<detail::part_schema_t<S>>();
+        return ::hglrt::shared_node<Reader>(original.checked_wiring(), original, key)
+            .template as<detail::part_schema_t<S>>();
     };
     if constexpr (!detail::holds_abstract<S>) {
         return read();

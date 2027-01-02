@@ -424,6 +424,7 @@ fn a_converted_block_keeps_the_locals_it_declares() {
     let ExprKind::Block {
         statements,
         value: Some(last),
+        ..
     } = &converted.kind
     else {
         panic!("a block: {converted:?}");

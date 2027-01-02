@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-nested.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::nested_hgl::m_
@@ -17,7 +18,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(pairs_hgl) && ::hglrt::ticked(pairs_hgl)))) return;
         // when, line 12 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pairs_hgl));
+            ::hglrt::pass_on(out_, pairs_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -28,7 +29,7 @@ namespace w_
 // relay_pairs(pairs: list<tuple<i64, str>>) -> list<tuple<i64, str>> (node), module demo.nested, line 11
 ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> relay_pairs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> pairs_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::relay_pairs_hgl::impl_>(wiring_, pairs_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::relay_pairs_hgl::impl_>(wiring_, pairs_hgl);
 }
 }  // namespace w_
 
@@ -65,7 +66,7 @@ namespace w_
 // grow_pairs(step: i64) -> list<tuple<i64, str>> (node), module demo.nested, line 15
 ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> grow_pairs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::grow_pairs_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::grow_pairs_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -88,7 +89,7 @@ struct impl_
         // when, line 48 (TIME-3)
         if (::hglrt::fn_all_valid(pairs_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pairs_hgl));
+            ::hglrt::pass_on(out_, pairs_hgl, ::std::source_location::current(), nullptr, ::hglrt::fn_taking(input_observer_0_, input_held_0_));
             return;
         }
     }
@@ -99,7 +100,7 @@ namespace w_
 // relay_fixed_pairs(pairs: list<tuple<i64, str>, 2>) -> list<tuple<i64, str>, 2> (node), module demo.nested, line 47
 ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>, 2>> relay_fixed_pairs_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>, 2>> pairs_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::relay_fixed_pairs_hgl::impl_>(wiring_, pairs_hgl, pairs_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>, 2>>::wire(wiring_, pairs_hgl));
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::relay_fixed_pairs_hgl::impl_>(wiring_, pairs_hgl, pairs_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>, 2>>::wire(wiring_, pairs_hgl));
 }
 }  // namespace w_
 
@@ -125,7 +126,7 @@ namespace w_
 // set_fixed_pair(slot: i64, value: i64) -> list<tuple<i64, str>, 2> (node), module demo.nested, line 51
 ::hgraph::Port<::hgraph::TSL<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>, 2>> set_fixed_pair_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> slot_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::set_fixed_pair_hgl::impl_>(wiring_, slot_hgl, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::set_fixed_pair_hgl::impl_>(wiring_, slot_hgl, value_hgl);
 }
 }  // namespace w_
 
@@ -142,7 +143,7 @@ struct impl_
         // when, line 67 (TIME-3)
         if (::hglrt::fn_all_valid(tagged_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(tagged_hgl));
+            ::hglrt::pass_on(out_, tagged_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -153,7 +154,7 @@ namespace w_
 // relay_tagged(tagged: tuple<list<i64>, bool>) -> tuple<list<i64>, bool> (node), module demo.nested, line 66
 ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Bool>>>> relay_tagged_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Bool>>>> tagged_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::relay_tagged_hgl::impl_>(wiring_, tagged_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::relay_tagged_hgl::impl_>(wiring_, tagged_hgl);
 }
 }  // namespace w_
 
@@ -190,7 +191,7 @@ namespace w_
 // retag(step: i64) -> tuple<list<i64>, bool> (node), module demo.nested, line 70
 ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Bool>>>> retag_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::retag_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::retag_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -205,7 +206,7 @@ struct impl_
     {
         // when, line 94 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(book_hgl));
+            ::hglrt::pass_on(out_, book_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -216,7 +217,7 @@ namespace w_
 // relay_book(book: dict<str, tuple<i64, str>>) -> dict<str, tuple<i64, str>> (node), module demo.nested, line 93
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> relay_book_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::relay_book_hgl::impl_>(wiring_, book_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::relay_book_hgl::impl_>(wiring_, book_hgl);
 }
 }  // namespace w_
 
@@ -253,7 +254,7 @@ namespace w_
 // edit_book(step: i64) -> dict<str, tuple<i64, str>> (node), module demo.nested, line 97
 ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> edit_book_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::edit_book_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::edit_book_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -270,7 +271,7 @@ struct impl_
         // when, line 134 (TIME-3)
         if (::hglrt::fn_all_valid(basket_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(basket_hgl));
+            ::hglrt::pass_on(out_, basket_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -281,7 +282,7 @@ namespace w_
 // relay_basket(basket: Basket) -> Basket (node), module demo.nested, line 133
 ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl, ::hgraph::Field<"name", ::hgraph::TS<::hgraph::Str>>, ::hgraph::Field<"counts", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>>> relay_basket_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl, ::hgraph::Field<"name", ::hgraph::TS<::hgraph::Str>>, ::hgraph::Field<"counts", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>>> basket_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::relay_basket_hgl::impl_>(wiring_, basket_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::relay_basket_hgl::impl_>(wiring_, basket_hgl);
 }
 }  // namespace w_
 
@@ -317,7 +318,7 @@ namespace w_
 // fill(step: i64) -> Basket (node), module demo.nested, line 137
 ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl, ::hgraph::Field<"name", ::hgraph::TS<::hgraph::Str>>, ::hgraph::Field<"counts", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>>> fill_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::fill_hgl::impl_>(wiring_, step_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::fill_hgl::impl_>(wiring_, step_hgl);
 }
 }  // namespace w_
 
@@ -356,7 +357,7 @@ namespace w_
 // summed(basket: Basket) -> i64 (node), module demo.nested, line 153
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> summed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::NominalTSB<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl, ::hgraph::Field<"name", ::hgraph::TS<::hgraph::Str>>, ::hgraph::Field<"counts", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>>> basket_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::summed_hgl::impl_>(wiring_, basket_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::summed_hgl::impl_>(wiring_, basket_hgl);
 }
 }  // namespace w_
 
@@ -420,18 +421,6 @@ namespace n_::entry_x_hgl
 // entry_x(book: dict<str, tuple<i64, str>>) -> tuple<i64, str> (graph), module demo.nested, line 192
 struct impl_
 {
-    // The entry of a dictionary its key selects, on line 192: a
-    // designation of it (EXPR-7, TIME-10).
-    struct selected_00_
-    {
-        static constexpr auto name = "demo.nested:entry";
-        static void start(::hgraph::State<::hglrt::EntryWatch> state_) { state_.set(::hglrt::EntryWatch{}); }
-        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hglrt::EntryWatch> state_, ::hgraph::Out<::hgraph::REF<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> out_)
-        {
-            ::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);
-        }
-    };
-
     static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
         const ::hglrt::ComposedGraph composed_{"demo.nested::entry_x", call_site_};
@@ -441,9 +430,9 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        const auto port_01_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
-        const auto port_02_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
-        return ::hgraph::wire<selected_00_>(wiring_, port_01_, port_02_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
+        const auto port_00_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
+        const auto port_01_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
+        return ::hglrt::shared_node<::hglrt::SelectedEntry<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>, ::hgraph::TS<::hgraph::Str>, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>>(wiring_, port_00_, port_01_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
     }
 };
 }  // namespace n_::entry_x_hgl
@@ -478,7 +467,7 @@ namespace w_
 // counted(const basket: Basket, tick: i64) -> i64 (node), module demo.nested, line 200
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_hgl(::hgraph::Wiring& wiring_, const ::hgl::demo_hgl::nested_hgl::m_::Basket_hgl& basket_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tick_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::counted_hgl::impl_>(wiring_, basket_hgl, tick_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::counted_hgl::impl_>(wiring_, basket_hgl, tick_hgl);
 }
 }  // namespace w_
 
@@ -509,7 +498,7 @@ namespace w_
 // counted_all(const baskets: list<Basket>, tick: i64) -> i64 (node), module demo.nested, line 204
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_all_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgl::demo_hgl::nested_hgl::m_::Basket_hgl>& baskets_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> tick_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::counted_all_hgl::impl_>(wiring_, baskets_hgl, tick_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::counted_all_hgl::impl_>(wiring_, baskets_hgl, tick_hgl);
 }
 }  // namespace w_
 
@@ -537,7 +526,7 @@ namespace w_
 // stored(value: i64) -> i64 (node), module demo.nested, line 220
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> stored_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::nested_hgl::m_::n_::stored_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::nested_hgl::m_::n_::stored_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 

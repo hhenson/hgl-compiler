@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::{body, check, locals, module};
+use hgl_analyser::Role;
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -213,6 +214,35 @@ fn a_result_constructor_needs_a_result_context() {
     );
 }
 
+/// CTRL-10, ERR-2, TYPE-8: an arm in an `any` place has that place, which gives
+/// no result type, whatever the other arm is. With no place the arms have one
+/// type, and a tag takes it from the other arm (#5723).
+#[test]
+fn an_any_place_gives_no_arm_a_result_type() {
+    let checked = module(concat!(
+        "const fn made(flag: bool, r: result<i64, str>) {\n",
+        "    let a: any = if flag { r } else { ok(1) }\n",
+        "    let b: any = if flag { err(\"bad\") } else { r }\n",
+        "    let c = if flag { r } else { ok(1) }\n",
+        "    let d = if flag { err(\"bad\") } else { r }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:39 type/result.context_type ERR-2",
+            "m.hgl:4:28 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+    let found = locals(&checked, "made");
+    for name in ["c", "d"] {
+        let local = format!("{name}: result<i64, str>");
+        assert!(found.contains(&local), "{name}: {found:?}");
+    }
+}
+
 /// ERR-2, GEN-5: a binary operator can supply a result parameter. Without
 /// a matching candidate each constructor needs its own diagnostic.
 #[test]
@@ -380,6 +410,8 @@ fn a_guard_proves_a_results_tag() {
             "m.hgl:13:36 type/result.required_variant ERR-3",
             "m.hgl:14:28 type/result.required_variant ERR-3",
             "m.hgl:16:43 type/result.required_variant ERR-3",
+            // ERR-15, ERR-5: the projection also reads the success.
+            "m.hgl:31:35 type/result.propagation_type ERR-5",
             "m.hgl:31:43 name/member.unknown EXPR-7",
             "m.hgl:32:18 type/type.mismatch ERR-3",
         ]
@@ -1174,6 +1206,43 @@ fn composition_records_each_form_of_a_result() {
     );
 }
 
+/// ERR-15: "A comparison with `null` takes the nullable" of a connection, a
+/// null for a failure, also where its T is nullable. Value code expects that
+/// T and raises. An instance settles what a generic graph compares.
+#[test]
+fn a_nullable_result_compared_with_null_is_read_only_in_value_code() {
+    use hgl_analyser::hir::{Raise, walk_statements};
+
+    let checked = module(concat!(
+        "const fn parsed(value: i64) -> result<i64?, error> => ok(value)\n",
+        "fn called(value: i64) -> bool => parsed(value) == null\n",
+        "fn held(value: i64) -> bool {\n",
+        "    let whole = parsed(value)\n",
+        "    return null != whole\n",
+        "}\n",
+        "const fn read(value: i64) -> bool => parsed(value) == null\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let form = |name: &str| {
+        let mut observed = Vec::new();
+        walk_statements(&body(&checked, name).statements, &mut |expr| {
+            match expr.kind {
+                ExprKind::OrNull { reader, .. } => observed.push(Some(reader)),
+                ExprKind::Raised {
+                    raise: Raise::Execution,
+                    ..
+                } => observed.push(None),
+                _ => return,
+            }
+            assert_eq!(expr.ty.to_string(), "i64?");
+        });
+        observed
+    };
+    assert_eq!(form("called"), [Some(false)]);
+    assert_eq!(form("held"), [Some(true)]);
+    assert_eq!(form("read"), [None]);
+}
+
 /// ERR-15 and ERR-12: an operator's places are independent. An
 /// argument can keep its result while another takes the result's
 /// value or reads a nullable payload.
@@ -1611,6 +1680,168 @@ fn nested_capture_recovery_preserves_deferred_operator() {
     assert_eq!(arguments.len(), 2);
 }
 
+/// ERR-9: a call that was reported gives an unknown type, and not the hole of
+/// one whose type is still to be inferred.
+#[test]
+fn a_rejected_call_leaves_an_unknown_and_no_hole() {
+    let checked = module(concat!(
+        "operator negated(input: i64) -> i64\n",
+        "impl const fn negated(input: i64) -> i64 => -input\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = negated(\"s\")\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    assert_eq!(wrong.ty, hgl_analyser::Type::Unknown);
+}
+
+/// ERR-9: an operand can report only where it is read again, as a call that
+/// waits is left unselected. The call is then reported, and waits no more.
+/// GEN-2, GEN-7: every listed type has a candidate and each gives another
+/// result, so the instance says what `seen` is. A call that takes it waits with
+/// it, and nothing is reported of either.
+#[test]
+fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
+    let checked = module(concat!(
+        "operator inspect<A, R>(value: A) -> R\n",
+        "impl const fn inspect(value: bool) -> i64 => 1\n",
+        "impl const fn inspect(value: str) -> str => value\n",
+        "operator pick<T>(items: list<T>, other: str) -> i64\n",
+        "impl const fn pick(items: list<i64>, other: str) -> i64 => 1\n",
+        "const fn same<T>(value: T) -> T => value\n",
+        "const fn outer<T>(value: T) -> i64 requires T in {bool, str} {\n",
+        "    let seen = inspect(value)\n",
+        "    let direct = pick<i64>([1], seen)\n",
+        "    let later = same(seen)\n",
+        "    let waits = pick<i64>([1], later)\n",
+        "    let wrong = pick<i64>([\"s\"], later)\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:13:28 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let types: Vec<_> = (body(&checked, "outer").statements.iter())
+        .filter_map(|statement| match statement {
+            Stmt::Declare {
+                value: Some(value), ..
+            } => Some(&value.ty),
+            _ => None,
+        })
+        .collect();
+    let [seen, direct, _, waits, wrong] = types[..] else {
+        panic!("`outer` has five `let`s, got {types:?}");
+    };
+    for waits in [seen, direct, waits] {
+        assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    }
+    assert_eq!(*wrong, hgl_analyser::Type::Unknown);
+}
+
+/// ERR-9, GEN-10: a call with a type pack and a rejected argument keeps the
+/// shape of its result. The element nothing has said is an unknown there, for
+/// the call is not read again.
+#[test]
+fn a_rejected_call_with_a_pack_leaves_no_hole() {
+    let checked = module(concat!(
+        "const fn one(value: i64) -> i64 => value\n",
+        "const fn held<T, ...Ts>(items: tuple<...Ts>) -> list<T> => []\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = held((one(\"s\"), 1))\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let hgl_analyser::Type::List { element, .. } = &wrong.ty else {
+        panic!("the result keeps its list, got {:?}", wrong.ty);
+    };
+    assert_eq!(**element, hgl_analyser::Type::Unknown);
+}
+
+/// GEN-2, ERR-9: a call reported for a parameter that nothing says leaves no
+/// hole, neither in its result nor in what it gives its callee.
+#[test]
+fn a_call_reported_as_unresolved_gives_its_callee_no_hole() {
+    let checked = module(concat!(
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn rejected() -> i64 {\n",
+        "    let x = empty()\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    let Some(Stmt::Declare { value: Some(x), .. }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let ExprKind::Call {
+        callee: Callee::Function { generics, .. },
+        ..
+    } = &x.kind
+    else {
+        panic!("the `let` holds a call, got {:?}", x.kind);
+    };
+    let unknown = hgl_analyser::Argument::Type(hgl_analyser::Type::Unknown);
+    assert_eq!(*generics, [unknown]);
+    assert!(
+        !format!("{:?}", x.ty).contains("Hole"),
+        "nothing waits: {:?}",
+        x.ty
+    );
+}
+
+/// GEN-2, ERR-9: an error in a field is the one report of a construction that
+/// leaves a parameter open too, and the value then has no hole.
+#[test]
+fn a_construction_with_a_rejected_field_leaves_no_hole() {
+    let checked = module(concat!(
+        "struct Tag<T> requires T in {i64, str} { n: i64 }\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = Tag(n: \"s\")\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:24 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let hgl_analyser::Type::Named { arguments, .. } = &wrong.ty else {
+        panic!("the value keeps its struct, got {:?}", wrong.ty);
+    };
+    let unknown = hgl_analyser::Argument::Type(hgl_analyser::Type::Unknown);
+    assert_eq!(*arguments, [unknown]);
+}
+
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.
 #[test]
 fn a_capture_reads_the_bound_result_of_a_generic_call() {
@@ -1766,6 +1997,8 @@ fn deferred_operators_replay_both_operands_under_capture() {
         else {
             panic!("{application} must defer, got {:?}", pending.kind);
         };
+        // GEN-2: nothing was reported of the result, which is to be inferred.
+        assert_eq!(pending.ty, hgl_analyser::Type::Hole, "{application}");
         let Some(Stmt::Return {
             value: Some(call), ..
         }) = body(&checked, "run_watch").statements.first()
@@ -1788,16 +2021,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
         };
         let program = &checked.program;
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        hgl_analyser::monomorphise(
-            program,
-            hgl_analyser::CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            &mut diagnostics,
-        );
+        common::monomorphise_with_diagnostics(program, &mut diagnostics);
         assert!(
             diagnostics.is_empty(),
             "{application} reported instance diagnostics"
@@ -2067,4 +2291,92 @@ const fn tagged(c: bool, other: result<i64, error>, e: error) -> result<i64, err
 "#,
     );
     assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-7, FN-7, FN-14. Placement settles the enclosing local and the
+/// function parameter used inside a directly invoked graph.
+#[test]
+fn graph_captures_use_the_settled_enclosing_instance() {
+    let declarations = r#"operator helper<T>(x: T) -> i64
+impl const fn helper<T>(x: T) -> i64 => 3
+impl fn helper(x: i64) -> i64 { when { return x } }
+const fn ordinary(x: i64) -> i64 => x + 1
+fn apply(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn wraps<T>(const input: T, x: i64) -> i64? {
+    let derived = helper(input)
+    return apply(fn(y: i64) => capture(ordinary, derived).value, x)
+}
+fn wired(step: const fn(i64) -> i64, x: i64) -> i64? =>
+    (fn(y: i64) => capture(step, 3).value)(x)
+"#;
+    for use_site in [
+        r#"fn bad_a(x: i64) -> i64? => wraps("s", x)"#,
+        "fn bad_b(x: i64) -> i64? => wired(ordinary, x)",
+    ] {
+        let checked = module(&format!("{declarations}{use_site}\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "phase/capture.phase",
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-7, RED-3, RED-5, MAP-1, GEN-5: `.value` and `.error` are connections, so a
+/// list written out with one in it selects the temporal candidate of `reduce`
+/// and `map`. The capture itself has no type, which the call does not await.
+#[test]
+fn a_part_of_a_capture_in_a_list_settles_the_call_around_it() {
+    let uses = [
+        ("i64", "reduce(dig, [v.value, a], 0)"),
+        ("i64", "reduce(dig, [capture(neg, a).value, a], 0)"),
+        ("i64", "reduce(dig, [neg(v.value), a], 0)"),
+        ("i64", "reduce(dig, [if c { v.value } else { a }, a], 0)"),
+        ("i64", "reduce(add_, [v.value, a], 0)"),
+        ("i64", "reduce(tally, [v.error, v.error], 0)"),
+        ("list<i64, 2>", "map(neg, [v.value, a])"),
+    ];
+    for (result, call) in uses {
+        let checked = module(&format!(
+            "fn neg(a: i64) -> i64 {{ when {{ return 0 - a }} }}
+fn dig(t: i64, d: i64) -> i64 {{ when {{ return t * 10 + d }} }}
+fn tally(t: i64, e: error) -> i64 {{ when {{ return t + 1 }} }}
+fn f(a: i64, c: bool) -> {result} {{
+    let v = capture(neg, a)
+    return {call}
+}}
+"
+        ));
+        // GEN-5: over `add_` a warning says that a set reading also fits.
+        assert!(
+            !checked.report.contains("error["),
+            "{call}: {}",
+            checked.report
+        );
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = body(&checked, "f").statements.last()
+        else {
+            panic!("`f` ends in its result");
+        };
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    ..
+                },
+            ..
+        } = &value.kind
+        else {
+            panic!("{call} selects a candidate: {:?}", value.kind);
+        };
+        let kind = checked.program.modules[*module].declarations[*declaration].kind;
+        assert!(
+            matches!(kind.candidate(), Some((Role::Temporal, _))),
+            "{call}: {kind:?}"
+        );
+        assert_eq!(value.ty.to_string(), result, "{call}");
+    }
 }

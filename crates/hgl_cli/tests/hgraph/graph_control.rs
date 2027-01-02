@@ -32,7 +32,7 @@ fn wiring_time_block_returns_run_on_the_sdk() {
     let _ = run_two_sdk_cases(
         "wiring-time-block-returns",
         "m.hgl",
-        include_str!("../../../hgl_lower/src/tests/selection/wiring_time_block.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_lower/src/tests/selection/wiring_time_block.hgl"),
     );
 }
 
@@ -47,7 +47,9 @@ fn omitted_fallible_field_defaults_run_in_wiring() {
     let Some(root) = run_two_sdk_cases(
         "omitted-fallible-field-default",
         "audit.omitted_fallible_field_default.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"
+        ),
     ) else {
         return;
     };
@@ -70,6 +72,12 @@ fn omitted_fallible_field_defaults_run_in_wiring() {
     );
     let output = hgl_in(&["test", &zoned, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let row = format!(
         "FAILED   executable  audit.unselected_zone_default::unselected_bad_zone\n    {zoned}:"
     );
@@ -135,6 +143,12 @@ test unselected_unequal { assert eval unequal([false], [5], box(), box()) == [5]
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     for (test, reason) in [
         (
             "unselected_zone",

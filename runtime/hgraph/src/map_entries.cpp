@@ -6,6 +6,7 @@
 // with its child (SET-1), and the dictionary ticks with what the children
 // publish (TIME-7), so an entry without a value moves only the first here.
 #include "map_entries.h"
+#include "list_growth.h"
 
 #include <hglrt/keyed.h>
 
@@ -14,32 +15,12 @@
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace hglrt::keyed_detail {
 namespace {
-
-/// Give the empty `target` the samples that `source` held before this cycle's
-/// arrival, with no tick, after the one that left in the cycle if `departed`.
-void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source, bool departed) {
-    const auto data = source.data_view();
-    const auto now = target.evaluation_time();
-    hgraph::ListBuilder values{target.as_window().data_view().layout().element_binding};
-    std::vector<hgraph::DateTime> times;
-    if (departed) {
-        values.push_back(data.removed_value(now));
-        times.push_back(*data.removed_value_times(now).begin());
-    }
-    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
-    for (std::size_t i = 0; i + arrived < source.size(); ++i) {
-        values.push_back(source.at(i));
-        times.push_back(source.time_at(i));
-    }
-    if (!times.empty()) {
-        restore_history(target, values.build(), std::move(times));
-    }
-}
 
 /// END-9: whether a value left `source` in the cycle, by displacement or by age,
 /// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
@@ -49,12 +30,38 @@ bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
     return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
 }
 
+/// Give the empty `target` what `source` held before this cycle's arrival, with
+/// no tick.
+void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
+    if (auto prior = prior_samples(source, target.evaluation_time())) {
+        restore_history(target, std::move(prior->values), std::move(prior->times));
+    }
+}
+
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
-    restore_prior(target, source, false);
-    target.as_window().begin_mutation(target.evaluation_time()).push(source.delta_value());
+    const auto now = target.evaluation_time();
+    if (source.size() == 1 && target.data_view().modified(now)) {
+        // ERR-8.5, END-9: a value of the window that `target` held until now has left
+        // it in this cycle, by age, and hgraph takes one change of a window in a cycle.
+        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+        if (owner.as_window().data_view().cleared(now)) {
+            // The handover of a capture has emptied it (`clear_windows`), which hgraph
+            // takes once. Withdrawing what is left admits the arrival, as in
+            // `window_invalidate`.
+            static_cast<void>(owner.begin_mutation(now).invalidate());
+            owner.as_window().begin_mutation(now).push(source.delta_value());
+        } else {
+            auto mutation = owner.as_window().begin_mutation(now);
+            mutation.clear();
+            mutation.push(source.delta_value());
+        }
+        return;
+    }
+    restore_prior(target, source);
+    target.as_window().begin_mutation(now).push(source.delta_value());
 }
 
 /// The storage that `target` writes. A child's result can be a link to its
@@ -74,6 +81,25 @@ bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
 
 } // namespace
 
+std::optional<WindowHistory> prior_samples(const hgraph::TSWInputView& source, hgraph::DateTime now) {
+    const auto data = source.data_view();
+    hgraph::ListBuilder values{data.layout().element_binding};
+    std::vector<hgraph::DateTime> times;
+    if (has_departure(source, now)) {
+        values.push_back(data.removed_value(now));
+        times.push_back(*data.removed_value_times(now).begin());
+    }
+    const std::size_t arrived = detail::window_has_arrival(source) ? 1 : 0;
+    for (std::size_t i = 0; i + arrived < data.size(); ++i) {
+        values.push_back(data.at(i));
+        times.push_back(data.time_at(i));
+    }
+    if (times.empty()) {
+        return std::nullopt;
+    }
+    return WindowHistory{values.build(), std::move(times)};
+}
+
 bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     switch (schema.kind) {
     case hgraph::TSTypeKind::TSD: return true;
@@ -83,6 +109,33 @@ bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
                            [](const auto& field) { return holds_dictionary(*field.type); });
     default: return false;
     }
+}
+
+bool has_keys(const hgraph::TSInputView& source) {
+    if (is_dictionary(source.schema())) {
+        return !source.as_dict().empty();
+    }
+    if (holds_dictionary(*source.schema())) {
+        const auto size = source.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            if (has_keys(source.indexed_child_at(i))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::size_t match_size(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto size = source.data_view().indexed_child_count();
+    const auto held = target.data_view().indexed_child_count();
+    if (size != held && source.schema()->is_unbounded_tsl()) {
+        detail::withdraw_tail(target, size);
+        if (size > held) {
+            detail::resize_keeping(target, size);
+        }
+    }
+    return size;
 }
 
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
@@ -176,19 +229,30 @@ bool has_valid_entry(const hgraph::TSDOutputView& entries) {
     return false;
 }
 
-/// Give an entry without a value the keys that its child's dictionaries hold.
-void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+/// MAP-6, MAP-10, TYPE-16: a vacant list still has positions. Match its
+/// length and visit only parts that can themselves have positions or keys.
+std::size_t vacant_parts(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto& schema = *source.schema();
+    if (schema.is_unbounded_tsl()) {
+        detail::remember_list_value(target);
+        const auto size = match_size(target, source);
+        const auto& element = *schema.element_ts();
+        return holds_dictionary(element) || detail::can_hold_size(element) ? size : 0;
+    }
+    return holds_dictionary(schema) || detail::can_hold_size(schema) ? source.data_view().indexed_child_count() : 0;
+}
+
+/// Give an entry without a value its child's keys and list positions.
+void hold_shape(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (is_dictionary(source.schema())) {
         const auto input = source.as_dict();
         for (const auto& [key, child] : input.items()) {
-            hold_keys(hold_key(target, key), child);
+            hold_shape(hold_key(target, key), child);
         }
-    } else if (holds_dictionary(*source.schema())) {
-        // A growing list with no value may be shorter here.
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+    } else {
+        const auto size = vacant_parts(target, source);
         for (std::size_t i = 0; i < size; ++i) {
-            hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
+            hold_shape(target.indexed_child_at(i), source.indexed_child_at(i));
         }
     }
 }
@@ -211,7 +275,7 @@ void forward_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView&
         if (data.slot_live(slot)) {
             const auto child = input.at_slot(slot);
             if (!child.valid()) {
-                hold_keys(hold_key(target, data.key_at_slot(slot)), child);
+                hold_shape(hold_key(target, data.key_at_slot(slot)), child);
             }
         }
     }
@@ -222,12 +286,10 @@ void forward_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView&
 void silence(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!is_dictionary(source.schema())) {
         withdraw_entry(target);
-        if (holds_dictionary(*source.schema())) {
-            const auto size =
-                std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
-            for (std::size_t i = 0; i < size; ++i) {
-                silence(target.indexed_child_at(i), source.indexed_child_at(i));
-            }
+        // Withdrawal can clear the length along with the last value.
+        const auto size = vacant_parts(target, source);
+        for (std::size_t i = 0; i < size; ++i) {
+            silence(target.indexed_child_at(i), source.indexed_child_at(i));
         }
         return;
     }
@@ -360,14 +422,34 @@ bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool cha
     return dictionary.slot_live(slot) && !(changed && dictionary.slot_added(slot)) && dictionary.slot_published(slot);
 }
 
+detail::ListGrowth::Restart dictionary_restart(const hgraph::TSInputView& dictionary) {
+    if (dictionary.is_bindable() && !dictionary.delta_is_sampled_rebind()) {
+        const auto owner = hgraph::resolve_forwarding_source(dictionary.bound_output().borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            return detail::ListGrowth::restart(owner.data_view(), dictionary.evaluation_time());
+        }
+    }
+    return {};
+}
 } // namespace
+
+std::optional<hgraph::TSInputView> restarted_dictionary(const hgraph::TSInputView& dictionary) {
+    if (const auto terminal = dictionary_restart(dictionary).terminal) {
+        return hgraph::NodeView{*terminal}.input(dictionary.evaluation_time()).indexed_child_at(0);
+    }
+    return std::nullopt;
+}
+
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary) {
+    return dictionary_restart(dictionary).after_gap;
+}
 
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;
-    // TIME-10, CTRL-13, END-5: a row can inherit the switch. sampled_move
+    // TIME-10, CTRL-13, END-5: a row can inherit the switch. shown_before
     // follows its key in the previous dictionary, even if its slot changed.
     // removed_items reports key exits there, including keys that had no value.
-    const auto before = view.base().sampled_move().prior;
+    const auto before = detail::shown_before(view.base());
     if (!before.valid()) {
         return lost;
     }
@@ -375,14 +457,58 @@ std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& vie
     const bool changed = entries.structural_delta_current(view.evaluation_time());
     const auto size = entries.slot_capacity();
     for (std::size_t slot = 0; slot < size; ++slot) {
-        if (entries.slot_occupied(slot) && had_value(entries, slot, changed)) {
+        detail::count_slot();
+        if (entries.slot_occupied(slot) && had_value(entries, slot, changed) &&
+            detail::entry_was_held(before, slot, view.evaluation_time())) {
             const auto key = entries.key_at_slot(slot);
-            if (!view.contains(key) || !view.at(key).valid()) {
+            detail::count_probe();
+            const auto shown = view.find_slot(key);
+            if (shown == hgraph::TS_DATA_NO_CHILD_ID || !detail::entry_is_held(view.at_slot(shown))) {
                 lost.emplace_back(key);
             }
         }
     }
     return lost;
+}
+
+std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view) {
+    const auto before = detail::shown_before(view.base());
+    if (!before.valid() || before.schema()->kind != hgraph::TSTypeKind::TSS) {
+        return std::nullopt;
+    }
+    const auto members = before.as_set();
+    const auto now = view.evaluation_time();
+    // CTRL-13.2: hgraph does not call a set modified in the cycle that clears
+    // it, and still marks the members that the clear took.
+    const bool changed = members.modified(now) || before.tracking().cleared_at(now);
+    const auto capacity = members.slot_capacity();
+    const auto was_held = [&](std::size_t slot) {
+        if (!members.slot_occupied(slot)) {
+            return false;
+        }
+        return members.slot_live(slot) ? !(changed && members.slot_added(slot))
+                                       : changed && members.slot_removed(slot);
+    };
+    MemberMove move;
+    for (std::size_t slot = 0; slot < capacity; ++slot) {
+        if (was_held(slot)) {
+            const auto member = members.at_slot(slot);
+            if (!view.contains(member)) {
+                move.removed.emplace_back(member);
+            }
+        }
+    }
+    for (const auto& member : view.values()) {
+        auto slot = members.find_slot(member);
+        if (slot >= capacity) {
+            // One that left in the cycle keeps its slot until the cycle ends.
+            slot = members.find_stored_slot(member);
+        }
+        if (slot >= capacity || !was_held(slot)) {
+            move.added.emplace_back(member);
+        }
+    }
+    return move;
 }
 
 void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
@@ -460,9 +586,8 @@ void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInp
     const auto kind = source.schema()->kind;
     if (kind == hgraph::TSTypeKind::TSD) {
         forward_silent_row(target, source, which);
-    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
-        const auto size =
-            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+    } else if (holds_dictionary(*source.schema())) {
+        const auto size = match_size(target, source);
         for (std::size_t i = 0; i < size; ++i) {
             forward_keys_within(target.indexed_child_at(i), source.indexed_child_at(i), which);
         }
@@ -529,7 +654,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         if (window.modified() && has_departure(window, now)) {
             // END-9: the fresh slot has to hold what leaves, or neither the
             // arrival nor the expiry takes anything out of it.
-            restore_prior(target, window, true);
+            restore_prior(target, window);
             hgraph::forward_delta(target, source);
             return;
         }
@@ -561,7 +686,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
             const auto size = source.data_view().indexed_child_count();
             if (schema->is_unbounded_tsl()) {
                 detail::withdraw_tail(target, size);
-                target.as_list().resize(size);
+                detail::resize_keeping(target, size);
             }
             for (std::size_t i = 0; i < size; ++i) {
                 const auto child = source.indexed_child_at(i);
@@ -604,10 +729,9 @@ bool a_part_moved(const hgraph::TSInputView& source) {
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     detail::remember_first_value(target);
-    if (!source.valid() && is_dictionary(source.schema())) {
+    if (!source.valid()) {
+        // SET-1: a dictionary at any depth of it can still hold keys.
         silence(target, source);
-    } else if (!source.valid()) {
-        withdraw_entry(target);
     } else if (target.valid() && source.schema()->kind != hgraph::TSTypeKind::TS && source.delta_is_sampled_rebind()) {
         // CTRL-2: the delta of a source that follows another connection now
         // does not name what the one before held and this one does not.
@@ -648,7 +772,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         const auto size = source.data_view().indexed_child_count();
         if (target.schema()->is_unbounded_tsl() && size != target.data_view().indexed_child_count()) {
             detail::withdraw_tail(target, size);
-            target.as_list().resize(size);
+            detail::resize_keeping(target, size);
         }
         for (std::size_t i = 0; i < size; ++i) {
             const auto child = source.indexed_child_at(i);
@@ -658,6 +782,10 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
                     detail::writing_position(target, i, detail::PositionWrite::Invalidate);
                 }
                 forward_map_entry(target.indexed_child_at(i), child);
+            } else if (holds_dictionary(*child.schema())) {
+                // SET-1: the keys of a dictionary in it change with no tick of
+                // it, also in a cycle in which a sibling ticks.
+                forward_silent_keys(target.indexed_child_at(i), child);
             }
         }
     }
@@ -720,11 +848,17 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
     const auto withdraw = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
         // MAP-10, SET-1: a child that clears its value is still there, and so
         // is its key. One yet to publish has no value to withdraw.
-        if (!result.contains(key) || !result.at(key).valid()) {
+        if (!result.contains(key)) {
             return;
         }
-        lost = true;
-        forward_map_entry(result.at(key), child);
+        const auto entry = result.at(key);
+        if (entry.valid()) {
+            lost = true;
+            forward_map_entry(entry, child);
+        } else if (detail::can_hold_size(*child.schema())) {
+            // MAP-6, MAP-7: growth or shrinkage alone starts or stops children.
+            hold_shape(entry, child);
+        }
     };
     // SET-1: a child's struct, tuple or list can have a dictionary in it whose
     // keys changed with no tick. Its writer told the map of that.

@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-timing.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::timing_hgl::m_
@@ -70,7 +71,7 @@ namespace w_
 // ticker(const every: duration, const times: i64) -> i64 (node), module demo.timing, line 10
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticker_hgl(::hgraph::Wiring& wiring_, ::hgraph::TimeDelta every_hgl, ::hgraph::Int times_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::ticker_hgl::impl_>(wiring_, every_hgl, times_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::ticker_hgl::impl_>(wiring_, every_hgl, times_hgl);
 }
 }  // namespace w_
 
@@ -107,7 +108,7 @@ namespace w_
 // empty_selected(value: i64) -> bool (node), module demo.timing, line 22
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> empty_selected_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::empty_selected_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::empty_selected_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -173,7 +174,7 @@ namespace w_
 // empty_elsewhere(value: i64) -> bool (node), module demo.timing, line 29
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> empty_elsewhere_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::empty_elsewhere_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::empty_elsewhere_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -210,7 +211,7 @@ namespace w_
 // scheduled_on_input(value: i64) -> bool (node), module demo.timing, line 39
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> scheduled_on_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::scheduled_on_input_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::scheduled_on_input_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -248,7 +249,7 @@ namespace w_
 // pending() -> bool (node), module demo.timing, line 47
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> pending_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::pending_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::pending_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 
@@ -319,7 +320,7 @@ namespace w_
 // cancel_next() -> bool (node), module demo.timing, line 57
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> cancel_next_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::cancel_next_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::cancel_next_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 
@@ -395,7 +396,7 @@ namespace w_
 // wake_in_the_past(value: i64) -> str (node), module demo.timing, line 73
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> wake_in_the_past_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::wake_in_the_past_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::wake_in_the_past_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -427,7 +428,7 @@ namespace w_
 // wake_after(delay: duration) -> bool (node), module demo.timing, line 84
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> wake_after_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::TimeDelta>> delay_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::wake_after_hgl::impl_>(wiring_, delay_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::wake_after_hgl::impl_>(wiring_, delay_hgl);
 }
 }  // namespace w_
 
@@ -498,7 +499,7 @@ namespace w_
 // alarm_or_input(value: i64) -> str (node), module demo.timing, line 93
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_or_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_or_input_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_or_input_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -567,7 +568,7 @@ namespace w_
 // alarmed() -> i64 (node), module demo.timing, line 102
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> alarmed_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarmed_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarmed_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 
@@ -638,7 +639,7 @@ namespace w_
 // alarm_asked_in_start(value: i64) -> str (node), module demo.timing, line 116
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_in_start_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_in_start_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_in_start_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -718,7 +719,7 @@ namespace w_
 // alarm_asked_once(value: i64) -> str (node), module demo.timing, line 123
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_once_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_once_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_once_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -788,7 +789,7 @@ namespace w_
 // alarm_asked_on_each(value: i64) -> str (node), module demo.timing, line 136
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> alarm_asked_on_each_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_on_each_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_asked_on_each_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -853,7 +854,7 @@ namespace w_
 // alarm_beside_a_passive_input(value: i64) -> i64 (node), module demo.timing, line 146
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> alarm_beside_a_passive_input_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_beside_a_passive_input_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::alarm_beside_a_passive_input_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -966,7 +967,7 @@ namespace w_
 // time_before_each_delay() -> datetime (source), module demo.timing, line 157
 ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> time_before_each_delay_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::time_before_each_delay_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::time_before_each_delay_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 
@@ -1065,7 +1066,7 @@ namespace w_
 // absolute_yields(const first: datetime, const second: datetime) -> i64 (source), module demo.timing, line 166
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> absolute_yields_hgl(::hgraph::Wiring& wiring_, ::hgraph::DateTime first_hgl, ::hgraph::DateTime second_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::absolute_yields_hgl::impl_>(wiring_, first_hgl, second_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::absolute_yields_hgl::impl_>(wiring_, first_hgl, second_hgl);
 }
 }  // namespace w_
 
@@ -1193,7 +1194,7 @@ namespace w_
 // counter(const limit: i64) -> i64 (source), module demo.timing, line 178
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counter_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int limit_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::counter_hgl::impl_>(wiring_, limit_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::counter_hgl::impl_>(wiring_, limit_hgl);
 }
 }  // namespace w_
 
@@ -1307,9 +1308,23 @@ namespace w_
 // counting_from(const first: i64) -> i64 (source), module demo.timing, line 189
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counting_from_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int first_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::counting_from_hgl::impl_>(wiring_, first_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::counting_from_hgl::impl_>(wiring_, first_hgl);
 }
 }  // namespace w_
+
+// bump_count(n: i64) -> i64 (`const fn`), module demo.timing, line 280
+::hgraph::Int bump_count_hgl([[maybe_unused]] ::hgraph::Int& n_hgl)
+{
+    n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
+    return n_hgl;
+}
+
+// delay_start(t: datetime) -> duration (`const fn`), module demo.timing, line 295
+::hgraph::TimeDelta delay_start_hgl([[maybe_unused]] ::hgraph::DateTime& t_hgl)
+{
+    t_hgl = ::hglrt::add__datetime_duration(t_hgl, ::hgraph::TimeDelta{1000000});
+    return ::hgraph::TimeDelta{3};
+}
 
 namespace n_::i_::repeated_hgl::of_i64_hgl
 {
@@ -1420,7 +1435,7 @@ namespace w_::i_::repeated_hgl
 // repeated(const value: i64, const times: i64) -> i64 (source), the instance `i64`, module demo.timing, line 199
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int value_hgl, ::hgraph::Int times_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::timing_hgl::m_::n_::i_::repeated_hgl::of_i64_hgl::impl_>(wiring_, value_hgl, times_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::timing_hgl::m_::n_::i_::repeated_hgl::of_i64_hgl::impl_>(wiring_, value_hgl, times_hgl);
 }
 }  // namespace w_::i_::repeated_hgl
 
@@ -1740,6 +1755,23 @@ void a_source_keeps_its_cache_and_state_hgl()
         const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 5, 5};
         ::hglrt::testing::expect_same(left_07_, right_08_);
     }();
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hgraph::Int n_hgl = 1;
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_014_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const ::hgraph::Int argument_09_ = n_hgl;
+        const ::hgraph::Int argument_010_ = ::hgl::demo_hgl::timing_hgl::m_::bump_count_hgl(n_hgl);
+        const ::hgraph::Int argument_011_ = argument_09_;
+        const ::hgraph::Int argument_012_ = argument_010_;
+        const auto port_013_ = ::hgl::demo_hgl::timing_hgl::m_::w_::i_::repeated_hgl::of_i64_hgl(wiring_, argument_011_, argument_012_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_013_, ::hgraph::Str{::hglrt::testing::run_output});
+    });
+        const auto right_015_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 1, 1};
+        ::hglrt::testing::expect_same(left_014_, right_015_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(n_hgl, 2, 0.0, 0.0));
 }
 
 void a_run_configuration_is_given_in_braces_hgl()
@@ -1778,6 +1810,22 @@ void a_run_configuration_is_given_in_braces_hgl()
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::DateTime>{::std::nullopt, ::std::nullopt, opening_hgl};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
+    ::hglrt::testing::statement();
+    [[maybe_unused]] ::hgraph::DateTime t_hgl = opening_hgl;
+    ::hglrt::testing::statement();
+    [&] {
+        const auto left_016_ = [&]() {
+        const auto bounds_014_ = [&] { const auto bound_012_ = ::hgl::demo_hgl::timing_hgl::m_::delay_start_hgl(t_hgl); const auto bound_013_ = t_hgl; return ::hglrt::testing::Bounds{.start = bound_013_, .length = bound_012_}; }();
+        return ::hglrt::testing::evaluate<::hgraph::DateTime>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
+        const auto port_015_ = ::hgl::demo_hgl::timing_hgl::m_::w_::time_before_each_delay_hgl(wiring_);
+        ::hgl::core_hgl::m_::w_::i_::record_hgl::of_datetime_hgl(wiring_, port_015_, ::hgraph::Str{::hglrt::testing::run_output});
+    }, bounds_014_);
+    }();
+        const auto right_017_ = ::hglrt::testing::Dense<::hgraph::DateTime>{::std::nullopt, ::std::nullopt, ::hgraph::DateTime{::std::chrono::microseconds{1767605401000000}}};
+        ::hglrt::testing::expect_same(left_016_, right_017_);
+    }();
+    ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_datetime_hgl(t_hgl, ::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{1000000})));
 }
 
 }  // namespace hgl::demo_hgl::timing_hgl::m_::t_

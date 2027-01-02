@@ -155,6 +155,23 @@ request marked{const timeout: duration = 1s}(value: i64) -> response<i64, i64>
     )]);
 }
 
+/// SVC-7 item 4, UNIT-8: check computed defaults even without a client.
+#[test]
+fn a_timeout_computed_by_a_value_function_is_checked_at_declaration() {
+    let checked = module(concat!(
+        "const fn zero() -> duration => 0s\n",
+        "const fn positive() -> duration => 1s\n",
+        "request ask{timeout: duration = zero()}(x: i64) -> response<i64, i64>\n",
+        "request wait_for{timeout: duration = positive()}(x: i64) -> response<i64, i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:33 local:type/service.timeout SVC-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-9: a declaration the parser could not read whole is reported once,
 /// and its shape is not judged.
 #[test]
@@ -390,6 +407,33 @@ request may_be{timeout: duration = 1s}(x: atomic<list<i64, 1>>) -> response<atom
 request missing{timeout: duration = 1s}(x: atomic<Missing>) -> response<i64, i64> #! name/name.unknown UNIT-10
 "#,
     )]);
+}
+
+/// MESH-1, GEN-40, ERR-9: the warning at a mesh's key does not hide that a
+/// key takes no default. An error inside a result does hide that the result
+/// is of no fallible type.
+#[test]
+fn an_error_and_no_warning_hides_the_form_of_an_interface() {
+    let checked = module(concat!(
+        "abstract struct Instrument { id: str }\n",
+        "struct Option : Instrument {}\n",
+        "mesh defaulted(what: atomic<Instrument> with key {.id} = Option(id: \"a\")) -> result<i64, error>\n",
+        "impl fn defaulted(what: atomic<Option>) -> result<i64, error> => ok(1)\n",
+        "mesh missing(k: str) -> Missing\n",
+    ));
+    // What is said of the default itself is not this test's.
+    let mut found = checked.summary();
+    found.retain(|line| line.starts_with("m.hgl:4:16 ") || line.starts_with("m.hgl:6:"));
+    assert_eq!(
+        found,
+        [
+            "m.hgl:4:16 warning/mesh.key_struct GEN-40",
+            "m.hgl:4:16 local:type/interface.form MESH-1",
+            "m.hgl:6:25 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 // ---- Clients (SVC-3 to SVC-7) ----

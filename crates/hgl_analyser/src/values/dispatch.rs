@@ -17,6 +17,7 @@ use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
 use crate::instance_set::{InstanceKey, Request, called_or_referenced, walk_nested_calls};
+use crate::layout_queries::struct_applications;
 use crate::pack_types::PackTypes;
 use crate::program_tables::{Demand, ReadInputs};
 use crate::services::signature_of;
@@ -154,7 +155,8 @@ fn candidate_callee(callee: &Callee, target: &DispatchTarget) -> Callee {
 }
 
 /// GEN-39e: one implementation that a call of a dispatch can take.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchArm {
     /// The candidate with its bindings, or the dispatch itself for its block.
     pub callee: Callee,
@@ -162,6 +164,9 @@ pub struct DispatchArm {
     /// of the dispatch, since options can be declared in another order.
     pub parameters: Vec<Option<usize>>,
 }
+
+#[cfg(feature = "test_hooks")]
+hgl_program::count_dispatch_comparisons!(DispatchArm, ARM_COMPARISONS, callee, parameters);
 
 impl DispatchArm {
     fn of(program: &Program, callee: &Callee, target: &DispatchTarget) -> Option<Self> {
@@ -262,6 +267,9 @@ fn tables_of<'a>(
     })
 }
 
+/// A selector type, the implementation slot it takes and that slot's target.
+type NumberedChoice<'a> = (&'a Type, usize, &'a DispatchTarget);
+
 /// GEN-39c.7, GEN-39e: the part of `table` that a call can take whose selector
 /// is known to be the struct `given`: the entries of the structs that are or
 /// inherit from it, and the block unless it is a concrete one. All of it where
@@ -271,14 +279,27 @@ fn within<'a>(
     table: &'a DispatchTable,
     given: Option<&'a Type>,
 ) -> (
-    impl Iterator<Item = &'a (Type, DispatchTarget)>,
-    Option<&'a DispatchTarget>,
+    impl Iterator<Item = NumberedChoice<'a>>,
+    Option<(usize, &'a DispatchTarget)>,
 ) {
-    let choices = table.choices.iter().filter(move |(ty, _)| {
-        given.is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
-    });
+    let choices =
+        table
+            .choices
+            .iter()
+            .zip(&table.slots)
+            .filter_map(move |((ty, target), &slot)| {
+                given
+                    .is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
+                    .then_some((ty, slot, target))
+            });
     let open = given.is_none_or(|known| abstract_struct(program, known) != Some(false));
-    (choices, table.default.as_ref().filter(|_| open))
+    (
+        choices,
+        table
+            .default_slot()
+            .zip(table.default.as_ref())
+            .filter(|_| open),
+    )
 }
 
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
@@ -296,18 +317,22 @@ pub fn dispatch_choices(
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
     for (_, table) in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
-        let mut number = |target: &DispatchTarget| {
+        // GEN-39e.7: first use among the choices this call can actually take.
+        let mut numbers = vec![None; table.slots.len()];
+        let mut number = |(slot, target): (usize, &DispatchTarget)| {
+            if let Some(known) = numbers[slot] {
+                return Some(known);
+            }
             let arm = DispatchArm::of(program, callee, target)?;
-            let known = arms.iter().position(|known| *known == arm);
-            Some(known.unwrap_or_else(|| {
-                arms.push(arm);
-                arms.len() - 1
-            }))
+            let next = arms.len();
+            arms.push(arm);
+            numbers[slot] = Some(next);
+            Some(next)
         };
         let mut structs = Vec::new();
         let (choices, block) = within(program, table, given);
-        for (ty, target) in choices {
-            if let Some(arm) = number(target) {
+        for (ty, slot, target) in choices {
+            if let Some(arm) = number((slot, target)) {
                 structs.push((ty.clone(), arm));
             }
         }
@@ -506,6 +531,10 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
+    pending_instances: Vec<ForwardingInstance>,
+    seen_instances: HashMap<Id, HashSet<InstanceKey>>,
+    omitted: super::omitted_defaults::Defaults<'a>,
+    expanding: bool,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -519,6 +548,34 @@ struct Cover<'a> {
 /// taken as the struct that is given beside its slot.
 type Bind<'b, 'a> =
     &'b mut dyn FnMut((Id, &'a Signature), Option<(usize, &Type)>) -> Option<DispatchTarget>;
+
+impl ForwardingInstance {
+    // GEN-13d, TST-1: both walks must bound the same scoped instance
+    // before constructing its full key. Each reports at its own entry.
+    fn coverage_key(
+        &mut self,
+        program: &Program,
+        scope: Option<TestCandidateScope>,
+    ) -> Option<InstanceKey> {
+        self.test_candidates = scope;
+        if self.constants.outgrown {
+            return None;
+        }
+        crate::instance_set::bounded_instance_key(
+            &program.limits,
+            self.declaration,
+            &self.generics,
+            &self.type_packs,
+            &self.requirements,
+        )?;
+        Some(program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        ))
+    }
+}
 
 impl<'a> Cover<'a> {
     /// GEN-39c, GEN-40: read the candidates of `call` that this program sees,
@@ -663,6 +720,7 @@ impl<'a> Cover<'a> {
                 dispatch,
                 choices,
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -700,6 +758,7 @@ impl<'a> Cover<'a> {
                 dispatch: mesh,
                 choices: Vec::new(),
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -721,16 +780,18 @@ struct Visits {
 type Reach = (Option<String>, bool, Vec<InstanceKey>);
 
 impl Visits {
+    /// The node of this visit, and whether it is a new one. `None` for an
+    /// instance past the `most` that are followed.
     fn enter(
         &mut self,
-        key: InstanceKey,
+        (key, most): (InstanceKey, usize),
         reach: Reach,
         next: NodeIndex,
     ) -> Option<(NodeIndex, bool)> {
         let reached = self.instances.entry(key).or_default();
         let fresh = !reached.contains_key(&reach);
         let node = *reached.entry(reach).or_insert(next);
-        (self.instances.len() <= crate::INSTANCES).then_some((node, fresh))
+        (self.instances.len() <= most).then_some((node, fresh))
     }
 }
 
@@ -914,6 +975,10 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
+            pending_instances: Vec::new(),
+            seen_instances: HashMap::new(),
+            omitted: super::omitted_defaults::Defaults::for_coverage(scope),
+            expanding: false,
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -970,6 +1035,36 @@ impl<'a> Cover<'a> {
                 if let Some(Some(body)) = module.bodies.get(i) {
                     cover.applications(body);
                 }
+                if let Some(Some(constant)) = module.constants.get(i) {
+                    cover.initializer_types(constant);
+                }
+                // GEN-39d.1: defaults and FN-20 conditions live outside the body.
+                if let Some(defaults) = module.defaults.get(i) {
+                    for default in defaults.iter().flatten() {
+                        cover.initializer_types(default);
+                    }
+                }
+                if let Some(lines) = module.expectations.get(i) {
+                    cover.expectation_types(lines);
+                }
+            }
+            // GEN-8a, GEN-39d.1: a request awaiting a callback has written
+            // types even though it cannot yet materialize a standalone body.
+            for check in &module.instantiation_checks {
+                cover.written_types(check.owner);
+                cover.argument_types(&check.arguments, &[]);
+            }
+            for request in &module.instantiation_requests {
+                cover.argument_types(&request.generics, &request.type_packs);
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: request.target,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        requirements: request.requirements.clone(),
+                    })
+                    .instance,
+                );
             }
             if view.0 == m
                 && let Some(test) = view.1
@@ -988,58 +1083,177 @@ impl<'a> Cover<'a> {
         }
     }
 
-    fn applications(&mut self, body: &Body) {
-        for local in &body.locals {
+    fn local_types(&mut self, locals: &[crate::hir::Local]) {
+        for local in locals {
             self.record(&local.ty);
         }
+    }
+
+    fn applications(&mut self, body: &Body) {
+        self.local_types(&body.locals);
         walk_nested_calls(&body.statements, &mut |expr| self.expression(expr));
+    }
+
+    fn initializer_types(&mut self, initializer: &crate::hir::DefaultExpr) {
+        self.local_types(&initializer.locals);
+        self.expression_tree(&initializer.value);
+    }
+
+    fn expectation_types(&mut self, lines: &crate::hir::Expectations) {
+        self.local_types(&lines.locals);
+        for line in &lines.lines {
+            self.expression_tree(&line.condition);
+        }
+    }
+
+    // FN-14: an expression walk alone stops at an anonymous function.
+    fn expression_tree(&mut self, root: &Expr) {
+        root.walk(&mut |expr| {
+            crate::instance_set::visit_anonymous_bodies(expr, &mut |part| self.expression(part));
+        });
     }
 
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
+        // UNIT-8: two calls of the same instance may omit different slots.
+        // Collect omissions before deduplicating the body by its key.
+        if self.type_limit.is_none() {
+            if !self.expanding {
+                self.omitted.reset_budget();
+            }
+            self.type_limit = self.omitted.collect(self.program, expr);
+        }
         if let Some(callee) = called_or_referenced(expr) {
-            for argument in callee.generics() {
-                if let Argument::Type(ty) = argument {
-                    self.record(ty);
-                }
+            if (!callee.generics().is_empty() || !callee.type_packs().is_empty())
+                && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
+                && !self.program.modules[instance.declaration.0].declarations
+                    [instance.declaration.1]
+                    .kind
+                    .chooses_per_program()
+            {
+                self.pending_instances.push(instance);
             }
-            for pack in callee.type_packs() {
-                for ty in pack.types_with_prefix() {
-                    self.record(ty);
-                }
+            self.argument_types(callee.generics(), callee.type_packs());
+        }
+    }
+
+    fn argument_types(&mut self, generics: &[Argument], packs: &[TypePackArgument]) {
+        for argument in generics {
+            if let Argument::Type(ty) = argument {
+                self.record(ty);
             }
+        }
+        for pack in packs {
+            for ty in pack.types_with_prefix() {
+                self.record(ty);
+            }
+        }
+    }
+
+    // GEN-39d.1, TST-1: follow type uses separately from dispatch calls.
+    // Two named tests can share an instance cache and candidate scope.
+    // Start only from the expressions and requests visible in this view.
+    fn specialized_types(&mut self) {
+        let defaults = self.omitted.take_initializers();
+        let instances = std::mem::take(&mut self.pending_instances);
+        for default in defaults {
+            if self.type_limit.is_some() {
+                return;
+            }
+            self.expand_type_root(Some(default), None);
+        }
+        for call in instances {
+            if self.type_limit.is_some() {
+                return;
+            }
+            self.expand_type_root(None, Some(call));
+        }
+    }
+
+    // GEN-13d: each root expression or request has the program's own instance
+    // limit to itself, while `seen_instances` avoids re-walking a body already
+    // explored in this view.
+    fn expand_type_root(
+        &mut self,
+        default: Option<super::omitted_defaults::CoverageInitializer>,
+        call: Option<ForwardingInstance>,
+    ) {
+        if let Some(default) = &default {
+            self.omitted.seed_budget(default);
+        } else {
+            self.omitted.reset_budget();
+        }
+        self.expanding = true;
+        let mut expanded = HashMap::<Id, usize>::new();
+        let mut pending = Vec::new();
+        if let Some(default) = default {
+            self.initializer_types(&default.default);
+            pending.append(&mut self.pending_instances);
+        }
+        if let Some(call) = call {
+            pending.push(call);
+        }
+        while self.type_limit.is_none() {
+            if let Some(default) = self.omitted.next_initializer() {
+                self.initializer_types(&default);
+                pending.append(&mut self.pending_instances);
+                continue;
+            }
+            let Some(mut call) = pending.pop() else {
+                break;
+            };
+            let id = call.declaration;
+            let Some(key) = call.coverage_key(self.program, self.scope) else {
+                self.type_limit = Some(id);
+                break;
+            };
+            let keys = self.seen_instances.entry(id).or_default();
+            if !key.is_whole() || !keys.insert(key) {
+                continue;
+            }
+            let count = expanded.entry(id).or_insert(0usize);
+            *count += 1;
+            if *count > self.program.most_instances() {
+                self.type_limit = Some(id);
+                break;
+            }
+            if let Some(made) =
+                self.program
+                    .make_instance(id, &call.generics, &call.requirements, call.inputs())
+            {
+                self.instance_types(&self.program.instance(made));
+                pending.append(&mut self.pending_instances);
+            }
+        }
+        self.expanding = false;
+    }
+
+    fn instance_types(&mut self, instance: &crate::instance_set::Instance) {
+        for parameter in &instance.signature().parameters {
+            self.record(&parameter.ty);
+        }
+        if let Some(result) = &instance.signature().result {
+            self.record(result);
+        }
+        for (_, ty) in &instance.checked.branch_types {
+            self.record(ty);
+        }
+        self.applications(instance.body());
+        if let Some(lines) = instance.expectations() {
+            self.expectation_types(lines);
         }
     }
 
     // GEN-39d.1: a closed application can introduce further applications
     // through its fields and parents, even without a constructor call.
     fn record(&mut self, ty: &Type) {
-        let collect = |ty: &Type| {
-            let found = std::cell::RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(
-                        part,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        found.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            found.into_inner()
-        };
         if self.type_limit.is_some() {
             return;
         }
         // GEN-13d: even shallow fields can change a value argument on
         // every step. Bound the distinct applications from this one use.
         let mut expanded = HashMap::new();
-        let mut pending = collect(ty);
+        let mut pending = struct_applications(ty);
         while let Some(ty) = pending.pop() {
             let Type::Named {
                 module,
@@ -1070,7 +1284,9 @@ impl<'a> Cover<'a> {
             let id = (*module, *declaration);
             let count = expanded.entry(id).or_insert(0usize);
             *count += 1;
-            if *count > crate::INSTANCES || !self.program.follows_arguments(id, arguments) {
+            if *count > self.program.most_instances()
+                || !self.program.follows_arguments(id, arguments)
+            {
                 self.type_limit = Some(id);
                 return;
             }
@@ -1086,7 +1302,7 @@ impl<'a> Cover<'a> {
                         .flatten(),
                 )
             {
-                pending.extend(collect(&field));
+                pending.extend(struct_applications(&field));
             }
             if !read.parents.is_empty() && abstract_struct(self.program, &ty) == Some(false) {
                 self.structs.push(ty);
@@ -1125,6 +1341,7 @@ impl<'a> Cover<'a> {
                     target.requirements =
                         candidate_answers(self.program, target.declaration, given, self.scope);
                 }
+                table.index_implementations(self.program);
                 let index = self.tables.len();
                 self.tables.push(judged);
                 self.by_instance.insert(key, index);
@@ -1134,7 +1351,7 @@ impl<'a> Cover<'a> {
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
         let (choices, block) = within(self.program, table, given);
-        for target in choices.map(|(_, target)| target).chain(block) {
+        for (_, target) in choices.map(|(_, slot, target)| (slot, target)).chain(block) {
             pending.push(call.implementation(self.program, target));
         }
         Some(index)
@@ -1166,7 +1383,7 @@ impl<'a> Cover<'a> {
                         .any(|(site, item)| *site == at && *item == target)
                     {
                         if self.applied.iter().filter(|(site, _)| *site == at).count()
-                            >= crate::INSTANCES
+                            >= program.most_instances()
                             || !program.follows_arguments(adaptor, &target.generics)
                         {
                             return Err((self.open_binds[at].0, adaptor));
@@ -1206,13 +1423,7 @@ impl<'a> Cover<'a> {
                 return Ok(());
             };
             instance = program.instance(made);
-            for parameter in &instance.signature().parameters {
-                self.record(&parameter.ty);
-            }
-            if let Some(result) = &instance.signature().result {
-                self.record(result);
-            }
-            self.applications(instance.body());
+            self.instance_types(&instance);
             let sites = instance.checked.parameter_sites.as_slice();
             let request = Request {
                 declaration: id,
@@ -1223,7 +1434,7 @@ impl<'a> Cover<'a> {
             let caller = dispatch_caller(program, id, Some(instance.key()), Some(&request));
             (instance.body(), caller, sites)
         };
-        rounds::calls(program, &caller, inputs.functions, sites, body, pending);
+        rounds::calls(program, &caller, &inputs, sites, body, pending);
         Ok(())
     }
 
@@ -1257,26 +1468,11 @@ impl<'a> Cover<'a> {
                 return None;
             }
             let Some(mut call) = pending.pop() else { break };
-            call.instance.test_candidates = self.scope;
             let id = call.instance.declaration;
-            if call.instance.constants.outgrown
-                || crate::instance_set::bounded_instance_key(
-                    id,
-                    &call.instance.generics,
-                    &call.instance.type_packs,
-                    &call.instance.requirements,
-                )
-                .is_none()
-            {
+            let Some(key) = call.instance.coverage_key(self.program, self.scope) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
-            }
-            let key = self.program.instance_key(
-                id,
-                &call.instance.generics,
-                &call.instance.requirements,
-                call.instance.inputs(),
-            );
+            };
             let selector = call
                 .selector
                 .as_ref()
@@ -1313,7 +1509,9 @@ impl<'a> Cover<'a> {
             };
             let visit = visits.entry(id).or_default();
             let reach = (selector, call.body, read);
-            let Some((node, fresh)) = visit.enter(key, reach, next) else {
+            let Some((node, fresh)) =
+                visit.enter((key, self.program.most_instances()), reach, next)
+            else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
             };
@@ -1399,13 +1597,20 @@ pub(crate) fn implementations(
     let mut found = Vec::new();
     for (place, table) in tables_of(program, callee) {
         let (choices, block) = within(program, table, known.as_ref());
-        let taken: Vec<_> = choices.map(|(_, target)| target).chain(block).collect();
+        let mut taken = vec![false; table.slots.len()];
+        for slot in choices
+            .map(|(_, slot, _)| slot)
+            .chain(block.map(|(slot, _)| slot))
+        {
+            taken[slot] = true;
+        }
         let calls = table
             .implementations()
             .into_iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(slot, target)| {
                 let call = || implementation_call(program, (&called, public), &given, target);
-                taken.contains(&target).then(call)
+                taken[slot].then(call)
             })
             .collect();
         found.push((place, calls));
@@ -1466,6 +1671,7 @@ fn check_view(
     program: &Program,
     view: View,
     body: Option<&Body>,
+    reported: &mut HashSet<Location>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<DispatchTable> {
     let module = &program.modules[view.0];
@@ -1494,10 +1700,8 @@ fn check_view(
             cover.applications(store);
         }
         if let Some(run) = &module.run_body {
-            for local in &run.locals {
-                cover.record(&local.ty);
-            }
-            run.call.walk(&mut |expr| cover.expression(expr));
+            cover.local_types(&run.locals);
+            cover.expression_tree(&run.call);
         }
     }
     for (binding, typed) in module.binds.iter().zip(&module.bind_bodies) {
@@ -1520,6 +1724,7 @@ fn check_view(
     if let Some(body) = body {
         cover.applications(body);
     }
+    cover.specialized_types();
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {
@@ -1541,6 +1746,12 @@ fn check_view(
             };
             bound[at].extend(tables);
         }
+        // Selected implementations can themselves omit generic defaults.
+        cover.specialized_types();
+        if cover.type_limit.is_some() {
+            // The next walk reports the bound at the program entry.
+            continue;
+        }
         if cover.structs.len() == before {
             for (at, tables) in roots
                 .iter()
@@ -1553,6 +1764,10 @@ fn check_view(
                 }
             }
             for site in std::mem::take(&mut cover.recursive) {
+                // ERR-9: several program views can reach the same bad call.
+                if !reported.insert(site) {
+                    continue;
+                }
                 diagnostics.emit(error(
                     Category::Operator,
                     codes::DISPATCH_RECURSIVE,
@@ -1581,9 +1796,16 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
         return Vec::new();
     }
     let mut tables = Vec::new();
+    let mut reported = HashSet::new();
     for (m, module) in program.modules.iter().enumerate() {
         if module.run_body.is_some() {
-            tables.extend(check_view(program, (m, None), None, diagnostics));
+            tables.extend(check_view(
+                program,
+                (m, None),
+                None,
+                &mut reported,
+                diagnostics,
+            ));
         }
         for (test, body) in module.test_bodies.iter().enumerate() {
             if let Some(body) = body {
@@ -1591,6 +1813,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
                     program,
                     (m, Some(test)),
                     Some(body),
+                    &mut reported,
                     diagnostics,
                 ));
             }
@@ -1616,12 +1839,16 @@ fn selectors_do_not_consume_the_instance_budget() {
         )
     };
     let mut visits = Visits::default();
+    let limit = 3;
     let mut enter = |key, selector, body, n| {
         visits
-            .enter(key, (selector, body, Vec::new()), NodeIndex::new(n))
+            .enter(
+                (key, limit),
+                (selector, body, Vec::new()),
+                NodeIndex::new(n),
+            )
             .map(|(_, fresh)| fresh)
     };
-    let limit = crate::INSTANCES;
     for n in 0..limit {
         assert_eq!(enter(key(n), None, false, n), Some(true));
     }
@@ -1630,4 +1857,146 @@ fn selectors_do_not_consume_the_instance_budget() {
     assert_eq!(enter(key(0), None, true, limit + 1), Some(true));
     assert_eq!(enter(key(0), None, false, limit + 2), Some(false));
     assert_eq!(enter(key(limit), None, false, limit + 2), None);
+}
+
+/// GEN-13, GEN-39d.1: one test's calls share the search for what it uses, and
+/// each call has the whole of the program's limit to itself.
+#[test]
+fn each_root_of_a_view_has_its_own_instance_limit() {
+    let limited = |calls: &str| {
+        let source = format!(
+            "abstract struct Item {{ id: str }}
+struct One : Item {{}}
+dispatch describe(x: atomic<Item>) -> str
+impl fn describe(x: atomic<One>) -> str => x.id
+fn show<T>(x: atomic<Item>, v: T) -> str => describe(x)
+fn number(x: atomic<Item>) -> str => show(x, 1)
+fn text(x: atomic<Item>) -> str => show(x, \"s\")
+fn both(x: atomic<Item>) -> str => show(x, show(x, 1))
+test views {{
+{calls}}}
+"
+        );
+        crate::tests::read_with_core(
+            &source,
+            || (),
+            |program, found| {
+                assert!(!found.has_errors(), "{found:?}");
+                let mut program = program.clone();
+                program.limits =
+                    crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 1);
+                let mut diagnostics = Diagnostics::new();
+                check(&program, &mut diagnostics);
+                let codes = diagnostics
+                    .as_slice()
+                    .iter()
+                    .map(|report| report.code.clone());
+                codes.collect::<Vec<_>>()
+            },
+        )
+    };
+    let number = "    assert eval number(x: [One(id: \"a\")]) == [\"a\"]\n";
+    let text = "    assert eval text(x: [One(id: \"a\")]) == [\"a\"]\n";
+    assert!(limited(&format!("{number}{text}")).is_empty());
+    let both = "    assert eval both(x: [One(id: \"a\")]) == [\"a\"]\n";
+    let past = hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT);
+    assert_eq!(limited(both), [past]);
+}
+
+/// GEN-13, GEN-39d.1: independent calls in one view are not counted against a
+/// single shared type-search bound, and each root respects the program's own
+/// instance limit, including through omitted defaults.
+#[test]
+fn independent_calls_in_a_view_are_not_counted_together() {
+    let source = "abstract struct Item { id: str }
+struct One : Item {}
+dispatch describe(x: atomic<Item>) -> str
+impl fn describe(x: atomic<One>) -> str => x.id
+native fn tag<const n: i64>() -> i64
+fn show<const n: i64>(x: atomic<Item>, const opt: i64 = n) -> str => describe(x)
+const fn ring<const n: i64>(k: i64) -> i64 => if k <= 0 { n } else { ring<((n + 1) % 3)>(k - 1) }
+test views {
+    assert eval show<0>(x: [One(id: \"a\")]) == [\"a\"]
+    assert eval show<1>(x: [One(id: \"a\")]) == [\"a\"]
+}
+test ringed {
+    assert ring<0>(1) == 1
+    assert eval show<0>(x: [One(id: \"a\")]) == [\"a\"]
+}
+";
+    crate::tests::read_with_core(
+        source,
+        || (),
+        |program, found| {
+            assert!(!found.has_errors(), "{found:?}");
+            let (module, _) = program
+                .modules
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.declarations.iter().any(|d| d.name == "tag"))
+                .expect("test module");
+            let tag = program.modules[module]
+                .declarations
+                .iter()
+                .position(|d| d.name == "tag")
+                .expect("tag declaration");
+            let ring = program.modules[module]
+                .declarations
+                .iter()
+                .position(|d| d.name == "ring")
+                .expect("ring declaration");
+            // More than INSTANCES distinct independent roots in one view must
+            // not exhaust the type search, even when the program limit is 1.
+            let mut tight = program.clone();
+            tight.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 1);
+            let mut cover = Cover::new(&tight, (module, Some(0)));
+            for n in 0..=crate::INSTANCES {
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: (module, tag),
+                        generics: vec![Argument::Constant(crate::Constant {
+                            text: n.to_string(),
+                            value: crate::ConstantValue::Int(n as i64),
+                        })],
+                        type_packs: Vec::new(),
+                        requirements: Vec::new(),
+                    })
+                    .instance,
+                );
+            }
+            cover.specialized_types();
+            assert_eq!(cover.type_limit, None);
+            assert_eq!(
+                cover.seen_instances[&(module, tag)].len(),
+                crate::INSTANCES + 1
+            );
+
+            // Two independent `eval` roots omitting a default of `show<0>` and
+            // `show<1>` pass even when the program limit is 1.
+            let mut diagnostics = Diagnostics::new();
+            check_view(
+                &tight,
+                (module, Some(0)),
+                tight.modules[module].test_bodies[0].as_ref(),
+                &mut HashSet::new(),
+                &mut diagnostics,
+            );
+            assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+
+            // One root expanding 3 instances of `ring` rejects at limit 2 and
+            // passes at limit 3.
+            let mut two = program.clone();
+            two.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 2);
+            let mut cover = Cover::new(&two, (module, Some(1)));
+            cover.applications(two.modules[module].test_bodies[1].as_ref().unwrap());
+            cover.specialized_types();
+            assert_eq!(cover.type_limit, Some((module, ring)));
+
+            let mut three = program.clone();
+            three.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 3);
+            let mut diagnostics = Diagnostics::new();
+            check(&three, &mut diagnostics);
+            assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        },
+    );
 }

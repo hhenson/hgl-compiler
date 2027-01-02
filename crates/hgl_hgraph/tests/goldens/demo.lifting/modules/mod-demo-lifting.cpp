@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-lifting.h"
+#include <hglrt/testing.h>
 #include <hgraph/types/subgraph_wiring.h>
 #include "mod-core.h"
 
@@ -26,6 +27,7 @@ struct impl_
     // The call of `scaled` on line 17, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:scaled";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::In<"factor", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_00_, [[maybe_unused]] ::hgraph::Scalar<"offset", ::hgraph::Int> offset_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -44,7 +46,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> factor_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_01_>(wiring_, value_hgl, factor_hgl, static_cast<::hgraph::Int>(0));
+        return ::hglrt::shared_node<lifted_01_>(wiring_, value_hgl, factor_hgl, static_cast<::hgraph::Int>(0));
     }
 };
 }  // namespace n_::scaled_by_hgl
@@ -71,6 +73,7 @@ struct impl_
     // The call of `check` on line 27, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:check";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl)
         {
@@ -87,7 +90,7 @@ struct impl_
     [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        ::hgraph::wire<lifted_00_>(wiring_, value_hgl);
+        ::hglrt::shared_node<lifted_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::checked_hgl
@@ -139,7 +142,7 @@ namespace w_
 // describe(failure: error, sample: i64) -> str (node), module demo.lifting, line 31
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> describe_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::error>> failure_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sample_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::describe_hgl::impl_>(wiring_, failure_hgl, sample_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::describe_hgl::impl_>(wiring_, failure_hgl, sample_hgl);
 }
 }  // namespace w_
 
@@ -151,6 +154,7 @@ struct impl_
     // The call of `check` on line 44, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:check";
         static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl)
         {
@@ -158,14 +162,14 @@ struct impl_
         }
     };
 
-    // The `capture` of `check` on line 44 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `check` on line 44 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(check)";
         static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_00_)
         {
-            ::hgraph::wire<lifted_01_>(wiring_, input_00_);
+            ::hglrt::shared_node<lifted_01_>(wiring_, input_00_);
         }
     };
 
@@ -225,7 +229,7 @@ namespace w_
 // raised(value: i64) -> i64 (node), module demo.lifting, line 55
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> raised_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::raised_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::raised_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -249,15 +253,10 @@ struct impl_
                 ::hglrt::publish(result_out_.field<"success">(), published_01_);
             }
             else
-            if (result_form_.value() == 2)
             {
                 const auto published_02_ = ::hglrt::result_or_null(outcome_00_);
                 ::hglrt::publish(out_, outcome_00_);
                 ::hglrt::publish(result_out_.field<"nullable">(), published_02_);
-            }
-            else
-            {
-                ::hglrt::publish(out_, outcome_00_);
             }
             return;
         }
@@ -269,7 +268,7 @@ namespace w_
 // returned(value: i64) -> result<i64, error> (node), module demo.lifting, line 59
 ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> returned_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hglrt::field_port<0>(::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{0}));
+    return ::hglrt::field_port<0>(::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{0}));
 }
 }  // namespace w_
 namespace w_
@@ -277,7 +276,7 @@ namespace w_
 // returned(value: i64) -> result<i64, error> (node), module demo.lifting, line 59
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> returned_hgl_result_value_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hglrt::field_port<1>(::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{1}));
+    return ::hglrt::field_port<1>(::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{1}));
 }
 }  // namespace w_
 namespace w_
@@ -285,7 +284,7 @@ namespace w_
 // returned(value: i64) -> result<i64, error> (node), module demo.lifting, line 59
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> returned_hgl_result_nullable_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hglrt::field_port<2>(::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{2}));
+    return ::hglrt::field_port<2>(::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::returned_hgl::impl_>(wiring_, value_hgl, ::hgraph::Int{0}));
 }
 }  // namespace w_
 
@@ -316,7 +315,7 @@ namespace w_
 // outcome(taken: result<i64, error>) -> str (node), module demo.lifting, line 63
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> outcome_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> taken_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::outcome_hgl::impl_>(wiring_, taken_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::outcome_hgl::impl_>(wiring_, taken_hgl);
 }
 }  // namespace w_
 
@@ -370,7 +369,7 @@ namespace w_
 // shifted(value: i64, const by: i64) -> i64 (node), module demo.lifting, line 75
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> shifted_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::hgraph::Int by_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::shifted_hgl::impl_>(wiring_, value_hgl, by_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::shifted_hgl::impl_>(wiring_, value_hgl, by_hgl);
 }
 }  // namespace w_
 
@@ -379,8 +378,8 @@ namespace n_::shifted_values_hgl
 // shifted_values(value: i64) -> i64 (graph), module demo.lifting, line 79
 struct impl_
 {
-    // The `capture` of `shifted` on line 80 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `shifted` on line 80 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(shifted)";
@@ -445,8 +444,8 @@ namespace n_::guarded_values_hgl
 // guarded_values(value: i64) -> i64 (graph), module demo.lifting, line 88
 struct impl_
 {
-    // The `capture` of `guarded` on line 89 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `guarded` on line 89 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(guarded)";
@@ -488,12 +487,15 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 96 (TIME-3)
-        {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
-            [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
-            ::hglrt::publish(out_, tenfold_hgl);
-        }
+        ::hglrt::WholeEvaluation<decltype(out_)> whole_evaluation_{out_};
+        whole_evaluation_.run([&](auto& out_) {
+            // when, line 96 (TIME-3)
+            {
+                ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
+                [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
+                ::hglrt::publish(out_, tenfold_hgl);
+            }
+        });
     }
 };
 }  // namespace n_::write_then_fail_hgl
@@ -502,7 +504,7 @@ namespace w_
 // write_then_fail(value: i64) -> i64 (node), module demo.lifting, line 94
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> write_then_fail_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::write_then_fail_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::write_then_fail_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -511,8 +513,8 @@ namespace n_::written_values_hgl
 // written_values(value: i64) -> i64 (graph), module demo.lifting, line 103
 struct impl_
 {
-    // The `capture` of `write_then_fail` on line 104 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `write_then_fail` on line 104 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(write_then_fail)";
@@ -575,7 +577,7 @@ namespace w_
 // raise_again(first: error, repeat: bool) -> error (node), module demo.lifting, line 110
 ::hgraph::Port<::hgraph::TS<::hglrt::error>> raise_again_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::error>> first_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> repeat_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::raise_again_hgl::impl_>(wiring_, first_hgl, repeat_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::raise_again_hgl::impl_>(wiring_, first_hgl, repeat_hgl);
 }
 }  // namespace w_
 
@@ -584,8 +586,8 @@ namespace n_::handled_hgl
 // handled(value: i64, repeat: bool) -> error (graph), module demo.lifting, line 118
 struct impl_
 {
-    // The `capture` of `raised` on line 119 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `raised` on line 119 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(raised)";
@@ -654,7 +656,7 @@ namespace w_
 // kept_time(first: error, repeated: error) -> datetime (node), module demo.lifting, line 123
 ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> kept_time_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::error>> first_hgl, ::hgraph::Port<::hgraph::TS<::hglrt::error>> repeated_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::kept_time_hgl::impl_>(wiring_, first_hgl, repeated_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::kept_time_hgl::impl_>(wiring_, first_hgl, repeated_hgl);
 }
 }  // namespace w_
 
@@ -663,8 +665,8 @@ namespace n_::provenance_hgl
 // provenance(value: i64, repeat: bool) -> datetime (graph), module demo.lifting, line 133
 struct impl_
 {
-    // The `capture` of `handled` on line 134 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `handled` on line 134 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(handled)";
@@ -704,8 +706,8 @@ namespace n_::errors_of_hgl
 // errors_of(value: i64) -> error (graph), module demo.lifting, line 179
 struct impl_
 {
-    // The `capture` of `raised` on line 180 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `raised` on line 180 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_01_
     {
         static constexpr auto name = "demo.lifting:capture(raised)";
@@ -745,6 +747,7 @@ struct impl_
 {
     struct read_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:194";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Str>> out_)
         {
@@ -762,7 +765,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
-        return ::hgraph::wire<read_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<read_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::message_of_hgl
@@ -782,6 +785,7 @@ struct impl_
 {
     struct read_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:198";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::error>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> out_)
         {
@@ -799,7 +803,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::lifting_hgl::m_::w_::errors_of_hgl(wiring_, value_hgl);
-        return ::hgraph::wire<read_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<read_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::code_of_hgl
@@ -945,7 +949,7 @@ namespace w_
 // constructed(value: i64) -> error (node), module demo.lifting, line 213
 ::hgraph::Port<::hgraph::TS<::hglrt::error>> constructed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::constructed_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::constructed_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -1005,6 +1009,7 @@ struct impl_
     // The call of `or_zero` on line 239, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:or_zero";
         static void eval([[maybe_unused]] ::hgraph::In<"a", ::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::In<"b", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_00_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -1023,7 +1028,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_01_>(wiring_, a_hgl, b_hgl);
+        return ::hglrt::shared_node<lifted_01_>(wiring_, a_hgl, b_hgl);
     }
 };
 }  // namespace n_::or_zero_of_hgl
@@ -1064,7 +1069,7 @@ namespace w_
 // shown(x: i64?) -> str (node), module demo.lifting, line 241
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> shown_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> x_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::shown_hgl::impl_>(wiring_, x_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::shown_hgl::impl_>(wiring_, x_hgl);
 }
 }  // namespace w_
 
@@ -1090,7 +1095,7 @@ namespace w_
 // relayed(x: i64) -> i64 (node), module demo.lifting, line 249
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> relayed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::relayed_hgl::impl_>(wiring_, x_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::relayed_hgl::impl_>(wiring_, x_hgl);
 }
 }  // namespace w_
 
@@ -1235,7 +1240,7 @@ namespace w_
 // produced(command: i64) -> i64 (node), module demo.lifting, line 264
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> produced_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::produced_hgl::impl_>(wiring_, command_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::produced_hgl::impl_>(wiring_, command_hgl);
 }
 }  // namespace w_
 
@@ -1293,7 +1298,7 @@ namespace w_
 // validity(x: i64?) -> bool (node), module demo.lifting, line 272
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> x_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::validity_hgl::impl_>(wiring_, x_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::validity_hgl::impl_>(wiring_, x_hgl);
 }
 }  // namespace w_
 
@@ -1360,8 +1365,8 @@ struct impl_
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{x_hgl.erased(), y_hgl.erased()};
             const auto shaped_ = ::hglrt::branch_inputs(inputs_);
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_.shapes)});
-            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_.shapes)});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hglrt::compile_branch<branch_00_>(wiring_, shaped_)});
+            branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hglrt::compile_branch<branch_01_>(wiring_, shaped_)});
             const auto selected_ = ::hgraph::Port<void>{wiring_, ::hglrt::if_<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>(wiring_, key_.erased(), shaped_.sources, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
             return ::hglrt::selected_result(wiring_, key_, selected_);
         }
@@ -1394,8 +1399,8 @@ namespace n_::captured_shown_hgl
 // captured_shown(x: i64) -> str (graph), module demo.lifting, line 283
 struct impl_
 {
-    // The `capture` of `shown` on line 284 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `shown` on line 284 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_02_
     {
         static constexpr auto name = "demo.lifting:capture(shown)";
@@ -1452,7 +1457,7 @@ namespace w_
 // pick(flag: bool, ref low: i64?) -> ref i64? (node), module demo.lifting, line 291
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> low_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lifting_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl)).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+    return ::hglrt::shared_node<::hgl::demo_hgl::lifting_hgl::m_::n_::pick_hgl::impl_>(wiring_, flag_hgl, ::hglrt::designated(wiring_, low_hgl)).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
 }
 }  // namespace w_
 
@@ -1519,8 +1524,8 @@ namespace n_::captured_pick_hgl
 // captured_pick(flag: bool, low: i64) -> str (graph), module demo.lifting, line 299
 struct impl_
 {
-    // The `capture` of `pick` on line 299 (ERR-7): the graph hgraph's
-    // `try_except_` evaluates as its child.
+    // The `capture` of `pick` on line 299 (ERR-7): the graph the
+    // library's boundary evaluates as its child.
     struct captured_03_
     {
         static constexpr auto name = "demo.lifting:capture(pick)";
@@ -1563,6 +1568,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:323";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1579,7 +1585,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::failed_hgl
@@ -1599,6 +1605,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:325";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::hglrt::result<::hgraph::Int>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1615,7 +1622,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::passed_hgl
@@ -1635,6 +1642,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:327";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1651,7 +1659,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::passed_text_hgl
@@ -1698,6 +1706,7 @@ struct impl_
 {
     struct read_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lifting:read:329";
         static void eval(::hgraph::In<"value", ::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> input_, ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
@@ -1714,7 +1723,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<read_00_>(wiring_, value_hgl);
+        return ::hglrt::shared_node<read_00_>(wiring_, value_hgl);
     }
 };
 }  // namespace n_::i_::tagged_hgl::of_str_hgl
@@ -1735,6 +1744,7 @@ namespace hgl::demo_hgl::lifting_hgl::m_::t_
 // The call of `scaled` on line 140, lifted (FN-6).
 struct lifted_00_4024_
 {
+    static constexpr auto specialization = "<selection>";
     static constexpr auto name = "demo.lifting:scaled";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::In<"factor", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_015_, [[maybe_unused]] ::hgraph::In<"offset", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> input_016_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
@@ -1748,6 +1758,7 @@ struct lifted_00_4024_
 // The call of `scaled` on line 141, lifted (FN-6).
 struct lifted_00_4101_
 {
+    static constexpr auto specialization = "<selection>";
     static constexpr auto name = "demo.lifting:scaled";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Scalar<"factor", ::hgraph::Int> factor_hgl, [[maybe_unused]] ::hgraph::Scalar<"offset", ::hgraph::Int> offset_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
@@ -1782,7 +1793,7 @@ void a_default_binds_until_its_input_publishes_hgl()
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_010_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_09_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_012_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_011_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_014_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_013_, start_));
-        const auto port_017_ = ::hgraph::wire<lifted_00_4024_>(wiring_, input_010_, input_012_, input_014_);
+        const auto port_017_ = ::hglrt::shared_node<lifted_00_4024_>(wiring_, input_010_, input_012_, input_014_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_017_, ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_019_ = ::hglrt::testing::Dense<::hgraph::Int>{3, 7};
@@ -1792,7 +1803,7 @@ void a_default_binds_until_its_input_publishes_hgl()
     [&] {
         const auto left_022_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_020_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(::hglrt::testing::Dense<::hgraph::Int>{1, 2}, start_));
-        const auto port_021_ = ::hgraph::wire<lifted_00_4101_>(wiring_, input_020_, static_cast<::hgraph::Int>(2), static_cast<::hgraph::Int>(0));
+        const auto port_021_ = ::hglrt::shared_node<lifted_00_4101_>(wiring_, input_020_, static_cast<::hgraph::Int>(2), static_cast<::hgraph::Int>(0));
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_021_, ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_023_ = ::hglrt::testing::Dense<::hgraph::Int>{2, 4};
@@ -1803,6 +1814,7 @@ void a_default_binds_until_its_input_publishes_hgl()
 // The call of `multiplied` on line 146, lifted (FN-6).
 struct lifted_00_4218_
 {
+    static constexpr auto specialization = "<selection>";
     static constexpr auto name = "demo.lifting:multiplied";
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Scalar<"factor", ::hgraph::Int> factor_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
@@ -1824,7 +1836,7 @@ void an_evals_configuration_is_evaluated_once_hgl()
     return ::hglrt::add__i64_i64(count_hgl, 2);
 }();
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
-        const auto port_03_ = ::hgraph::wire<lifted_00_4218_>(wiring_, input_01_, static_cast<::hgraph::Int>(argument_02_));
+        const auto port_03_ = ::hglrt::shared_node<lifted_00_4218_>(wiring_, input_01_, static_cast<::hgraph::Int>(argument_02_));
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_03_, ::hgraph::Str{::hglrt::testing::run_output});
     });
         const auto right_05_ = ::hglrt::testing::Dense<::hgraph::Int>{3, 6};

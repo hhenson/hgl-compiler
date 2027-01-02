@@ -18,7 +18,8 @@ editing the application file.
 - A module exporting a single entry whose parameters are all `const`
   ([RUN-1][execution]).
 - Two applications over that entry: `eval` for a simulation and `run` for
-  real time ([UNIT-14][units], [RUN-3][execution]).
+  real time ([UNIT-14][units], [RUN-3][execution]), each with its own
+  setting of it ([FN-18][functions]).
 - Run configuration defaults in an application via
   `inject run_config{length: ...}` ([RUN-6][execution],
   [CRUN-2][core-execution]).
@@ -40,7 +41,8 @@ editing the application file.
 - Overriding an entry argument and a run configuration field from the
   command line with `--arg` and `--config` ([RUN-2][execution]).
 - A check before release that no `debug_print` is left in the code, with
-  `--deny debug-print` ([DBG-1][core-debugging]).
+  `--deny debug-print` ([DBG-1][core-debugging]), and that each export has
+  its documentation comment, with `--deny missing-docs`.
 - Unit tests covering value code, dense and timed `eval` traces with
   `eval{length: ...}`, and an expected start failure with `assert raises`
   ([TST-3][tests], [TST-5][tests], [TST-6][tests], [TST-7][tests],
@@ -110,7 +112,9 @@ fn enabled_quote(enabled: bool, price: f64) -> f64 {
     if enabled {
         let skew: f64 = get(global_state, "skew_bps")
         shifted(price, skew)
-    } else { price }
+    } else {
+        price
+    }
 }
 ```
 
@@ -120,10 +124,16 @@ stream ([FN-6][functions]), with `skew_bps` wired as a constant that
 publishes when the graph starts ([FN-3][functions]):
 
 ```hgl
-export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = 1s) -> str {
-    return line(shifted(ticks(prices, every), skew_bps))
+export fn session{const cadence: duration = 1s}(const prices: list<f64>, const skew_bps: f64 = 0.0) -> str {
+    return line(shifted(ticks(prices, cadence), skew_bps))
 }
 ```
+
+`cadence` is a setting, given in braces ([FN-18][functions]). The backtest
+leaves it out and quotes once a second. The live application passes
+`session{cadence: 500ms}(...)`, and both use the module as it is. An
+application declares no `impl` of its own: what differs between two of them
+is a setting of the entry ([UNIT-14][units]).
 
 `strategy.hgl` tests the strategy in pieces. First, `shifted` is
 tested directly in value code ([TST-3][tests]):
@@ -157,6 +167,26 @@ test the_blotter_stamps_each_price_with_venue_and_time {
 }
 ```
 
+With no inputs, `format` publishes once at graph start. The opening
+line uses the simulation clock ([FMT-6][core-formatting], [FMT-9][core-formatting]).
+In the second run, computing the length moves the opening forward one
+second before `start` reads it ([RUN-6][execution]).
+
+```hgl
+# EXPR-13, RUN-6: schedule a short session after a delayed opening.
+const fn delay_opening(var at: datetime) -> duration {
+    at = at + 1s
+    return 3s
+}
+
+test the_session_opens_on_simulation_time {
+    fn opening() -> str => format("session opened at {engine_time:%T}")
+    assert eval{start: @2026-01-05T09:30:00Z} opening() == ["session opened at 09:30:00"]
+    var at = @2026-01-05T09:30:00Z
+    assert eval{length: delay_opening(at), start: at} opening() == ["session opened at 09:30:01"]
+}
+```
+
 A test can pass a run configuration in braces after `eval`
 ([RUN-6][execution]). Because a run's `end` is exclusive
 ([RUN-3][execution], [CRUN-2][core-execution]), `length: 3s` stops before
@@ -168,7 +198,7 @@ test a_run_length_cuts_off_ticks_at_the_end {
     fn bounded(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "SIM")
-        return session(prices)
+        return session{cadence: 1s}(prices)
     }
     assert eval{length: 3s} bounded(prices: [100.0, 101.0, 102.0]) == [
         1s: "SIM 1970-01-01T00:00:01.000001Z 100.0",
@@ -273,7 +303,7 @@ integration_test the_session_quotes_on_the_host_clock {
     fn live_desk(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "LIVE")
-        return session(prices, every: 100ms)
+        return session{cadence: 100ms}(prices)
     }
     let seen = run{length: 1s} live_desk(prices: [100.0, 101.0, 102.0])
     assert published(seen) == 3
@@ -296,7 +326,6 @@ use examples.backtest_and_live::{session}
 inject run_config{length: 10s}
 inject global_state
 put(global_state, "venue", "SIM")
-
 eval session(prices: [100.0, 101.0, 102.0])
 ```
 
@@ -315,8 +344,8 @@ use examples.backtest_and_live::{session}
 
 `live.hgl` runs the same entry with `run`, following the host clock in
 real time ([RUN-3][execution], [CRUN-5][core-execution]), with its own
-store entry (`"LIVE"`), shorter length (`3s`), and faster tick interval
-(`500ms`):
+store entry (`"LIVE"`), shorter length (`3s`), and the setting
+`cadence: 500ms`:
 
 ```hgl
 /** Runs the shared strategy in real time. */
@@ -327,8 +356,7 @@ use examples.backtest_and_live::{session}
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "venue", "LIVE")
-
-run session(prices: [100.0, 101.0, 102.0], every: 500ms)
+run session{cadence: 500ms}(prices: [100.0, 101.0, 102.0])
 ```
 
 ## Run it
@@ -361,16 +389,17 @@ passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_
 `debug_print` ([DBG-1][core-debugging]) helps while a strategy is written,
 and does not belong in what goes live. Before a release, have `hgl` reject
 [each call of it](../../docs/architecture/cli.md#checks-a-project-can-switch-on).
-This code has none:
+With `--deny missing-docs` it also rejects each export that has no
+documentation comment. This code passes both:
 
 ```console
-$ hgl check . --deny debug-print
+$ hgl check . --deny debug-print --deny missing-docs
 checked 3 files in 1 module and 2 applications: no errors
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
 
 `run` and `build` take the option too, and then neither runs nor builds a
-program with such a call.
+program that a check rejects.
 
 Because this directory contains two applications, pass `--application` to
 name which one to run ([RUN-2][execution]). Run the backtest simulation;

@@ -210,6 +210,14 @@ HGLRT_NO_DANGLING const V& entry_at(const dict<K, V>& book, const std::type_iden
     return found->second;
 }
 
+/// EXPR-7, ERR-6, TIME-7: a temporary book dies before a held right-hand
+/// side is published. Copy just the selected entry, including for const books.
+template <class K, class V>
+V entry_at(const dict<K, V>&& book, const std::type_identity_t<K>& key,
+           std::source_location where = std::source_location::current()) {
+    return entry_at(book, key, where);
+}
+
 /// `book[key]` as a place that a compound assignment reads first, or that is
 /// part of a larger place (EXPR-3, TYPE-1, ERR-1): the key must be stable and
 /// present.
@@ -388,10 +396,27 @@ void no_strangers(const std::set<i64>& removed, std::size_t positions, std::sour
 const i64* first_stranger(const std::set<i64>& removed, std::size_t positions);
 } // namespace detail
 
+/// How a program compares two values of one type, where that is not core's
+/// `compare_` or C++'s `==` of it (core's OPS-14, OPS-2). Made in
+/// parent_order.h.
+struct declared_order {
+    /// The type compared.
+    const std::type_info* type;
+    /// The `compare_` the program declares for it, or null for none.
+    std::partial_ordering (*order)(const void* lhs, const void* rhs);
+    /// Its `==`, where it has no `compare_` and a part of it, or it, has one
+    /// that the program declares; null otherwise.
+    bool (*equal)(const void* lhs, const void* rhs);
+};
+
+/// What a program declares for the types that one comparison of an abstract
+/// struct can reach: none where core's order is the whole of it.
+using declared_orders = std::span<const declared_order>;
+
 /// The order of two values of the struct `S`, each held by a value of one
 /// abstract struct (core's OPS-14). Defined in parent_order.h.
 template <class S>
-std::partial_ordering held_order(const S& lhs, const S& rhs);
+std::partial_ordering held_order(const S& lhs, const S& rhs, declared_orders declared = {});
 
 /// The part of a value of an abstract struct (TYPE-3) that every one has,
 /// whatever struct it holds: HGL's `==` of two, their order (core's
@@ -404,12 +429,20 @@ struct held_value {
     held_value& operator=(const held_value&) = delete;
     virtual ~held_value() = default;
 
+    /// FN-3 compares the complete concrete value.
+    virtual std::size_t identity_hash_() const = 0;
+    virtual bool identical_(const held_value& other) const = 0;
+
     /// `==` (OPS-2): "Two structs are equal when they are of one struct with
     /// the same generic arguments ... and each field is equal".
     [[nodiscard]] virtual bool equal_(const held_value& other) const = 0;
+    /// As `equal_`, with each number `within` a tolerance (TST-4).
+    [[nodiscard]] virtual bool close_(const held_value& other, detail::Tolerance& within) const = 0;
     /// `<=>` (OPS-14): `unordered` where the two hold different structs, or
-    /// one generic struct with different arguments; otherwise `held_order`.
-    [[nodiscard]] virtual std::partial_ordering order_(const held_value& other) const = 0;
+    /// one generic struct with different arguments; otherwise `held_order`,
+    /// with what the program declares for the types it reaches.
+    [[nodiscard]] virtual std::partial_ordering order_(const held_value& other,
+                                                       declared_orders declared) const = 0;
     /// The hash of the struct held, alike where `equal_` holds.
     [[nodiscard]] virtual std::size_t hash_() const = 0;
     /// A copy of the struct held, which no other value shares. The compiler's
@@ -425,6 +458,9 @@ struct held_value {
     /// (EXPR-34, condition 1). `made`, where given, is a `std::optional` of
     /// that struct, and then holds the struct held as one.
     [[nodiscard]] virtual bool parent_(const std::type_info& wanted, void* made) const = 0;
+    /// The type of the struct held, and where it is (TIME-9a.1).
+    [[nodiscard]] virtual const std::type_info& struct_type_() const = 0;
+    [[nodiscard]] virtual const void* struct_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -437,13 +473,26 @@ struct held_as : Interface {
     /// The struct held.
     S held_;
 
+    std::size_t identity_hash_() const final {
+        return detail::combined(typeid(S).hash_code(), detail::identity_hash(held_));
+    }
+    bool identical_(const held_value& other) const final {
+        const auto* of = dynamic_cast<const held_as*>(&other);
+        return of && detail::identical(held_, of->held_);
+    }
     [[nodiscard]] bool equal_(const held_value& other) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
         return of != nullptr && held_ == of->held_;
     }
-    [[nodiscard]] std::partial_ordering order_(const held_value& other) const final {
+    [[nodiscard]] bool close_(const held_value& other, detail::Tolerance& within) const final {
         const auto* of = dynamic_cast<const held_as*>(&other);
-        return of == nullptr ? std::partial_ordering::unordered : ::hglrt::held_order(held_, of->held_);
+        return of != nullptr && detail::close_to(held_, of->held_, within);
+    }
+    [[nodiscard]] std::partial_ordering order_(const held_value& other,
+                                               declared_orders declared) const final {
+        const auto* of = dynamic_cast<const held_as*>(&other);
+        return of == nullptr ? std::partial_ordering::unordered
+                             : ::hglrt::held_order(held_, of->held_, declared);
     }
     [[nodiscard]] std::size_t hash_() const final {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
@@ -481,6 +530,8 @@ struct held_as : Interface {
             return detail::without_text("a value");
         }
     }
+    [[nodiscard]] const std::type_info& struct_type_() const final { return typeid(S); }
+    [[nodiscard]] const void* struct_() const final { return std::addressof(held_); }
     [[nodiscard]] bool parent_(const std::type_info& wanted, void* made) const final {
         const auto as = [&]<class P>(std::type_identity<P>) {
             if (typeid(P) != wanted) {
@@ -600,27 +651,22 @@ std::size_t fields_hash(const T& value) {
     return seed;
 }
 
-/// The members of `members` as the language writes each, in the order of
-/// their text: a set promises no order, and a failure says the same thing
-/// each time.
+/// The text that `text` gives each of `members`, in the order of those texts:
+/// a set promises no order, and a failure says the same thing each time.
 template <class Members, class Text>
-std::string sorted_text(const Members& members, Text text) {
+std::vector<std::string> sorted_texts(const Members& members, Text text) {
     std::vector<std::string> parts;
     for (const auto& member : members) {
         parts.push_back(text(member));
     }
     std::ranges::sort(parts);
-    std::string joined;
-    for (const std::string& part : parts) {
-        joined += (joined.empty() ? "" : ", ") + part;
-    }
-    return "[" + joined + "]";
+    return parts;
 }
 
-/// A set's members as the language writes them.
+/// A set as the language writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
 template <class K>
 std::string set_text(const set<K>& members) {
-    return sorted_text(members, [](const K& member) { return hglrt::text_of(member); });
+    return set_literal(sorted_texts(members, [](const K& member) { return hglrt::text_of(member); }));
 }
 
 /// Fails with `value.no_field` where `removed`, of a struct's delta that is
@@ -630,16 +676,16 @@ void no_strangers(const set<str>& removed, std::span<const std::string_view> fie
 /// The first invalid removal, or nullptr where all removals name known parts (TYPE-16i).
 const str* first_stranger(const set<str>& removed, std::span<const std::string_view> fields);
 
-/// A dictionary's entries as the language writes them.
+/// A dictionary as the language writes it: `{"a": 1}` or `{:}` (EXPR-9).
 template <class K, class V>
 std::string dict_text(const dict<K, V>& entries) {
-    return sorted_text(entries, [](const auto& entry) {
+    return dict_literal(sorted_texts(entries, [](const auto& entry) {
         return hglrt::text_of(entry.first) + ": " + hglrt::text_of(entry.second);
-    });
+    }));
 }
 } // namespace detail
 
-/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `[1, 2]`.
+/// A set's name, hash and text (values.h, value_text.h): `set<i64>`, `{1, 2}`.
 template <class K>
 struct value_form<set<K>> {
     static std::string name() { return "set<" + type_name<K>() + ">"; }
@@ -653,7 +699,7 @@ struct value_form<set<K>> {
     static std::string text(const set<K>& value) { return detail::set_text(value); }
 };
 
-/// A dictionary's: `dict<str, i64>`, `["a": 1]`.
+/// A dictionary's: `dict<str, i64>`, `{"a": 1}`.
 template <class K, class V>
 struct value_form<dict<K, V>> {
     static std::string name() { return "dict<" + type_name<K>() + ", " + type_name<V>() + ">"; }
@@ -673,8 +719,8 @@ struct value_form<set_delta<K>> {
     static std::string name() { return "delta<" + type_name<set<K>>() + ">"; }
     static std::size_t hash(const set_delta<K>& value) { return detail::fields_hash(value); }
     static std::string text(const set_delta<K>& value) {
-        return name() + "(added: " + detail::set_text(value.added) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"added", detail::set_text(value.added)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 
@@ -688,8 +734,8 @@ struct value_form<dict_delta<K, V, D>> {
     }
     static std::size_t hash(const dict_delta<K, V, D>& value) { return detail::fields_hash(value); }
     static std::string text(const dict_delta<K, V, D>& value) {
-        return name() + "(updated: " + detail::dict_text(value.updated) +
-               ", removed: " + detail::set_text(value.removed) + ")";
+        return detail::delta_literal(name(), {{"updated", detail::dict_text(value.updated)},
+                                              {"removed", detail::set_text(value.removed)}});
     }
 };
 
@@ -781,106 +827,11 @@ struct value_form<T> {
     }
 };
 
-namespace detail {
-/// Whether two sets, or two dictionaries, have the same members by `same`,
-/// an equivalence. `find` misses a key that holds a NaN, which equals no
-/// other, itself among them, so one set may hold several that match: those
-/// are counted on each side.
-template <class Members, class Same>
-bool same_members(const Members& lhs, const Members& rhs, Same same) {
-    return lhs.size() == rhs.size() && std::ranges::all_of(lhs, [&](const auto& member) {
-               const auto found = [&] {
-                   if constexpr (is_dict<Members>::value) {
-                       return rhs.find(member.first);
-                   } else {
-                       return rhs.find(member);
-                   }
-               }();
-               if (found != rhs.end()) {
-                   return same(member, *found);
-               }
-               const auto matches = [&](const auto& other) { return same(member, other); };
-               return std::ranges::count_if(lhs, matches) == std::ranges::count_if(rhs, matches);
-           });
-}
-} // namespace detail
-
-/// FN-3, ERR-4: true where two configurations cannot be told apart, at any
-/// depth. HGL's `==` leaves out an error's context and place and the sign of
-/// a zero, which a node given one configuration for the other would show. Any
-/// two NaNs match, though `==` has them differ. The compiler asks it of no type that can hold an `any` or an abstract struct.
+/// FN-3, ERR-4: SDK configurations and the call table agree on identity,
+/// including error provenance, signed zeros and NaNs inside collections.
 template <class T>
 bool same_identity(const T& lhs, const T& rhs) {
-    static_assert(!std::is_same_v<T, any> && !abstract_value<T>, "the held type is not known");
-    if constexpr (std::is_same_v<T, error>) {
-        const auto same_site = [](const std::source_location& a, const std::source_location& b) {
-            return a.line() == b.line() && a.column() == b.column() &&
-                   std::string_view{a.file_name()} == b.file_name();
-        };
-        const auto& a = lhs.context;
-        const auto& b = rhs.context;
-        return lhs == rhs && a.has_value() == b.has_value() &&
-               (!a || (a->node == b->node && a->phase == b->phase && a->evaluation_time == b->evaluation_time)) &&
-               same_site(lhs.place.where, rhs.place.where) &&
-               same_site(lhs.place.expectation, rhs.place.expectation);
-    } else if constexpr (std::is_same_v<T, f64>) {
-        return lhs == rhs ? std::signbit(lhs) == std::signbit(rhs) : lhs != lhs && rhs != rhs;
-    } else if constexpr (detail::is_tuple<T>::value) {
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (::hglrt::same_identity(std::get<I>(lhs), std::get<I>(rhs)) && ...);
-        }(std::make_index_sequence<std::tuple_size_v<T>>{});
-    } else if constexpr (detail::is_optional<T>::value || detail::is_recursive<T>::value) {
-        return lhs.has_value() == rhs.has_value() &&
-               (!lhs.has_value() || ::hglrt::same_identity(*lhs, *rhs));
-    } else if constexpr (detail::is_list<T>::value || detail::is_fixed_list<T>::value) {
-        // The element type is named for `std::vector<bool>`, as in `hash_of`.
-        return std::equal(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
-                          [](const typename T::value_type& a, const typename T::value_type& b) {
-                              return ::hglrt::same_identity(a, b);
-                          });
-    } else if constexpr (detail::is_set<T>::value) {
-        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
-            return ::hglrt::same_identity(a, b);
-        });
-    } else if constexpr (detail::is_dict<T>::value) {
-        return detail::same_members(lhs, rhs, [](const auto& a, const auto& b) {
-            return ::hglrt::same_identity(a.first, b.first) && ::hglrt::same_identity(a.second, b.second);
-        });
-    } else if constexpr (detail::is_nullable_delta<T>::value) {
-        return ::hglrt::same_identity(lhs.value, rhs.value);
-    } else if constexpr (detail::is_list_delta<T>::value) {
-        return lhs.removed == rhs.removed && lhs.size_modified == rhs.size_modified &&
-               std::equal(lhs.updated.begin(), lhs.updated.end(), rhs.updated.begin(), rhs.updated.end(),
-                          [](const auto& a, const auto& b) {
-                              return a.first == b.first && ::hglrt::same_identity(a.second, b.second);
-                          });
-    } else if constexpr (detail::is_tuple_delta<T>::value) {
-        return lhs.removed == rhs.removed && ::hglrt::same_identity(lhs.updated, rhs.updated);
-    } else if constexpr (detail::is_expected<T>::value) {
-        // A result (ERR-2), whose success may hold nothing.
-        if (lhs.has_value() != rhs.has_value()) {
-            return false;
-        }
-        if (!lhs.has_value()) {
-            return ::hglrt::same_identity(lhs.error(), rhs.error());
-        }
-        if constexpr (std::is_void_v<typename T::value_type>) {
-            return true;
-        } else {
-            return ::hglrt::same_identity(*lhs, *rhs);
-        }
-    } else if constexpr (written_struct<T>) {
-        if constexpr (struct_change<T>) {
-            if (!(lhs.removed_ == rhs.removed_)) {
-                return false;
-            }
-        }
-        return std::apply(
-            [&](const auto... member) { return (::hglrt::same_identity(lhs.*member, rhs.*member) && ...); },
-            fields<T>::members);
-    } else {
-        return lhs == rhs;
-    }
+    return detail::identical(lhs, rhs);
 }
 
 /// The comparison of `identified`: by `same_identity`.

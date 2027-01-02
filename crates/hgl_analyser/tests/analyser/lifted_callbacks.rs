@@ -58,21 +58,41 @@ fn a_value_function_fits_an_input_as_lifting_passes_it() {
 /// FN-17a lifts a value function and nothing else: a temporal function of
 /// a structural `Order` is no function of an `atomic<Order>` (FN-17b,
 /// TYPE-9), an operator that selects one is none either, and neither is a
-/// value function of another type.
+/// value function of another type. The type alone selects no candidate for a
+/// bare operator (GEN-5), and a written argument selects the temporal one.
 #[test]
 fn only_a_value_function_of_the_payload_is_lifted() {
-    for given in [
-        "fn refused(o: atomic<Order>) -> i64 => ap(node, o)\n",
-        "fn refused(o: atomic<Order>) -> i64 => ap(timed, o)\n",
-        "fn refused(o: atomic<Order>) -> i64 => ap(timed<Order>, o)\n",
-        "fn refused(o: atomic<Order>) -> i64 => ap(first, o)\n",
-        "fn refused(o: atomic<Order>) -> i64 => ap(fn(a: Order) => a.qty, o)\n",
-        "fn refused(o: rolling_window<i64, 3, 1>) -> i64 => windowed(qty, o)\n",
+    let mismatch = "type/type.mismatch";
+    for (given, code) in [
+        (
+            "fn refused(o: atomic<Order>) -> i64 => ap(node, o)\n",
+            mismatch,
+        ),
+        (
+            "fn refused(o: atomic<Order>) -> i64 => ap(timed, o)\n",
+            "operator/operator.no_candidate",
+        ),
+        (
+            "fn refused(o: atomic<Order>) -> i64 => ap(timed<Order>, o)\n",
+            mismatch,
+        ),
+        (
+            "fn refused(o: atomic<Order>) -> i64 => ap(first, o)\n",
+            mismatch,
+        ),
+        (
+            "fn refused(o: atomic<Order>) -> i64 => ap(fn(a: Order) => a.qty, o)\n",
+            mismatch,
+        ),
+        (
+            "fn refused(o: rolling_window<i64, 3, 1>) -> i64 => windowed(qty, o)\n",
+            mismatch,
+        ),
     ] {
         let checked = module(given);
         assert_eq!(checked.summary().len(), 1, "{given}{}", checked.report);
         assert!(
-            checked.summary()[0].contains("type/type.mismatch"),
+            checked.summary()[0].contains(code),
             "{given}{}",
             checked.report
         );

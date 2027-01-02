@@ -27,15 +27,21 @@
 //!
 //! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
 //! comparison is written as before.
+//!
+//! The order of two values of an abstract struct (OPS-14) is the library's
+//! `compare__S_S`, which sees the struct each holds as the program runs. The
+//! program's own `compare_` or `==` for a type it can reach is given to it,
+//! by that type ([`Emitter::parent_order`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, Expr, ExprKind};
 use hgl_analyser::{
-    DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
+    DeclarationKind, Detail, NamedKind, PartEquality, PartOrdering, Program, Role,
+    TestCandidateScope, Type,
 };
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::pieces::Used;
 
 use super::Emitter;
@@ -97,7 +103,9 @@ impl Emitter<'_> {
     /// TYPE-5, TYPE-8, FN-17, FN-20, UNIT-8, TYPE-4: a callback, guard
     /// or applied default can construct a leaf absent from the enclosing
     /// body. Record it on the piece that builds the value or connection.
-    pub(super) fn note_constructed_leaf(&mut self, ty: &Type) {
+    /// TIME-9a.1: a graph can wire an `ordinary` value as a constant, also of
+    /// a struct with no parameters (`struct_constants`).
+    pub(super) fn note_constructed_leaf(&mut self, ty: &Type, ordinary: bool) {
         if let Type::Named {
             module,
             declaration,
@@ -106,9 +114,15 @@ impl Emitter<'_> {
         } = ty
             && let Detail::Struct(read) = &self.program.modules[*module].details[*declaration]
             && !read.parents.is_empty()
-            && !read.generics.is_empty()
+            && (ordinary || !read.generics.is_empty())
             && let Some(key) = ty.identity()
         {
+            if ordinary {
+                self.piece.constants.made(&key, ty);
+            }
+            if read.generics.is_empty() {
+                return;
+            }
             self.piece
                 .constructed_leaves
                 .entry(key)
@@ -119,22 +133,21 @@ impl Emitter<'_> {
     /// TYPE-8, OPS-2: a box erases the selection for its whole value
     /// and every part. Copying an existing box erases nothing further.
     pub(super) fn check_boxed_equality(&mut self, ty: &Type, at: Location) -> bool {
-        if *ty == Type::Scalar(hgl_analyser::Scalar::Any) {
-            return true;
-        }
+        *ty == Type::Scalar(hgl_analyser::Scalar::Any) || self.check_erased_equality(ty, at)
+    }
+
+    /// [`Self::check_boxed_equality`], asked of an `any` too: one that is
+    /// compared, and not one that is copied.
+    fn check_erased_equality(&mut self, ty: &Type, at: Location) -> bool {
         let view = View {
-            scope: if self.program.modules[self.module].application || self.test.is_some() {
-                self.candidate_scope
-            } else {
-                self.candidate_scope.or(self.equality.shared)
-            },
+            scope: self.candidate_scope,
             module: self.module,
             test: self.test,
             reached: None,
             constructed: &[],
         };
-        if let Some(reason) = self.equality.box_refusal(ty, view) {
-            self.report_unsupported(at, reason);
+        if let Some(refusal) = self.equality.box_refusal(at, ty, view) {
+            self.record(refusal);
             return false;
         }
         self.piece.boxes.push((at, ty.clone()));
@@ -153,11 +166,18 @@ impl Emitter<'_> {
     }
 
     /// OPS-2, TST-1, UNIT-14: whether such a comparison may be the box's own
-    /// `==`: no candidate in view is declared for `any?` or `any`. Each entry
-    /// that reaches it asks again in its own view, as it does for a box.
-    pub(super) fn check_argument_boxes(&mut self, at: Location) -> bool {
+    /// `==`: no candidate in view is declared for the type compared. That is
+    /// `any` for two required boxes. Otherwise it is `any?`, whose payload is
+    /// compared by the `==` of `any`. Each entry that reaches it asks again
+    /// in its own view, as it does for a box.
+    pub(super) fn check_argument_boxes(&mut self, left: &Expr, right: &Expr) -> bool {
         let any = Type::Scalar(hgl_analyser::Scalar::Any);
-        self.check_boxed_equality(&Type::Nullable(Box::new(any)), at)
+        let compared = if left.ty == any && right.ty == any {
+            any
+        } else {
+            Type::Nullable(Box::new(any))
+        };
+        self.check_erased_equality(&compared, left.at)
     }
 }
 
@@ -211,8 +231,7 @@ pub(crate) struct Boxes<'a> {
     program: &'a Program,
     instances: &'a hgl_lower::instances::Instances,
     lookup: hgl_analyser::EqualityLookup<'a>,
-    shared: Option<TestCandidateScope>,
-    /// TYPE-3: declarations with descendants.
+    /// TYPE-3: abstract declarations, including those without known descendants.
     pub(super) parents: std::collections::HashSet<Owner>,
     applications: std::cell::OnceCell<Applications>,
 }
@@ -225,7 +244,6 @@ impl<'a> Boxes<'a> {
             program,
             instances: &lowered.instances,
             lookup: hgl_analyser::EqualityLookup::new(program),
-            shared: TestCandidateScope::shared(program),
             parents: super::composites::abstract_structs(program),
             applications: Default::default(),
         }
@@ -250,18 +268,16 @@ impl<'a> Boxes<'a> {
 
     /// TST-1, UNIT-14: replay the conversion in the calling entry's
     /// view. A test can introduce leaves even without a new candidate.
-    pub(crate) fn refusal(
-        &self,
-        piece: &super::Piece,
-        view: View<'_>,
-    ) -> Option<hgl_diagnostics::Diagnostic> {
-        piece.boxes.iter().find_map(|(at, ty)| {
-            self.box_refusal(ty, view)
-                .map(|reason| super::unsupported(*at, reason))
-        })
+    pub(crate) fn refusal(&self, piece: &super::Piece, view: View<'_>) -> Option<Diagnostic> {
+        piece
+            .boxes
+            .iter()
+            .find_map(|(at, ty)| self.box_refusal(*at, ty, view))
     }
 
-    fn box_refusal(&self, ty: &Type, view: View<'_>) -> Option<String> {
+    /// The refusal, at `at`, of a part of `ty` whose declared equality a box
+    /// does not keep in `view`.
+    fn box_refusal(&self, at: Location, ty: &Type, view: View<'_>) -> Option<Diagnostic> {
         let mut waiting = vec![(ty.clone(), hgl_analyser::EqualityPath::default())];
         let mut seen = Vec::new();
         while let Some((part, mut path)) = waiting.pop() {
@@ -269,12 +285,14 @@ impl<'a> Boxes<'a> {
                 continue;
             }
             if self.lookup.needs_equality_check(&part, view.scope) {
-                // An `any?` is never boxed whole: it is compared
-                // (`check_argument_boxes`).
-                if hgl_lower::types::is_nullable_any(ty) {
-                    return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).to_string());
+                // An `any` or an `any?` is never boxed whole: it is
+                // compared (`check_argument_boxes`).
+                if *ty == Type::Scalar(hgl_analyser::Scalar::Any)
+                    || hgl_lower::types::is_nullable_any(ty)
+                {
+                    return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).report(at));
                 }
-                return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).to_string());
+                return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).report(at));
             }
             let children = if let Type::Named {
                 module,
@@ -288,7 +306,7 @@ impl<'a> Boxes<'a> {
                 // growth prevents checking them, even on an implicit path.
                 if !path.enter((*module, *declaration), &part) {
                     return Some(
-                        reasons::with(&reasons::STORED_GENERIC_TYPE_LIMIT, &[]).to_string(),
+                        reasons::with(&reasons::STORED_GENERIC_TYPE_LIMIT, &[]).report(at),
                     );
                 }
                 self.leaves(&part, view)
@@ -312,20 +330,7 @@ impl<'a> Boxes<'a> {
     /// TST-1, GEN-13: a nested type argument or an enum member can
     /// name a private declaration even when the leaf itself is public.
     fn visible_type(&self, ty: &Type, view: View<'_>) -> bool {
-        !ty.any_part(
-            &|part| {
-                matches!(part, Type::Named { module, declaration, .. }
-                if !self.visible_name((*module, *declaration), view))
-            },
-            &|constant| match &constant.value {
-                hgl_analyser::ConstantValue::Type(ty) => !self.visible_type(ty, view),
-                hgl_analyser::ConstantValue::Member(member) => member
-                    .of
-                    .as_ref()
-                    .is_some_and(|of| !self.visible_name(of.declared, view)),
-                _ => false,
-            },
-        )
+        !ty.names_declaration(&|declared| !self.visible_name(declared, view))
     }
 
     /// TYPE-3: infer through every ancestor. Also include applications
@@ -530,6 +535,51 @@ impl Emitter<'_> {
         }
     }
 
+    /// OPS-14: `name`, the library's comparison of two values typed as the
+    /// abstract struct `parent`, given what the program declares for the types
+    /// that it reaches, with `scope`'s test candidates in view (TST-1): a
+    /// lambda of the two. `name` itself where it declares nothing for them.
+    /// `None` where one is not written, reported at `at`.
+    pub(super) fn parent_order(
+        &mut self,
+        name: String,
+        parent: &Type,
+        scope: Option<TestCandidateScope>,
+        at: Location,
+    ) -> Option<String> {
+        let instances = self.instances;
+        let mut declared = Vec::new();
+        for part in instances.part_orders(parent, scope) {
+            let ty = &part.ty;
+            let Some(named) = self.named_type(ty) else {
+                self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
+                return None;
+            };
+            let library = crate::runtime::NAMESPACE;
+            declared.push(match &part.by {
+                PartOrdering::Compared(call) => {
+                    let compared = self.unread_call(call, ty, ("lhs", "rhs"))?;
+                    format!(
+                        "::{library}::ordered_by<{named}>([](const auto& lhs, const auto& rhs) {{ return {compared}; }})"
+                    )
+                }
+                PartOrdering::Equal => {
+                    let mut comparison = Comparison::new(scope, at);
+                    let equal = self.part_equal(ty, ("lhs_0", "rhs_0"), &mut comparison)?;
+                    format!("::{library}::equal_by<{named}>({})", comparison.lambda(&equal))
+                }
+            });
+        }
+        if declared.is_empty() {
+            return Some(name);
+        }
+        let library = crate::runtime::NAMESPACE;
+        Some(format!(
+            "[](const auto& lhs, const auto& rhs) {{ static const ::{library}::declared_order declared[] = {{{}}}; return {name}(lhs, rhs, declared); }}",
+            declared.join(", ")
+        ))
+    }
+
     /// True where a part of `ty`, at any depth, has an equality the
     /// program declares, or none that is selected. One walk visits each
     /// type reachable from `ty` once, a type that holds itself included
@@ -540,6 +590,7 @@ impl Emitter<'_> {
         let mut reads = 0;
         parts_declare(
             self.program,
+            self.instances,
             comparison.scope,
             ty,
             &mut comparison.declares,
@@ -560,6 +611,14 @@ impl Emitter<'_> {
             PartEquality::Structural if self.declares_part(ty, comparison) => {
                 let helper = self.helper(ty, comparison)?;
                 Some(format!("{helper}({left}, {right})"))
+            }
+            // OPS-2, OPS-14: the held fields need the same candidates as
+            // a direct comparison of the two abstract values.
+            PartEquality::Plain if !self.instances.part_orders(ty, comparison.scope).is_empty() => {
+                let call =
+                    self.program
+                        .parent_equality_call(ty, comparison.scope, comparison.at)?;
+                self.unread_call(&call, ty, (left, right))
             }
             PartEquality::Plain | PartEquality::Structural => Some(format!("({left} == {right})")),
             PartEquality::Declared(answer) => {
@@ -670,8 +729,7 @@ impl Emitter<'_> {
     /// the comparison's test candidates make of it (TST-1). Each value is
     /// given as the candidate's parameter takes it: a fixed-size list's
     /// entries as a list (TYPE-10). `None` where the target does not
-    /// write it, reported at the comparison: a generic candidate, or one
-    /// with options.
+    /// write it, reported at the comparison: a candidate with options.
     fn declared_call(
         &mut self,
         answer: &Answer,
@@ -692,6 +750,25 @@ impl Emitter<'_> {
         let Some(call) = program.part_call(answer, ty, comparison.scope, at) else {
             return self.declined_part(*module, *declaration, at);
         };
+        let called = self.unread_call(&call, ty, (left, right))?;
+        if Some(*module) == program.core() {
+            // OPS-12: core's default `==` "reads the outcome" of the
+            // `compare_` it requires, here one the program declares.
+            return Some(format!("({called} == ::hglrt::CmpResult::equivalent)"));
+        }
+        Some(called)
+    }
+
+    /// The call `call` of a candidate the program declares, with `left` and
+    /// `right`, values of `ty`, for its two unread arguments. `None` where the
+    /// target does not write it, reported at the call.
+    fn unread_call(
+        &mut self,
+        call: &Expr,
+        ty: &Type,
+        (left, right): (&str, &str),
+    ) -> Option<String> {
+        let (program, at) = (self.program, call.at);
         let ExprKind::Call {
             callee, arguments, ..
         } = &call.kind
@@ -710,27 +787,19 @@ impl Emitter<'_> {
         for (parameter, value) in signature.parameters.iter().zip([left, right]) {
             given.push(match self.entries_list(&parameter.ty, ty) {
                 None => value.to_string(),
-                Some(Ok(list)) => from_entries(&list, value),
+                Some(Ok(list)) => from_entries(&list, value, ty),
                 Some(Err(list)) => {
                     self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[&list]));
                     return None;
                 }
             });
         }
-        let [left, right] = [&given[0], &given[1]];
-        if Some(*module) == program.core() {
-            // OPS-12: core's default `==` "reads the outcome" of the
-            // `compare_` it requires, here one the program declares.
-            return Some(format!(
-                "({called}({left}, {right}) == ::hglrt::CmpResult::equivalent)"
-            ));
-        }
-        Some(format!("{called}({left}, {right})"))
+        Some(format!("{called}({})", given.join(", ")))
     }
 
     /// The C++ name of the value candidate `callee` calls, which takes
-    /// two values and nothing more and has no generic parameters: its
-    /// instance where the call's test candidates make one (TST-1).
+    /// two values and nothing more: its instance where it is written by instance
+    /// (GEN-2) or the call's test candidates make one (TST-1).
     /// `None` for any other, reported at `at`.
     fn part_candidate(
         &mut self,
@@ -745,8 +814,7 @@ impl Emitter<'_> {
             program.modules[module].details.get(declaration),
             Some(Detail::Callable(signature)) if signature.parameters.len() == 2
         );
-        if !callee.generics().is_empty()
-            || !two
+        if !two
             || !matches!(
                 declared.kind,
                 DeclarationKind::Implementation(Role::Value, _)
@@ -833,7 +901,13 @@ fn all(each: &[String]) -> String {
 
 /// A value of an unsized list's C++ type `list`, built from the
 /// entries of `value`, a fixed-size list (TYPE-10).
-pub(super) fn from_entries(list: &str, value: &str) -> String {
+pub(super) fn from_entries(list: &str, value: &str, source: &Type) -> String {
+    if matches!(source, Type::Nullable(_)) {
+        // GEN-5d: evaluate the optional once, with no read of a missing payload.
+        return format!(
+            "[](const auto& entries_) -> {list} {{ if (!entries_) return ::std::nullopt; return {list}(::std::in_place, entries_->begin(), entries_->end()); }}({value})"
+        );
+    }
     format!(
         "[](const auto& entries_) {{ return {list}(entries_.begin(), entries_.end()); }}({value})"
     )
@@ -847,6 +921,7 @@ pub(super) fn from_entries(list: &str, value: &str) -> String {
 /// paths reach it and whether or not it holds itself.
 fn parts_declare(
     program: &Program,
+    instances: &hgl_lower::instances::Instances,
     scope: Option<TestCandidateScope>,
     ty: &Type,
     declares: &mut Vec<(Type, bool)>,
@@ -862,8 +937,8 @@ fn parts_declare(
         *reads += 1;
         for part in program.equality_parts(&next) {
             match program.part_equality(&part, scope) {
-                PartEquality::Plain => {}
-                PartEquality::Declared(_) | PartEquality::Unselected => {
+                PartEquality::Plain if instances.part_orders(&part, scope).is_empty() => {}
+                PartEquality::Plain | PartEquality::Declared(_) | PartEquality::Unselected => {
                     found = true;
                     break 'walk;
                 }
@@ -890,8 +965,7 @@ fn parts_declare(
 mod tests {
     use hgl_analyser::{CORE_FILES, NamedKind, ParsedFile, Type, analyse};
     use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use super::parts_declare;
@@ -917,11 +991,9 @@ mod tests {
         let mut trees = Vec::new();
         for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
             let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
+            let tree = parse_file(
                 &sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::default(),
                 &mut diagnostics,
@@ -962,6 +1034,7 @@ mod tests {
         let mut reads = 0;
         assert!(!parts_declare(
             &program,
+            &Default::default(),
             None,
             &named("S21"),
             &mut declares,
@@ -971,6 +1044,7 @@ mod tests {
         for name in ["S20", "S1", "S0"] {
             assert!(!parts_declare(
                 &program,
+                &Default::default(),
                 None,
                 &named(name),
                 &mut declares,

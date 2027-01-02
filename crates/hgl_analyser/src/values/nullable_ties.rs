@@ -43,7 +43,7 @@ use super::read_state::{
 };
 use super::requirement_solver::Tested;
 use super::requirements::{CandidateOption, category_disjunction, strip_null_where_resolved};
-use super::unification::{infer, type_pack};
+use super::unification::{atomic_result_input, infer, settle_atomic_result, type_pack};
 
 /// Whether `ty` is a `T?` or holds one, as `list<str?>` does. A read of
 /// a `T?` argument can change such an operand of a requirement.
@@ -417,7 +417,9 @@ fn bound_at_read(
     let generics = &declared.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     let requested = call.as_ref().and_then(|(place, _)| place.as_ref());
-    if let (Some(result), Some(place)) = (&declared.result, requested) {
+    let open =
+        requested.and_then(|place| Some((atomic_result_input(declared, place, &found)?, place)));
+    if let (Some(result), Some(place), None) = (&declared.result, requested, open) {
         infer_from_place(result, place, false, generics, &mut found);
     }
     // A value pack is bound by the operands it captures, each as read,
@@ -454,6 +456,17 @@ fn bound_at_read(
         let before = bound(&found);
         for (slot, read) in &operands {
             infer(&declared.parameters[*slot].ty, read, generics, &mut found);
+            if let Some((index, place)) = open
+                && found[index].is_some()
+            {
+                settle_atomic_result(declared, place, index, &mut found);
+            }
+        }
+        // As the trial has it: the place says what no operand did.
+        if let Some((index, place)) = open
+            && bound(&found) == before
+        {
+            settle_atomic_result(declared, place, index, &mut found);
         }
         if bound(&found) == before {
             break;
@@ -588,14 +601,17 @@ fn stripped_once_read(inner: &Type, supplied: &Type, as_read: &AsRead) -> Type {
             Some(read) => read.clone(),
             None => supplied.clone(),
         },
-        Type::Parameter { .. } | Type::Unknown => match substitute_within(inner, &as_read.map()) {
-            Type::Nullable(payload) => *payload,
-            Type::Parameter { .. }
-            | Type::PackMember { .. }
-            | Type::StripNull(_)
-            | Type::Unknown => supplied.clone(),
-            read => read,
-        },
+        Type::Parameter { .. } | Type::Unknown | Type::Hole => {
+            match substitute_within(inner, &as_read.map()) {
+                Type::Nullable(payload) => *payload,
+                Type::Parameter { .. }
+                | Type::PackMember { .. }
+                | Type::StripNull(_)
+                | Type::Unknown
+                | Type::Hole => supplied.clone(),
+                read => read,
+            }
+        }
         Type::Nullable(payload) => supplied_once_read(payload, supplied, as_read),
         shaped => supplied_once_read(shaped, supplied, as_read),
     }
@@ -1989,6 +2005,7 @@ impl Typer<'_> {
             &at_read.type_packs,
             (&given, trial.bound, &wanted),
             (widening, converting, true),
+            None,
         ) {
             Ok(true) => {}
             Ok(false) => return false,

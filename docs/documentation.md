@@ -18,7 +18,9 @@ declaration names at their binding site, parameter and generic bindings,
 strings and local initializer names stay plain. Both names of a dictionary
 iteration and list/pack comprehension bindings are local. Without an authored
 `Args:` section, the argument tables precede
-the comment's headed sections, including examples and rules. Exported declarations
+the comment's headed sections, including examples and rules. An `Args:` entry
+with no table row, such as the `path` of a service, is listed under its key
+before the section's prose. Exported declarations
 appear by default. Use `--private` to include the rest, named tests and any
 module or application `errors` block codes (ERR-16, SDOC-1, SDOC-10).
 
@@ -65,8 +67,7 @@ core prelude. Each interface lists its exported declarations. An
 operator lists its candidates with their own signatures, locations and
 comments, including candidates declared in another module. A candidate
 has `"exported": false` because it is reached through its operator
-(UNIT-3). An application's candidates appear only with `--private`, even
-when their operator is exported (UNIT-14). A member records the export
+(UNIT-3). A member records the export
 status of its containing type.
 `--private` also lists private declarations, named tests and module or
 application error codes (`errorCodes`). A declaration
@@ -143,10 +144,11 @@ version 2, and changes nothing else.
 - A comment with HGL fences includes an `examples` array in source order.
   Each entry has its `code`, its one-based `position` under `Examples:`
   (null outside those headings), and a `runnable` flag.
-- Only recognized `Args:` and `Type Args:` sections carry `entries` with
-  keys and descriptions. A missing description is an empty string.
-  `Requires:`, `Properties:` and a struct's `Args:` retain their text
-  while the specification settles how their keys are written.
+- `Args:`, `Type Args:`, `Requires:` and `Properties:` carry `entries`.
+  Use the requirement as written after `requires` (for example `N == 3:`)
+  and the operator property name (for example `associative:`). A missing
+  description is an empty string. Document each struct field directly
+  above it. A field name in the struct's `Args:` reports `doc.unknown_key` (SDOC-3).
 
 The JSON is indented with two spaces and ends with one LF. Source
 fragments and comments use LF for each LEX-15 line break. Generated

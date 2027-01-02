@@ -1,0 +1,23 @@
+module audit.required_box_equality
+
+# TYPE-8, OPS-2, GEN-8 (#4580): the equality declared below is for `any?`
+# alone. Two required boxes are compared by the equality of `any`, directly
+# and in a generic argument that leaves their values to the run.
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const TEXT: str = given<str>("a")
+const LEFT: any = NUMBER
+const RIGHT: any = TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+const fn same<const A: any, const B: any>() -> bool => flag<(A == B)>()
+
+test required_boxes_keep_their_own_equality {
+    impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
+    let direct = LEFT == RIGHT
+    assert !direct
+    assert !flag<(LEFT == RIGHT)>()
+    assert flag<(LEFT == LEFT)>()
+    assert flag<(LEFT != RIGHT)>()
+    assert !same<LEFT, RIGHT>()
+    assert same<LEFT, LEFT>()
+}

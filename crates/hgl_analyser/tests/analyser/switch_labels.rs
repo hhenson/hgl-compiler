@@ -48,6 +48,29 @@ fn missing_case_colon_preserves_parameter_resolution() {
     );
 }
 
+/// CTRL-6, LEX-10: a later arm still owns its return after a missing colon.
+#[test]
+fn missing_second_colon_keeps_the_arms_separate() {
+    let text = concat!(
+        "module m\n",
+        "const fn f(x: i64) -> i64 {\n",
+        "    switch x { case 1: return 1\n",
+        "        case 2\n",
+        "        return 2 }\n",
+        "    return 0\n",
+        "}\n",
+    );
+    let checked = check_broken(&[("m.hgl", text)]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    let Stmt::Switch { cases, .. } = &common::body(&checked, "f").statements[0] else {
+        panic!("expected the switch");
+    };
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        assert!(matches!(case.body.as_slice(), [Stmt::Return { .. }]));
+    }
+}
+
 /// LEX-7: 2^63 is out of range without a direct unary minus, including
 /// in a return recovered after a missing case colon.
 #[test]
@@ -391,6 +414,117 @@ fn one_instance_made_through_two_paths_reports_at_each_call() {
             "m.hgl:11:23 type/switch.duplicate_label CTRL-6",
         ]
     );
+}
+
+/// CTRL-6, GEN-7p, condition 3, ERR-9 (#5809): one outer call that leads to
+/// the same repeated label by two routes is told of it once, with both: two
+/// instances, one instance, and one that a longer route reaches later. A
+/// recursion is no route of its own.
+#[test]
+fn a_repeated_label_reached_by_two_routes_is_reported_once() {
+    let sink = |generics: &str| {
+        format!(
+            "const fn sink<{generics}>(x: i64) -> i64 {{\nswitch x {{\ncase K: return 1\n\
+             case 0: return 2\ndefault: return 3\n}}\n}}\n"
+        )
+    };
+    let wrapper =
+        |name: &str, body: &str| format!("const fn {name}<const K: i64>(x: i64) -> i64 {body}\n");
+    let two_instances =
+        sink("const K: i64, U") + &wrapper("both", "=> sink<K, i64>(x) + sink<K, str>(x)");
+    let left = sink("const K: i64") + &wrapper("left", "=> sink<K>(x)");
+    let right = wrapper("right", "=> sink<K>(x)");
+    let one_instance = format!("{left}{right}") + &wrapper("both", "=> left<K>(x) + right<K>(x)");
+    let longer = format!("{left}{right}")
+        + &wrapper("far", "=> right<K>(x)")
+        + &wrapper("both", "=> left<K>(x) + far<K>(x)");
+    let recursion = sink("const K: i64")
+        + &wrapper(
+            "both",
+            "{\nif x > 0 { return both<K>(x - 1) }\nreturn sink<K>(x)\n}",
+        );
+    for (source, named) in [
+        (
+            two_instances,
+            vec![("both<0>", 1), ("sink<0, i64>", 1), ("sink<0, str>", 1)],
+        ),
+        (
+            one_instance,
+            vec![
+                ("both<0>", 1),
+                ("left<0>", 1),
+                ("right<0>", 1),
+                ("sink<0>", 2),
+            ],
+        ),
+        (
+            longer,
+            vec![
+                ("both<0>", 1),
+                ("left<0>", 1),
+                ("far<0>", 1),
+                ("right<0>", 1),
+                ("sink<0>", 2),
+            ],
+        ),
+        (recursion, vec![("both<0>", 1), ("sink<0>", 1)]),
+    ] {
+        let checked = module(&format!(
+            "{source}const fn user(x: i64) -> i64 => both<0>(x)\n"
+        ));
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", "both<0>(x)")],
+            "{}",
+            checked.report
+        );
+        for (instance, calls) in named {
+            let made = format!("this call makes the instance `{instance}`");
+            assert_eq!(
+                checked.report.matches(&made).count(),
+                calls,
+                "{instance}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-6, GEN-7p, ERR-9 (#5809): two instances under one outer call reject
+/// the same written label, each for another earlier one. It is one error, which
+/// names both earlier labels and both instances.
+#[test]
+fn a_label_that_repeats_another_in_each_instance_is_reported_once() {
+    let checked = module(concat!(
+        "const fn sink<const K: i64, const J: i64>(x: i64) -> i64 {\n",
+        "    switch x {\n",
+        "        case K: return 1\n",
+        "        case J: return 2\n",
+        "        case 0: return 3\n",
+        "        default: return 4\n",
+        "    }\n",
+        "}\n",
+        "const fn both<const K: i64, const J: i64>(x: i64) -> i64 => sink<K, J>(x) + sink<J, K>(x)\n",
+        "const fn user(x: i64) -> i64 => both<0, 1>(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:33 type/switch.duplicate_label CTRL-6"],
+        "{}",
+        checked.report
+    );
+    let related = &checked.findings[0].related;
+    for (message, count) in [
+        ("first here", 2),
+        ("this call makes the instance `sink<0, 1>`", 1),
+        ("this call makes the instance `sink<1, 0>`", 1),
+    ] {
+        let found = related.iter().filter(|label| label.message == message);
+        assert_eq!(found.count(), count, "{message}: {}", checked.report);
+    }
 }
 
 /// CTRL-6, FN-20: an `expect` line each instance reads again does not

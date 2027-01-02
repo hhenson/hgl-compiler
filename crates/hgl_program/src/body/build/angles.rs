@@ -10,20 +10,24 @@ use hgl_source::Span;
 use super::{Lower, Origin, OriginId, TokenRole, TokenSite, form_of, tokens};
 use crate::body::owner::ComparisonOrder;
 use crate::body::terms::{Arm, Head, Input, Match, Primitive, StaticChoice, Term, TermId, Use};
+use crate::limits::{Budget, Limit, Limits};
 
 /// GEN-14: retained origins and work have separate bounds. Nested
 /// calls can visit a shared expression once per delimiter level. A
 /// chain of overlapping choices cannot visit it once per combination.
 struct Allowance {
-    origins: usize,
-    visits: usize,
+    origins: Budget,
+    visits: Budget,
 }
 
 impl Allowance {
     fn new(written: usize) -> Self {
+        let limits = Limits::DEFAULT;
+        let origins = limits.of(Limit::ChoiceOriginsPerNode) * written;
+        let visits = hgl_parser::Limits::DEFAULT.nesting * written;
         Self {
-            origins: 10_000 + 16 * written,
-            visits: 10_000 + hgl_parser::Limits::DEFAULT.nesting * written,
+            origins: limits.budget(Limit::ChoiceOrigins).and(origins as u64),
+            visits: limits.budget(Limit::ChoiceVisits).and(visits as u64),
         }
     }
 }
@@ -76,8 +80,14 @@ impl<'a> Angles<'a> {
         angles
     }
 
+    /// GEN-14c: the guard may stand in the argument list of the call
+    /// whose closer depends on it.
+    pub(super) fn guards_call(&self, node: &SyntaxNode) -> bool {
+        node.kind() == SyntaxKind::UndecidedConstructor || self.trials.decides_closer(node)
+    }
+
     fn add(&mut self, node: &SyntaxNode) {
-        if node.kind() != SyntaxKind::UndecidedConstructor || self.pending.contains(&node.span()) {
+        if !self.guards_call(node) || self.pending.contains(&node.span()) {
             return;
         }
         if let Some((entry, split)) = self.split(node) {
@@ -294,7 +304,7 @@ impl Lower<'_> {
         // Charge the larger preorder. Each side takes a fixed number
         // of passes, including indexing and recording the alternate.
         let written = self.body.origin(self.origin(slot)).written_node_count as usize;
-        left.visits = left.visits.checked_sub(written)?;
+        left.visits.spend(written as u64).ok()?;
         let key = |node: &SyntaxNode| (node.kind(), node.span());
         let common: HashMap<_, _> = slot
             .descendants()
@@ -306,7 +316,7 @@ impl Lower<'_> {
         let nodes = others.iter().flat_map(SyntaxNode::descendants);
         for (offset, node) in nodes.enumerate() {
             if offset >= written {
-                left.visits = left.visits.checked_sub(1)?;
+                left.visits.spend(1).ok()?;
             }
             let origin = common
                 .get(&key(&node))
@@ -320,7 +330,7 @@ impl Lower<'_> {
             // Charge each new node, each reference to an unchanged
             // subtree and each break in its stored preorder.
             if offset >= end || origin.is_none() || origin != next {
-                left.origins = left.origins.checked_sub(1)?;
+                left.origins.spend(1).ok()?;
             }
             if offset >= end
                 && let Some(id) = origin
@@ -357,7 +367,7 @@ impl Lower<'_> {
                 continue;
             };
             let shared = shared.next().unwrap();
-            if node.kind() == SyntaxKind::UndecidedConstructor {
+            if self.angles.guards_call(&node) {
                 runs.push(node.clone());
             }
             let at = if let Some(id) = shared {

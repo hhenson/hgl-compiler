@@ -9,11 +9,12 @@ its coupons. Both schedules must respect the market's holidays and weekends.
 
 - Calendar dates and tenors ([TYPE-2][types], [TYPE-17][types]).
 - A market calendar with a candidate of core's `business_day` and set
-  membership through `has` ([TEN-5][tenors], [COLL-3][collections]).
+  membership through `in` ([TEN-5][tenors], [EXPR-21][expressions], [COLL-6][collections]).
 - A configured `+` for business-day lags and coupon rolling
   ([EXPR-10][expressions], [TEN-6][tenors], [TEN-8][tenors]).
 - A list comprehension over a range ([EXPR-16][expressions],
   [EXPR-17][expressions]).
+- A property of a live date ([TYPE-2][types], [IDX-8][indexing]).
 - A value function lifted over trade dates ([FN-6][functions]), with
   value assertions and a replay test ([TST-3][tests], [TST-4][tests]).
 
@@ -28,14 +29,20 @@ export struct MarketCalendar {
     holidays: set<date>
 }
 
-# TEN-5, COLL-3: market holidays close days that Weekdays would leave open.
+# TEN-5, EXPR-21, COLL-6: market holidays close days that Weekdays would leave open.
 impl const fn business_day(calendar: MarketCalendar, day: date) -> bool =>
-    !has(calendar.holidays, day) && business_day(Weekdays(), day)
+    !(day in calendar.holidays) && business_day(Weekdays(), day)
 ```
 
 `@2026-12-23` is a date and `2B` is a tenor of two business days.
 The `calendar` option tells `+` which days to count. For the December 23
 trade, December 24 and December 29 are the next two open days.
+Adding a duration to a date starts at civil midnight, so the first
+settlement cutoff is 16:00 local time.
+
+```hgl
+const first_settlement_cutoff: civil_datetime = @2026-12-29 + 16h
+```
 
 ```hgl
 export const fn settles(traded: date, calendar: MarketCalendar, lag: tenor = 2B) -> date =>
@@ -52,7 +59,10 @@ the October 31 anchor, giving November 30.
 
 ```hgl
 export const fn coupon_dates(
-    first: date, interval: tenor, count: i64, calendar: MarketCalendar,
+    first: date,
+    interval: tenor,
+    count: i64,
+    calendar: MarketCalendar,
 ) -> list<date> =>
     [for i in 0..<count: first +{calendar: calendar, rolling_rule: Rolling.modified_following} i * interval]
 ```
@@ -66,6 +76,14 @@ hgraph limitation tracked in [hgl-compiler#1226][calendar-connection].
 ```hgl
 export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
     settles(traded, calendar)
+```
+
+A desk that bills by month needs the month of each trade. A property of a
+connection ticks each time the connection does, so two trades in December
+give 12 twice ([IDX-8][indexing]).
+
+```hgl
+export fn trade_month(traded: date) -> i64 => traded.month
 ```
 
 `sample_trades` publishes two trade dates, one second apart
@@ -116,5 +134,6 @@ ran examples.settlement_dates.replay on hgraph: 2 publications
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [sources]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tenors]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
+[indexing]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
 [collections]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [calendar-connection]: https://github.com/hhenson/hgl-compiler/issues/1226

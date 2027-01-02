@@ -37,6 +37,39 @@ fn an_accepted_program_is_written() {
     }
 }
 
+/// CTRL-5: what is written for a target depends on the command's limit, which
+/// may be lowered or raised past the default of 128.
+#[test]
+fn a_program_is_written_under_the_limits_of_the_command() {
+    let directory = scratch("limits");
+    let emitted = |passes: usize, limit: &[&str]| {
+        let source = write(
+            &directory,
+            "demo.hgl",
+            &format!(
+                "module demo\nfn found(key: bool) -> i64 {{\n    \
+                 for item in 0..<{passes} {{ if key {{ return item }} }}\n    \
+                 return -1\n}}\n"
+            ),
+        );
+        let out = directory.join("out");
+        let to = argument(&out);
+        let output = hgl(&[&["emit", source.as_str(), "--out", to.as_str()], limit].concat());
+        let written = out.exists();
+        let status = output.status.code();
+        let stderr = text(&output.stderr);
+        assert_eq!(status, Some(i32::from(!written)), "{limit:?}: {stderr}");
+        if written {
+            fs::remove_dir_all(&out).unwrap();
+        }
+        written
+    };
+    assert!(emitted(2, &[]));
+    assert!(!emitted(2, &["--returning-passes-limit", "1"]));
+    assert!(!emitted(129, &[]));
+    assert!(emitted(129, &["--returning-passes-limit", "129"]));
+}
+
 /// UNIT-11, TIME-5: an uncalled project node still has its hook, with
 /// no generated core header or translation unit.
 #[test]
@@ -182,13 +215,13 @@ fn nothing_is_written_for_what_cannot_be() {
     assert!(text(&output.stderr).contains("error[type/type.mismatch]"));
     assert!(!out.exists());
 
-    // A set of lists, whose element is no scalar, is not written yet.
+    // A set of dictionaries is not written yet.
     let unwritten = write(
         &directory,
         "unwritten.hgl",
         concat!(
             "module unwritten\n",
-            "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
+            "fn pass(value: set<dict<i64, bool>>) -> set<dict<i64, bool>> {\n",
             "    when { return value }\n",
             "}\n",
         ),
@@ -201,7 +234,7 @@ fn nothing_is_written_for_what_cannot_be() {
     );
     assert!(
         text(&output.stderr).contains(
-            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<set<bool>>` yet"
+            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<dict<i64, bool>>` yet"
         ),
         "{}",
         text(&output.stderr)

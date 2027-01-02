@@ -9,12 +9,15 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use hgl_value_rules::text;
 
 use super::{Compare, Reader, Value, Writer};
+use crate::Tolerance;
 use crate::stored::registered;
 
 /// Implement [`Value`] for a copyable scalar with `PartialEq`. Give its
 /// display name, version and qualified declaration name, then conversion
 /// to a word and checked conversion back, text appender, and optional
-/// key hash, comparison and text reader.
+/// key hash, comparison and text reader. After a `=>` comes how two are
+/// close, for a number ([`Value::close`]). After a `;` comes the appender of
+/// the literal, where that is not the text ([`Value::write_literal`]).
 ///
 /// Use the same qualified name across builds and providers of one
 /// declaration. Rust module paths omit local scopes (DESIGN §12).
@@ -45,7 +48,7 @@ macro_rules! scalar {
             $ty, $name, $version, $($args)*);
     };
     (@define $identity:expr, $ty:ty, $name:expr, $version:expr, $pack:expr, $unpack:expr, $print:expr,
-     $hash:expr, $order:expr, $parse:expr $(,)?) => {
+     $hash:expr, $order:expr, $parse:expr $(=> $close:expr)? $(; $literal:expr)? $(,)?) => {
         impl $crate::types::Value for $ty {
             const IDENTITY: &'static str = $identity;
             const NAME: &'static str = $name;
@@ -59,9 +62,15 @@ macro_rules! scalar {
             fn equal(&self, other: &Self) -> bool {
                 self == other
             }
+            $(fn close(&self, expected: &Self, within: &mut $crate::Tolerance) -> bool {
+                ($close)(within, *self, *expected)
+            })?
             fn write_text(&self, out: &mut String, _: bool) {
                 ($print)(out, *self)
             }
+            $(fn write_literal(&self, out: &mut String) {
+                ($literal)(out, *self)
+            })?
             fn write(&self, writer: &mut $crate::types::Writer<'_>) -> Option<()> {
                 writer.word(($pack)(*self))
             }
@@ -75,7 +84,8 @@ macro_rules! scalar {
     };
 }
 
-// Built-in types have canonical HGL identities independent of this module.
+// Built-in types have canonical HGL identities independent of this module. One
+// that is a number has how two are close after a `=>` (TST-4).
 macro_rules! builtin {
     ($ty:ty, $name:literal, $($args:tt)*) => {
         scalar!(@define $name, $ty, $name, $($args)*);
@@ -99,7 +109,7 @@ builtin!(
     text::i64_text,
     Some(key),
     Some(i64::partial_cmp),
-    Some(|s| s.parse().ok())
+    Some(|s| s.parse().ok()) => Tolerance::i64
 );
 builtin!(
     f64,
@@ -110,7 +120,7 @@ builtin!(
     text::f64_text,
     None,
     Some(f64::partial_cmp),
-    Some(|s| s.parse().ok())
+    Some(|s| s.parse().ok()) => Tolerance::f64
 );
 builtin!(
     bool,
@@ -128,7 +138,8 @@ builtin!(
     Some(|s| s.parse().ok())
 );
 
-// TYPE-2, OPS-2, FMT-5. Constructors check years and time of day.
+// TYPE-2, OPS-2, FMT-5. Constructors check years and time of day. The
+// literals of the first three are not their texts (LEX-11, LEX-12).
 builtin!(
     Date,
     "date",
@@ -138,7 +149,8 @@ builtin!(
     text::date_text,
     Some(key),
     Some(Date::partial_cmp),
-    None
+    None;
+    text::date_literal
 );
 builtin!(
     Time,
@@ -149,7 +161,8 @@ builtin!(
     text::time_text,
     Some(key),
     Some(Time::partial_cmp),
-    None
+    None;
+    text::time_literal
 );
 builtin!(
     DateTime,
@@ -160,7 +173,8 @@ builtin!(
     text::datetime_text,
     Some(key),
     Some(DateTime::partial_cmp),
-    None
+    None;
+    text::datetime_literal
 );
 builtin!(
     Duration,

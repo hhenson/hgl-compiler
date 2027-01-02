@@ -47,6 +47,25 @@ struct CheckedAnonymous {
     live_result: bool,
 }
 
+/// The place of one parameter in a direct call (FN-7).
+fn anonymous_slot((name, ty): &(TokenSite, Option<Type>)) -> Slot<'_> {
+    Slot {
+        configuration: false,
+        constant: false,
+        name: name.text.as_ref(),
+        ty: ty.clone().unwrap_or(Type::Unknown),
+        // UNIT-8: an omitted argument of a written nullable type is null.
+        required: !matches!(ty, Some(Type::Nullable(_))),
+        pack: None,
+        pack_bounds: (0, None),
+        written_out: None,
+        type_pack: None,
+        listed: false,
+        omits_null: false,
+        any_size: ty.as_ref().is_some_and(takes_any_size),
+    }
+}
+
 impl Typer<'_> {
     /// Keep an immutable value that later direct calls can read. A graph
     /// with no such call needs no additional constant evaluation.
@@ -149,7 +168,7 @@ impl Typer<'_> {
     /// the phase FN-17 gives it, and `direct_call` the site and arguments
     /// of a direct call (FN-7). Either is given its closed definition; a
     /// direct call's only where it is value code ([`Self::closes_direct`])
-    /// or a connection reaches it ([`Self::composes_direct`]).
+    /// or a graph composes it ([`Self::composes_direct`]).
     fn checked_anonymous(
         &mut self,
         function: &SourceUse,
@@ -173,7 +192,7 @@ impl Typer<'_> {
         let capture_keys_before = self.results.capture_key_reads().map_or(0, <[_]>::len);
         let first_local = mark.flow.locals().len();
         let immediate_values = direct_call
-            .filter(|_| self.modes.graph() && !self.modes.type_query())
+            .filter(|_| !composed && self.modes.graph() && !self.modes.type_query())
             .map(|(_, arguments)| {
                 let mut known = self
                     .anonymous_flow
@@ -207,6 +226,7 @@ impl Typer<'_> {
             reads: Vec::new(),
         });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
+            direct_only: direct_call.is_some() && !closes,
             immediate_values,
             immediate_calls: Vec::new(),
             lift,
@@ -250,17 +270,20 @@ impl Typer<'_> {
             {
                 typer.fixed_body(body, reported);
             }
-            let live_result = typer.modes.graph()
-                && !typer.modes.type_query()
-                && typer
-                    .anonymous_flow
-                    .as_ref()
-                    .zip(statements.as_deref())
-                    .is_some_and(|(scope, body)| {
-                        scope.immediate_values.as_deref().is_some_and(|known| {
-                            flow::result_is_live(typer, body, known, &scope.immediate_calls)
-                        })
-                    });
+            // FN-7: what a composed call gives is a connection, whatever
+            // its body returns.
+            let live_result = composed
+                || typer.modes.graph()
+                    && !typer.modes.type_query()
+                    && typer
+                        .anonymous_flow
+                        .as_ref()
+                        .zip(statements.as_deref())
+                        .is_some_and(|(scope, body)| {
+                            scope.immediate_values.as_deref().is_some_and(|known| {
+                                flow::result_is_live(typer, body, known, &scope.immediate_calls)
+                            })
+                        });
             typer.check_keyed_captures(keyed, capture_keys_before);
             if record_keys {
                 typer.results.finish_capture_keys(&mark.results);
@@ -271,9 +294,9 @@ impl Typer<'_> {
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
             // UNIT-8: a call not closed into a callee keeps none, so keep
             // the body for the cycle check. A dependency in an arm that never runs counts.
-            // FN-7, GEN-13d: an inferred local keeps no callable in
-            // the expression tree. Retain its checked body at the
-            // initializer so the instance walk can follow its calls.
+            // FN-7, GEN-13d: an operand whose place is not known keeps
+            // no callable in the expression tree. Retain its checked body
+            // where it is written so the instance walk can follow its calls.
             if typer.modes.holding_function() == Some(function.at())
                 && direct_call.is_none()
                 && specialization.is_none()
@@ -301,7 +324,8 @@ impl Typer<'_> {
             }
             let nested_call = direct_call
                 .filter(|_| {
-                    !needs_pack_inputs
+                    !composed
+                        && !needs_pack_inputs
                         && typer.modes.graph()
                         && !typer.modes.type_query()
                         && outer_knows_values
@@ -310,11 +334,7 @@ impl Typer<'_> {
                     let body = ImmediateCall {
                         first_local,
                         locals: typer.flow.locals().to_vec(),
-                        statements: if composed {
-                            statements.clone()?
-                        } else {
-                            statements.take()?
-                        },
+                        statements: statements.take()?,
                         nested_calls: std::mem::take(
                             &mut typer.anonymous_flow.as_mut()?.immediate_calls,
                         ),
@@ -350,7 +370,7 @@ impl Typer<'_> {
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
                         &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
-                        &|read| direct_call.is_some() && typer.takes_nullable_form(read),
+                        &|read| typer.reads_child_alone(read),
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -384,16 +404,19 @@ impl Typer<'_> {
         !self.modes.graph() && !self.modes.type_query()
     }
 
-    /// Whether a direct call given `arguments` is one of a graph's own that
-    /// a connection reaches: "A direct call in composition gives the
-    /// anonymous function kind `fn`" (FN-7). One given ordinary values alone
-    /// is still read as value code (#2448).
+    /// Whether a direct call given `arguments` composes a `fn`: "A direct
+    /// call in composition gives the anonymous function kind `fn`" (FN-7),
+    /// whatever it is given. An expression that must be a compile-time
+    /// constant is no composition (UNIT-13), and nor is a condition, which
+    /// reads only what is fixed (FN-20). In either, a connection among the
+    /// arguments is still read as one, so that it is reported.
     fn composes_direct(&self, arguments: &[Argument]) -> bool {
         self.in_composition()
             && !self.modes.type_query()
-            && arguments
-                .iter()
-                .any(|argument| self.category(&argument.value) == ValueCategory::Connection)
+            && (!(self.modes.compile_time() || self.modes.expecting())
+                || arguments
+                    .iter()
+                    .any(|argument| self.category(&argument.value) == ValueCategory::Connection))
     }
 
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter
@@ -410,29 +433,18 @@ impl Typer<'_> {
     ) -> (ExprKind, Type) {
         // FN-7: "A direct call in composition gives the anonymous function
         // kind `fn`. Elsewhere it gives it kind `const fn`."
-        self.callback_constructs(function, !self.modes.graph());
+        let value = !self.modes.graph() || self.modes.compile_time();
+        self.callback_constructs(function, value);
         if let Some(unread) = self.unread_pack_call(list) {
+            // FN-19: a composed call gives a connection even where the pack
+            // it waits for turns out to be empty.
+            if self.composes_direct(&[]) {
+                self.record_pack_connection(list.at(), true);
+            }
             return unread;
         }
         let mut parameters = self.anonymous_parameters(function);
-        let slots: Vec<_> = parameters
-            .iter()
-            .map(|(name, ty)| Slot {
-                configuration: false,
-                constant: false,
-                name: name.text.as_ref(),
-                ty: ty.clone().unwrap_or(Type::Unknown),
-                // UNIT-8: an omitted argument of a written nullable type is null.
-                required: !matches!(ty, Some(Type::Nullable(_))),
-                pack: None,
-                pack_bounds: (0, None),
-                written_out: None,
-                type_pack: None,
-                listed: false,
-                omits_null: false,
-                any_size: ty.as_ref().is_some_and(takes_any_size),
-            })
-            .collect();
+        let slots: Vec<_> = parameters.iter().map(anonymous_slot).collect();
         let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
         // FN-7, TYPE-12: check the value before inferring its parameter.
         for argument in &mut arguments {
@@ -448,7 +460,7 @@ impl Typer<'_> {
         let written = self.anonymous_result(function);
         // FN-7, FN-17c: with none written and none its place says, the body
         // gives the result, or none.
-        let infer_result = written.is_none() && expected.is_none_or(|ty| *ty == Type::Unknown);
+        let infer_result = written.is_none() && expected.is_none_or(|ty| ty.is_untold());
         let result = written
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
@@ -484,9 +496,11 @@ impl Typer<'_> {
         // captures, as it calls a static function argument (FN-17). A
         // later instance must still check a body that waits for pack
         // inputs, even though the direct anonymous call then has no
-        // representation (CTRL-16), as a graph's direct call given
-        // ordinary values alone has none (#2448).
+        // representation (CTRL-16).
         let callee = if needs_pack_inputs {
+            if composed {
+                self.record_pack_connection(at, true);
+            }
             Callee::DeferredPackCall
         } else if live_result && result.is_some() && definition.is_none() {
             // FN-7, FN-17c: a bare return is read as live while the result
@@ -531,6 +545,7 @@ impl Typer<'_> {
                     pack_pass_keys: self.anonymous_pass_keys(),
                     ..Default::default()
                 },
+                given: false,
             }))
         } else if result.is_none() {
             // FN-7, FN-17c: a graph's call that keeps no callee still
@@ -572,8 +587,8 @@ struct Around {
 }
 
 /// ERR-14, FN-14, TIME-9: a checked read or a child operation needs the
-/// parent's endpoint. A plain whole read in a direct call has no checked
-/// wrapper, but taking its parent by value would read unused fields too.
+/// parent's endpoint. A plain read of a child has no checked wrapper, but
+/// taking its parent by value would read the children not asked for too.
 fn child_capture_root<'a>(
     expression: &'a Expr,
     first: LocalId,
@@ -618,6 +633,7 @@ fn close(
     packed_type: &dyn Fn(LocalId, &PackKey) -> Option<Type>,
     checked_projection: &dyn Fn(&Expr) -> bool,
 ) -> AnonymousDefinition {
+    super::held_entries::read_held_entries(&mut body.statements, &body.locals);
     let mut captures = Vec::new();
     let mut packed: Vec<(LocalId, PackKey, Type)> = Vec::new();
     // An entry read as an endpoint anywhere in the body is captured as one,
@@ -662,7 +678,7 @@ fn close(
                     endpoints.insert(*local);
                 }
             }
-            ExprKind::PackEntry { pack, key } => capture_entry(*pack, key, &expression.ty),
+            ExprKind::PackEntry { pack, key, .. } => capture_entry(*pack, key, &expression.ty),
             ExprKind::Endpoint {
                 inputs: Some(locals),
                 ..
@@ -683,7 +699,7 @@ fn close(
                         ExprKind::EndpointOf(local) if *local < first && Some(*local) != out => {
                             endpoints.insert(*local);
                         }
-                        ExprKind::PackEntry { pack, key } => {
+                        ExprKind::PackEntry { pack, key, .. } => {
                             asks_entry = true;
                             capture_entry(*pack, key, &Type::Endpoint(Box::new(input.ty.clone())));
                         }
@@ -695,7 +711,7 @@ fn close(
                 Some(ExprKind::Local(local) | ExprKind::Narrowed(local)) if *local < first => {
                     endpoints.insert(*local);
                 }
-                Some(ExprKind::PackEntry { pack, key }) => {
+                Some(ExprKind::PackEntry { pack, key, .. }) => {
                     if let Some(ty) = packed_type(*pack, key) {
                         capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
                     }
@@ -764,7 +780,15 @@ fn inputs_first(
         .chain(lifted.iter().map(|child| child.input))
         .chain(captures.iter().copied())
         .chain(ordinary_locals..body.locals.len())
-        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
+        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)))
+        // ERR-14: an enclosing `let` that holds a captured input, whose name
+        // an instance may read here again.
+        .chain((0..first).filter(|&local| {
+            let Some(crate::hir::Held::Input(at)) = &body.locals[local].holds else {
+                return false;
+            };
+            captures.iter().any(|&held| body.locals[held].at == *at)
+        }));
     body.locals = order
         .enumerate()
         .map(|(new, old)| {
@@ -931,7 +955,7 @@ fn materialize_pack_captures(
     };
     walk_statements_mut(&mut body.statements, &mut |expression| {
         let callee = match &mut expression.kind {
-            ExprKind::PackEntry { pack, key } => {
+            ExprKind::PackEntry { pack, key, .. } => {
                 if let Some(local) = entry(*pack, key) {
                     let endpoint = matches!(packed[local - start].2, Type::Endpoint(_));
                     expression.kind = if endpoint {
@@ -956,6 +980,14 @@ fn materialize_pack_captures(
                     true
                 }
             });
+        }
+    });
+    // ERR-12: a capture that is a value is narrowed by its name, as any local is.
+    walk_statements_mut(&mut body.statements, &mut |expression| {
+        if let ExprKind::PresentChild(read) = &expression.kind
+            && let ExprKind::Local(local) = read.kind
+        {
+            expression.kind = ExprKind::Narrowed(local);
         }
     });
     pack_captures

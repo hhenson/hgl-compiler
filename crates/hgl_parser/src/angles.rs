@@ -16,7 +16,9 @@ use crate::{HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 
 /// A probe's significant token range and whether its context admits
 /// another expression after a comma (GEN-14).
-pub(crate) type RangeKey = (usize, usize, bool);
+/// The last flag distinguishes a shorter call from a comparison
+/// starting at the same name.
+pub(crate) type RangeKey = (usize, usize, bool, bool);
 
 /// Successful probes before event replay.
 pub(crate) type Trials = HashMap<RangeKey, Trial>;
@@ -24,6 +26,8 @@ pub(crate) type Trials = HashMap<RangeKey, Trial>;
 /// A comma can belong to this reading or to another undecided run
 /// exposed only under this reading (GEN-14, EXPR-9).
 pub(crate) struct Trial {
+    /// GEN-14c: the name and end of the nested call deciding the closer.
+    pub(crate) nested_call: Option<(usize, usize)>,
     pub(crate) events: Vec<Event>,
     pub(crate) split: bool,
     /// Runs exposed by this comparison at the same delimiter level.
@@ -47,7 +51,11 @@ impl Trial {
 /// Comparison fragments indexed by the run's byte range and comma
 /// context. The same bytes may occur in two different trials.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Comparisons(pub(crate) HashMap<(Span, bool), (GreenNode, bool)>);
+pub struct Comparisons(
+    pub(crate) HashMap<(Span, bool), (GreenNode, bool)>,
+    // GEN-14c: nested call span to enclosing call span and shorter reading.
+    pub(crate) HashMap<Span, (Span, GreenNode)>,
+);
 
 /// GEN-14: two expressions with the same byte range. The original
 /// undecided name may be several operators below the fork.
@@ -63,23 +71,39 @@ pub struct Fork {
 
 impl Comparisons {
     pub(crate) fn build(input: &Input<'_>, file: FileId, limits: Limits, trials: Trials) -> Self {
-        Self(
-            trials
-                .into_iter()
-                .map(|((start, end, comma_list), trial)| {
-                    let span = Span::new(input.span(start).start, input.span(end - 1).end);
-                    let fragment = event::replay(
-                        input,
-                        &trial.events,
-                        limits.tree_depth,
-                        Some(start),
-                        file,
-                        &mut Vec::new(),
-                    );
-                    ((span, comma_list), (fragment, trial.may_split()))
-                })
-                .collect(),
-        )
+        let mut readings = Self::default();
+        let span = |start, end: usize| Span::new(input.span(start).start, input.span(end - 1).end);
+        for ((start, end, comma_list, _), trial) in trials {
+            let fragment = event::replay(
+                input,
+                &trial.events,
+                limits.tree_depth,
+                Some(start),
+                file,
+                &mut Vec::new(),
+            );
+            let outer = span(start, end);
+            if let Some((name, after)) = trial.nested_call {
+                readings.1.insert(span(name, after), (outer, fragment));
+            } else {
+                readings
+                    .0
+                    .insert((outer, comma_list), (fragment, trial.may_split()));
+            }
+        }
+        readings
+    }
+
+    /// GEN-14c: whether resolving this call's name can change the closer
+    /// of the generic argument list around it.
+    pub fn decides_closer(&self, run: &SyntaxNode) -> bool {
+        // EXPR-16, GEN-3: restrict_runs settles the enclosing call in
+        // additive positions, leaving the inner call intact.
+        run.kind() == K::TypedConstructor
+            && self.1.get(&run.span()).is_some_and(|(outer, _)| {
+                run.ancestors()
+                    .any(|node| node.kind() == K::UndecidedConstructor && node.span() == *outer)
+            })
     }
 
     fn trial(&self, run: &SyntaxNode) -> Option<&(GreenNode, bool)> {
@@ -93,7 +117,7 @@ impl Comparisons {
     /// GEN-14: the whole entry a comma can reach in a call or aggregate
     /// without changing the enclosing form. A nested trial can expose it.
     pub fn splitting_entry(&self, run: &SyntaxNode) -> Option<SyntaxNode> {
-        if !self.trial(run)?.1 {
+        if self.decides_closer(run) || !self.trial(run)?.1 {
             return None;
         }
         let slot = comma_operand(run);
@@ -108,6 +132,8 @@ impl Comparisons {
     /// GEN-14: return only the written entry and the list fragment that
     /// replaces it, including its own commas. The fragment can still be
     /// one entry when a nested trial is what exposes the comma.
+    /// `None` where an operator stands around a bare lambda, `[!fn(x) => ...]`,
+    /// which FN-10 refuses: only an argument has a label or spread to keep.
     pub fn entry_fork(&self, run: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
         let entry = self.splitting_entry(run)?;
         let (slot, fragment, _) = self.join(run)?;
@@ -117,7 +143,9 @@ impl Comparisons {
                 list.green().kind(),
                 fragment.children().map(|child| child.to_owned()),
             )
-        } else if slot.parent().as_ref() == Some(&entry) {
+        } else if matches!(entry.kind(), K::Arg | K::PackSpreadArg)
+            && slot.parent().as_ref() == Some(&entry)
+        {
             argument_entries(&entry, &slot, fragment)
         } else {
             return None;
@@ -130,7 +158,17 @@ impl Comparisons {
     /// Complete the operators and arrows before deciding whether to
     /// materialize the surrounding expression or just the local entries.
     fn join(&self, run: &SyntaxNode) -> Option<(SyntaxNode, GreenNode, bool)> {
-        let (mut fragment, mut may_split) = self.trial(run)?.clone();
+        let (mut slot, mut fragment, mut may_split) = if self.decides_closer(run) {
+            let (outer, fragment) = self.1.get(&run.span())?;
+            let slot = run.ancestors().find(|node| node.span() == *outer)?;
+            (slot, fragment.clone(), false)
+        } else {
+            if run.kind() != K::UndecidedConstructor {
+                return None;
+            }
+            let (fragment, split) = self.trial(run)?;
+            (run.clone(), fragment.clone(), *split)
+        };
         if in_slice_part(run) {
             if is_split(&fragment) {
                 return None;
@@ -138,7 +176,6 @@ impl Comparisons {
             // EXPR-35: no nested run may split a second `::` here.
             may_split = false;
         }
-        let mut slot = run.clone();
         while let Some(parent) = slot.parent() {
             let left = parent.kind() != K::UnaryExpr && parent.first_child()? == slot;
             let tier = match parent.kind() {
@@ -472,7 +509,14 @@ fn precedence(node: &SyntaxNode) -> Option<u8> {
     }
     node.children_with_tokens()
         .filter_map(|element| element.into_token())
-        .find_map(|token| binary_tier(token.kind()))
+        .find_map(|token| {
+            // EXPR-21: the contextual operator has the tier of `<`.
+            if token.kind() == K::Ident && token.text() == "in" {
+                binary_tier(K::Lt)
+            } else {
+                binary_tier(token.kind())
+            }
+        })
 }
 
 /// EXPR-2: only the first comparison inherits a label or spread.
@@ -547,30 +591,56 @@ fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, Gre
     Some((parent, replacement))
 }
 
-/// GEN-14, CTRL-10, EXPR-9: the brace probe reads a list before
-/// the second statement establishes that the braces hold a block.
-#[test]
-fn list_probe_and_block_keep_distinct_comparison_trials() {
+/// What `text` parses to as statements, its first matching run and
+/// what the lexer and the parser reported.
+#[cfg(test)]
+fn first_run(
+    text: &str,
+    matches: impl Fn(&Comparisons, &SyntaxNode) -> bool,
+) -> (crate::Parse, SyntaxNode, hgl_diagnostics::Diagnostics) {
     let mut sources = hgl_source::SourceMap::new();
-    let file = sources
-        .add("block.hgl", "let x = { a<b<c,d>(e)>(f)\ntrue }\n")
-        .unwrap();
+    let file = sources.add("angles.hgl", text).unwrap();
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = crate::parse(
+    let parsed = crate::parse_file(
         &sources,
         file,
-        &tokens,
         crate::Entry::Statements,
         Limits::default(),
         &mut diagnostics,
     );
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let run = parsed
         .syntax()
         .descendants()
-        .find(|n| n.kind() == K::UndecidedConstructor)
+        .find(|node| matches(&parsed.comparisons, node))
         .unwrap();
+    (parsed, run, diagnostics)
+}
+
+/// GEN-14c, LEX-27: the two calls occupy the same bytes as the
+/// comparison. Its left operand stops before the second greater-than.
+#[test]
+fn the_inner_name_can_leave_the_second_closer_for_a_comparison() {
+    let (parsed, run, diagnostics) =
+        first_run("let x = f<n<3>() >(y)\n", Comparisons::decides_closer);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(run.to_string(), "n<3>()");
+    let fork = parsed.comparisons.fork(&run).unwrap();
+    assert_eq!(fork.constructor.to_string(), "f<n<3>() >(y)");
+    assert_eq!(fork.comparison.kind(), K::BinaryExpr);
+    assert_eq!(
+        fork.comparison.first_child().unwrap().to_string(),
+        "f<n<3>()"
+    );
+}
+
+/// GEN-14, CTRL-10, EXPR-9: the brace probe reads a list before
+/// the second statement establishes that the braces hold a block.
+#[test]
+fn list_probe_and_block_keep_distinct_comparison_trials() {
+    let (parsed, run, diagnostics) = first_run("let x = { a<b<c,d>(e)>(f)\ntrue }\n", |_, node| {
+        node.kind() == K::UndecidedConstructor
+    });
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let trials = &parsed.comparisons;
     assert!(trials.0[&(run.span(), true)].1);
     assert!(!trials.0[&(run.span(), false)].1);
@@ -581,4 +651,24 @@ fn list_probe_and_block_keep_distinct_comparison_trials() {
             .descendants()
             .any(|n| n.kind() == K::TypedConstructor)
     );
+}
+
+/// FN-10: an operator around a bare lambda is refused, and is no argument
+/// that the split entries can be wrapped in, under one operator or several.
+#[test]
+fn an_operator_around_a_lambda_is_no_argument() {
+    let entry = |text: &str| {
+        let (parsed, run, diagnostics) =
+            first_run(text, |_, node| node.kind() == K::UndecidedConstructor);
+        let fork = parsed.comparisons.entry_fork(&run);
+        (diagnostics.is_empty(), fork.map(|(_, list)| list.kind()))
+    };
+    for operand in ["!", "!!", "1 + "] {
+        let text = format!("let x = [{operand}fn(x: i64) => a<b, c>(d)]\n");
+        assert_eq!(entry(&text), (false, None), "{text}");
+    }
+    let bare = "let x = [fn(x: i64) => a<b, c>(d)]\n";
+    assert_eq!(entry(bare), (true, Some(K::SequenceExpr)));
+    let argument = "f(fn(x: i64) => a<b, c>(d))\n";
+    assert_eq!(entry(argument), (true, Some(K::ArgList)));
 }

@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path};
 
 use hgl_analyser::denied::Denied;
 use hgl_driver::cases::Action;
+pub(super) use hgl_driver::digest::file_digest;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use super::build::{
     CORE_WRAPPER, Workspace, application_target, test_target_stem, write_if_changed,
 };
 use super::plan::Program;
-use super::providers::{Files, Root};
+use super::providers::{Files, Names, Root};
 use crate::LimitArgs;
 use crate::replace::Replacements;
 
@@ -202,7 +203,11 @@ impl PreviousBuild {
     /// The complete case inventory for an active snapshot, even if only
     /// some of its test executables were built.
     pub(super) fn test_inventory(&self, key: &str) -> Option<&Program> {
-        if self.active && self.stamp.key == key && self.stamp.has_case_sites() {
+        if self.active
+            && self.stamp.key == key
+            && self.stamp.has_case_sites()
+            && self.stamp.program.rejection_owners.is_some()
+        {
             self.stamp
                 .program
                 .tests
@@ -496,9 +501,15 @@ impl Stamp {
         // TST-13, TST-14: ordinary commands must check rejection owners
         // omitted by a test build, whatever their recorded outcome.
         if match request {
-            Request::Build(want_tests) => want_tests != tests.is_some(),
-            Request::Named(_) => tests.is_none(),
-            Request::Run(_) => cases.iter().any(|case| case.kind == CaseKind::Rejection),
+            Request::Build(want_tests) => {
+                want_tests != tests.is_some()
+                    || want_tests && self.program.rejection_owners.is_none()
+            }
+            Request::Named(_) => tests.is_none() || self.program.rejection_owners.is_none(),
+            Request::Run(_) => self.program.rejection_owners.as_ref().map_or_else(
+                || cases.iter().any(|case| case.kind == CaseKind::Rejection),
+                |owners| !owners.is_empty(),
+            ),
         } {
             return false;
         }
@@ -726,7 +737,10 @@ impl Stamp {
                 units: Vec::new(),
                 applications: Vec::new(),
                 tests: None,
+                rejection_owners: None,
+                rejections: Vec::new(),
                 warnings: Default::default(),
+                build_owner_warnings: None,
             },
         });
         let names: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -782,10 +796,12 @@ fn remove(path: &Path) -> Result<(), String> {
 /// The build key, over source and compiler content in a framed sequence.
 /// Named selectors and other run-only controls are independent of it.
 /// `sources` holds each file's name and bytes, and `roots` each file's root.
+/// `names` has the library names of each file's manifest.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn key(
+pub(super) fn key<'a>(
     sources: &[(String, Vec<u8>)],
     roots: impl Iterator<Item = Root>,
+    names: impl Iterator<Item = Names<'a>>,
     providers: &Files,
     limits: LimitArgs,
     denied: &[Denied],
@@ -810,6 +826,17 @@ pub(super) fn key(
     add(optimisation.name().as_bytes());
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
+    // FN-17, CTRL-5: they decide which instances and graphs are written.
+    let callable = limits.lowering.callable;
+    for limit in [
+        callable.size,
+        callable.total,
+        callable.depth,
+        callable.growth,
+        limits.lowering.returning_passes,
+    ] {
+        add(&(limit as u64).to_le_bytes());
+    }
     // A build made without a check says nothing of what the check denies, so
     // a command that asks for it reads the program again.
     let denied = Denied::ALL.iter().filter(|check| denied.contains(check));
@@ -834,6 +861,16 @@ pub(super) fn key(
         };
         add(&[kept]);
         add(root.as_bytes());
+    }
+    // LIB-16: a hit skips the source loader's ownership check.
+    for scope in names {
+        add(scope.library.unwrap_or_default().as_bytes());
+        for names in scope.sets {
+            add(&(names.len() as u64).to_le_bytes());
+            for name in names {
+                add(name.as_bytes());
+            }
+        }
     }
     // NATIVE-7: what a provider is compiled from. Which modules have one is
     // not known before the program is read, so every tree's files count.
@@ -876,19 +913,6 @@ fn compiler() -> Result<blake3::Hash, String> {
     file_digest(&path).map_err(|error| format!("cannot read the compiler executable: {error}"))
 }
 
-pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer)?;
-        if length == 0 {
-            return Ok(hash.finalize());
-        }
-        hash.update(&buffer[..length]);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,7 +950,10 @@ mod tests {
             units: vec![],
             applications: vec![],
             tests: None,
+            rejection_owners: None,
+            rejections: Vec::new(),
             warnings: Default::default(),
+            build_owner_warnings: None,
         };
         let save = |wrapper: Option<&str>| {
             let history = PreviousBuild::read(&workspace);
@@ -1035,10 +1062,11 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let denied_key = |root: &Root, denied: &[Denied]| {
+        let limited_key = |root: &Root, scope: Names<'_>, denied: &[Denied], lowering| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
+                lowering,
             };
             let replacements = Replacements {
                 application: None,
@@ -1048,6 +1076,7 @@ mod tests {
             super::key(
                 &sources,
                 std::iter::once(root.clone()),
+                std::iter::once(scope),
                 &Files::default(),
                 limits,
                 denied,
@@ -1059,6 +1088,21 @@ mod tests {
             )
             .unwrap()
         };
+        let scoped_key = |root: &Root, scope: Names<'_>, denied: &[Denied]| {
+            limited_key(root, scope, denied, hgl_lower::Limits::default())
+        };
+        let none = BTreeSet::new();
+        let named_key = |root: &Root, names: &BTreeSet<String>, denied: &[Denied]| {
+            scoped_key(
+                root,
+                Names {
+                    library: None,
+                    sets: [names, &none, &none],
+                },
+                denied,
+            )
+        };
+        let denied_key = |root: &Root, denied: &[Denied]| named_key(root, &none, denied);
         let key = |root: &Root| denied_key(root, &[]);
         let roots = [
             Ok("a".to_string()),
@@ -1070,9 +1114,53 @@ mod tests {
         assert_eq!(keys.len(), roots.len());
         assert_eq!(key(&roots[0]), key(&roots[0]));
 
+        // LIB-12: nor is one made while the manifest named another library.
+        let named = BTreeSet::from(["std".to_string()]);
+        assert_ne!(named_key(&roots[0], &named, &[]), key(&roots[0]));
+
+        // LIB-16: a new owner or even a source-less transitive library
+        // can reject an unchanged module.
+        for scope in [
+            Names {
+                library: Some("pricing"),
+                sets: [&none; 3],
+            },
+            Names {
+                library: None,
+                sets: [&none, &none, &named],
+            },
+        ] {
+            assert_ne!(scoped_key(&roots[0], scope, &[]), key(&roots[0]));
+        }
+
+        // FN-17, CTRL-5: nor is one made under another limit of lowering.
+        let changes: [fn(&mut hgl_lower::Limits); 5] = [
+            |limits| limits.callable.size += 1,
+            |limits| limits.callable.total += 1,
+            |limits| limits.callable.depth += 1,
+            |limits| limits.callable.growth += 1,
+            |limits| limits.returning_passes += 1,
+        ];
+        for change in changes {
+            let mut lowering = hgl_lower::Limits::default();
+            change(&mut lowering);
+            let scope = Names {
+                library: None,
+                sets: [&none; 3],
+            };
+            let limited = limited_key(&roots[0], scope, &[], lowering);
+            assert_ne!(limited, key(&roots[0]));
+        }
+
         // A build made without `--deny` is not reused for one with it.
         let denied = denied_key(&roots[0], &[Denied::DebugPrint]);
         assert_ne!(denied, key(&roots[0]));
         assert_eq!(denied, denied_key(&roots[0], &[Denied::DebugPrint; 2]));
+        // Nor is one made with another check.
+        let documented = denied_key(&roots[0], &[Denied::MissingDocs]);
+        assert_ne!(documented, key(&roots[0]));
+        assert_ne!(documented, denied);
+        let both = denied_key(&roots[0], &Denied::ALL);
+        assert!(both != denied && both != documented);
     }
 }

@@ -9,22 +9,13 @@ use pulldown_cmark::{Event, Tag, TagEnd};
 use super::common::workspace;
 use super::markdown::{markdown, markdown_in, read_text};
 
-/// Splits a rule ID into its family and number, e.g. `LEX-8` into `("LEX", 8)`.
-pub fn rule_parts(text: &str) -> Option<(&str, u32)> {
-    let (family, number) = text.split_once('-')?;
-    if family.is_empty()
-        || !family.bytes().all(|b| b.is_ascii_uppercase())
-        || !number.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((family, number.parse().ok()?))
-}
+#[path = "rule_head.rs"]
+pub mod rule_head;
+pub use rule_head::rule_parts;
 
 /// Rule IDs in prose or source comments, as whole words.
 pub fn rule_shaped(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .filter(|piece| rule_parts(piece).is_some())
+    rule_head::words(text).filter(|piece| rule_parts(piece).is_some())
 }
 
 /// Rules and their defining chapters, read once per test program.
@@ -86,14 +77,11 @@ pub(crate) fn read_chapter(chapter: &Path, text: &str, rules: &mut BTreeMap<Stri
                     continue;
                 }
                 let id = head.trim_end_matches('.');
-                let prefix = text[..range.start].rsplit('\n').next().unwrap();
+                let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
                 assert!(
-                    rule_parts(id).is_some()
-                        && prefix == "- "
-                        && text[range.clone()] == format!("**{id}.**")
-                        && text[range.end..]
-                            .strip_prefix(' ')
-                            .is_some_and(|s| s.starts_with(|c: char| !c.is_whitespace())),
+                    range.start == start + 2
+                        && rule_head::canonical(&text[start..]) == Some(id)
+                        && text[range] == format!("**{id}.**"),
                     "{}:{line}: expected `- **ID.** text`, found {head}",
                     chapter.display()
                 );

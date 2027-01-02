@@ -7,6 +7,7 @@ use super::*;
 use crate::body::terms::Operand;
 use crate::hir::dictionary_entries;
 use crate::values::Written;
+use crate::values::lifting::no_else_type;
 use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
@@ -32,11 +33,14 @@ impl<'a> Typer<'a> {
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
                     // TYPE-14: a parameter's `?` that marks omission is
                     // no part of what it takes.
-                    let (left, right) = (left.omission_removed(), right.omission_removed());
+                    let (left, right) = (self.omission_removed(left), self.omission_removed(right));
                     if matches!(left_place, Place::Generic(_))
                         && matches!(right_place, Place::Generic(_))
                         && let Some(node) = &argument.node
-                        && node.view().ungrouped().aggregate().is_some()
+                        // GEN-5l.6: a requirement may carry the first candidate's
+                        // fitted type. A bare member has no nullable type of its own.
+                        && (node.view().ungrouped().aggregate().is_some()
+                            || node.view().ungrouped().implied())
                     {
                         return order.and(option_entry_match(node.view(), left, right));
                     }
@@ -213,9 +217,13 @@ impl<'a> Typer<'a> {
                     |order, branch| {
                         order.and(if constructed_or_tagged(branch) {
                             // A constructor here is compared by its fields as
-                            // they were read, without what is written.
-                            let node =
-                                node.filter(|_| !matches!(branch.kind, ExprKind::Construct { .. }));
+                            // the direct one is, with what it writes in them.
+                            let node = match branch.kind {
+                                ExprKind::Construct { .. } => {
+                                    node.and_then(|node| written_value(node, branch.at))
+                                }
+                                _ => node,
+                            };
                             self.aggregate_entry_match((branch, alone), node, left, right, widening)
                         } else {
                             alone_match(alone.unwrap_or(&branch.ty), left, right)
@@ -286,8 +294,8 @@ impl<'a> Typer<'a> {
             } else {
                 (nodes.iter().copied()).find(|node| node.ungrouped().at() == argument.value.at)
             };
-            let alone = (owns.as_ref())
-                .map(|types| types.as_deref().and_then(field).unwrap_or(Type::Unknown));
+            let alone =
+                (owns.as_ref()).map(|types| types.as_deref().and_then(field).unwrap_or(Type::Hole));
             let entry = (&argument.value, alone.as_ref());
             order.and(self.entry_match(entry, node, &left, &right, widening))
         })
@@ -308,7 +316,7 @@ impl<'a> Typer<'a> {
         let integer = Type::Scalar(Scalar::I64);
         let alone = alone.map(|alone| if literal { &integer } else { alone });
         if constructed(entry) && (alone.is_some() || adapts(self.env.program, entry)) {
-            let known = alone.filter(|alone| !matches!(alone, Type::Unknown));
+            let known = alone.filter(|alone| !matches!(alone, Type::Unknown | Type::Hole));
             return outer_widening(known.unwrap_or(&entry.ty), expected);
         }
         let Some(alone) = alone.filter(|alone| whole(alone) && !aggregate(entry)) else {
@@ -330,12 +338,11 @@ impl<'a> Typer<'a> {
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
     /// `parent` takes it as an atomic of a struct S inherits from. The
     /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
+    /// that marks omission has already been removed from each parameter.
+    /// A nullable value parameter still widens the payload (TYPE-14).
     fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
+        matches!((argument.ty().omission_removed(), parent), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, exact) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -349,7 +356,7 @@ impl<'a> Typer<'a> {
         expected: &Type,
         widening: bool,
     ) -> Option<bool> {
-        let expected = expected.omission_removed();
+        let expected = self.omission_removed(expected);
         if !whole(expected) {
             return None;
         }
@@ -371,7 +378,7 @@ impl<'a> Typer<'a> {
             || self.lifted_window(expected, true, &argument.value, Takes::Parameters)
             || self.lifted_fixed_list(expected, &argument.value)
         {
-            held = crate::held_type(self.env.program, argument.ty().omission_removed());
+            held = crate::held_type(self.env.program, self.omission_removed(argument.ty()));
             &held
         } else if let Some(alone) = &argument.alone {
             // GEN-5l.2: its fields are compared one by one, apart from it.
@@ -403,8 +410,46 @@ impl<'a> Typer<'a> {
         widening: bool,
         member: bool,
     ) -> Option<bool> {
+        if member
+            && let Type::Nullable(payload) = expected
+            && self.member_already_nullable(value, payload)
+        {
+            return Some(false);
+        }
         self.written_widening(value, expected, widening)
             .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+    }
+
+    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
+    /// `nullable(Unknown)` stays unknown. Check the branch values for null
+    /// and use the enum payload to classify a missing else in a graph.
+    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
+        if matches!(value.ty, Type::Nullable(_))
+            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+        {
+            return true;
+        }
+        if let ExprKind::If {
+            condition,
+            then,
+            otherwise: None,
+            ..
+        } = &value.kind
+        {
+            if !self.modes.graph() {
+                return true;
+            }
+            let selects = self.category(condition);
+            let ty = no_else_type(payload.clone(), selects, self.category(then));
+            if matches!(ty, Type::Nullable(_)) {
+                return true;
+            }
+        }
+        value.kind.branch_values().is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| self.member_already_nullable(branch, payload))
+        })
     }
 
     /// GEN-5l (R5): the same for an argument its place gives a type.
@@ -479,7 +524,7 @@ impl<'a> Typer<'a> {
         let actual = if literal && accepts_float(expected) {
             &floated
         } else {
-            actual.omission_removed()
+            self.omission_removed(actual)
         };
         if !whole(actual) {
             return None;
@@ -487,13 +532,15 @@ impl<'a> Typer<'a> {
         // GEN-5, TYPE-10: a fixed-size list at an unsized `list<T>` is an
         // exact match, not a widening; specificity then ranks `list<T, N>`
         // over `list<T>` (GEN-12).
-        if agree(actual, expected) || fixed_list_for_unsized(expected, actual) {
+        if agree(actual, expected) {
             return Some(false);
+        }
+        if let Some(widened) = fixed_list_widening(expected, actual) {
+            return Some(widened);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
             || (matches!(expected, Type::Nullable(_)) || wider_delta(expected))
                 && self.admits(expected, actual)
-            || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }

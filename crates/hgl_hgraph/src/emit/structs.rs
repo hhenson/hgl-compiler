@@ -19,6 +19,7 @@
 //! | `all_valid(quote)` (TIME-9) | `::hglrt::fn_all_valid(quote)`: every field valid by its own `valid`, an optional one aside |
 //! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(out_, value);`: a whole value publishes each field, a delta each field it holds |
 //! | `out.bid = value` in a `when` (TIME-7: "admitted piecewise mutation") | the publication of the field's child, as its form publishes |
+//! | `out.tags = value`, `tags: atomic<list<i64>>?` (TYPE-14) | `::hglrt::give_or_withdraw(value, ...)`: the publication of what `value` holds, or `::hglrt::withdraw_part(out_, {1}, where)` for a null, which leaves the field out |
 //! | `delta_value(quote)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(quote)`: each field that published in the cycle, with its delta |
 //! | `update(quote).bid` in a graph (EXPR-7) | `::hglrt::field_port<0>(port)`, the child's own connection |
 //! | `quote.bid = price` in a graph, `quote` a `var` connection (EXPR-15) | `quote = ::hglrt::replaced_field<0>(quote, price);`, a new structural port (`graphs` writes the statement) |
@@ -26,6 +27,10 @@
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
 //! | A tuple field, `cells: tuple<str, i64>`, of a concrete struct or a pack's (TYPE-9, GEN-10) | the tuple's own form, this family's `UnNamedTSB`; the struct's nominal bundle holds the field as that form's value, hgraph's structural bundle of its positions, `::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>`, and a pack struct's bundle takes each of the pack's types as an argument, `::hglrt::bundle_value<Ts_p_>...` |
 //! | An ordinary struct wired into an `atomic` of it (FN-3) | `::hglrt::constant<S, ::hgraph::TS<S>>`, one publication of the whole struct |
+//! | A nullable tuple field, `cells: tuple<i64, str>?` (TYPE-9, TYPE-14) | the `nullables` family's `::hglrt::null_or` of the tuple's form, in a bundle of the struct's own (`::hglrt::parted`); its nominal bundle holds hgraph's `Optional` of the tuple's value |
+//! | A window field of a nullable, a collection or a tuple, `prices: rolling_window<f64?, 3>` (TYPE-11) | the window's own form; the struct's nominal bundle holds its samples whole, `::hglrt::window_value<::std::optional<::hgraph::Float>>` |
+//! | A field `of: atomic<Order?>` of a struct with no parent, child or parameter (TYPE-9) | the `wholes` family's `TS<::std::optional<Order>>`; the bundle holds the same value, `::hglrt::whole_value<::std::optional<Order>>` |
+//! | A field `levels: atomic<list<i64>?>?` or `prices: rolling_window<f64, 5>?` including generic and inherited fields (TYPE-5, TYPE-14) | the form of what is under the `?`; the bundle holds it as `::hglrt::omitted_value<...>`, and a null leaves the child with no value |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
 //!
 //! An atomic struct that holds an optional field, at any depth, is one
@@ -43,35 +48,43 @@
 //! value (TIME-9a.3): what a graph knows of the struct given is `given`'s.
 //!
 //! Not this family's, and reported: a plain abstract struct with no field, a
-//! struct with an unsupported generic value argument kind (such as `str`,
-//! non-finite `f64`, or a pack beside a generic value), a tuple field with an
-//! atomic position, a tuple as a list's or a window's element in a struct's bundle, a
-//! struct or a tuple with a part whose form is not a scalar's, an enum's, a
+//! struct with an unsupported generic value argument kind (such as `str` or
+//! non-finite `f64`), a tuple field with an
+//! atomic position, a tuple as a list's element in a struct's bundle, or as that of
+//! a window that is not itself the field, a struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
-//! this family's, and a read of a part of `out`.
+//! this family's.
+
+use std::cell::RefCell;
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
-    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
+    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues, omission_removed,
 };
-use hgl_lower::types::{fields_of, fixed_list_size, inherited};
+use hgl_lower::types::{fields_of, fixed_list_size, holds_window, inherited};
 
 use super::Emitter;
-use super::endpoints::{declared_child, optional_child};
+use super::composites::{indirect_payload, takes_windows};
+use super::endpoints::{checked_reader, declared_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
-use super::keyed::{id, keyable};
+use super::keyed::{id, keyable, keyed_by_set};
 use super::names;
 use super::natives::is_native_value;
-use super::nodes::{Kind, Role};
+use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
-use super::windows::held_apart;
+use super::windows::{held_apart, sample, whole_element};
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
+
+mod cycles;
+
+use cycles::closes_cycle;
 
 /// The structs' family: structs, tuples and atomic structs.
 pub(super) struct Structs;
@@ -95,11 +108,24 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
 /// True where hgraph holds a value of the concrete struct `ty` whole, as the
 /// leaf of an abstract parent, though it is not [`bundled`]: a field of it is an
 /// atomic that no bundle has a schema for, an optional or a collection among
-/// them, `on: atomic<Instrument?>`. `bundle_traits` writes the bundle of a
-/// struct with a parent all the same, that field as one opaque value
-/// (`hglrt::configured`), so an `atomic<S>` of it is one endpoint too (TYPE-3,
-/// TYPE-9). It has no form as a plain connection, whose fields are children.
+/// them, `on: atomic<Instrument?>`, or it is a collection that leads back to the
+/// struct, `parts: dict<str, atomic<Shape>>` ([`closes_cycle`]). `bundle_traits`
+/// writes the bundle of a struct with a parent all the same, that field as one
+/// opaque value (`hglrt::configured`), so an `atomic<S>` of it is one endpoint
+/// too (TYPE-3, TYPE-9). It has no form as a plain connection, whose fields are
+/// children.
 pub(super) fn carried(program: &Program, ty: &Type) -> bool {
+    carried_in(program, ty, 0, &mut Vec::new())
+}
+
+/// [`carried`], sharing the recursion `depth` and `checked` set with
+/// [`member_field`] when an optional of the leaf is a struct's field.
+fn carried_in(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> bool {
     let Type::Named {
         module,
         declaration,
@@ -112,19 +138,73 @@ pub(super) fn carried(program: &Program, ty: &Type) -> bool {
     let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
         return false;
     };
-    let whole =
-        |field: &Type| matches!(field, Type::Atomic(_)) && cpp_type(program, field).is_some();
-    !read.parents.is_empty()
+    let whole = |name: &str, field: &Type| {
+        (matches!(field, Type::Atomic(_))
+            || closes_cycle(program, (*module, *declaration), name, field))
+            && cpp_type(program, field).is_some()
+    };
+    depth <= 32
+        && !read.parents.is_empty()
         && read.generics.is_empty()
         && !inherited(program, *module, *declaration)
         && cpp_type(program, ty).is_some()
         && super::composites::has_delta(program, ty)
         && nominal_parents(program, &read.parents).is_some()
         && fields_of(program, ty).is_some_and(|fields| {
-            fields.iter().all(|(_, field)| {
-                bundle_field(program, field, 0, &mut Vec::new()).is_some() || whole(field)
+            fields.iter().all(|(member, field)| {
+                whole(&member.name, field)
+                    || member_field(program, false, field, depth, checked).is_some()
             })
         })
+}
+
+/// True where hgraph has no value of the concrete struct `ty`, not even as the
+/// leaf of an abstract parent: it is generic, and an argument or a field of it is
+/// an `any`, which has no scalar in hgraph (TYPE-8), or an argument holds a
+/// window, which has no schema as an argument ([`windowed`]). Its bundle is
+/// written in the struct's template (`bundle_traits`), which cannot tell that
+/// argument from another, and does not compile for it. Such a struct is used in
+/// ordinary code alone, and no connection holds one.
+pub(super) fn unheld_leaf(program: &Program, ty: &Type) -> bool {
+    fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty {
+            Type::Scalar(Scalar::Any) => true,
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                // A field of a struct that is not generic is held opaque instead. One
+                // with a pack is generic with no argument too (GEN-10).
+                let details = program.modules[*module].details.get(*declaration);
+                let generic =
+                    matches!(details, Some(Detail::Struct(read)) if !read.generics.is_empty());
+                if !generic || seen.contains(ty) {
+                    return false;
+                }
+                seen.push(ty.clone());
+                windowed(arguments) || arguments.iter().any(
+                    |argument| matches!(argument, Argument::Type(ty) if part(program, ty, seen)),
+                ) || fields_of(program, ty).is_some_and(|fields| {
+                    fields.iter().any(|(_, field)| part(program, field, seen))
+                })
+            }
+            // TYPE-18: a composite with a `Type` in it is one opaque value.
+            Type::Tuple(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                if program.holds_type_value(ty) == Ok(true) =>
+            {
+                false
+            }
+            Type::Tuple(positions) => positions.iter().any(|ty| part(program, ty, seen)),
+            Type::List { element, .. } | Type::Set(element) => part(program, element, seen),
+            Type::Nullable(payload) | Type::Atomic(payload) => part(program, payload, seen),
+            Type::Dict { key, value } => part(program, key, seen) || part(program, value, seen),
+            _ => false,
+        }
+    }
+    part(program, ty, &mut Vec::new())
 }
 
 /// True where `ty` is an abstract struct that hgraph can hold whole as an
@@ -158,14 +238,10 @@ fn abstract_atomic_in(
     // `as_struct_recording<S>` need an emitted `hglrt::delta_of<S>`
     // specialization, so delta-less abstract structs (self-holding or
     // `Type`-holding) are declined just as concrete ones are in `bundles`.
-    if !inherited(program, *module, *declaration)
+    if windowed(arguments)
+        || !inherited(program, *module, *declaration)
         || cpp_type(program, ty).is_none()
         || !super::composites::has_delta(program, ty)
-    {
-        return false;
-    }
-    if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && !bundle_generics(&read.generics)
     {
         return false;
     }
@@ -180,6 +256,16 @@ fn abstract_atomic_in(
         }
         Argument::NoResult => false,
     })
+}
+
+/// True where one of a struct's `arguments` holds a window. Its samples and its
+/// arrival have a C++ type each (`hglrt::windowed`), but hgraph has no schema
+/// to name the window by, so a struct given one is an ordinary value alone
+/// (TYPE-11, TYPE-16).
+fn windowed(arguments: &[Argument]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if holds_window(ty)))
 }
 
 /// True where a concrete generic value argument can be encoded in a C++
@@ -216,32 +302,45 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     {
         return true;
     }
-    if depth > 32 || inherited(program, *module, *declaration) || cpp_type(program, ty).is_none() {
+    if depth > 32
+        || windowed(arguments)
+        || inherited(program, *module, *declaration)
+        || cpp_type(program, ty).is_none()
+    {
         return false;
     }
-    // GEN-10: bundle traits are written for a struct with a type pack only
-    // where it has no generic value (`bundle_generics`).
     // TYPE-11: a generic struct's bundle traits are written in its
     // template, so a window extent the template cannot write declines
     // each application, as `bundle_traits` declines the template.
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && (!bundle_generics(&read.generics)
-            || !read.generics.is_empty()
-                && !read
-                    .members
-                    .iter()
-                    .all(|member| generic_maximums(&member.ty)))
+        && !read.generics.is_empty()
+        && !read
+            .members
+            .iter()
+            .all(|member| generic_maximums(&member.ty))
     {
         return false;
     }
+    let alone = stands_alone(program, *module, *declaration);
     let supported = arguments.iter().all(|argument| match argument {
-        Argument::Type(ty) => bundle_field(program, ty, depth + 1, checked).is_some(),
+        Argument::Type(ty) => named_argument(program, ty, depth + 1, checked),
         Argument::Constant(constant) => bundle_value_argument(&constant.value),
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
-        fields
-            .iter()
-            .all(|(_, field)| bundle_field(program, field, depth, checked).is_some())
+        fields.iter().all(|(member, field)| {
+            // TYPE-9: a generic struct applied to an atomic collection holds
+            // that field as one whole endpoint in its `parted` temporal form,
+            // while its ordinary nominal bundle holds the collection value.
+            let whole_atomic = alone
+                || declared_whole(program, &member.ty)
+                || super::composites::changes_whole(ty)
+                    && matches!(field, Type::Atomic(payload)
+                        if whole_collection(payload)
+                            && !matches!(**payload, Type::Nullable(_))
+                            && bundle_field(program, payload, depth, checked).is_some());
+            !closes_cycle(program, (*module, *declaration), &member.name, field)
+                && member_field(program, whole_atomic, field, depth, checked).is_some()
+        })
     });
     if supported {
         checked.push((ty.clone(), depth));
@@ -249,44 +348,77 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     supported
 }
 
-/// True where a struct with `generics` has its nominal bundle written
-/// (`bundle_traits`): each a type or a generic value, or a type pack (GEN-10)
-/// beside no generic value, whose schema name has no spelling for the pack's
-/// types beside a value yet.
-fn bundle_generics(generics: &[GenericParameter]) -> bool {
-    let has =
-        |wanted: fn(&GenericKind) -> bool| generics.iter().any(|generic| wanted(&generic.kind));
-    !(has(|kind| matches!(kind, GenericKind::Pack { .. }))
-        && has(|kind| matches!(kind, GenericKind::Value(_))))
+/// True where the type argument `ty` of a generic struct can be named in the
+/// struct's nominal schema (`BundleArguments`): each a field may be
+/// ([`bundle_field`]), an atomic collection whose payload can be named, and a
+/// list, a dictionary or a tuple with a list of tuples in it. Such a list is
+/// no field of a bundle, but a window of it holds each sample whole (TYPE-9,
+/// TYPE-11). `bundles` asks how each field holds it.
+fn named_argument(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> bool {
+    if bundle_field(program, ty, depth, checked).is_some() {
+        return true;
+    }
+    match ty {
+        // TYPE-9: an atomic collection argument has the payload's C++ value
+        // type and collection schema in `BundleArguments`.
+        Type::Atomic(payload) if whole_collection(payload) => {
+            named_argument(program, payload, depth, checked)
+        }
+        Type::List { element, size } => {
+            fixed_list_size(size.as_ref())
+                .is_none_or(|size| matches!(size.value, ConstantValue::Int(count) if count >= 0))
+                && named_argument(program, element, depth, checked)
+        }
+        Type::Dict { key, value } => {
+            bundle_key(program, key, depth, checked).is_some()
+                && named_argument(program, value, depth, checked)
+        }
+        Type::Tuple(positions) => positions.iter().all(|position| {
+            !matches!(position, Type::Atomic(_))
+                && named_argument(program, position, depth, checked)
+        }),
+        _ => false,
+    }
 }
 
-/// TYPE-3, GEN-10: an ordinary C++ parent can lack a nominal schema (a
-/// value beside a pack). Keep the nearest representable parents on each
-/// path, with the arguments given to them. Held and ordinary forms must
-/// name the same origins in the same order.
-fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
+/// TYPE-3: the nearest types that `kept` takes on each path up from `from`,
+/// with the arguments given to them, in the order declared. `kept` is given a
+/// type, its module and declaration, and its generic parameters. The parents of
+/// a type that it takes are not visited, and a type that several paths reach is
+/// visited once, where the first of them meets it.
+fn nearest_parents(
+    program: &Program,
+    from: &[Type],
+    mut kept: impl FnMut(&Type, (usize, usize), &[GenericParameter]) -> bool,
+) -> Option<Vec<Type>> {
     let mut result = Vec::new();
-    let mut pending = parents.iter().rev().cloned().collect::<Vec<_>>();
-    while let Some(parent) = pending.pop() {
+    let mut visited = Vec::new();
+    let mut pending = from.iter().rev().cloned().collect::<Vec<_>>();
+    while let Some(ty) = pending.pop() {
+        if visited.contains(&ty) {
+            continue;
+        }
+        visited.push(ty.clone());
         let Type::Named {
             widths,
             module,
             declaration,
             arguments,
             ..
-        } = &parent
+        } = &ty
         else {
             return None;
         };
         let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
             return None;
         };
-        if bundle_generics(&read.generics)
-            && super::composites::nominal_layout(program, (*module, *declaration))
-        {
-            if !result.contains(&parent) {
-                result.push(parent);
-            }
+        if kept(&ty, (*module, *declaration), &read.generics) {
+            result.push(ty);
         } else {
             for above in read.parents.iter().rev() {
                 pending.push(program.checked_struct_type_in(
@@ -299,6 +431,16 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
         }
     }
     Some(result)
+}
+
+/// TYPE-3: an ordinary C++ parent can lack a nominal schema (for example one
+/// holding `Type` with no temporal ancestor). Keep the nearest representable
+/// parents on each path, with the arguments given to them. Held and ordinary
+/// forms must name the same origins in the same order.
+fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
+    nearest_parents(program, parents, |_, declared, _| {
+        super::composites::nominal_layout(program, declared)
+    })
 }
 
 /// TYPE-9: HGraph checks each held parent against its ordinary origin.
@@ -321,21 +463,213 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let mut parents = Vec::new();
     for parent in nominal_parents(program, &read.parents)? {
         let parent = program.checked_struct_type_in(read, arguments, widths.as_deref(), &parent)?;
-        let origin = emitter.named_type(&parent)?;
-        let above = held_parents(emitter, &parent)?;
-        let mut fields = String::new();
-        for (member, field) in fields_of(program, &parent)? {
-            let schema = part_schema(emitter, &field)?;
-            fields.push_str(&format!(
-                ", ::hgraph::Field<{}, {schema}>",
-                names::string(&member.name)
-            ));
-        }
-        parents.push(format!(
-            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {above}{fields}>{fields}>"
-        ));
+        let schema = emitter.cached_schema(&parent, true, |emitter| {
+            let origin = emitter.named_type(&parent)?;
+            let above = held_parents(emitter, &parent)?;
+            let mut fields = String::new();
+            for (member, field) in fields_of(program, &parent)? {
+                let schema = part_schema(emitter, &field)?;
+                fields.push_str(&format!(
+                    ", ::hgraph::Field<{}, {schema}>",
+                    names::string(&member.name)
+                ));
+            }
+            Some(format!(
+                "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {above}{fields}>{fields}>"
+            ))
+        })?;
+        parents.push(schema);
     }
     Some(format!("::hgraph::BundleParents<{}>", parents.join(", ")))
+}
+
+/// TYPE-3, TIME-9a: the nearest parents of `ty` on each path that have a form
+/// as a plain connection, each in that form. A connection of `ty` is given
+/// where one of them is declared, so these are not the held forms of
+/// [`held_parents`], which no connection of a parent has.
+fn connected_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    let program = emitter.program;
+    // `from_ref` lends the one type as a slice. The walk starts at `ty` itself,
+    // which is no parent of its own.
+    let parents = nearest_parents(program, std::slice::from_ref(ty), |parent, _, _| {
+        parent != ty && emitter.temporal_schema_of(parent).is_some()
+    })?;
+    let forms = parents
+        .iter()
+        .map(|parent| emitter.temporal_schema_of(parent))
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("::hgraph::BundleParents<{}>", forms.join(", ")))
+}
+
+/// True where the struct has no parent, no child and no generic parameter, so
+/// that no other declaration writes the schema of a field of it.
+fn stands_alone(program: &Program, module: usize, declaration: usize) -> bool {
+    !inherited(program, module, declaration)
+        && matches!(
+            program.modules[module].details.get(declaration),
+            Some(Detail::Struct(read)) if read.parents.is_empty() && read.generics.is_empty()
+        )
+}
+
+/// TYPE-6, TYPE-9: a direct `next: atomic<Chain>?` edge cannot name
+/// Chain's own nominal schema inside its definition. Use the same opaque
+/// scalar for the field and every atomic connection wired to it.
+fn self_atomic(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return false;
+    };
+    read.members.iter().any(|member| {
+        let Type::Nullable(inner) = &member.ty else {
+            return false;
+        };
+        let Type::Atomic(payload) = &**inner else {
+            return false;
+        };
+        matches!(&**payload, Type::Named { module: m, declaration: d, .. }
+            if (m, d) == (module, declaration))
+    }) && stands_alone(program, *module, *declaration)
+}
+
+/// TYPE-5, TYPE-14: only a declared atomic or window can use this
+/// mapping across templates. A nested collection needs its own schema.
+fn omitted_child(ty: &Type) -> bool {
+    matches!(
+        ty.omission_removed(),
+        Type::Atomic(_) | Type::RollingWindow { .. }
+    ) && matches!(ty, Type::Nullable(_))
+}
+
+/// TYPE-6, TYPE-9, TYPE-14: a declared atomic list or nullable recursive
+/// link has one schema across templates. Check the declaration because a
+/// bare parameter cannot reveal the payload in a template.
+fn declared_whole(program: &Program, ty: &Type) -> bool {
+    let Type::Atomic(payload) = ty else {
+        return false;
+    };
+    match &**payload {
+        Type::List { .. } => true,
+        Type::Nullable(inner) => {
+            matches!(**inner, Type::List { .. }) || recursive_whole(program, inner)
+        }
+        _ => false,
+    }
+}
+
+/// The schema of a struct's own field of type `ty`: [`bundle_field`]'s, but for
+/// two forms that hold the library's C++ value whole, which only a struct's
+/// own field is packed as (structs.h, `field_access`). `whole_atomic` allows
+/// packing an atomic whole for standalone structs, fields recognized by
+/// [`declared_whole`] and fields under an omission mark.
+fn member_field(
+    program: &Program,
+    whole_atomic: bool,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> Option<String> {
+    let ns = runtime::NAMESPACE;
+    match ty {
+        // TYPE-11: a window of a nullable, a collection or a tuple holds each
+        // V whole, and so does the list of its samples.
+        Type::RollingWindow { value, maximum, .. } if whole_element(value) => {
+            let known = match maximum.value {
+                ConstantValue::Int(count) => count > 0,
+                ConstantValue::Duration(_) => true,
+                _ => false,
+            };
+            if !known {
+                return None;
+            }
+            // As the window alone takes it, within this check's bound.
+            let checked = RefCell::new(checked);
+            let sample = sample(program, value, &|part| {
+                bundles(program, part, depth + 1, &mut checked.borrow_mut())
+            })?;
+            Some(format!("::{ns}::window_value<{sample}>"))
+        }
+        // TYPE-5, TYPE-14: the `?` of an atomic or a window says only that the
+        // field may be left out, and its child has the form of what is under it.
+        Type::Nullable(inner)
+            if omitted_child(ty) || (whole_atomic && ty.omission_removed() != ty) =>
+        {
+            let held = member_field(program, true, inner, depth, checked)?;
+            Some(format!("::{ns}::omitted_value<{held}>"))
+        }
+        // TYPE-9, TYPE-16: `atomic<S?>` is one endpoint of the optional, whose
+        // null is a value.
+        Type::Atomic(payload) if whole_atomic => match &**payload {
+            // A collection or a tuple is one opaque value, as it is alone (`wholes`).
+            inner if whole_collection(inner) => {
+                let held = cpp_type(program, payload)?;
+                Some(format!("::{ns}::whole_value<{held}>"))
+            }
+            Type::Nullable(inner)
+                if matches!(
+                    **inner,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) =>
+            {
+                // As the optional alone takes it (`wholes`), a leaf that
+                // only its abstract parent holds among them. TYPE-6: one of a
+                // struct that holds itself is opaque, which ends the schema.
+                if !recursive_whole(program, inner)
+                    && bundle_field(program, inner, depth, checked).is_none()
+                    && !carried_in(program, inner, depth + 1, checked)
+                {
+                    return None;
+                }
+                let held = cpp_type(program, payload)?;
+                Some(format!("::{ns}::whole_value<{held}>"))
+            }
+            _ => bundle_field(program, ty, depth, checked),
+        },
+        _ => bundle_field(program, ty, depth, checked),
+    }
+}
+
+/// The `atomic<W?>` of an `atomic<W?>?`, whose value is a `W?` as well: the outer
+/// `?` says only that it may be left out (TYPE-14).
+pub(super) fn doubly_nullable(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Nullable(inner) if matches!(&**inner, Type::Atomic(held) if matches!(**held, Type::Nullable(_))) => {
+            Some(inner)
+        }
+        _ => None,
+    }
+}
+
+/// True where `payload`, of an `atomic<S?>`, is a concrete struct that holds
+/// itself, whose optional is one opaque value (TYPE-6). An abstract one is
+/// refused, as an atomic of it is.
+pub(super) fn recursive_whole(program: &Program, payload: &Type) -> bool {
+    matches!(payload, Type::Named { module, declaration, .. }
+        if !inherited(program, *module, *declaration))
+        && indirect_payload(program, payload)
+}
+
+/// True where `payload`, of an atomic, is a collection, a tuple or a nullable
+/// of one, which hgraph holds as one value of its C++ type (`wholes`).
+fn whole_collection(payload: &Type) -> bool {
+    let held = match payload {
+        Type::Nullable(inner) => inner,
+        other => other,
+    };
+    matches!(
+        held,
+        Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
+    )
 }
 
 /// The type of a field of type `ty` in a struct's nominal schema, as
@@ -388,7 +722,8 @@ fn bundle_field(
         Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
-        // an optional error or result (ERR-15) the atomic it is.
+        // an optional error or result (ERR-15) the atomic it is. Core IDs
+        // use their scalar schema as the payload (CSVC-6, TYPE-9).
         Type::Nullable(inner)
             if matches!(
                 **inner,
@@ -401,10 +736,29 @@ fn bundle_field(
                         ..
                     }
             ) || enumeration(program, inner)
+                || id(program, inner)
                 || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))
+        }
+        // TYPE-9, TYPE-14: a nullable tuple holds the tuple's own schema, or
+        // nothing, as `hglrt::bundle_value` maps the member of a generic struct.
+        // Its child is the mark beside the tuple's form (`nullables`). One whose
+        // `?` marks omission, and one with a part that has a held form of its own
+        // ([`held_form`]), are not written.
+        Type::Nullable(inner)
+            if matches!(**inner, Type::Tuple(_))
+                && ty.omission_removed() == ty
+                && !held_form(program, inner) =>
+        {
+            let payload = bundle_field(program, inner, depth, checked)?;
+            Some(format!("::hgraph::Optional<{payload}>"))
+        }
+        // TYPE-6: stop before looking up the same bundle again.
+        Type::Atomic(payload) if self_atomic(program, payload) => {
+            let held = cpp_type(program, payload)?;
+            Some(format!("::{}::configured<{held}>", runtime::NAMESPACE))
         }
         Type::Atomic(payload) if matches!(**payload, Type::Named { .. }) => {
             bundle_field(program, payload, depth, checked)
@@ -421,11 +775,13 @@ fn bundle_field(
                 .iter()
                 .map(|position| bundle_field(program, position, depth, checked))
                 .collect::<Option<Vec<_>>>()?;
-            Some(format!(
-                "::{}::tuple_value<{}>",
-                runtime::NAMESPACE,
-                parts.join(", ")
-            ))
+            // hgraph projects a held form of a tuple from its `Tuple` alone.
+            let of = if held_form(program, ty) {
+                "::hgraph::FixedTuple".to_string()
+            } else {
+                format!("::{}::tuple_value", runtime::NAMESPACE)
+            };
+            Some(format!("{of}<{}>", parts.join(", ")))
         }
         // TYPE-9: a set is held as its members, and a dictionary as its
         // entries, each as the value of its own form. A key is hgraph's value
@@ -439,8 +795,9 @@ fn bundle_field(
             let value = bundle_field(program, value, depth, checked)?;
             Some(format!("::hgraph::Map<{key}, {value}>"))
         }
-        // A list's or a window's element that is a tuple is not held in a
-        // bundle yet: only a field's own tuple and its positions are.
+        // A list's element that is a tuple is not held in a bundle yet, nor is
+        // that of a window inside another part: only a field's own tuple, its
+        // positions and the samples of a field's own window (`member_field`) are.
         Type::RollingWindow { value: element, .. } | Type::List { element, .. }
             if matches!(**element, Type::Tuple(_)) =>
         {
@@ -480,12 +837,36 @@ fn bundle_field(
 /// expansion. A tuple with an ordinary-only position must use the same
 /// fallback as a tuple supplied through a type parameter.
 fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
+    let ns = runtime::NAMESPACE;
     match ty {
+        // TYPE-6, TYPE-9: name the payload without expanding its bundle.
+        Type::Atomic(payload) if declared_whole(program, ty) => {
+            let written = cpp_type_in(program, payload, Some(within))?;
+            Some(format!("::{ns}::whole_value<{written}>"))
+        }
+        // TYPE-5, TYPE-9: preserve the outer mark before the C++ member
+        // erases it. An atomic collection or nullable stays one value.
+        Type::Nullable(inner) if omitted_child(ty) => {
+            let held = match &**inner {
+                Type::Atomic(payload)
+                    if whole_collection(payload) || matches!(**payload, Type::Nullable(_)) =>
+                {
+                    let written = cpp_type_in(program, payload, Some(within))?;
+                    format!("::{ns}::whole_value<{written}>")
+                }
+                _ => generic_field(program, inner, within)?,
+            };
+            Some(format!("::{ns}::omitted_value<{held}>"))
+        }
+        Type::Atomic(payload) if self_atomic(program, payload) => {
+            let written = cpp_type_in(program, payload, Some(within))?;
+            Some(format!("::{ns}::configured<{written}>"))
+        }
         Type::RollingWindow { value, maximum, .. } => {
             generic_window_field(program, value, maximum, within)
         }
         _ if generic_maximums(ty) => cpp_type_in(program, ty, Some(within))
-            .map(|written| format!("::{}::bundle_value<{written}>", runtime::NAMESPACE)),
+            .map(|written| format!("::{ns}::bundle_value<{written}>")),
         _ => None,
     }
 }
@@ -494,8 +875,9 @@ fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<Stri
 /// struct, written in the struct's template where its value type or its
 /// maximum may be the struct's own parameter (hgl-compiler#1504): the
 /// growing list of the element's value schema, whatever the maximum
-/// (hgraph#2163). Each concrete instance holds the schema [`bundle_field`]
-/// writes for the same window.
+/// (hgraph#2163), or of each element whole (`hglrt::window_value`). Each
+/// concrete instance holds the schema [`member_field`] writes for the same
+/// window.
 fn generic_window_field(
     program: &Program,
     value: &Type,
@@ -504,8 +886,7 @@ fn generic_window_field(
 ) -> Option<String> {
     let ns = runtime::NAMESPACE;
     let element = cpp_type_in(program, value, Some(within))?;
-    generic_maximum(&maximum.value)
-        .then(|| format!("::{ns}::list_value<::{ns}::bundle_value<{element}>>"))
+    generic_maximum(&maximum.value).then(|| format!("::{ns}::window_value<{element}>"))
 }
 
 /// TYPE-11: true where a generic struct's bundle takes a window of
@@ -526,7 +907,7 @@ fn generic_maximum(maximum: &ConstantValue) -> bool {
 /// not bundled (`bundles`), so no containing schema names the bundle
 /// trait its template lacks.
 fn generic_maximums(ty: &Type) -> bool {
-    match ty {
+    match ty.omission_removed() {
         Type::RollingWindow { maximum, .. } => generic_maximum(&maximum.value),
         Type::Tuple(positions) => positions.iter().all(generic_maximums),
         _ => true,
@@ -566,12 +947,18 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// The form of a part of a struct or a tuple, a field or a position, of
 /// type `ty`: hgraph's schema of it, where it is one whose value the
 /// library reads and publishes whole or part by part (structs.h): a
-/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, a
+/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, or `null_or`
+/// of V's form where V has parts, a
 /// struct's, a tuple's or an atomic struct's of this family, and a list's,
 /// a window's, a set's or a dictionary's, read and published through its own form
 /// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
 /// point, and checked against what the library takes.
 fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    // TYPE-14: a field that may be left out has the form of what is under its `?`.
+    let ty = ty.omission_removed();
+    if keyed_by_set(ty) {
+        return None;
+    }
     let schema = emitter.temporal_schema_of(ty)?;
     let program = emitter.program;
     let mine = matches!(
@@ -587,6 +974,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     ) || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { .. }));
     let whole = cpp_type(program, ty).map(|written| format!("::hgraph::TS<{written}>"));
     let nullable = match ty {
+        Type::Nullable(_) if super::nullables::with_parts(emitter, ty) => Some(schema.clone()),
         Type::Nullable(inner) => cpp_type(program, inner)
             .map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>")),
         _ => None,
@@ -594,6 +982,41 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let list = schema.starts_with("::hgraph::TSL<");
     (mine || list || Some(&schema) == whole.as_ref() || Some(&schema) == nullable.as_ref())
         .then_some(schema)
+}
+
+/// True where `ty` (or a struct nested inside it) is a generic struct applied
+/// to an atomic collection whose field was not declared whole (`declared_whole`).
+/// Its temporal field is `TS<V>` where its ordinary nominal bundle holds the
+/// collection schema, so hgraph's `HeldNominalBundle` cannot project it and
+/// `hglrt::parted` is used instead (TYPE-9).
+fn holds_whole_atomic_arg(program: &Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| {
+            let Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } = part
+            else {
+                return false;
+            };
+            super::composites::changes_whole(part)
+                && !stands_alone(program, *module, *declaration)
+                && fields_of(program, part).is_some_and(|fields| {
+                    fields.iter().any(|(member, field)| {
+                        !declared_whole(program, &member.ty)
+                            && matches!(
+                                field.omission_removed(),
+                                Type::Atomic(payload) if whole_collection(payload)
+                            )
+                    })
+                })
+        },
+        &mut Vec::new(),
+    )
 }
 
 /// True where the temporal form of the struct `ty` is not of the ordinary
@@ -632,19 +1055,37 @@ fn held_form(program: &Program, ty: &Type) -> bool {
     part(program, ty, &mut Vec::new())
 }
 
-/// True where `field`, a field of a struct, is a tuple that a part of
-/// [`held_form`] stands in, or a list or a dictionary of one. The struct's
-/// own held form then has the tuple's held bundle where its ordinary bundle
-/// has the tuple's `hglrt::tuple_value`, and hgraph's `projected_bundle`
-/// takes no such pair: it fails as the graph is made. A tuple of its own,
-/// which no struct holds, has no ordinary form to keep.
-fn held_in_tuple(program: &Program, field: &Type) -> bool {
-    match field {
-        Type::Tuple(_) => held_form(program, field),
-        Type::List { element, .. } => held_in_tuple(program, element),
-        Type::Dict { value, .. } => held_in_tuple(program, value),
-        _ => false,
+/// True where a tuple that a part of [`held_form`] stands in is the field
+/// `field` of the struct `ty`, or in a list or a dictionary that is, and the
+/// template of `ty` or of a parent writes the field's schema. The struct's own
+/// held form then has the tuple's held bundle, which hgraph's `projected_bundle`
+/// takes for a `Tuple` alone ([`bundle_field`]), and the template, which cannot
+/// tell an argument that is an atomic, writes `hglrt::tuple_value`.
+fn held_in_template(program: &Program, ty: &Type, field: &Type) -> bool {
+    fn in_tuple(program: &Program, field: &Type) -> bool {
+        match field {
+            Type::Tuple(_) => held_form(program, field),
+            Type::List { element, .. } => in_tuple(program, element),
+            Type::Dict { value, .. } => in_tuple(program, value),
+            _ => false,
+        }
     }
+    fn generic(program: &Program, ty: &Type) -> bool {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return false;
+        };
+        matches!(
+            program.modules[*module].details.get(*declaration),
+            Some(Detail::Struct(read)) if !read.generics.is_empty()
+                || read.parents.iter().any(|parent| generic(program, parent))
+        )
+    }
+    in_tuple(program, field) && generic(program, ty)
 }
 
 /// The C++ type of a temporal form of this family, and which it is.
@@ -657,22 +1098,39 @@ enum Form {
     Atomic(String),
 }
 
+/// True where the abstract struct `ty` has a form as a plain connection
+/// (TIME-9a): the fields it declares, each a child. hgraph's held form of a
+/// generic struct applied to an atomic is not made for an abstract one. One with
+/// no field would never tick, as no child of the struct given is a child of it.
+/// TYPE-6: a field its value schema holds opaque (`closes_cycle`) has no child
+/// either.
+pub(super) fn plain_form(program: &Program, ty: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    abstract_atomic(program, ty)
+        && !held_form(program, ty)
+        && fields_of(program, ty).is_some_and(|fields| {
+            !fields.is_empty()
+                && !fields.iter().any(|(member, field)| {
+                    closes_cycle(program, (*module, *declaration), &member.name, field)
+                })
+        })
+}
+
 /// The form of `ty` where this family writes it: the C++ type of its
 /// value and which form it is; its types noted where they are another
 /// module's.
 fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     let program = emitter.program;
     match ty {
-        // TIME-9a: a plain abstract struct has the fields it declares, each a
-        // child. hgraph's held form of a generic struct applied to an atomic
-        // is not made for an abstract one. One with no field would never tick,
-        // as no child of the struct given is a child of it.
         Type::Named { .. } => {
-            if bundled(program, ty).is_none()
-                && (!abstract_atomic(program, ty)
-                    || held_form(program, ty)
-                    || fields_of(program, ty)?.is_empty())
-            {
+            if bundled(program, ty).is_none() && !plain_form(program, ty) {
                 return None;
             }
             Some(Form::Struct(emitter.named_type(ty)?))
@@ -693,16 +1151,22 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     }
 }
 
+/// True where a temporal value of `ty` is a struct or a tuple with an endpoint for
+/// each field or position (TYPE-9).
+pub(super) fn has_parts(emitter: &mut Emitter, ty: &Type) -> bool {
+    matches!(form(emitter, ty), Some(Form::Struct(_) | Form::Tuple(_)))
+}
+
 impl Family for Structs {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         match form(emitter, ty)? {
             Form::Struct(written) => {
                 let program = emitter.program;
                 let fields = fields_of(program, ty)?;
-                if fields
-                    .iter()
-                    .any(|(_, field)| held_in_tuple(program, field) || held_apart(program, field))
-                {
+                if fields.iter().any(|(member, field)| {
+                    held_in_template(program, ty, field)
+                        || held_apart(member.ty.omission_removed(), field)
+                }) {
                     return None;
                 }
                 let mut parts = Vec::new();
@@ -716,6 +1180,7 @@ impl Family for Structs {
                     let whole = cpp_type(program, field)
                         .is_some_and(|written| schema == format!("::hgraph::TS<{written}>"));
                     native &= !matches!(field, Type::Atomic(_))
+                        && field.omission_removed() == field
                         && (whole || schema.starts_with("::hgraph::NativeTSB<"));
                     parts.push(format!(
                         "::hgraph::Field<{}, {schema}>",
@@ -726,9 +1191,9 @@ impl Family for Structs {
                 // `NativeTSB` where each is as its mapping has it, and
                 // otherwise, an optional field or an atomic one, at any
                 // depth, `NominalTSB` of each field's own form.
-                if held_form(program, ty) {
-                    // hgraph's held form of the struct (RFC 0046): its
-                    // name, with these fields' forms.
+                let parted = super::nullables::holds_with_parts(program, ty)
+                    || holds_whole_atomic_arg(program, ty);
+                if parted || held_form(program, ty) {
                     let ns = runtime::NAMESPACE;
                     let origin = if super::composites::changes_whole(ty) {
                         let delta = cpp_type(program, &Type::delta(ty.clone()))?;
@@ -738,6 +1203,16 @@ impl Family for Structs {
                     };
                     // A struct with no field has no part to separate.
                     let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
+                    // TYPE-9: hgraph's held form projects the ordinary bundle,
+                    // whose `Optional` of a struct is no mark and struct.
+                    if parted {
+                        let parents = connected_parents(emitter, ty)?;
+                        return Some(format!(
+                            "::hgraph::NominalTSB<::{ns}::parted<{origin}, {parents}{parts}>{parts}>"
+                        ));
+                    }
+                    // hgraph's held form of the struct (RFC 0046): its
+                    // name, with these fields' forms.
                     let parents = held_parents(emitter, ty)?;
                     Some(format!(
                         "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {parents}{parts}>{parts}>"
@@ -765,6 +1240,12 @@ impl Family for Structs {
             }
             // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary
             // V": one endpoint of the whole struct.
+            Form::Atomic(written) if matches!(ty, Type::Atomic(payload) if self_atomic(emitter.program, payload)) => {
+                Some(format!(
+                    "::hgraph::TS<::{}::configured<{written}>>",
+                    runtime::NAMESPACE
+                ))
+            }
             Form::Atomic(written) => Some(format!("::hgraph::TS<{written}>")),
         }
     }
@@ -776,6 +1257,14 @@ impl Family for Structs {
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         // TIME-9a.1: the connection has the struct of the value, which the
         // type of a place that holds an abstract one does not say.
+        if emitter.plain_abstract(ty) {
+            let schema = emitter.temporal_schema_of(ty)?;
+            emitter.note_constant_parent(ty);
+            return Some(format!(
+                "::{}::given_constant<{schema}>({WIRING}, {value})",
+                runtime::NAMESPACE
+            ));
+        }
         if emitter.keeps_given(ty) {
             return None;
         }
@@ -917,31 +1406,25 @@ impl Family for Structs {
             // that child's admission", which the analyser has proved; it
             // is read as the child's own form reads it.
             ExprKind::Field { .. } | ExprKind::Index { .. } if hook => {
-                let Some((view, out)) = child_view(emitter, scope, value) else {
+                let Some((view, _)) = child_view(emitter, scope, value) else {
                     if !below_a_list(emitter, scope, value) {
                         return None;
                     }
                     let view = emitter.read_endpoint_view(scope, value)?;
                     scope.read = true;
                     scope.acted = true;
-                    let native = if optional_child(emitter, scope, value) {
-                        "checked_whole<::hglrt::read_as::admitted_value>"
-                    } else {
-                        "checked_whole"
-                    };
+                    let native = checked_reader(emitter, scope, value, true, false);
                     return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 };
-                if out {
-                    return Some(emitter.missing(value.at, "a read of a part of `out`"));
-                }
+                // TIME-7. A child of out sees the writes so far through
+                // the same view used to write it, even if a sibling is absent.
                 scope.read = true;
                 scope.acted = true;
-                // TIME-9: an optional child that is not valid is null.
-                if optional_child(emitter, scope, value) {
-                    return Some(format!(
-                        "::{}::checked_whole<::hglrt::read_as::admitted_value>({view})",
-                        runtime::NAMESPACE
-                    ));
+                // TIME-9: an optional child that is not valid is null. Any other
+                // is read as its form is, which is reported where it has none.
+                let native = checked_reader(emitter, scope, value, true, false);
+                if native != "checked_whole" {
+                    return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 }
                 let ty = child_type(emitter, scope, value);
                 Some(emitter.temporal_read(&ty, &view, value.at))
@@ -1030,23 +1513,54 @@ impl Family for Structs {
             return false;
         };
         if operator.is_some() || emitter.kind() != Some(Kind::Hook(Hook::When)) {
-            emitter.unsupported(*at, "this assignment to a part of `out`");
+            emitter.refuse(*at, &reasons::OUT_CHILD_ASSIGNMENT);
             return true;
         }
         let ty = child_type(emitter, scope, place);
-        if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
-            || super::losses::refuses_lost_field(emitter, &ty, value)
-            || super::windows::refuses_whole(emitter, value)
-        {
+        let passed = emitter.passed_on(scope, value, &ty);
+        if passed.is_none() && super::windows::refuses_whole(emitter, value) {
             return true;
         }
-        let written = emitter.expression(scope, value);
+        let indent = INDENT.repeat(depth);
+        // TYPE-14: a null leaves such a field out, and is no value of its child.
+        if passed.is_none()
+            && may_be_left_out(emitter, scope, place)
+            && let Some(path) = super::endpoints::constant_path(place)
+        {
+            let written = emitter.expression(scope, value);
+            let held = names::temporary("held", emitter.temporary());
+            let admitted = emitter.admitted_part(&view, &path, &held);
+            let ty = omission_removed(emitter.program, &ty).clone();
+            let published = emitter.temporal_publish(&ty, &view, &admitted, *at);
+            let steps: Vec<String> = path.iter().map(ToString::to_string).collect();
+            let withdrawn = withdrawn(emitter, OUT, &steps, *at);
+            let lib = runtime::NAMESPACE;
+            // END-4, TYPE-16: a field with no value has none to lose, and a growing
+            // list that lost every value keeps its size.
+            text.push_str(&format!(
+                "{indent}::{lib}::give_or_withdraw({written}, \
+                 [&](const auto& {held}) {{ {published} }}, \
+                 [&] {{ if (::{lib}::fn_valid({view})) {{ {withdrawn} }} }});\n"
+            ));
+            return true;
+        }
+        let written = match &passed {
+            Some(passed) => {
+                let given = names::temporary("given", emitter.temporary());
+                text.push_str(&format!("{indent}{}\n{INDENT}", passed.opened(&given)));
+                given
+            }
+            None => emitter.expression(scope, value),
+        };
         let written = match super::endpoints::constant_path(place) {
             Some(path) => emitter.admitted_part(&view, &path, &written),
             None => emitter.admitted(&view, &written),
         };
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
-        text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
+        text.push_str(&format!("{indent}{published}\n"));
+        if passed.is_some() {
+            text.push_str(&format!("{indent}}});\n"));
+        }
         true
     }
 }
@@ -1059,7 +1573,8 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.omission_removed().clone()),
+        // TYPE-14: a window field can decide the enclosing list's omission mark.
+        Role::Input => Some(omission_removed(emitter.program, &locals[local].ty).clone()),
         Role::Out => emitter
             .temporal
             .as_ref()
@@ -1142,12 +1657,43 @@ fn parent_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
 
 /// The type whose form the child `value` has: `atomic<S>` where it is
 /// declared so, one endpoint of the whole struct though it reads as an S
-/// and takes one (TYPE-9, TIME-7), and any other's as it is read.
+/// and takes one (TYPE-9, TIME-7), what is under a `?` that says a field may be
+/// left out (TYPE-14), and any other's as it is read.
 pub(super) fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
     match declared_child(emitter, scope, value) {
         Some(declared @ Type::Atomic(_)) => declared,
+        Some(declared) if declared.omission_removed() != &declared => {
+            declared.omission_removed().clone()
+        }
         _ => value.ty.clone(),
     }
+}
+
+/// True where `place`, a part of `out`, is a struct's field whose `?` says only
+/// that it may be left out (TYPE-14), so that a null given to it withdraws it. A
+/// window takes an arrival, and a null is one where its V is nullable (TYPE-11).
+pub(super) fn may_be_left_out(emitter: &Emitter, scope: &Scope, place: &Expr) -> bool {
+    declared_child(emitter, scope, place).is_some_and(|declared| {
+        let held = omission_removed(emitter.program, &declared);
+        held != &declared && !matches!(held, Type::RollingWindow { .. })
+    })
+}
+
+/// The C++ that takes the value of the part that `steps`, each a C++ expression,
+/// lead to from the view `root`, for a null written at `at`. It is no
+/// `invalidate`: a later write of the evaluation may give the part a value.
+pub(super) fn withdrawn(
+    emitter: &mut Emitter,
+    root: &str,
+    steps: &[String],
+    at: Location,
+) -> String {
+    format!(
+        "::{}::withdraw_part({root}, {{{}}}, {});",
+        runtime::NAMESPACE,
+        steps.join(", "),
+        emitter.source_location(at)
+    )
 }
 
 /// The operation `operation` on the child of view `view`, of type `ty`, read
@@ -1168,7 +1714,10 @@ fn child_operation(
         EndpointOperation::LastModified => native("fn_last_modified"),
         EndpointOperation::AllValid => native("fn_all_valid"),
         EndpointOperation::DeltaValue => emitter.temporal_delta(ty, view, checked, at),
-        _ => emitter.missing(at, &format!("`{}` of a field", operation.name())),
+        _ => emitter.missing_reason(
+            at,
+            reasons::with(&reasons::FIELD_OPERATION, &[&operation.name()]),
+        ),
     }
 }
 
@@ -1243,9 +1792,6 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if !bundle_generics(&read.generics) {
-            return String::new();
-        }
         let is_abstract = self.abstract_structs.contains(&(self.module, index));
         let generic = !parameters.is_empty();
         let has_value_generics = read
@@ -1261,15 +1807,19 @@ impl Emitter<'_> {
         };
         let mut fields = Vec::new();
         let mut checked = Vec::new();
+        let alone = stands_alone(program, self.module, index);
         let within = Declaring {
             queries,
-            delta: false,
+            held: takes_windows(program, (self.module, index)),
         };
         for member in &read.members {
             let field = match &member.ty {
                 // TYPE-18: a concrete leaf can carry ordinary-only fields
                 // through an atomic parent, without a delta of its own.
                 ty if !read.parents.is_empty() && program.holds_type_value(ty) == Ok(true) => None,
+                // TYPE-6: hgraph cannot hold a collection that leads back to
+                // this struct.
+                ty if closes_cycle(program, (self.module, index), &member.name, ty) => None,
                 // TYPE-3: apply the same member mapping to a parent's
                 // optional collection or tuple and its specialization.
                 Type::Nullable(inner)
@@ -1282,7 +1832,13 @@ impl Emitter<'_> {
                     generic_field(program, &member.ty, within)
                 }
                 ty if generic => generic_field(program, ty, within),
-                ty => bundle_field(program, ty, 0, &mut checked),
+                ty => member_field(
+                    program,
+                    alone || declared_whole(program, ty),
+                    ty,
+                    0,
+                    &mut checked,
+                ),
             };
             let field = field.or_else(|| {
                 if read.parents.is_empty() && !is_abstract {
@@ -1317,7 +1873,11 @@ impl Emitter<'_> {
                         schema_args.push(format!("::{ns}::type_arg_slot"));
                         type_args.push(schema_of(param_name));
                     }
-                    GenericKind::Pack { .. } => unreachable!(),
+                    GenericKind::Pack { .. } => {
+                        let pack = param_name.trim_end_matches("...");
+                        schema_args.push(format!("::{ns}::pack_arg_slot<{pack}>..."));
+                        type_args.push(schema_of(param_name));
+                    }
                 }
             }
             (
@@ -1357,8 +1917,16 @@ impl Emitter<'_> {
         if is_abstract {
             // TYPE-9: a native_bundle is a concrete aggregate. A parent
             // describes a value schema only, including when used as a field.
+            // GEN-39d–f: hgraph needs a concrete storage alternative even
+            // for a selector that never ticks. Only an empty dispatch
+            // registers this schema. It has no HGL constructor or arm.
+            let storage = format!(
+                "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<{qualified}>, ::hgraph::BundleArguments<{arguments}>{}>",
+                names::string(&format!("{namespace}.$silent")),
+                fields.concat()
+            );
             return format!(
-                "{specialized}struct hgraph::value_schema_descriptor<{qualified}>\n    : ::hgraph::value_schema_descriptor<{schema}> {{}};\n"
+                "{specialized}struct hgraph::value_schema_descriptor<{qualified}>\n    : ::hgraph::value_schema_descriptor<{schema}> {{\n    using silent_storage = {storage};\n}};\n"
             );
         }
         format!(

@@ -235,8 +235,25 @@ instantiate two_faults<Round, i64>
 # expect-error(type, "key.unstable")
 instantiate with_callback<Round>
 
-# expect-error(type, "key.unstable")
+# GEN-8a.3: neither a hole nor omission supplies U.
+instantiate two<Round>
 instantiate two<Round, _>
+# expect-error(type, "key.unstable")
+instantiate two<Round, i64>
+
+# CTRL-16, GEN-7j, GEN-17, TYPE-1: only the second entry supplies the key.
+const fn second_key<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is Shape {
+        for k in arg_keys(Us) { if k == 1 { let s: set<Us[k]>? = null } }
+    }
+    return 0
+}
+
+instantiate second_key<Round, str>
+instantiate second_key<Round, f64, i64>
+instantiate second_key<Round, str, i64>
+# expect-error(type, "key.unstable")
+instantiate second_key<Round, str, f64>
 
 instantiate inner_key<f64>
 

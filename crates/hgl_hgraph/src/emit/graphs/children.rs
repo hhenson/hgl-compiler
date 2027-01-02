@@ -9,10 +9,13 @@ use hgl_lower::wire::shape::IndexSource;
 use hgl_lower::wire::{Follow, Member, Operand, Parts, Position, Selector, Unwritten, Wire};
 
 use super::{Emitter, Printer, Scope, WIRING, reasons, runtime};
+use crate::emit::given::Given;
 use crate::emit::lists::fixed_list;
 
 /// GEN-21e: where a part is in the connection an assignment rebinds.
 pub(in crate::emit) enum Slot {
+    /// GEN-21c.7: the V of a `V?`, beside its null mark.
+    Payload,
     /// A field of a struct or a position of a tuple.
     Field(usize),
     /// A fixed list index and its location for both read and writeback.
@@ -24,12 +27,16 @@ pub(in crate::emit) enum Slot {
     },
     /// GEN-21g: the saved key connection and its build-time source set.
     Indexed {
-        /// The saved port, ordinary key pointer and source set.
+        /// The saved port of the key.
+        key: String,
+        /// The ordinary key pointer and the source set.
         args: String,
         /// ERR-17.3: the optional index location for a failing write.
         site: String,
         /// The parent schema for an intermediate bracket read.
         collection: Box<Type>,
+        /// GEN-21a.2: the type of the saved key connection.
+        key_ty: Box<Type>,
         /// The selector's source location.
         at: Location,
     },
@@ -40,22 +47,34 @@ impl Slot {
     fn read(&self, emitter: &mut Emitter, parent: &str) -> Option<String> {
         let ns = runtime::NAMESPACE;
         Some(match self {
+            Self::Payload => format!("::{ns}::held_port({parent})"),
             Self::Field(index) => format!("::{ns}::field_port<{index}>({parent})"),
+            // IDX-7: a fixed list has each of its positions from the start.
             Self::Indexed {
+                key,
+                site,
+                collection,
+                ..
+            } if fixed_list(collection) => {
+                format!("::{ns}::element_port({parent}, {key}{site})")
+            }
+            Self::Indexed {
+                key: port,
                 args,
                 collection,
+                key_ty,
                 at,
                 ..
             } => {
                 // GEN-21e.2: descend with the same reader as a bracket expression.
                 let (node, _) = match collection.as_ref() {
-                    Type::Dict { key, .. } => emitter.selected_entry(*at, collection, (key, *at)),
+                    Type::Dict { .. } => emitter.selected_entry(*at, collection, (key_ty, *at)),
                     _ => {
                         let index = Type::Scalar(Scalar::I64);
                         emitter.selected_element(*at, collection, &index, *at)
                     }
                 }?;
-                format!("::{ns}::indexed_child<{node}>({parent}, {args})")
+                format!("::{ns}::indexed_child<{node}>({parent}, {port}, {args})")
             }
             Self::Element { index, site } => {
                 format!("::{ns}::element_port({parent}, {index}{site})")
@@ -67,9 +86,12 @@ impl Slot {
     fn replaced(self, parent: &str, part: &str) -> String {
         let ns = runtime::NAMESPACE;
         match self {
+            Self::Payload => format!("::{ns}::replaced_held({parent}, {part})"),
             Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
-            Self::Indexed { args, site, .. } => {
-                format!("::{ns}::replaced_index({parent}, {args}, {part}{site})")
+            Self::Indexed {
+                key, args, site, ..
+            } => {
+                format!("::{ns}::replaced_index({parent}, {key}, {args}, {part}{site})")
             }
             Self::Element { index, site } => {
                 format!("::{ns}::replaced_element({parent}, {index}, {part}{site})")
@@ -105,6 +127,26 @@ impl Printer<'_> {
         }
         let ns = runtime::NAMESPACE;
         let (key, node, label, key_at, source) = match by {
+            // TYPE-9, TIME-9: V's own endpoints, which no node stands before.
+            Selector::Payload { save_parent } => {
+                // EXPR-34.9: a `let` that holds a cast is the connection
+                // itself where a null test proves it.
+                if let Some(cast) = super::super::given::held_cast(scope, of) {
+                    return format!("{cast}.value()");
+                }
+                if !super::super::nullables::with_parts(emitter, parent) {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                }
+                let port = self.projection_parent(emitter, scope, of);
+                // GEN-21e.3: the write back is to the same nullable.
+                if *save_parent {
+                    let held = Self::hold(emitter, scope, "parent", "auto", port);
+                    let child = format!("::{ns}::held_port({held})");
+                    self.saved.save(held, Slot::Payload);
+                    return child;
+                }
+                return format!("::{ns}::held_port({port})");
+            }
             Selector::Member {
                 index,
                 ty,
@@ -139,6 +181,49 @@ impl Printer<'_> {
                     "::{ns}::atomic_element<{element}>({WIRING}, {port}, {index}{site})"
                 );
             }
+            // TYPE-9, GEN-21b.2: nor has the dictionary one holds. A node
+            // reads the entry, or a part of it, as the whole or the key ticks.
+            Selector::Entry {
+                key,
+                key_ty,
+                at: key_at,
+                path,
+                ty,
+            } => {
+                // TIME-9a.2: a key that is a plain abstract struct is read
+                // whole, as a lifted call reads one.
+                let given = if emitter.plain_abstract(key_ty) {
+                    Given::Whole
+                } else {
+                    Given::AsDeclared
+                };
+                // TIME-9a: a node's result does not carry the struct of a
+                // value, and a key with such a struct inside has no whole
+                // value. TYPE-14: the form of a part that may be left out has
+                // no place for the null that the value read can hold.
+                if emitter.keeps_given(ty)
+                    || (given == Given::AsDeclared && emitter.keeps_given(key_ty))
+                    || ty.omission_removed() != ty
+                    || emitter.temporal_schema_of(parent).is_none()
+                {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                }
+                let Some(schema) = emitter.temporal_schema(ty, at) else {
+                    return "0".into();
+                };
+                let mut port = self.projection_parent(emitter, scope, of);
+                if wire.sequenced && !self.holds(of) {
+                    port = Self::hold(emitter, scope, "dictionary", "auto", port);
+                }
+                let key = self.supply(emitter, scope, key);
+                let key = given.wired(emitter, key, *key_at);
+                let site = emitter.location_argument(*key_at);
+                let path: Vec<_> = path.iter().map(ToString::to_string).collect();
+                return format!(
+                    "::{ns}::atomic_entry<{schema}, ::std::index_sequence<{}>>({WIRING}, {port}, {key}{site})",
+                    path.join(", ")
+                );
+            }
             Selector::At { index, save_parent } => {
                 let port = self.projection_parent(emitter, scope, of);
                 // TIME-10: even a literal position can disappear when a growing
@@ -154,9 +239,11 @@ impl Printer<'_> {
                         let key = emitter.temporal_constant(&ty, &index, at);
                         let key = Self::hold(emitter, scope, "selector", "auto", key);
                         Slot::Indexed {
-                            args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
+                            key,
+                            args: format!("&{index}, ::{ns}::IndexSource::fixed"),
                             site,
                             collection: Box::new(parent.clone()),
+                            key_ty: Box::new(ty),
                             at,
                         }
                     } else {
@@ -197,14 +284,8 @@ impl Printer<'_> {
                     };
                     (key, Some(node), "list", *key_at, *source)
                 }
-                Follow::Key => {
-                    let node = match parent {
-                        Type::Dict { key: named, .. } => {
-                            emitter.selected_entry(at, parent, (&**named, *key_at))
-                        }
-                        _ => None,
-                    };
-                    let Some(node) = node else {
+                Follow::Key(form) => {
+                    let Some(node) = emitter.selected_entry(at, parent, (form, *key_at)) else {
                         return emitter.missing_reason(at, &WIRE_CHILD);
                     };
                     (key, Some(node), "dictionary", *key_at, *source)
@@ -226,7 +307,7 @@ impl Printer<'_> {
         let key = self.supply(emitter, scope, key);
         match node {
             Some((name, element)) => {
-                format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
+                format!("::hglrt::shared_node<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
             None => {
                 let site = emitter.location_argument(key_at);
@@ -259,7 +340,7 @@ impl Printer<'_> {
             return "0".into();
         };
         format!(
-            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
+            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hglrt::shared_node<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
     }
 
@@ -321,13 +402,17 @@ impl Printer<'_> {
                     place.positions().zip(parents)
                 }) {
                     slots.push(match position {
+                        Position::Payload => Slot::Payload,
                         Position::Member(index) => Slot::Field(*index),
                         Position::Indexed {
                             key,
+                            key_ty,
                             source,
                             at: key_at,
                         } => {
-                            if fixed_list(parent) {
+                            // TIME-9a.1: the structs of a fixed list's positions
+                            // are not followed through a write at a live index.
+                            if fixed_list(parent) && emitter.keeps_given(parent) {
                                 return emitter.missing_reason(at, &WIRE_PLACE);
                             }
                             let ns = runtime::NAMESPACE;
@@ -343,9 +428,11 @@ impl Printer<'_> {
                                 return "0".into();
                             };
                             Slot::Indexed {
-                                args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
+                                key: port,
+                                args: format!("{ordinary}, ::{ns}::IndexSource::{source}"),
                                 site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
+                                key_ty: key_ty.clone(),
                                 at: *key_at,
                             }
                         }
@@ -411,7 +498,7 @@ impl Printer<'_> {
         let Some(schema) = emitter.temporal_schema(ty, at) else {
             return "0".into();
         };
-        emitter.note_constructed_leaf(ty);
+        emitter.note_constructed_leaf(ty, false);
         scope.acted = true;
         let mut fields = vec![String::new(); members.len()];
         for member in members {

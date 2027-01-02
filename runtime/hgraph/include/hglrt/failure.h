@@ -108,6 +108,10 @@ inline constexpr std::string_view struct_unknown = "struct.unknown";
 /// An ordinary list index below the negative of its size or at or past
 /// its size, where a read or assignment evaluates it (EXPR-3, EXPR-7).
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";
+/// TYPE-16e, ERR-18: publication would change a fixed size.
+inline constexpr std::string_view size_mismatch = "value.size_mismatch";
+/// TST-7, ERR-19: an input precedes the resolved start.
+inline constexpr std::string_view trace_before_start = "trace.before_start";
 /// A strict dictionary lookup or a read of an absent global store key (ERR-6, CAP-6).
 inline constexpr std::string_view missing_key = "value.missing_key";
 /// A struct's delta names in `removed` what is no field of it (TYPE-16i).
@@ -131,8 +135,8 @@ inline constexpr std::string_view out_of_range = "numeric.out_of_range";
 inline constexpr std::string_view division_by_zero = "numeric.division_by_zero";
 /// A tolerance for `==` or `!=` is negative or non-finite (NUM-4).
 inline constexpr std::string_view invalid_tolerance = "numeric.invalid_tolerance";
-/// A literal's zone that the provider does not have, or an offset that is
-/// not the zone's at the written instant (LEX-12).
+/// A zone that the provider does not have, or a literal's offset that is not
+/// the zone's at the written instant (LEX-12).
 inline constexpr std::string_view zone_resolution = "date_time.zone_resolution";
 /// A conversion that cannot be made (OPS-7, OPS-8).
 inline constexpr std::string_view invalid_conversion = "convert.invalid";
@@ -156,6 +160,26 @@ inline constexpr std::string_view run_bounds = "run.bounds";
 /// context.
 error make_error(std::string message, std::optional<std::string> code = std::nullopt);
 
+namespace detail {
+struct CaptureRun;
+
+/// Tells the run under way when the exception that holds this is destroyed. A
+/// run so knows a failure that left its node from one that was handled there.
+/// The SDK drops the exception and hands on its error alone.
+class RaiseTrace {
+  public:
+    RaiseTrace() = default;
+    RaiseTrace(CaptureRun* run, std::uint64_t sequence) noexcept : run_(run), sequence_(sequence) {}
+    RaiseTrace(const RaiseTrace& other) noexcept;
+    RaiseTrace& operator=(const RaiseTrace&) = delete;
+    ~RaiseTrace();
+
+  private:
+    CaptureRun* run_ = nullptr;
+    std::uint64_t sequence_ = 0;
+};
+} // namespace detail
+
 /// An HGL execution failure (ERR-1): hgraph's `ExecutionFailure`, carrying
 /// the error it fails with, and the place in the source it was raised at.
 class Failure : public hgraph::ExecutionFailure {
@@ -171,26 +195,30 @@ class Failure : public hgraph::ExecutionFailure {
 
   private:
     Place place_;
+    detail::RaiseTrace trace_;
 };
 
 /// How many failures this thread has raised, including failures that were handled.
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
 
 /// Failure count for detecting a potentially skipped evaluation (ERR-8).
-/// A failure contained by a capture is excluded once the boundary handles it.
+/// A capture that takes a failure excludes all that were raised in that
+/// evaluation of its part, which is over. One handled where it was raised is
+/// excluded once it is discarded.
 [[nodiscard]] std::uint64_t failures_interrupting_evaluation() noexcept;
 
 /// ERR-4, ERR-17: discard a locally handled raise without disturbing
-/// a failure already pending when the handled operation began.
+/// a failure already pending when the handled operation began. `before` is
+/// `failures_raised()` from that time. The raise interrupted no evaluation
+/// (ERR-8). A handled operation holds no other one and no capture, whose
+/// failures would then be excluded twice.
 void discard_handled_failure(std::uint64_t before) noexcept;
 
-/// Counts a failure that is raised as hgraph's own exception and not as a
-/// `Failure`, which counts itself.
-void count_failure(bool propagated = false) noexcept;
-
-/// ERR-4: did the most recent HGL failure already carry its origin when
-/// raised? Propagation can happen in the same cycle as the first failure.
-[[nodiscard]] bool propagated_failure() noexcept;
+/// Counts `failure`, which is raised as hgraph's own exception and not as a
+/// `Failure`, which counts itself. Call it as the last thing before the throw.
+/// Call it again before a kept one is thrown again: without it, the error can get
+/// the place of an equal `Failure` that is held (ERR-17).
+void count_failure(const hgraph::CanonicalError& failure);
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,
@@ -324,6 +352,10 @@ T propagate_non_null(recursive<T> held) {
 /// ERR-17: where this failure or a failure it nests was raised. The run
 /// restores the first event's place when the SDK replaced its exception.
 [[nodiscard]] std::optional<std::source_location> raised_at(const std::exception& failure);
+
+/// ERR-17: the place of a failure that more than one raise can account for. It
+/// goes with the error as a place does, so that no later one replaces it.
+[[nodiscard]] std::source_location unknown_site() noexcept;
 
 /// `failure` as a person reads it: an HGL failure's code and message, the
 /// node, phase and evaluation time hgraph gave it, and the HGL file and line

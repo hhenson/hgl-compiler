@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{check, check_broken};
+use common::{check, check_broken, marked};
 
 /// MAP-9 gives the callback its key, or a growing list's position, as a
 /// connection, which a `const` parameter cannot take (FN-1).
@@ -59,6 +59,349 @@ fn noted_growing_renamed(items: list<i64>) { map{key: "position"}(note_const_pos
     );
 }
 
+/// MAP-2, MAP-7, FN-1, FN-3 (#5323): a map over a dictionary, a set or a
+/// growing list gives a callback's `const` parameter what is fixed when the
+/// graph is built, as a fixed-size map does. A connection rejects, and so does
+/// a collection that is split, also a fixed one: a child has its entry only
+/// when it starts.
+#[test]
+fn keyed_maps_give_a_constant_parameter_no_connection() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+fn scaled(x: i64, const k: i64) -> i64 => x * k
+fn note(x: i64, const k: i64) { when { debug_print("{} {}", x, k) } }
+fn sized(x: i64, const sizes: dict<str, i64>) -> i64 => x + len(sizes)
+fn kept<T>(x: T, const k: T) -> T { when { return x } }
+
+fn keyed(d: dict<str, i64>, n: i64) -> dict<str, i64> => map(scaled, d, k: n) #! phase/connection.as_constant FN-3
+fn by_place(d: dict<str, i64>, n: i64) -> dict<str, i64> => map(scaled, d, n + 1) #! phase/connection.as_constant FN-3
+fn growing(xs: list<i64>, n: i64) -> list<i64> => map(scaled, xs, k: n) #! phase/connection.as_constant FN-3
+fn of_set(s: set<i64>, n: i64) -> dict<i64, i64> => map(scaled, s, k: n) #! phase/connection.as_constant FN-3
+fn noted(d: dict<str, i64>, n: i64) { map(note, d, n) } #! phase/connection.as_constant FN-3
+fn noted_growing(xs: list<i64>, n: i64) { map(note, xs, n) } #! phase/connection.as_constant FN-3
+fn generic<T>(d: dict<str, T>, n: T) -> dict<str, T> => map(kept<T>, d, n) #! phase/connection.as_constant FN-3
+
+fn split(d: dict<str, i64>, n: dict<str, i64>) -> dict<str, i64> => map(scaled, d, k: n) #! phase/connection.as_constant FN-3
+fn split_fixed(d: dict<str, i64>) -> dict<str, i64> => map(scaled, d, {"a": 3, "b": 4}) #! phase/connection.as_constant FN-3
+fn split_const(xs: list<i64>, const ks: list<i64>) -> list<i64> => map(scaled, xs, ks) #! phase/connection.as_constant FN-3
+fn split_set(d: dict<i64, i64>, const ks: set<i64>) -> dict<i64, i64> => map(scaled, d, ks) #! phase/connection.as_constant FN-3
+fn whole_live(d: dict<str, i64>, n: dict<str, i64>) -> dict<str, i64> => map(sized, d, n) #! phase/connection.as_constant FN-3
+
+fn literal(d: dict<str, i64>) -> dict<str, i64> => map(scaled, d, 3)
+fn handed(xs: list<i64>, const n: i64) -> list<i64> => map(scaled, xs, k: n + 1)
+fn member(s: set<i64>) -> dict<i64, i64> => map(scaled, s, 2)
+fn noted_fixed(d: dict<str, i64>) { map(note, d, 2) }
+fn whole(d: dict<str, i64>) -> dict<str, i64> => map(sized, d, {"a": 3, "b": 4})
+fn generic_fixed<T>(d: dict<str, T>, const n: T) -> dict<str, T> => map(kept<T>, d, n)
+fn called(d: dict<str, i64>) -> dict<str, i64> => generic_fixed(d, 3)
+"#,
+    )]);
+    // Each report is at the argument, not at the callback or the call.
+    let places: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|each| (each.at.as_str(), each.primary.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("m.hgl:7:76", "n"),
+            ("m.hgl:8:76", "n + 1"),
+            ("m.hgl:9:70", "n"),
+            ("m.hgl:10:71", "n"),
+            ("m.hgl:11:52", "n"),
+            ("m.hgl:12:57", "n"),
+            ("m.hgl:13:73", "n"),
+            ("m.hgl:15:87", "n"),
+            ("m.hgl:16:71", r#"{"a": 3, "b": 4}"#),
+            ("m.hgl:17:84", "ks"),
+            ("m.hgl:18:89", "ks"),
+            ("m.hgl:19:88", "n"),
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-1, FN-3, FN-19: an entry of a temporal pack is a connection, as a
+/// temporal parameter is, and so is what a call gives that is given one.
+/// A `const` parameter takes neither, whether or not anything calls the
+/// graph. A value function's pack holds ordinary values, which are no
+/// constant expression there (#1496).
+#[test]
+fn a_temporal_pack_cannot_supply_a_constant_parameter() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn tp(rest: ...i64{2}) -> i64 { when { return 1 } }
+fn h(x: i64) -> i64 => k(x) #! phase/connection.as_constant FN-3
+fn m(a: i64, b: i64) -> i64 => k(tp(a, b)) #! phase/connection.as_constant FN-3
+fn i(rest: ...i64{2}) -> i64 => k(rest[0]) #! phase/connection.as_constant FN-3
+fn l(rest: ...i64{2}) -> i64 => k(tp(...rest)) #! phase/connection.as_constant FN-3
+operator es<R>(rest: ...i64) -> R
+impl fn es(rest: ...i64{2}) -> i64 { when { return 1 } }
+fn j(rest: ...i64{2}) -> i64 => k(es(...rest)) #! phase/connection.as_constant FN-3
+const fn s(rest: ...i64{1}) -> i64 => k(rest[0]) #! type/argument.constant FN-1
+"#,
+    )]);
+}
+
+/// FN-19, FN-19d: a `let`, a slice and a loop read the same entries. The
+/// place is told once, where it is written, and not again for a call that
+/// gives the pack its entries (ERR-9).
+#[test]
+fn a_bound_pack_entry_cannot_supply_a_constant_parameter() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn sized(value: i64, const size: i64) -> i64 => value
+fn alias(rest: ...i64{2}) -> i64 {
+    let again = rest
+    return sized(1, again[1]) #! phase/connection.as_constant FN-3
+}
+fn entry(rest: ...i64{2}) -> i64 {
+    let first = rest[0]
+    return sized(1, first) #! phase/connection.as_constant FN-3
+}
+fn sliced(rest: ...i64{2}) -> i64 => sized(1, rest[1:][0]) #! phase/connection.as_constant FN-3
+fn looped(rest: ...i64{2}) -> i64 {
+    var last = rest[0]
+    for item in rest { last = sized(1, item) } #! phase/connection.as_constant FN-3
+    return last
+}
+fn called(a: i64, b: i64) -> i64 => entry(a, b)
+"#,
+    )]);
+}
+
+/// FN-3, FN-6, FN-17: a call that spreads a pack that may be empty gives a
+/// connection all the same where an argument it writes is one, or where the
+/// function parameter it calls composes a graph.
+#[test]
+fn a_call_given_a_connection_beside_a_pack_is_one() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn add(x: i64, tail: ...i64) -> i64 => x
+operator total(x: i64, tail: ...i64) -> i64
+impl const fn total(x: i64, tail: ...i64) -> i64 => x
+fn by_operator(x: i64, rest: ...i64) -> i64 => k(total(x, ...rest)) #! phase/connection.as_constant FN-3
+fn name(x: i64, rest: ...i64) -> i64 => k(add(x, ...rest)) #! phase/connection.as_constant FN-3
+fn sum(x: i64, rest: ...i64) -> i64 => k(add(1 + x, ...rest)) #! phase/connection.as_constant FN-3
+fn nested(x: i64, rest: ...i64) -> i64 => k(add(add(x), ...rest)) #! phase/connection.as_constant FN-3
+fn entry(rest: ...i64{1:*}) -> i64 => k(add(rest[0], ...rest[1:])) #! phase/connection.as_constant FN-3
+fn chosen(x: i64, open: bool, rest: ...i64) -> i64 => k(add(if open { x } else { x + 1 }, ...rest)) #! phase/connection.as_constant FN-3
+fn asked(open: bool, rest: ...i64) -> i64 => k(add(if open { 1 } else { 2 }, ...rest)) #! phase/connection.as_constant FN-3
+fn deep(x: i64, rest: ...i64) -> i64 => k(add(add(add(x, ...rest), ...rest), ...rest)) #! phase/connection.as_constant FN-3
+fn made<...As>(x: i64, args: ...As) -> i64 => k(add(x, ...{for a in arg_keys(As): 1})) #! phase/connection.as_constant FN-3
+fn composed(f: fn(i64) -> i64, rest: ...i64) -> i64 => k(f(...rest)) #! phase/connection.as_constant FN-3
+fn fixed(const x: i64, rest: ...i64) -> i64 => k(add(x, ...rest))
+fn left(const x: i64, rest: ...i64) -> i64 => k(add(-x, ...rest))
+const LIMIT: i64 = 4
+fn literal(rest: ...i64) -> i64 => k(add(1, ...rest)) + k(add((-1), ...rest)) + k(add(LIMIT, ...rest))
+fn local(x: i64, rest: ...i64{1:*}) -> i64 {
+    let plain = 2
+    let live = x + 1
+    let head = rest[0]
+    let accepted = k(add(plain, ...rest[1:]))
+    let one = k(add(live, ...rest[1:])) #! phase/connection.as_constant FN-3
+    return k(add(head, ...rest[1:])) #! phase/connection.as_constant FN-3
+}
+"#,
+    )]);
+}
+
+/// EXPR-13, FN-6: a configured `!` is a call, which a live option makes a
+/// connection though its operand is a literal, beside a pack as alone.
+#[test]
+fn a_configured_literal_beside_a_pack_is_what_its_option_is() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn not_{strict: bool}(value: bool) -> bool => value
+const fn k(const x: bool) -> bool => x
+const fn pick(x: bool, tail: ...i64) -> bool => x
+fn alone(flag: bool) -> bool => k(!{strict: flag} true) #! phase/connection.as_constant EXPR-14; phase/connection.as_constant FN-3
+fn live(flag: bool, rest: ...i64) -> bool => k(pick(!{strict: flag} true, ...rest)) #! phase/connection.as_constant FN-3
+fn grouped(flag: bool, rest: ...i64) -> bool => k(pick((!{strict: flag} true), ...rest)) #! phase/connection.as_constant FN-3
+fn fixed(rest: ...i64) -> bool => k(pick(!{strict: false} true, ...rest))
+fn bare(rest: ...i64) -> bool => k(pick(!true, ...rest))
+"#,
+    )]);
+}
+
+/// EXPR-34.8, EXPR-34.9: what a graph asks of the shape of a connection is an
+/// ordinary value, and a call given it beside a pack that may be empty is
+/// left to the instance.
+#[test]
+fn a_shape_asked_beside_a_pack_is_an_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round: Shape { radius: i64 }
+const fn k(const x: i64) -> i64 => x
+const fn pick(open: bool, tail: ...i64) -> i64 => 3
+fn cast(shape: Shape, rest: ...i64) -> i64 {
+    let round = shape as Round
+    return k(pick(round != null, ...rest))
+}
+fn tested(shape: Shape, rest: ...i64) -> i64 => k(pick(shape is Round, ...rest))
+fn compared(x: i64, rest: ...i64) -> i64 => k(pick(x != 1, ...rest)) #! phase/connection.as_constant FN-3
+"#,
+    )]);
+}
+
+/// FN-7, FN-19: a direct call of an anonymous function that spreads a pack is
+/// a connection as a named call is, whatever entries the pack has: in
+/// composition the function is a `fn`. In value code it is a `const fn`.
+#[test]
+fn a_direct_call_given_a_pack_is_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn spread(rest: ...i64{1}) -> i64 => k((fn(x: i64) -> i64 => x)(...rest)) #! phase/connection.as_constant FN-3
+fn beside(x: i64, rest: ...i64{0:1}) -> i64 => k((fn(a: i64, b: i64) -> i64 => a)(x, ...rest)) #! phase/connection.as_constant FN-3
+fn open(rest: ...i64{0:1}) -> i64 => k((fn(x: i64) -> i64 => 1)(2, ...rest)) #! phase/connection.as_constant FN-3
+const fn plain(rest: ...i64{0:1}) -> i64 => (fn(x: i64) -> i64 => x)(...rest)
+"#,
+    )]);
+}
+
+/// FN-19d, GEN-10: a slice that takes an entry of every pack the
+/// declaration admits gives a connection, and one that may be empty is left
+/// to the instance.
+#[test]
+fn a_slice_that_takes_an_entry_gives_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn count(values: ...i64) -> i64 => 3
+fn turned(rest: ...i64{2}) -> i64 => k(count(...rest[::-1])) #! phase/connection.as_constant FN-3
+fn later(rest: ...i64{2:*}) -> i64 => k(count(...rest[1:])) #! phase/connection.as_constant FN-3
+fn twice(rest: ...i64{3}) -> i64 {
+    let some = rest[1:]
+    return k(count(...some[1:])) #! phase/connection.as_constant FN-3
+}
+fn far(rest: ...i64{2:*}) -> i64 => k(count(...rest[-1000:])) #! phase/connection.as_constant FN-3
+fn far_empty(rest: ...i64{2:*}) -> i64 => k(count(...rest[:-1000]))
+fn may_be_empty(rest: ...i64{1:*}) -> i64 => k(count(...rest[1:]))
+fn empty(rest: ...i64{2}) -> i64 => k(count(...rest[2:]))
+"#,
+    )]);
+}
+
+/// CTRL-14: a `var` declared with no value is what it is first assigned.
+#[test]
+fn a_var_first_assigned_a_pack_entry_is_a_connection() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+fn assigned(rest: ...i64{2}) -> i64 {
+    var first: i64
+    first = rest[0]
+    return k(first) #! phase/connection.as_constant FN-3
+}
+# EXPR-3, EXPR-18, FN-19. The read precedes the pack assignment.
+fn compound(rest: ...i64{2}) -> i64 {
+    var count: i64
+    count += { #! name/binding.unassigned EXPR-3
+        count = rest[0]
+        2
+    }
+    return count
+}
+fn ordinary(rest: ...i64{2}) -> i64 {
+    var first: i64
+    first = 1
+    return k(first)
+}
+"#,
+    )]);
+}
+
+/// CTRL-14, FN-19: a `var` whose first value is a pack entry is a connection
+/// from there, and takes no ordinary value later, nor one that holds an
+/// ordinary value a pack entry. It is told once, in the
+/// declaration and not again for a call (ERR-9).
+#[test]
+fn a_var_keeps_the_category_of_its_first_value_beside_a_pack() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn initialized(rest: ...i64{2}) -> i64 {
+    var held = rest[0]
+    held = 1 #! type/binding.category CTRL-14
+    return held
+}
+fn assigned(rest: ...i64{2}) -> i64 {
+    var held: i64
+    held = rest[0]
+    held = 1 #! type/binding.category CTRL-14
+    return held
+}
+fn kept(rest: ...i64{2}) -> i64 {
+    var held = rest[0]
+    held = rest[1]
+    held = held + 1
+    return held
+}
+fn replaced(rest: ...i64{2}) -> i64 {
+    var plain = 1
+    plain = rest[0] #! type/binding.category CTRL-14
+    return plain
+}
+fn looped(rest: ...i64) -> i64 {
+    var plain = 1
+    for item in rest { plain = item } #! type/binding.category CTRL-14
+    return plain
+}
+fn called(a: i64, b: i64) -> i64 => initialized(a, b) + assigned(a, b) + kept(a, b) + replaced(a, b) + looped(a, b)
+"#,
+    )]);
+}
+
+/// EXPR-34, CTRL-16: a test of a generic type selects its branch in the
+/// instance, so what the `if` gives waits for one, beside a pack as alone.
+#[test]
+fn an_argument_read_beside_a_pack_is_left_to_the_instance() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn add(x: i64, tail: ...i64) -> i64 => x
+fn chosen<T>(x: T, rest: ...i64) -> i64 => k(add(if T is i64 { x } else { 1 }, ...rest))
+fn bare<T>(x: T) -> i64 => k(if T is i64 { x } else { 1 })
+fn plain<T>(x: T, rest: ...i64) -> i64 => add(if T is i64 { x } else { 1 }, ...rest)
+fn called(a: i64, b: str) -> i64 => plain(a, a) + plain(b, a)
+"#,
+    )]);
+}
+
+/// FN-1, FN-6: a `const` parameter beside a pack still takes an ordinary
+/// value, and what a value function gives for a pack that may be empty is
+/// left to the call that gives the entries.
+#[test]
+fn a_pack_beside_a_constant_argument_is_accepted() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn count(values: ...i64) -> i64 => 3
+fn sized(value: i64, const size: i64) -> i64 => value
+fn fixed(const size: i64, rest: ...i64{2}) -> i64 => sized(rest[0], size)
+fn literal(rest: ...i64{2}) -> i64 => sized(rest[1], 4)
+fn open(rest: ...i64) -> i64 => sized(1, count(...rest))
+fn used(a: i64, b: i64) -> i64 => fixed(2, a, b) + literal(a, b) + open()
+"#,
+    )]);
+}
+
 /// FN-7: "A direct call in composition gives the anonymous function kind
 /// `fn`": where a connection reaches it, each of its parameters is one
 /// (FN-3), an ordinary argument's too. In value code it stays `const fn`.
@@ -87,6 +430,110 @@ const fn value(p: i64) -> i64 => (fn(x, k) => plain(x, k))(p, 3)
         ],
         "{}",
         checked.report
+    );
+}
+
+/// The graphs and the value function that the cases below call.
+const DIRECT: &str = "module m
+fn child(x: i64) -> i64 => x
+fn configured(const n: i64) -> i64 => n
+fn twice(f: fn(i64) -> i64, v: i64) -> i64 => f(v)
+const fn apply(f: const fn(i64) -> i64, v: i64) -> i64 => f(v)
+";
+
+/// Checks `text` after [`DIRECT`], with its `#!` marks.
+fn direct(text: &str) {
+    marked(&[("m.hgl", &format!("{DIRECT}{text}"))]);
+}
+
+/// FN-7, FN-17a: "A direct call in composition gives the anonymous function
+/// kind `fn`", given ordinary values alone too: each parameter is a
+/// connection, and so is the result (FN-3).
+#[test]
+fn a_direct_call_in_a_graph_composes_ordinary_values() {
+    direct(
+        r#"fn graph_body() -> i64 => (fn(x: i64) -> i64 => child(x))(7)
+fn graph_arg() -> i64 => configured((fn(x: i64) -> i64 => x)(7)) #! phase/connection.as_constant FN-3
+fn inner_const() -> i64 => (fn(x: i64) -> i64 => configured(x))(7) #! phase/connection.as_constant FN-3
+fn inner_const_temporal(p: i64) -> i64 => (fn(x: i64) -> i64 => configured(x))(p) #! phase/connection.as_constant FN-3
+fn no_argument() -> i64 => configured((fn() -> i64 => 7)()) #! phase/connection.as_constant FN-3
+fn through_a_local() -> i64 {
+    let n = (fn(x: i64) => x + 1)(3)
+    return configured(n) #! phase/connection.as_constant FN-3
+}
+fn captured(const n: i64) -> i64 => (fn(x: i64) -> i64 => x + configured(n))(7)
+fn stored(const n: i64) {
+    (fn(x: i64) {
+        inject global_state
+        put(global_state, "captured", n)
+        put(global_state, "given", x) #! phase/connection.as_constant FN-9
+    })(7)
+}
+"#,
+    );
+}
+
+/// FN-7, FN-17a: a direct call in the body of an anonymous function takes
+/// the kind of that function: `fn` in one given where `fn(...)` is
+/// expected, and `const fn` in one given where `const fn(...)` is, though
+/// both stand in a graph.
+#[test]
+fn a_nested_direct_call_takes_the_kind_of_the_function_it_stands_in() {
+    direct(
+        r#"fn nested_graph() -> i64 => twice(fn(y) => (fn(x: i64) -> i64 => child(x))(y), 7)
+fn nested_value() -> i64 => apply(fn(y) => (fn(x: i64) -> i64 => child(x))(y), 7) #! function-kind/call.role FN-3
+fn graph_result() -> i64 => twice(fn(y) => configured((fn(x: i64) -> i64 => x)(7)), 7) #! phase/connection.as_constant FN-3
+fn in_a_direct_call() -> i64 => (fn(y: i64) => configured((fn() -> i64 => 1)()) + y)(7) #! phase/connection.as_constant FN-3
+"#,
+    );
+}
+
+/// FN-7: outside composition a direct call is a `const fn`: in a value
+/// function, a node's hook and a test.
+#[test]
+fn a_direct_call_in_value_code_calls_no_graph() {
+    direct(
+        r#"const fn valued() -> i64 => (fn(x: i64) -> i64 => child(x))(7) #! function-kind/call.role FN-3
+fn hooked(p: i64) -> i64 {
+    when { return (fn(x: i64) -> i64 => child(x))(p) } #! function-kind/call.role FN-3
+}
+const fn added() -> i64 => (fn(x: i64) -> i64 => x + 1)(7)
+test direct_calls { assert (fn(x) => x + 1)(7) == 8 }
+"#,
+    );
+}
+
+/// FN-7, UNIT-13, FN-20: an expression that must be a compile-time constant
+/// is no composition, nor is a graph's condition, so a direct call in either
+/// is a `const fn` and its result no connection. A generic value argument has
+/// the value that the call gives (#5339). The reader of `switch` labels does
+/// not follow such a call yet, which is the one report of the first label. As in
+/// any `const fn`, a `return` gives a value.
+#[test]
+fn a_direct_call_in_a_constant_or_a_condition_is_no_composition() {
+    direct(
+        r#"fn sized<T, const n: i64>(x: T) -> i64 => n
+fn argument() -> i64 => sized<i64, (fn(x: i64) => x + 1)(3)>(1)
+fn guarded(x: i64, const n: i64) -> i64
+    expect (fn(m: i64) -> bool => m > 0)(n) raises "numeric.out_of_range"
+=> x
+fn labelled(const n: i64) -> i64 {
+    switch n {
+        case (fn() => 1)(): return 1 #! type/switch.label_constant CTRL-12
+        case child(2): return 2 #! phase/connection.as_constant FN-3
+        default: return 3
+    }
+}
+fn bare(x: i64) -> i64
+    expect (fn() -> bool { return })() raises "numeric.out_of_range" #! type/type.mismatch FN-7
+=> x
+fn bare_inferred(x: i64, const n: i64) -> i64
+    expect (fn(m: i64) {
+        if m > 0 { return true }
+        return #! type/type.mismatch FN-7
+    })(n) raises "numeric.out_of_range"
+=> x
+"#,
     );
 }
 
@@ -394,7 +841,10 @@ fn a_nodes_body_is_its_declarations_and_then_its_hooks() {
             "m.hgl:29:9 phase/node.nested TIME-5",
             "m.hgl:33:9 phase/node.nested TIME-3",
             "m.hgl:37:12 injectable/inject.out_without_result TIME-7",
+            // FN-17: a local holds no function.
+            "m.hgl:42:22 type/function.value FN-17",
             "m.hgl:42:29 phase/node.in_value_function FN-9",
+            "m.hgl:43:22 type/function.value FN-17",
             "m.hgl:43:29 phase/node.in_value_function FN-3",
         ]
     );
@@ -777,6 +1227,8 @@ fn a_test_is_a_composition_block_with_assertions() {
             "    assert raises(\"value.banana\") { }\n",
             "    assert raises(code) { }\n",
             "    assert raises(1) { }\n",
+            // TST-10: a block in the code position is no string literal.
+            "    assert raises({ \"value.missing_key\" }) { assert true }\n",
             "    assert raises(\"value\\u{2e}missing_key\") { }\n",
             "}\n",
             // Each of these is an execution code of the catalogue, a
@@ -806,6 +1258,7 @@ fn a_test_is_a_composition_block_with_assertions() {
             "m.hgl:29:19 type/test.raises_code TST-10",
             "m.hgl:30:19 type/test.raises_code TST-10",
             "m.hgl:31:19 type/test.raises_code TST-10",
+            "m.hgl:32:19 type/test.raises_code TST-10",
         ]
     );
 }
@@ -1475,4 +1928,35 @@ fn a_composed_callback_injects_the_global_state_alone() {
         .map(|finding| finding.code.as_str())
         .collect();
     assert_eq!(found, expected, "{}", checked.report);
+}
+
+/// EXPR-34.9, FN-19, CTRL-14: a null test of a cast of a pack's entry asks
+/// the struct alone, by itself, through a `let` and in a loop over the pack. A
+/// cast of a value the entry holds is still a connection.
+#[test]
+fn a_null_test_of_a_cast_of_a_pack_entry_is_an_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn kb(const x: bool) -> i64 => 1
+abstract struct Shape { name: str }
+struct Round: Shape { radius: i64 }
+fn held(rest: ...Shape{2}) -> i64 {
+    let r = rest[0] as Round
+    return kb(r != null)
+}
+fn inline(rest: ...Shape{2}) -> i64 => kb((rest[0] as Round) != null)
+fn turned(rest: ...Shape{2}) -> i64 => kb(null == (rest[0] as Round))
+fn looped(rest: ...Shape{2}) -> i64 {
+    var s = 0
+    for x in rest {
+        let r = x as Round
+        s = s + kb(r != null)
+    }
+    return s
+}
+fn given(a: Shape, b: Shape) -> i64 => held(a, b) + inline(a, b) + turned(a, b) + looped(a, b)
+fn compared(rest: ...i64{2}) -> i64 => kb(rest[0] != 1) #! phase/connection.as_constant FN-3
+"#,
+    )]);
 }

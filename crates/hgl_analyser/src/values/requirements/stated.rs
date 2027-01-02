@@ -6,15 +6,21 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+mod entries;
+
+pub(super) use entries::StatedEntry;
+
+use super::equated::unwritten;
 use super::fields::FieldCondition;
-use super::options::written_options;
+use super::options::{written_marks, written_options};
+use super::pack_predicates::quantified_type;
 use super::{
-    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
-    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
-    requires_holds, strip_null_where_resolved,
+    Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
+    field_view, forwarded_parameter, guaranteed_member, identity, named_operator, pack_view,
+    required, required_of_body, requires_holds, strip_null_where_resolved,
 };
+use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
-use crate::body::{Site, TokenSite};
 use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
 use crate::declared::MemberTypes;
@@ -26,7 +32,8 @@ use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
-use crate::values::fit::{is_or_inherits, known_same, whole};
+use crate::values::equal_types::EqualTypes;
+use crate::values::fit::{abstract_struct, is_or_inherits, known_same, never_null, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -36,6 +43,7 @@ use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
+use std::borrow::Borrow;
 use std::cell::RefCell;
 
 /// The callee's side of a comparison: its generic parameters and what the
@@ -52,6 +60,28 @@ struct Given<'g> {
     follows: bool,
     /// A universal binder on the caller's side and the field it describes.
     field: Option<(Location, &'g Argument)>,
+    /// The one entry of a callee's pack that a quantifier over its keys visits.
+    entry: Option<KeyedEntry>,
+}
+
+/// GEN-17: the entry `Ts[k]` of the callee's pack, on a pass whose key `k` the
+/// body does not know: the packs before it in the call shift its position.
+#[derive(Clone)]
+struct KeyedEntry {
+    /// The callee's pack `Ts`.
+    pack: Location,
+    /// Where its quantifier binds `k`.
+    key: Location,
+    /// What the body calls the type of that entry.
+    ty: Type,
+}
+
+impl KeyedEntry {
+    /// Whether the member of `pack` under `key` is this entry.
+    fn is(&self, pack: Location, key: &Constant) -> bool {
+        pack == self.pack
+            && matches!(key.value, ConstantValue::Parameter { at, .. } if at == self.key)
+    }
 }
 
 /// Whether a `!` stands above a relation or a quantifier of `condition`.
@@ -64,7 +94,7 @@ fn negates(condition: &SourceUse) -> bool {
     }
 }
 
-/// GEN-7c, GEN-39b.7: match the Boolean structure and relations of two
+/// GEN-7c, GEN-36, GEN-39b.7: match the Boolean structure and relations of two
 /// requirements. The caller supplies the scope of calls and operands.
 pub(in crate::values) fn matching_condition(
     left: &SourceUse,
@@ -72,11 +102,12 @@ pub(in crate::values) fn matching_condition(
     leaf: &dyn Fn(&SourceUse, &SourceUse) -> bool,
     term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
 ) -> bool {
-    let (left, right) = (&left.condition_term(), &right.condition_term());
+    let (predicate, left) = left.condition_term().matching_predicate();
+    let (other, right) = right.condition_term().matching_predicate();
     if left.quantifier().is_some() || right.quantifier().is_some() {
-        return left.quantifier() == right.quantifier() && leaf(left, right);
+        return left.quantifier() == right.quantifier() && leaf(&left, &right);
     }
-    if left.predicate() != right.predicate() {
+    if predicate != other {
         return false;
     }
     let sides = |side| {
@@ -84,22 +115,29 @@ pub(in crate::values) fn matching_condition(
             .zip(right.operand(side))
             .is_some_and(|(a, b)| matching_condition(&a, &b, leaf, term))
     };
-    match left.predicate() {
+    match predicate {
         Some(Predicate::Not) => sides(Operand::Sole),
         Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
-        None | Some(Predicate::Call) => leaf(left, right),
+        None | Some(Predicate::Call) => leaf(&left, &right),
         Some(relation) => {
-            let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
-            else {
-                return false;
-            };
-            let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
-            same(&a, &c) && same(&b, &d)
-                || matches!(relation, Predicate::Equal | Predicate::NotEqual)
-                    && same(&a, &d)
-                    && same(&b, &c)
+            let either_order = matches!(relation, Predicate::Equal | Predicate::NotEqual);
+            matching_sides(&left, &right, either_order, term)
         }
     }
+}
+
+/// Whether two relations have the same operands, an equality in either order.
+fn matching_sides(
+    left: &SourceUse,
+    right: &SourceUse,
+    either_order: bool,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair()) else {
+        return false;
+    };
+    let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
+    same(&a, &c) && same(&b, &d) || either_order && same(&a, &d) && same(&b, &c)
 }
 
 /// GEN-16, GEN-40: two requirements of one operator as they are written, with
@@ -117,6 +155,11 @@ pub(in crate::values) fn matching_requirement(
         options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
         options
     };
+    let marks = |call: &SourceUse| {
+        written_marks(call)
+            .map(|mark| mark.map(|(mark, _)| mark))
+            .collect::<Vec<_>>()
+    };
     let named = named_operator(program, left);
     let (left_inputs, right_inputs) = (inputs(left), inputs(right));
     let (left_options, right_options) = (options(left), options(right));
@@ -127,6 +170,8 @@ pub(in crate::values) fn matching_requirement(
             .iter()
             .zip(&right_inputs)
             .all(|(a, b)| matching_term(a, b, term))
+        // GEN-16g: and the same modifiers before them.
+        && marks(left) == marks(right)
         && left_options.len() == right_options.len()
         && left_options
             .iter()
@@ -190,7 +235,7 @@ impl Given<'_> {
         let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
         let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
         // The names of its entries are given on with it (GEN-17a).
-        if given.keys_forwarded {
+        if given.key_source == Some(source) {
             return Some(source);
         }
         let positional = (given.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))
@@ -205,8 +250,17 @@ impl Given<'_> {
     /// as the body's own, where a declaration calls itself.
     fn supplies(&self, written: &Type) -> bool {
         let slot = |at| self.parameters.iter().position(|slot| slot.at == at);
-        !written.any_part(
+        let entry = |part: &Type| {
+            matches!(part, Type::PackMember { pack, key, sequence: None, .. }
+                if self.entry.as_ref().is_some_and(|entry| entry.is(*pack, key)))
+        };
+        // A key that the body does not know says nothing outside its entry.
+        let unknown = |constant: &Constant| {
+            (self.entry.as_ref()).is_some_and(|entry| constant.value.names_one_of(&[entry.key]))
+        };
+        !written.any_part_within(
             &|part| match part {
+                Type::PackMember { .. } if entry(part) => false,
                 Type::PackMember { pack, .. } => {
                     slot(*pack).is_some() && self.positional_pack_given(*pack).is_none()
                 }
@@ -218,7 +272,8 @@ impl Given<'_> {
                     .is_some_and(|reflected| slot(reflected.at).is_some()),
                 _ => false,
             },
-            &|_| false,
+            &unknown,
+            &|part| !entry(part),
         )
     }
 
@@ -240,6 +295,9 @@ impl Given<'_> {
             })
         };
         let member = |pack, _: &str, key: &Constant| {
+            if let Some(entry) = self.entry.as_ref().filter(|entry| entry.is(pack, key)) {
+                return Some(entry.ty.clone());
+            }
             let pack = self.positional_pack_given(pack)?;
             Some(Type::PackMember {
                 pack,
@@ -312,6 +370,7 @@ impl super::PackPredicate {
             },
             arguments: constants,
             type_packs: &[],
+            present: &[],
             constants: &typer.constants,
         };
         let member = |pack, _: &str, index: &Constant| {
@@ -359,11 +418,73 @@ impl super::PackPredicate {
     }
 }
 
+/// The combinations a call in a generic body is judged for
+/// ([`Typer::call_trials`]).
+pub(in crate::values) struct CallTrials {
+    /// The finite choices that the combinations are made of.
+    pub(in crate::values) memberships: Vec<(Location, Vec<Argument>)>,
+    /// Each combination left. More than the limit are for the caller to report.
+    pub(in crate::values) trials: Vec<Vec<(Location, Argument)>>,
+    /// Whether the connected parameters were left out because they have too
+    /// many combinations. A trial that fails may then be one that the
+    /// `requires` excludes, so the report names the limit instead.
+    pub(in crate::values) past_limit: bool,
+}
+
 impl Typer<'_> {
+    /// GEN-3b.5, GEN-7: the combinations to judge a call for. They include
+    /// the parameters that the `requires` connects to the call's own, which
+    /// can exclude a choice. The call's own choices are the whole proof where
+    /// the connected parameters contradict each other, which supplies no
+    /// evidence, or where they have more combinations than can be tried.
+    pub(in crate::values) fn call_trials(
+        &self,
+        domains: &FiniteDomains,
+        relevant: &[Location],
+        dependencies: &[Location],
+        forwarded_values: &[Location],
+    ) -> CallTrials {
+        let mut memberships =
+            self.call_memberships(domains, relevant, dependencies, forwarded_values);
+        let used = |(at, _): &(Location, Vec<Argument>)| {
+            relevant.contains(at) || dependencies.contains(at)
+        };
+        // Count before listing any combination: a chain that is too long is
+        // never enumerated.
+        let past_limit = domains.past_limit(&memberships);
+        if !past_limit {
+            let trials = self.admitted_trials(domains, &memberships);
+            // Connected parameters that have a combination of their own rule
+            // out each choice of the call, as in
+            // `T in {f64} && T != U && U == f64`.
+            let decided = !trials.is_empty() || {
+                let connected: Vec<_> = (memberships.iter())
+                    .filter(|one| !used(one))
+                    .cloned()
+                    .collect();
+                connected.is_empty() || !self.admitted_trials(domains, &connected).is_empty()
+            };
+            if decided {
+                return CallTrials {
+                    memberships,
+                    trials,
+                    past_limit,
+                };
+            }
+        }
+        memberships.retain(used);
+        let trials = self.admitted_trials(domains, &memberships);
+        CallTrials {
+            memberships,
+            trials,
+            past_limit,
+        }
+    }
+
     /// GEN-3b.5, GEN-7: another parameter can exclude a choice without
     /// appearing in an operand, as U does in T != U. Independent conditions
     /// need not multiply the trials of this call.
-    pub(in crate::values) fn call_memberships(
+    fn call_memberships(
         &self,
         domains: &FiniteDomains,
         relevant: &[Location],
@@ -371,7 +492,7 @@ impl Typer<'_> {
         forwarded_values: &[Location],
     ) -> Vec<(Location, Vec<Argument>)> {
         let seeds = relevant.iter().chain(dependencies).copied();
-        let related = match self.env.declaration.written_condition(self.env.program) {
+        let related = match self.env.declaration.stated_condition(self.env.program) {
             Some(condition) => {
                 // GEN-10h: the type of a loop's field is no parameter of the
                 // declaration. What its conditions read can exclude it too.
@@ -392,10 +513,9 @@ impl Typer<'_> {
         let mut memberships: Vec<_> = domains
             .parameter_memberships()
             .filter(|(at, choices)| {
-                // An each does not require a nonempty pack. Keep an empty
-                // domain for a parameter used directly by the call.
-                related.contains(at)
-                    && (!choices.is_empty() || relevant.contains(at) || !dependencies.contains(at))
+                // GEN-3b.5: an empty domain supplies no evidence. Keep it
+                // only for a parameter used directly by the call.
+                related.contains(at) && (!choices.is_empty() || relevant.contains(at))
             })
             .map(|(at, choices)| (at, choices.to_vec()))
             .collect();
@@ -442,23 +562,72 @@ impl Typer<'_> {
 
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
-    pub(in crate::values) fn admitted_trials(
+    pub(in crate::values) fn admitted_trials<V: Clone + Borrow<Argument>>(
         &self,
         domains: &FiniteDomains,
-        memberships: &[(Location, Vec<Argument>)],
-    ) -> Vec<Vec<(Location, Argument)>> {
+        memberships: &[(Location, Vec<V>)],
+    ) -> Vec<Vec<(Location, V)>> {
         let mut trials = domains.ordinary_trials(memberships);
         if trials.len() <= crate::INSTANCES {
             trials.retain(|trial| self.admits_trial(trial));
+            self.drop_impossible_arm_trials(&mut trials);
         }
         trials
+    }
+
+    /// GEN-3b.5, GEN-7c, GEN-7d: drop any trial that only survives because an
+    /// alternative of an `||` leaves another parameter or `type(N)` no type.
+    /// When every alternative is contradictory, keep the trials so a global
+    /// contradiction supplies no vacuous evidence.
+    fn drop_impossible_arm_trials<V: Borrow<Argument>>(
+        &self,
+        trials: &mut Vec<Vec<(Location, V)>>,
+    ) {
+        if trials.is_empty() {
+            return;
+        }
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
+            return;
+        };
+        if !condition
+            .operations()
+            .any(|node| matches!(node.predicate(), Some(Predicate::Or | Predicate::Not)))
+        {
+            return;
+        }
+        let expanded = condition_arms(&condition);
+        if !expanded.complete || expanded.arms.len() <= 1 {
+            return;
+        }
+        let live: Vec<_> = expanded
+            .arms
+            .iter()
+            .filter(|arm| !self.arm_contradictory(arm))
+            .collect();
+        if live.is_empty() || live.len() == expanded.arms.len() {
+            return;
+        }
+        trials.retain(|trial| live.iter().any(|arm| self.admits_trial_in(trial, arm)));
     }
 
     /// Whether the body's own `requires` leaves `trial` open. GEN-7c: a
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(in crate::values) fn admits_trial<V: Borrow<Argument>>(
+        &self,
+        trial: &[(Location, V)],
+    ) -> bool {
+        self.admits_trial_in(trial, &[])
+    }
+
+    /// [`Self::admits_trial`] where the relations of `arm` hold too, one of
+    /// [`condition_arms`].
+    pub(in crate::values) fn admits_trial_in<V: Borrow<Argument>>(
+        &self,
+        trial: &[(Location, V)],
+        arm: &[ArmTerm],
+    ) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {
@@ -471,16 +640,24 @@ impl Typer<'_> {
         let Some(own) = own else {
             return true;
         };
+        let selected = |at| {
+            trial
+                .iter()
+                .find(|(slot, _)| *slot == at)
+                .map(|(_, value)| value.borrow())
+        };
         let mut value_types = Vec::new();
         let arguments: Vec<_> = generics
             .iter()
             .enumerate()
             .map(|(slot, generic)| {
-                let given = trial
-                    .iter()
-                    .chain(self.flow.bound())
-                    .find(|(at, _)| *at == generic.at)
-                    .map(|(_, given)| given);
+                let given = selected(generic.at).or_else(|| {
+                    self.flow
+                        .bound()
+                        .iter()
+                        .find(|(at, _)| *at == generic.at)
+                        .map(|(_, given)| given)
+                });
                 match (&generic.kind, given) {
                     // GEN-13b: a trial of type(N) does not bind N.
                     (GenericKind::Value(_), Some(Argument::Type(ty))) => {
@@ -511,9 +688,17 @@ impl Typer<'_> {
             parameter: &parameter,
             arguments: &map,
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         };
         if declared_requirement(&scope, own, (&arguments, &[]), &value_types) == Some(false) {
+            return false;
+        }
+        let given = (&arguments[..], &[][..]);
+        if arm.iter().any(|(term, holds)| {
+            declared_condition_with_field(&scope, own, given, (term, None), &value_types)
+                == Some(!holds)
+        }) {
             return false;
         }
         // GEN-10h: S itself may still be open. Its selected field has a
@@ -522,10 +707,10 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            let Some((_, Argument::Type(ty))) = trial.iter().find(|(at, _)| *at == field.at) else {
+            let Some(Argument::Type(ty)) = selected(field.at) else {
                 continue;
             };
-            let Some(condition) = self.env.declaration.written_condition(program) else {
+            let Some(condition) = self.env.declaration.stated_condition(program) else {
                 continue;
             };
             for fact in self.field_conditions(&condition, *subject) {
@@ -545,26 +730,65 @@ impl Typer<'_> {
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's
-    /// own `requires` states as a conjunct, with `generics` in place.
-    /// GEN-7c: each holds for everything the body admits.
+    /// own `requires` settles, with `generics` in place. GEN-7c: one that it
+    /// states as a conjunct holds for everything the body admits, and one
+    /// whose opposite it states fails for everything.
     pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[TypePackArgument]),
         condition: &SourceUse,
-    ) -> Vec<Site> {
-        let program = self.env.program;
+    ) -> Vec<StatedPart> {
         let mut stated = Vec::new();
+        self.against_own(callee, (generics, type_packs), |own, conjuncts, given| {
+            let mut left = vec![condition.condition_term()];
+            while let Some(part) = left.pop() {
+                // GEN-13: what the body states of the type of one value is
+                // tried type by type ([`Typer::prove_stated_types`]).
+                let of_a_value = part
+                    .predicate_pair()
+                    .is_some_and(|(a, b)| a.type_query_operand() != b.type_query_operand());
+                if !of_a_value
+                    && (conjuncts
+                        .iter()
+                        .any(|own| self.same_condition(&part, own, given))
+                        || self.stated_for_field(&part, own, given)
+                        || self.stated_by_projection(&part, given))
+                {
+                    stated.push((part.site(), true));
+                } else if !of_a_value && self.stated_to_fail(&part, own, given) {
+                    stated.push((part.site(), false));
+                } else if matches!(
+                    part.predicate(),
+                    Some(Predicate::Not | Predicate::And | Predicate::Or)
+                ) {
+                    left.extend(part.parts().map(|side| side.condition_term()));
+                }
+            }
+        });
+        stated
+    }
+
+    /// Gives `read` the body's own `requires`, the conjuncts of it, and the
+    /// callee's side of a comparison with them. Reads nothing where either
+    /// declaration states no `requires`.
+    fn against_own(
+        &self,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        read: impl FnOnce(&SourceUse, &[SourceUse], &Given<'_>),
+    ) {
+        let program = self.env.program;
         let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
         let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
-            self.env.declaration.written_condition(program),
+            self.env.declaration.stated_condition(program),
         ) else {
-            return stated;
+            return;
         };
         if parameters.len() != generics.len() {
-            return stated;
+            return;
         }
         let mut conjuncts = Vec::new();
         conjoined_terms(
@@ -580,29 +804,124 @@ impl Typer<'_> {
             names: Vec::new(),
             follows: true,
             field: None,
+            entry: None,
         };
-        let mut left = vec![condition.condition_term()];
-        while let Some(part) = left.pop() {
-            // GEN-13: what the body states of the type of one value is
-            // tried type by type ([`Typer::prove_stated_types`]).
-            let of_a_value = part
-                .predicate_pair()
-                .is_some_and(|(a, b)| a.type_query_operand() != b.type_query_operand());
-            if !of_a_value
-                && (conjuncts
-                    .iter()
-                    .any(|own| self.same_condition(&part, own, &given))
-                    || self.stated_for_field(&part, &own, &given))
-            {
-                stated.push(part.site());
-            } else if matches!(
-                part.predicate(),
-                Some(Predicate::Not | Predicate::And | Predicate::Or)
-            ) {
-                left.extend(part.parts().map(|side| side.condition_term()));
-            }
+        read(&own, &conjuncts, &given);
+    }
+
+    /// GEN-7b, GEN-7c: whether `own`, the body's condition, states the
+    /// opposite of `part`, a relation of the callee's: `N != 0` or
+    /// `!(N == 0)` of `N == 0`. Each side of an `||` has to state it.
+    fn stated_to_fail(&self, part: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        if !part.relation() {
+            return false;
         }
-        stated
+        // What only follows from the body's condition is not its opposite.
+        let given = Given {
+            follows: false,
+            ..given.clone()
+        };
+        let opposite = |term: &SourceUse| {
+            matches!(
+                (part.predicate(), term.predicate()),
+                (Some(Predicate::Equal), Some(Predicate::NotEqual))
+                    | (Some(Predicate::NotEqual), Some(Predicate::Equal))
+            ) && matching_sides(part, term, true, &|a, b| self.same_term(a, b, &given))
+        };
+        let said = said_by_sides(own, true, &|term, positive| {
+            if self.same_condition(part, term, &given) {
+                Some(positive)
+            } else {
+                opposite(term).then_some(!positive)
+            }
+        });
+        said == Some(false)
+    }
+
+    /// GEN-7a, GEN-7c: the equality used during inference must also hold at
+    /// admission. For V == list<W>, list<V> and list<list<W>> coincide.
+    /// An `any` holds where its body does so for one element (GEN-10a).
+    fn stated_by_projection(&self, part: &SourceUse, given: &Given<'_>) -> bool {
+        if part.quantifier() == Some(CollectionMode::Any) {
+            return self.any_by_projection(part, given) == Some(true);
+        }
+        if !matches!(
+            part.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return false;
+        }
+        let placed = |node: &SourceUse| {
+            let ty = &given.program.written_of(node.owner, node.used)?.ty;
+            given
+                .supplies(ty)
+                .then(|| given.placed(ty, &self.env.signature.generics))
+        };
+        let same = |left: &Type, right: &Type| {
+            (names_parameter(left) || names_parameter(right))
+                && self.flow.equal_types().is_some_and(|equal| {
+                    equal.projections([left, right]).any(|[a, b]| {
+                        crate::values::quantifiers::known_type(&a)
+                            && crate::values::quantifiers::known_type(&b)
+                            && same_type(&a, &b) == Some(true)
+                    })
+                })
+        };
+        identity::one_type(part, placed, same) == Some(true)
+    }
+
+    /// [`Self::stated_by_projection`] of an `any` over one relation, whose
+    /// elements are what the call gives. One that is not known proves nothing,
+    /// and hides no other. A nested `any` is left to the ordinary passes: to
+    /// walk every combination here would have no limit.
+    fn any_by_projection(&self, any: &SourceUse, given: &Given<'_>) -> Option<bool> {
+        let (name, body) = (any.quantifier_name()?, any.iteration_body()?);
+        let body = body.condition_term();
+        if !matches!(
+            body.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return None;
+        }
+        let domain = any.iteration_domain()?;
+        let pack = pack_view(domain.clone()).and_then(|(_, pack)| {
+            let Binding::Local { at, .. } = given.program.binding_of(pack.owner, pack.used)? else {
+                return None;
+            };
+            let slot = given.parameters.iter().position(|slot| slot.at == *at)?;
+            let pack = (given.type_packs.iter()).find(|pack| pack.parameter == slot)?;
+            Some((*at, pack))
+        });
+        // GEN-10a: a pack of the body's own that is passed on may be empty,
+        // and then gives no element that could hold.
+        let present = |ty: &Type| match ty {
+            Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => {
+                pack_lengths(given.program, *at).is_none() || self.given_pack(*at).fewest > 0
+            }
+            _ => true,
+        };
+        let guaranteed = |element: &Argument| match (element, pack) {
+            (Argument::Type(ty), Some(_)) => present(ty),
+            // A key may be that of an entry which only some instances have.
+            (Argument::Constant(key), Some(pack)) => self.always_has_key(pack, &key.value),
+            (Argument::NoResult, Some(_)) => false,
+            (_, None) => true,
+        };
+        let found: Vec<_> = given.generics.iter().cloned().map(Some).collect();
+        let (elements, _) = crate::values::quantifiers::view_elements_with_completeness(
+            given.program,
+            domain,
+            &name.text,
+            given.parameters,
+            given.type_packs,
+            &found,
+        )?;
+        let at = Location::new(any.view().at().file, name.span);
+        Some(elements.into_iter().filter(guaranteed).any(|element| {
+            let mut given = given.clone();
+            given.names.push((at, element));
+            self.stated_by_projection(&body, &given)
+        }))
     }
 
     /// GEN-7c, GEN-10h: a directly stated predicate needs no finite
@@ -642,6 +961,7 @@ impl Typer<'_> {
             // The two arms have to state the same, neither only what follows.
             follows: false,
             field: None,
+            entry: None,
         };
         self.same_condition(&left.term, &right.term, &given)
     }
@@ -667,7 +987,8 @@ impl Typer<'_> {
             // The pass of a quantifier over a pack has no answer to record:
             // an instance answers it for the types it has (GEN-7e).
             if callee.predicate() == Some(Predicate::Call) {
-                return !given.names.is_empty() && self.same_requirement(callee, own, given);
+                return (!given.names.is_empty() || given.entry.is_some())
+                    && self.same_requirement(callee, own, given);
             }
             self.same_value(callee, own, given).unwrap_or(false)
         };
@@ -688,7 +1009,82 @@ impl Typer<'_> {
         callee.quantifier() == Some(CollectionMode::Any)
             && own.quantifier() == Some(CollectionMode::All)
             && entry() == Some(true)
-            && self.same_pack_test(&callee, &own, given) == Some(true)
+            && (self.same_pack_test(&callee, &own, given) == Some(true)
+                || self.witness_by_key(&callee, &own, given) == Some(true))
+    }
+
+    /// GEN-7c, GEN-10a: an equality to one literal can excuse at most
+    /// one key. With two entries, another key must satisfy the other arm.
+    fn witness_by_key(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+    ) -> Option<bool> {
+        let (view, pack) = pack_view(callee.iteration_domain()?)?;
+        if self.binding(&view).is_some() || view.bare_name() != Some("types") {
+            return None;
+        }
+        let Binding::Local { at, .. } = self.binding(&pack)? else {
+            return None;
+        };
+        let source = given.pack_given(*at)?;
+        let each = self.pack_predicate(own)?;
+        if each.of_types || each.pack != source || self.given_pack(source).fewest < 2 {
+            return None;
+        }
+        let body = each.body.condition_term();
+        if body.predicate() != Some(Predicate::Or) {
+            return None;
+        }
+        let (left, right) = body.predicate_pair()?;
+        let except_one = |arm: &SourceUse| {
+            let arm = arm.condition_term();
+            if arm.predicate() != Some(Predicate::Equal) {
+                return false;
+            }
+            let Some((a, b)) = arm.predicate_pair() else {
+                return false;
+            };
+            [(&a, &b), (&b, &a)].into_iter().any(|(key, value)| {
+                matches!(self.binding(key), Some(Binding::Local { at, .. }) if *at == each.bound)
+                    && matches!(
+                        self.source_constant(value, None),
+                        Ok(ConstantValue::Int(_) | ConstantValue::Str(_))
+                    )
+            })
+        };
+        let other = if except_one(&left) {
+            right
+        } else if except_one(&right) {
+            left
+        } else {
+            return None;
+        };
+        let bound = Location::new(callee.view().at().file, callee.quantifier_name()?.span);
+        let member = Type::PackMember {
+            pack: source,
+            name: self
+                .env
+                .signature
+                .generics
+                .iter()
+                .find(|p| p.at == source)?
+                .name
+                .clone(),
+            key: Constant {
+                text: each.name.clone(),
+                value: ConstantValue::Parameter {
+                    name: each.name,
+                    at: each.bound,
+                },
+            },
+            by_position: false,
+            sequence: None,
+        };
+        let mut given = given.clone();
+        given.names.push((bound, Argument::Type(member)));
+        Some(self.same_condition(&callee.iteration_body()?, &other, &given))
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
@@ -755,6 +1151,51 @@ impl Typer<'_> {
         if source? != local(&own_pack)? {
             return Some(false);
         }
+        self.same_bound_body(callee, own, given, by_key)
+    }
+
+    /// GEN-3, GEN-10a: repeated questions about the same reflected pack
+    /// have one answer, even if they rename the bound entry.
+    pub(super) fn same_reflected_predicate(&self, left: &SourceUse, right: &SourceUse) -> bool {
+        let same =
+            |a: &SourceUse, b: &SourceUse| crate::values::written::same_operand(a.view(), b.view());
+        if left.quantifier().is_none() || left.quantifier() != right.quantifier() {
+            return same(left, right);
+        }
+        let domain = |node: &SourceUse| pack_view(node.iteration_domain()?);
+        let (Some((view, pack)), Some((other, source))) = (domain(left), domain(right)) else {
+            return false;
+        };
+        if view.bare_name() != other.bare_name() || !same(&pack, &source) {
+            return false;
+        }
+        if left.quantifier_name().map(|n| &n.text) == right.quantifier_name().map(|n| &n.text)
+            && let Some((a, b)) = left.iteration_body().zip(right.iteration_body())
+            && same(&a, &b)
+        {
+            return true;
+        }
+        let given = Given {
+            program: self.env.program,
+            parameters: &[],
+            generics: &[],
+            type_packs: &[],
+            names: Vec::new(),
+            follows: false,
+            field: None,
+            entry: None,
+        };
+        self.same_bound_body(left, right, &given, view.bare_name() == Some("arg_keys"))
+            == Some(true)
+    }
+
+    fn same_bound_body(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+        by_key: bool,
+    ) -> Option<bool> {
         let bound = |node: &SourceUse| {
             let name = node.quantifier_name()?;
             let at = Location::new(node.view().at().file, name.span);
@@ -780,7 +1221,9 @@ impl Typer<'_> {
         let program = self.env.program;
         let written = |node: &SourceUse| Some(&program.written_of(node.owner, node.used)?.ty);
         let read = |call: &SourceUse, type_at: &dyn Fn(&Type) -> Option<Type>| {
-            self.requirement_read(call, &|node| {
+            // GEN-16b.5: compare both statements without regard to phase.
+            // Each instance selects the candidate allowed at its use.
+            self.requirement_read(call, false, &|node| {
                 type_at(written(node)?).map(strip_null_where_resolved)
             })
         };
@@ -797,6 +1240,7 @@ impl Typer<'_> {
             |(ty, own): (&Type, &Type)| whole(ty) && whole(own) && same_type(ty, own) == Some(true);
         operator == stated
             && asking == own_asking
+            && asking.marks == own_asking.marks
             && operands.len() == own_operands.len()
             && operands.iter().zip(&own_operands).all(same)
             && match (&result, &own_result) {
@@ -865,6 +1309,12 @@ impl Typer<'_> {
             return Some(matches!(self.binding(own), Some(Binding::Local { at, .. })
                     if key.value.names_one_of(&[*at])));
         }
+        // GEN-17: nor is the key of an entry beside others known to be the body's.
+        if let (Some(entry), Some(Binding::Local { at, .. })) = (&given.entry, self.binding(callee))
+            && *at == entry.key
+        {
+            return Some(false);
+        }
         if let Some(at) = self.value_name(callee) {
             let slot = given.parameters.iter().position(|slot| slot.at == at)?;
             let passed = forwarded_parameter(&given.generics[slot])?;
@@ -877,7 +1327,7 @@ impl Typer<'_> {
             };
             let ty = substitute_within(ty, &given.map());
             // A bare `N` of the callee has the type of the value it is given.
-            let one = ty == Type::Unknown
+            let one = ty.is_untold()
                 || whole(&ty) && whole(own_ty) && same_type(&ty, own_ty) == Some(true);
             return Some(one && self.value_name(own) == Some(passed));
         }
@@ -890,7 +1340,9 @@ impl Typer<'_> {
         }
         let read = |node| self.source_constant(node, None).ok();
         let (value, own) = (read(callee)?, read(own)?);
-        let parameters: Vec<_> = given.parameters.iter().map(|slot| slot.at).collect();
+        let parameters: Vec<_> = (given.parameters.iter().map(|slot| slot.at))
+            .chain(given.entry.as_ref().map(|entry| entry.key))
+            .collect();
         let settled = !matches!(value, ConstantValue::Type(_)) && !value.names_one_of(&parameters);
         Some(settled && value.same(&own) == Some(true))
     }
@@ -908,10 +1360,10 @@ impl Typer<'_> {
 }
 
 impl Typer<'_> {
-    /// GEN-3b.5, GEN-7d: every admitted trial must give this parameter a
-    /// type satisfying the conversion. Empty or incomplete trials prove nothing.
-    pub(in crate::values) fn every_trial_type(
-        trials: &[Vec<(Location, Argument)>],
+    /// GEN-3b.5, GEN-7d: borrow the parameter's type from each shared
+    /// trial. Empty or incomplete trials prove nothing about its parents.
+    pub(super) fn every_trial_type(
+        trials: &[Trial],
         parameter: Location,
         admits: impl Fn(&Type) -> bool,
     ) -> bool {
@@ -919,7 +1371,7 @@ impl Typer<'_> {
             && trials.len() <= crate::INSTANCES
             && trials.iter().all(|trial| {
                 trial.iter().any(|(at, given)| {
-                    *at == parameter && matches!(given, Argument::Type(ty) if admits(ty))
+                    *at == parameter && matches!(given.as_ref(), Argument::Type(ty) if admits(ty))
                 })
             })
     }
@@ -933,18 +1385,18 @@ impl Typer<'_> {
     pub(super) fn trials_stated(
         &self,
         domains: &FiniteDomains,
-        symbolic: &[(Location, Argument)],
+        equal: &EqualTypes,
     ) -> Option<Vec<Vec<Trial>>> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Some(Vec::new());
         };
-        if domains.contradictory() || self.denies_symbolic_relation(&condition, symbolic) {
+        if domains.contradictory() || self.denies_equal_types(&condition, equal) {
             return None;
         }
         let generics = &self.env.signature.generics;
         let mut links = self.parameter_links(&condition, generics);
         domains.link_trial_parameters(&mut links);
-        let mut memberships = domains.memberships();
+        let mut memberships = domains.shared_memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
@@ -959,42 +1411,59 @@ impl Typer<'_> {
             if trials.is_empty() {
                 return None;
             }
-            too_many |= trials.len() > crate::INSTANCES;
-            groups.push(trials);
+            if trials.len() > crate::INSTANCES {
+                too_many = true;
+            } else {
+                groups.push(trials);
+            }
         }
         Some(if too_many { Vec::new() } else { groups })
     }
 
-    /// GEN-3b.5, GEN-7d.1: a conjunct denying a known type equality or
-    /// membership rules out every combination, even without a finite domain.
-    fn denies_symbolic_relation(
-        &self,
-        condition: &SourceUse,
-        symbolic: &[(Location, Argument)],
-    ) -> bool {
-        if symbolic.is_empty() {
-            return false;
-        }
-        let mut negations = Vec::new();
-        conjoined_terms(
-            condition,
-            &|term| matches!(term.predicate(), Some(Predicate::Not | Predicate::NotEqual)),
-            &mut negations,
-        );
-        let map: Vec<_> = symbolic.iter().map(|(at, given)| (*at, given)).collect();
-        let project = |node: &SourceUse| {
-            let ty = self.env.written_of(node.owner, node.used)?;
-            let ty = strip_null_where_resolved(substitute_within(ty, &map));
-            whole(&ty).then_some(ty)
-        };
-        negations.iter().any(|term| {
-            if term.predicate() == Some(Predicate::Not) {
-                term.operand(Operand::Sole).is_some_and(|inner| {
-                    identity::one_type(&inner.condition_term(), project) == Some(true)
-                })
-            } else {
-                identity::one_type(term, project) == Some(false)
+    /// GEN-3b.5, GEN-7d.1: whether the types and values in `equal` make
+    /// `condition` false. That rules out every combination, even without a
+    /// finite domain.
+    fn denies_equal_types(&self, condition: &SourceUse, equal: &EqualTypes) -> bool {
+        let denied = |node: &SourceUse, positive: bool| {
+            let written = |node: &SourceUse| {
+                let ty = self.env.written_of(node.owner, node.used)?;
+                whole(ty).then(|| ty.clone())
+            };
+            let same = |left: &Type, right: &Type| {
+                equal.equates(
+                    &Argument::Type(left.clone()),
+                    &Argument::Type(right.clone()),
+                )
+            };
+            let told = |answer: Option<bool>| answer == Some(!positive);
+            if told(identity::one_type(node, written, same)) || told(self.one_value(node, equal)) {
+                return Some(());
             }
+            // A value relation has no type to project. Do not expand its
+            // chain of equalities just to have one_type reject the subject.
+            written(&node.predicate_pair()?.0)?;
+            let named: Vec<_> = node.generic_reads(self.env.program).collect();
+            let denied = equal.readings(named).any(|reading| {
+                let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+                // One too large to make is unknown, and proves nothing.
+                let project = |node: &SourceUse| {
+                    let ty = substitute_within(&written(node)?, &map);
+                    whole(&ty).then(|| strip_null_where_resolved(ty))
+                };
+                told(identity::one_type(node, project, same))
+            });
+            denied.then_some(())
+        };
+        said_by_sides(condition, true, &denied).is_some()
+    }
+
+    /// TYPE-10, GEN-3b.5: what the relation `node` comes to where its left
+    /// operand is one value by `equal` with the right, or with a member of the
+    /// set.
+    fn one_value(&self, node: &SourceUse, equal: &EqualTypes) -> Option<bool> {
+        identity::one_and_the_same(node, |left, right| {
+            (self.equal_constants(left, right))
+                .is_some_and(|(one, other)| equal.equates(&unwritten(one), &unwritten(other)))
         })
     }
 
@@ -1007,7 +1476,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let mut found: Vec<(StatedOf, Type)> = Vec::new();
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return found;
         };
         let named = structs_named(program, &condition);
@@ -1015,7 +1484,9 @@ impl Typer<'_> {
             return found;
         }
         let domains = self.finite_domains();
-        let trials = self.admitted_trials(&domains, &domains.memberships());
+        // GEN-3e, GEN-10: unrelated choices can repeat the same struct
+        // in every trial. Share its arguments before forming the product.
+        let trials = self.admitted_trials(&domains, &domains.shared_memberships());
         let listed = |at: Location, parent: &Type| {
             Self::every_trial_type(&trials, at, |ty| {
                 is_or_inherits(program, ty, parent) == Some(true)
@@ -1043,17 +1514,15 @@ impl Typer<'_> {
             let Some((minimum, _)) = pack_lengths(program, generic.at) else {
                 continue;
             };
-            if minimum > 0 {
-                subjects.push((
-                    StatedOf::PackElements {
-                        pack: generic.at,
-                        minimum,
-                        positional: !keyed_by_name(program, generic.at),
-                    },
-                    &field,
-                    None,
-                ));
-            }
+            subjects.push((
+                StatedOf::PackElements {
+                    pack: generic.at,
+                    minimum,
+                    positional: !keyed_by_name(program, generic.at),
+                },
+                &field,
+                None,
+            ));
         }
         let questions = Questions::new(program);
         for (of, ty, fields_of) in subjects {
@@ -1242,18 +1711,12 @@ pub(super) fn is_or_inherits_as_stated(
     Questions::new(program).answer(&read(ty), &read(parent), Question::Inherits)
 }
 
-/// Whether no instance can make a nullable type of `ty`.
-fn never_null(ty: &Type) -> bool {
-    match ty {
-        Type::Nullable(_)
-        | Type::StripNull(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Expansion { .. }
-        | Type::Unknown => false,
-        // TYPE-9, TYPE-16: `atomic<U>` of an `i64?` is an `i64?`.
-        Type::Atomic(_) | Type::Delta(_) => !names_parameter(ty),
-        _ => true,
+/// GEN-7d: a stated category fixes a non-null shape even when the
+/// particular struct or enum is still open.
+impl crate::values::fit::PayloadFacts for Program {
+    fn has_named_category(&self, ty: &Type) -> bool {
+        let named = Categories::ANY_STRUCT.union(Categories::ENUM);
+        category_holds(self, ty, named) == Some(true)
     }
 }
 
@@ -1264,6 +1727,9 @@ enum Question {
     Inherits,
     /// Whether it is that one.
     Equal,
+    /// Whether the other type can be this type or one of its descendants.
+    /// Only an exclusion travels down an unknown number of parent links.
+    Contains,
 }
 
 /// The questions that one leads to: what `T == U` says of a T is what is said
@@ -1309,6 +1775,13 @@ impl<'a> Questions<'a> {
     /// The answer known so far. A new question is listed, and is answered in
     /// the next [`Questions::look`].
     fn ask(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        // GEN-3, ERR-9: a failed constant in a type is incomparable,
+        // even with itself. Such a question could never match its own
+        // entry and would be enqueued again on every pass.
+        let unresolved = |ty: &Type| ty.any_part(&|_| false, &|c| c.value.same(&c.value).is_none());
+        if unresolved(ty) || unresolved(other) {
+            return None;
+        }
         let mut questions = self.asked.borrow_mut();
         let known = (questions.iter())
             .find(|known| known.asked == asked && known.ty == *ty && known.other == *other);
@@ -1352,7 +1825,14 @@ impl<'a> Questions<'a> {
         };
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
+            // GEN-3b.5, GEN-7c: one equality of a reflected member
+            // cannot settle a call before the other bounds on its key
+            // have been intersected by stated_member_choices. This also
+            // keeps an unrelated member out of an ordinary trial.
+            Question::Equal if matches!(ty, Type::PackMember { .. }) => None,
             Question::Equal => self.stated(&ty, &other, asked),
+            Question::Contains => is_or_inherits(self.program, &other, &ty)
+                .or_else(|| self.stated(&ty, &other, asked)),
         };
         self.asked.borrow_mut()[index].answer = answer;
         answer.is_some()
@@ -1386,7 +1866,8 @@ impl<'a> Questions<'a> {
                 if declaration.at.file != at.file {
                     continue;
                 }
-                let Some((parameters, condition)) = required(self.program, (index, position))
+                let Some((parameters, condition)) =
+                    required_of_body(self.program, (index, position))
                 else {
                     continue;
                 };
@@ -1431,6 +1912,30 @@ fn parameter_named(ty: &Type) -> Option<Location> {
     }
 }
 
+/// What holds wherever `node` does, or, with `positive` false, wherever it
+/// does not, by what `leaf` says of each term that is no `!`, `&&` or `||`.
+/// GEN-15: a conjunction says what either side does; a disjunction only what
+/// both say.
+fn said_by_sides<T: PartialEq>(
+    node: &SourceUse,
+    positive: bool,
+    leaf: &dyn Fn(&SourceUse, bool) -> Option<T>,
+) -> Option<T> {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => said_by_sides(&node.operand(Operand::Sole)?, !positive, leaf),
+        Some(kind @ (Predicate::And | Predicate::Or)) => {
+            let (left, right) = node.predicate_pair()?;
+            let left = said_by_sides(&left, positive, leaf);
+            if (kind == Predicate::And) == positive {
+                return left.or_else(|| said_by_sides(&right, positive, leaf));
+            }
+            left.filter(|left| said_by_sides(&right, positive, leaf).as_ref() == Some(left))
+        }
+        _ => leaf(node, positive),
+    }
+}
+
 /// A type that a `requires` may speak of, and what is asked of it.
 #[derive(Clone, Copy)]
 struct Subject<'a> {
@@ -1452,20 +1957,9 @@ struct Subject<'a> {
 
 impl Subject<'_> {
     /// The answer that holds wherever `node` does, or, with `positive`
-    /// false, wherever it does not. GEN-15: a conjunction says what either
-    /// side does; a disjunction only what both say.
+    /// false, wherever it does not ([`said_by_sides`]).
     fn said_by(&self, node: &SourceUse, positive: bool) -> Option<bool> {
-        let node = &node.condition_term();
-        match node.predicate() {
-            Some(Predicate::Not) => self.said_by(&node.operand(Operand::Sole)?, !positive),
-            Some(Predicate::And | Predicate::Or) => {
-                let (left, right) = node.predicate_pair()?;
-                let left = self.said_by(&left, positive);
-                if (node.predicate() == Some(Predicate::And)) == positive {
-                    return left.or_else(|| self.said_by(&right, positive));
-                }
-                left.filter(|_| left == self.said_by(&right, positive))
-            }
+        said_by_sides(node, positive, &|node, positive| match node.predicate() {
             Some(
                 relation @ (Predicate::Is
                 | Predicate::Equal
@@ -1476,7 +1970,7 @@ impl Subject<'_> {
                 self.said_by_each(node)
             }
             _ => None,
-        }
+        })
     }
 
     fn said_by_relation(
@@ -1493,7 +1987,12 @@ impl Subject<'_> {
         let names = |node: &SourceUse| written(node).is_some_and(|ty| self.is_subject(ty));
         // GEN-7c: which one type it is, a call is tried for with each that an
         // equality or a membership lists ([`Typer::admitted_trials`]).
-        if self.asked == Question::Equal && relation != Predicate::Is {
+        if self.asked != Question::Inherits
+            && !matches!(
+                relation,
+                Predicate::Is | Predicate::Equal | Predicate::NotEqual
+            )
+        {
             return None;
         }
         match relation {
@@ -1504,6 +2003,9 @@ impl Subject<'_> {
                 let parent = written(&right)?;
                 if positive {
                     self.under(parent)
+                } else if self.asked == Question::Contains {
+                    // A descendant may have another parent.
+                    None
                 } else {
                     // Where it is no S, it is nothing that is one.
                     let within = (self.questions).ask(self.other, parent, Question::Inherits);
@@ -1520,6 +2022,9 @@ impl Subject<'_> {
                 };
                 if positive == (relation == Predicate::Equal) {
                     self.of(other)
+                } else if self.asked == Question::Contains {
+                    // U != Round still allows U == Shape.
+                    None
                 } else {
                     self.excluded(known_same(self.other, other)?)
                 }
@@ -1569,8 +2074,13 @@ impl Subject<'_> {
             return None;
         }
         match self.asked {
-            Question::Inherits => (self.questions).ask(ty, self.other, Question::Inherits),
-            Question::Equal => known_same(ty, self.other),
+            Question::Inherits | Question::Contains => {
+                self.questions.ask(ty, self.other, self.asked)
+            }
+            // GEN-7c: follow T == U through U's own bounds. Questions
+            // remembers pending pairs so a cycle gives no proof.
+            Question::Equal => known_same(ty, self.other)
+                .or_else(|| self.questions.ask(ty, self.other, Question::Equal)),
         }
     }
 
@@ -1580,6 +2090,16 @@ impl Subject<'_> {
             && (self.questions).ask(parent, self.other, Question::Inherits) == Some(true)
         {
             return Some(true);
+        }
+        // GEN-7c.2: T is U and U is Flat exclude Round, but U != Round
+        // alone does not. Ask about descendants separately from equality.
+        if self.asked == Question::Contains
+            || (self.asked == Question::Equal && abstract_struct(self.program, parent).is_none())
+        {
+            return self
+                .questions
+                .ask(parent, self.other, Question::Contains)
+                .filter(|possible| !possible);
         }
         if !abstract_struct(self.program, parent)? {
             // GEN-3e, condition 3: "the relation holds for that type alone".
@@ -1638,10 +2158,7 @@ impl Subject<'_> {
     fn said_by_each(&self, node: &SourceUse) -> Option<bool> {
         let bound = node.quantifier_name()?;
         let at = Location::new(node.view().at().file, bound.span);
-        let one = Type::Parameter {
-            name: bound.text.to_string(),
-            at,
-        };
+        let named = (bound.text.as_ref(), at);
         let domain = node.iteration_domain()?;
         let body = node.iteration_body()?;
         if let Some((_, subject)) = field_view(domain.clone()) {
@@ -1651,6 +2168,7 @@ impl Subject<'_> {
                 return None;
             };
             let same = self.fields_of? == *over;
+            let one = quantified_type(named, None);
             let field = Subject {
                 ty: &one,
                 fields_of: None,
@@ -1685,23 +2203,8 @@ impl Subject<'_> {
             }
             name.clone()
         };
-        let ty = if view.bare_name() == Some("arg_keys") {
-            Type::PackMember {
-                pack: *pack,
-                name,
-                key: Constant {
-                    text: bound.text.to_string(),
-                    value: ConstantValue::Parameter {
-                        name: bound.text.to_string(),
-                        at,
-                    },
-                },
-                by_position: false,
-                sequence: None,
-            }
-        } else {
-            one
-        };
+        let over_keys = view.bare_name() == Some("arg_keys");
+        let ty = quantified_type(named, over_keys.then_some((*pack, name.as_str())));
         Subject {
             ty: &ty,
             all_elements_of: None,
@@ -1709,18 +2212,6 @@ impl Subject<'_> {
         }
         .said_by(&body, true)
     }
-}
-
-/// Whether `ty` is an abstract struct. `None` where it is not known, as of a
-/// type that an instance gives.
-pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
-    if matches!(
-        ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
-    ) {
-        return None;
-    }
-    Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
 }
 
 /// GEN-6: what the operator's condition says of the types and values
@@ -1733,19 +2224,103 @@ fn declared_requirement(
     given: (&[Argument], &[TypePackArgument]),
     value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    let (_, condition) = required(scope.program, operator)?;
+    let (_, condition) = required_of_body(scope.program, operator)?;
     declared_condition_with_field(scope, operator, given, (&condition, None), value_types)
 }
 
 /// [`declared_requirement`] of `condition` alone, a part of the `requires` of
-/// the declaration `owner`.
+/// the declaration `owner`. `value_types` has the values known by their type
+/// alone, by slot (GEN-13b).
 pub(in crate::values) fn declared_condition(
     scope: &Scope,
     owner: (usize, usize),
     given: (&[Argument], &[TypePackArgument]),
     condition: &SourceUse,
+    value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    declared_condition_with_field(scope, owner, given, (condition, None), &[])
+    declared_condition_with_field(scope, owner, given, (condition, None), value_types)
+}
+
+/// A relation of a condition, and whether it holds or is denied.
+pub(in crate::values) type ArmTerm = (SourceUse, bool);
+
+/// GEN-7 D1 and D2: the alternatives of a requirement and whether all
+/// their terms fit within the limit on combinations.
+pub(in crate::values) struct ConditionArms {
+    /// Each alternative lists relations that must hold together.
+    pub(super) arms: Vec<Vec<ArmTerm>>,
+    /// False if any subexpression lost terms during expansion.
+    pub(super) complete: bool,
+}
+
+/// GEN-7: a disjunction contributes the alternatives of each side. A
+/// conjunction combines them. Endpoint checks can still use partial facts.
+pub(in crate::values) fn condition_arms(condition: &SourceUse) -> ConditionArms {
+    let mut complete = true;
+    let arms = expand_arms(condition, true, &mut complete, false);
+    ConditionArms { arms, complete }
+}
+
+/// GEN-6h.2: a partial alternative can still suggest a call because
+/// the matcher checks the full guard. Only this search folds duplicates.
+pub(in crate::values) fn proposal_arms(condition: &SourceUse) -> Vec<Vec<ArmTerm>> {
+    let mut complete = true;
+    expand_arms(condition, true, &mut complete, true)
+}
+
+/// Carry one completeness flag through both sides, including under negation.
+/// Once an inner expansion loses a term, an outer one cannot recover it.
+fn expand_arms(
+    condition: &SourceUse,
+    positive: bool,
+    complete: &mut bool,
+    deduplicate: bool,
+) -> Vec<Vec<ArmTerm>> {
+    let condition = &condition.condition_term();
+    match condition.predicate() {
+        Some(Predicate::Not) => match condition.operand(Operand::Sole) {
+            Some(inner) => expand_arms(&inner, !positive, complete, deduplicate),
+            None => {
+                *complete = false;
+                vec![Vec::new()]
+            }
+        },
+        Some(joined @ (Predicate::And | Predicate::Or)) => {
+            let Some((left, right)) = condition.predicate_pair() else {
+                *complete = false;
+                return vec![Vec::new()];
+            };
+            // GEN-6h.2, GEN-7 D1: grouping a branch does not change
+            // its facts. Collapse duplicates before the product limit
+            // can discard a later conjunct.
+            if deduplicate
+                && crate::values::written::same_operand(
+                    left.view().ungrouped(),
+                    right.view().ungrouped(),
+                )
+            {
+                return expand_arms(&left, positive, complete, deduplicate);
+            }
+            let mut left = expand_arms(&left, positive, complete, deduplicate);
+            let right = expand_arms(&right, positive, complete, deduplicate);
+            if (joined == Predicate::And) != positive {
+                if left.len() + right.len() > crate::INSTANCES {
+                    *complete = false;
+                    return vec![Vec::new()];
+                }
+                left.extend(right);
+                return left;
+            }
+            if left.len().saturating_mul(right.len()) > crate::INSTANCES {
+                *complete = false;
+                return left;
+            }
+            left.iter()
+                .flat_map(|one| right.iter().map(move |other| [&one[..], other].concat()))
+                .collect()
+        }
+        _ => vec![vec![(condition.clone(), positive)]],
+    }
 }
 
 /// GEN-10h: a field trial binds the quantified type in the same
@@ -1764,9 +2339,13 @@ fn declared_condition_with_field(
         arguments,
         condition,
         &Told {
+            named_types: &[],
             reads: None,
             field,
             stated: &[],
+            stated_entries: &[],
+            deferred: &[],
+            reflected_views: &[],
             value_types,
             used_value_type: None,
             options: &[],

@@ -27,6 +27,10 @@ pub(crate) enum Work {
     CallCompared,
     /// A report is looked for among those already made.
     ReportLookup,
+    /// A bound instance is checked for potentially equal arguments.
+    InstanceComparison,
+    /// An instance display name is formatted from its parts.
+    InstanceName,
     /// A client is looked for among the instances already reached.
     ReachedLookup,
     /// The run of a plan that is timed is looked for.

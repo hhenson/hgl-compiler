@@ -50,6 +50,52 @@ fn a_general_candidate_admits_a_use_a_narrower_one_may_take() {
     }
 }
 
+/// GEN-7b, GEN-7e, TYPE-8, TYPE-14: a nullable constant given on to an
+/// `any?` parameter may be absent, so a candidate that asks whether it is
+/// `null`, or whether it equals another, is not told of in the body, and
+/// each instance selects (#4551).
+#[test]
+fn a_nullable_constant_given_on_to_an_optional_box_selects_in_each_instance() {
+    let checked = module(concat!(
+        "operator pick<T, const A: any?>(x: T) -> i64\n",
+        "impl const fn pick<T, const A: any?>(x: T) -> i64 => 1\n",
+        "impl const fn pick<const A: any?>(x: i64) -> i64 requires A == null => 2\n",
+        "impl const fn pick<const A: any?>(x: str) -> i64 requires A != null => 3\n",
+        "const fn chosen<const N: i64?>() -> i64 => pick<i64, N>(0)\n",
+        "const fn chosen_text<const N: i64?>() -> i64 => pick<str, N>(\"a\")\n",
+        "const fn null_given_on() -> i64 => chosen<null>()\n",
+        "const fn value_given_on() -> i64 => chosen<7>()\n",
+        "const fn text_null() -> i64 => chosen_text<null>()\n",
+        "const fn text_value() -> i64 => chosen_text<7>()\n",
+        "operator both<T, const A: any?, const B: any?>(x: T) -> i64\n",
+        "impl const fn both<T, const A: any?, const B: any?>(x: T) -> i64 => 1\n",
+        "impl const fn both<const A: any?, const B: any?>(x: i64) -> i64 requires A == B => 2\n",
+        "const fn pair<const N: i64?, const S: str?>() -> i64 => both<i64, N, S>(0)\n",
+        "const fn both_null() -> i64 => pair<null, null>()\n",
+        "const fn left_null() -> i64 => pair<null, \"a\">()\n",
+        "const fn right_null() -> i64 => pair<7, null>()\n",
+        "const fn neither_null() -> i64 => pair<7, \"a\">()\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, selected) in [
+        ("null_given_on", "pick(i64)"),
+        ("value_given_on", "pick(T)"),
+        ("text_null", "pick(T)"),
+        ("text_value", "pick(str)"),
+        ("both_null", "both(i64)"),
+        ("left_null", "both(T)"),
+        ("right_null", "both(T)"),
+        ("neither_null", "both(T)"),
+    ] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let calls = called(&checked, &instance);
+        assert!(
+            matches!(&calls[..], [call] if call.starts_with(selected)),
+            "{caller}: {calls:?}"
+        );
+    }
+}
+
 /// GEN-7b, GEN-7e, GEN-16: a candidate that takes all the body admits meets
 /// a callee's operator requirement, though the `requires` of a narrower one
 /// asks an operator of an open type. The instance answers it with its own
@@ -115,8 +161,8 @@ fn an_operator_given_as_a_function_is_settled_by_the_requires() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:12:65 type/type.mismatch FN-17",
-            "m.hgl:13:38 type/type.mismatch FN-17",
+            "m.hgl:12:65 operator/operator.no_candidate FN-17",
+            "m.hgl:13:38 operator/operator.no_candidate FN-17",
         ],
         "{}",
         checked.report
@@ -185,6 +231,82 @@ fn a_condition_only_value_type_can_exclude_an_operand_type() {
             assert!(
                 checked.report.contains("`type(N)` = `str`"),
                 "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-3b.5, GEN-7b, GEN-7c: a contradiction between parameters that the
+/// call does not use refuses no call that another stated fact proves. A
+/// condition that rules out the call's own choices still does (#4574).
+#[test]
+fn a_contradiction_beside_the_call_supplies_no_evidence() {
+    for (condition, admitted) in [
+        ("U == i64 && U == str && T in {U, f64} && T == f64", true),
+        ("U == i64 && U == str && T in {U, f64}", false),
+        ("U == i64 && U == str && T in {f64, bool} && T != U", false),
+        (
+            "U == str && V == i64 && U in {V} && T in {U, f64} && T == f64",
+            true,
+        ),
+        ("U == str && V == i64 && U in {V} && T in {U, f64}", false),
+        ("T in {f64} && T != U && U == f64", false),
+    ] {
+        for (call, code) in [
+            ("score(t)", "operator/operator.no_candidate"),
+            ("numeric(t)", "constraint/requires.unmet"),
+        ] {
+            let checked = module(&format!(
+                "operator score<X>(x: X) -> i64\n\
+                 impl const fn score(x: i64) -> i64 => 1\n\
+                 impl const fn score(x: f64) -> i64 => 2\n\
+                 const fn numeric<X>(x: X) -> i64 requires X in {{i64, f64}} => 3\n\
+                 const fn relay<T, U, V>(t: T, u: U, v: V) -> i64 requires {condition} => {call}\n"
+            ));
+            let codes: Vec<_> = checked.judging().map(|found| found.code.as_str()).collect();
+            let expected: &[&str] = if admitted { &[] } else { &[code] };
+            assert_eq!(codes, expected, "{condition}: {call}\n{}", checked.report);
+        }
+    }
+}
+
+/// GEN-3b, GEN-7: the choices of the call's own parameters can prove it
+/// where those of a long chain are too many to combine. Where they do not,
+/// the report names the limit, not a combination (#4574).
+#[test]
+fn a_direct_proof_needs_no_combination_of_a_long_chain() {
+    // Each parameter is the one before it or an `f64`: V, U0, U1, ..., T.
+    let mut names = vec!["V".to_string()];
+    names.extend((0..hgl_analyser::INSTANCES.ilog2()).map(|index| format!("U{index}")));
+    names.push("T".to_string());
+    let links = names
+        .windows(2)
+        .map(|pair| format!("{} in {{{}, f64}}", pair[1], pair[0]));
+    let chain = links.collect::<Vec<_>>().join(" && ");
+    for (call, code) in [
+        ("score(t)", None),
+        ("numeric(t)", None),
+        ("single(t)", Some("operator/operator.no_candidate")),
+        ("integer(t)", Some("constraint/requires.unmet")),
+    ] {
+        let checked = module(&format!(
+            "operator score<X>(x: X) -> i64\n\
+             impl const fn score(x: i64) -> i64 => 1\n\
+             impl const fn score(x: f64) -> i64 => 2\n\
+             operator single<X>(x: X) -> i64\n\
+             impl const fn single(x: i64) -> i64 => 1\n\
+             const fn numeric<X>(x: X) -> i64 requires X in {{i64, f64}} => 3\n\
+             const fn integer<X>(x: X) -> i64 requires X == i64 => 4\n\
+             const fn relay<{}>(t: T) -> i64 requires V in {{i64, f64}} && {chain} => {call}\n",
+            names.join(", ")
+        ));
+        let codes: Vec<_> = checked.judging().map(|found| found.code.as_str()).collect();
+        assert_eq!(codes, Vec::from_iter(code), "{call}\n{}", checked.report);
+        if code.is_some() {
+            assert!(
+                checked.report.contains("the analyser's limit"),
+                "{call}\n{}",
                 checked.report
             );
         }
@@ -312,12 +434,12 @@ fn a_forwarded_callback_is_specialized_in_each_trial() {
 #[test]
 fn a_listed_call_keeps_the_public_collection_context() {
     for (ty, literal) in [
-        ("set<i64>", "[1, 2]"),
-        ("set<i64>", "[]"),
+        ("set<i64>", "{1, 2}"),
+        ("set<i64>", "{,}"),
         ("list<f64>", "[1, 2]"),
         ("list<i64>", "[]"),
-        ("dict<str, i64>", "[]"),
-        ("set<i64>", "[true]"),
+        ("dict<str, i64>", "{:}"),
+        ("set<i64>", "{true,}"),
     ] {
         for form in ["const fn", "fn"] {
             let checked = module(&format!(
@@ -328,11 +450,11 @@ fn a_listed_call_keeps_the_public_collection_context() {
                  {form} first(t: i64) -> i64 => wrap(t)\n\
                  {form} second(t: str) -> i64 => wrap(t)\n"
             ));
-            if literal == "[true]" {
+            if literal == "{true,}" {
                 assert!(
                     checked
                         .judging()
-                        .any(|finding| finding.code == "operator/operator.no_candidate"),
+                        .any(|finding| finding.code == "type/type.mismatch"),
                     "{}",
                     checked.report
                 );

@@ -62,4 +62,35 @@ test lifted {
     ) == ["a", _, _, "default", "default"]
 }
 
-# eval-run: compiler, 2 tests: Hgraph admission of a lifted call's whole-value node, told apart from an invalid input #3967
+# FN-3, FN-11: both whole values have a fallback. Switching the spelling
+# of the same call must not publish again before either recording changes.
+const fn compare_names(a: Shape?, b: Shape?) -> i64 {
+    if a == null { return 0 }
+    if b == null { return 1 }
+    return if a.name == b.name { 2 } else { 3 }
+}
+
+fn pick(second: bool, a: i64, b: i64) -> ref i64 {
+    when modified(second) {
+        if second { return b }
+        return a
+    }
+}
+
+fn tick(x: i64) -> i64 { when modified(x) { return x } }
+
+fn reversed(r: Round, s: Round, second: bool) -> i64 {
+    let x: Shape = r
+    let y: Shape = s
+    return tick(pick(second, compare_names(x, y), compare_names(b: y, a: x)))
+}
+
+test reversed_fallbacks {
+    assert eval reversed(
+        r: [Round(name: "a", radius: 1.0), _, delta<Round>(name: "b")],
+        s: [Round(name: "b", radius: 2.0)],
+        second: [false, true, _]
+    ) == [3, _, 2]
+}
+
+# eval-run: compiler, 3 tests: Hgraph admission of a lifted call's whole-value node, told apart from an invalid input #3967

@@ -8,11 +8,12 @@
 
 use hgl_analyser::hir::{
     Body, Callee, EndpointOperation, Expr, ExprKind, Local as HirLocal, Node as HirNode, Stmt,
-    Value, walk_statement_nodes, walk_statements,
+    Value, walk_statement_nodes,
 };
 use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
+use crate::endpoints::{named, passes_to};
 use crate::types::fixed_list_size;
 
 /// What wakes a node beside its inputs (TIME-9): the scheduler or the
@@ -38,10 +39,36 @@ impl Timer {
             _ => None,
         }
     }
+
+    /// TIME-9, TIME-11, CAP-4, CAP-5. Whether an evaluation that an active input woke is the
+    /// input's alone, so that `scheduled()` is false in it though a wake is due. The scheduler
+    /// shares such an evaluation, and the alarm gives it up. An active input wakes by a tick
+    /// or by a loss.
+    pub fn yields_to_input(self) -> bool {
+        match self {
+            Timer::Scheduler => false,
+            Timer::Alarm => true,
+        }
+    }
 }
 
 mod plan;
 pub use plan::*;
+mod sources;
+pub use sources::{Moment, Next, Stage, Stages, Uncut, Why};
+
+/// FN-17. Anonymous calls read their captured slots as hidden arguments.
+pub(crate) fn captured_inputs(expr: &Expr) -> &[usize] {
+    let callee = match &expr.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return &[],
+    };
+    match callee {
+        Callee::Anonymous(function) => &function.captures,
+        _ => &[],
+    }
+}
 
 /// The inputs among `inputs` that the condition of an `expect` line of
 /// a node reads, in the order of `inputs` (FN-20). An empty list is a
@@ -53,15 +80,7 @@ pub use plan::*;
 fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
     let mut read = Vec::new();
     condition.walk(&mut |part| {
-        let callee = match &part.kind {
-            ExprKind::Call { callee, .. } => Some(callee),
-            ExprKind::StaticCallable(callee) => Some(callee.as_ref()),
-            _ => None,
-        };
-        let captured = match callee {
-            Some(Callee::Anonymous(function)) => function.captures.as_slice(),
-            _ => &[],
-        };
+        let captured = captured_inputs(part);
         let direct = match part.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
             _ => None,
@@ -110,7 +129,9 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
 
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
-/// modification or delta (TIME-3, TIME-10, TYPE-16e.1, END-3, END-10).
+/// modification or delta, including an input, or a child of one, passed on to
+/// the result or a part of it
+/// (TIME-3, TIME-7, TIME-10, TYPE-16e.1, END-3, END-10).
 /// Each is given to the node a second time, as
 /// an unchecked `ref` input, so that the node knows in which cycle the list it
 /// reads was designated again. The node declares it passive and subscribes it
@@ -131,7 +152,54 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
     }
     let bound = bound_roots(body);
-    walk_statements(&body.statements, &mut |expression| {
+    let mut observe = |node: HirNode<'_>, selected_empty: bool| {
+        let expression = match node {
+            HirNode::Expression(expression) => expression,
+            HirNode::Statement(statement) => {
+                // TIME-7 and TIME-10: even a passive input passes on the
+                // receiver's delta where another input wakes the handler.
+                let (value, place) = match statement {
+                    Stmt::Return {
+                        value: Some(value), ..
+                    } => (value, signature.result.as_ref()),
+                    Stmt::Assign {
+                        local,
+                        operator: None,
+                        value,
+                        ..
+                    } if is_out(&body.locals, *local) => (value, signature.result.as_ref()),
+                    Stmt::AssignPlace {
+                        place,
+                        operator: None,
+                        value,
+                        ..
+                    } if place
+                        .place_root()
+                        .local_read()
+                        .is_some_and(|local| is_out(&body.locals, local)) =>
+                    {
+                        (value, Some(&place.ty))
+                    }
+                    _ => return,
+                };
+                let Some(place) = place.filter(|_| !signature.reference) else {
+                    return;
+                };
+                // A proved nullable is still passed on as it is declared.
+                let named = named(value);
+                let declared = named
+                    .local_read()
+                    .and_then(|local| signature.parameters.get(local))
+                    .map_or(&named.ty, |parameter| &parameter.ty);
+                if (passes_to(declared, place) || passes_to(&value.ty, place))
+                    && let Some(root) = child_root(named, &bound)
+                    && !read.contains(&root)
+                {
+                    read.push(root);
+                }
+                return;
+            }
+        };
         if let ExprKind::Endpoint {
             operation:
                 EndpointOperation::DeltaValue
@@ -140,10 +208,12 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
             inputs,
         } = &expression.kind
         {
-            if let Some(inputs) = inputs {
-                read.extend_from_slice(inputs);
-            } else {
-                read.extend(0..signature.parameters.len());
+            // TIME-3, TIME-10. Outside the selected body, modified([])
+            // tests every input, including a passive list's designation.
+            match inputs.as_deref() {
+                Some([]) if selected_empty => {}
+                None | Some([]) => read.extend(0..signature.parameters.len()),
+                Some(named) => read.extend_from_slice(named),
             }
         }
         // A position of such a list read on its own is given the same
@@ -193,7 +263,31 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         {
             read.push(local);
         }
-    });
+    };
+    for statement in &body.statements {
+        if let Stmt::Hook {
+            header: Some(header),
+            condition,
+            body,
+            ..
+        } = statement
+        {
+            // TIME-3. Only the remaining guards read their operands as
+            // values. The empty selector itself observes no input.
+            if let Some(condition) = condition {
+                let parts = condition.conjuncts();
+                for &index in &header.conditions {
+                    parts[index].walk_nodes(&mut |node| observe(node, false));
+                }
+            }
+            let selected_empty = header.selects && header.subscribed.is_empty();
+            walk_statement_nodes(body, &mut |node| observe(node, selected_empty));
+        } else {
+            walk_statement_nodes(std::slice::from_ref(statement), &mut |node| {
+                observe(node, false)
+            });
+        }
+    }
     signature
         .parameters
         .iter()
@@ -228,7 +322,10 @@ pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
                 .find(|(held, _)| held == local)
                 .map_or(*local, |&(_, root)| root),
         ),
-        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base, bound),
+        ExprKind::Index { base, .. }
+        | ExprKind::Field { base, .. }
+        | ExprKind::NullRead { value: base, .. }
+        | ExprKind::PresentChild(base) => child_root(base, bound),
         _ => None,
     }
 }
@@ -268,6 +365,11 @@ pub fn designations(
     signature: Option<&Signature>,
     statements: &[Stmt],
 ) -> Vec<(usize, Designated, Location)> {
+    #[cfg(feature = "test_hooks")]
+    {
+        use crate::references::follow::CANDIDATE_WALKS;
+        CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
+    }
     let mut found: Vec<(usize, Designated, Location)> = Vec::new();
     walk_statement_nodes(statements, &mut |node| {
         let value = match node {

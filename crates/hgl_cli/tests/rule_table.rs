@@ -1,9 +1,11 @@
 //! `docs/rules.md` against the pinned specification and this workspace.
 //!
-//! `docs/rules.md` lists the chapter files under `docs/rules/`, which
-//! hold every rule of the pinned specification and core with the stage
-//! that implements it. A list kept by hand drifts, so these tests read it
-//! and check what can be checked mechanically:
+//! `docs/rules.md` lists the chapters under `docs/rules/`, which hold
+//! every rule of the pinned specification and core with the stage that
+//! implements it: in the chapter's file, or in the folder of its name, with
+//! a file for each rule or, for core, each family. A list kept by hand
+//! drifts, so these tests read it and check what can be checked
+//! mechanically:
 //!
 //! * every rule the pinned documents define has an entry, and no entry
 //!   names a rule they do not define, so raising the pin shows which
@@ -11,6 +13,8 @@
 //! * every entry names a known stage and state, and no entry is repeated;
 //! * an entry marked `done` or `partial` names a rule that its stage's
 //!   code cites in its crates or runtime library;
+//! * a rule has one heading in all the files, and where its chapter has a
+//!   folder it is in the file of its name there or, in core, its family;
 //! * the entries of one rule are together and a family's rules are in
 //!   order;
 //! * the pins share the same rule-head scripts.
@@ -38,7 +42,7 @@ use std::path::Path;
 
 use checked::{Checked, Document};
 use common::workspace;
-use markdown::read_text;
+use markdown::{markdown_in, read_text};
 use rules::{rule_parts, rule_shaped, rules_defined};
 use walkdir::WalkDir;
 
@@ -49,7 +53,7 @@ use walkdir::WalkDir;
 const STAGES: [(&str, &[&str]); 12] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
-    ("formatter", &[]),
+    ("formatter", &["hgl_format"]),
     (
         "analyser",
         &["hgl_program", "hgl_analyser", "hgl_value_rules"],
@@ -85,7 +89,7 @@ const STATES: [&str; 4] = ["done", "partial", "planned", "unscheduled"];
 /// The rule-head checker and its tests, shared byte for byte by the pins.
 const RULE_HEAD_SCRIPTS: [&str; 2] = ["check_rule_heads.py", "test_check_rule_heads.py"];
 
-/// One stage's entry for a rule in a chapter file of `docs/rules/`.
+/// One stage's entry for a rule in a file under `docs/rules/`.
 struct Row {
     /// The rule, for example `LEX-8`.
     rule: String,
@@ -93,6 +97,9 @@ struct Row {
     stage: String,
     /// `done`, `partial`, `planned` or `unscheduled`.
     state: String,
+    /// The file it is in, relative to `docs`: `rules/x.md` or
+    /// `rules/x/LEX-8.md`.
+    file: String,
     /// Where the entry's `stage: state` line is, as `docs/rules/x.md
     /// line N`, for failure messages.
     at: String,
@@ -121,21 +128,74 @@ fn stage_and_state(line: &str) -> Option<(&str, &str)> {
     (stage.split('-').all(word) && word(state)).then_some((stage, state))
 }
 
-/// The entries of every chapter file, in the order `docs/rules.md`
-/// lists the chapters: under each `## RULE` heading, the lines of the
-/// form `stage: state`.
-fn rows() -> Vec<Row> {
+/// The folder of a chapter's rules: `rules/x` for `rules/x.md`.
+fn folder(chapter: &str) -> &str {
+    chapter.strip_suffix(".md").expect("a chapter is Markdown")
+}
+
+/// Every file with entries, as its path relative to `docs` and its text:
+/// the chapters in the order `docs/rules.md` lists them, each followed by
+/// the files of its folder, if it has one, in rule order.
+fn files() -> Vec<(String, String)> {
+    let docs = workspace().join("docs");
     let index = Document::read(&Checked::new("docs/rules.md", "docs"));
     let chapters = index
         .destinations("Chapters")
-        .filter(|link| link.starts_with("rules/"));
-    let mut rows = Vec::new();
+        // The introduction links files of the folders as examples.
+        .filter(|link| link.starts_with("rules/") && link.matches('/').count() == 1);
+    let mut files = Vec::new();
     for chapter in chapters {
-        let text = read_text(&workspace().join("docs").join(chapter));
+        files.push((chapter.to_owned(), read_text(&docs.join(chapter))));
+        let folder = folder(chapter);
+        if !docs.join(folder).is_dir() {
+            continue;
+        }
+        let mut parts: Vec<(String, String)> = markdown_in(&docs.join(folder))
+            .into_iter()
+            .map(|path| {
+                let stem = path.file_stem().expect("a file has a name");
+                let stem = stem.to_str().expect("a rule's file name is UTF-8");
+                (stem.to_owned(), read_text(&path))
+            })
+            .collect();
+        // By number, so that GEN-10 follows GEN-9. A family's file has no
+        // number and is ordered by its name.
+        parts.sort_by(|(a, _), (b, _)| {
+            let key = |stem| rule_parts(stem).unwrap_or((stem, 0));
+            key(a.as_str()).cmp(&key(b.as_str()))
+        });
+        files.extend(
+            parts
+                .into_iter()
+                .map(|(stem, text)| (format!("{folder}/{stem}.md"), text)),
+        );
+    }
+    files
+}
+
+/// The entries of every file under `docs/rules/`, in the order of
+/// [`files`].
+fn rows() -> Vec<Row> {
+    let rows = rows_in(&files());
+    assert!(!rows.is_empty(), "docs/rules/ has no rule entry");
+    rows
+}
+
+/// The entries of `files`, each a path and its text: under each `## RULE`
+/// heading, the lines of the form `stage: state`. Panics where a rule has
+/// a second heading, in the same file or in another.
+fn rows_in(files: &[(String, String)]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut headed = BTreeSet::new();
+    for (file, text) in files {
         let mut rule: Option<&str> = None;
         for (index, line) in text.lines().enumerate() {
+            let at = format!("docs/{file} line {}", index + 1);
             if let Some(heading) = line.strip_prefix("## ") {
                 rule = rule_parts(heading).map(|_| heading);
+                if let Some(rule) = rule {
+                    assert!(headed.insert(rule), "{at}: a second heading for {rule}");
+                }
                 continue;
             }
             if let (Some(rule), Some((stage, state))) = (rule, stage_and_state(line)) {
@@ -143,12 +203,12 @@ fn rows() -> Vec<Row> {
                     rule: rule.to_owned(),
                     stage: stage.to_owned(),
                     state: state.to_owned(),
-                    at: format!("docs/{chapter} line {}", index + 1),
+                    file: file.clone(),
+                    at,
                 });
             }
         }
     }
-    assert!(!rows.is_empty(), "docs/rules/ has no rule entry");
     rows
 }
 
@@ -206,6 +266,56 @@ fn every_row_names_a_known_stage_and_state_once() {
             row.stage
         );
     }
+}
+
+/// Whether `file` is the place of `rule`: in a folder, the file of its family
+/// for core and of its full ID for any other chapter. The page of a chapter
+/// is the place only where the chapter has no folder.
+fn in_its_file(file: &str, rule: &str, has_folder: bool) -> bool {
+    let (family, _) = rule_parts(rule).expect("an entry holds a rule ID");
+    // `rules/x.md` or `rules/x/NAME.md`.
+    match folder(file).split('/').collect::<Vec<_>>()[..] {
+        ["rules", _] => !has_folder,
+        ["rules", "core", name] => name == family,
+        ["rules", _, name] => name == rule,
+        _ => false,
+    }
+}
+
+#[test]
+fn a_rule_of_a_chapter_with_a_folder_is_in_the_file_of_its_name() {
+    let docs = workspace().join("docs");
+    for row in rows() {
+        let has_folder = docs.join(folder(&row.file)).is_dir();
+        assert!(
+            in_its_file(&row.file, &row.rule, has_folder),
+            "{}: {} is in the wrong file",
+            row.at,
+            row.rule
+        );
+    }
+}
+
+#[test]
+fn only_core_names_a_file_by_its_family() {
+    assert!(in_its_file("rules/core/NUM.md", "NUM-1", false));
+    assert!(!in_its_file("rules/core/NUM-1.md", "NUM-1", false));
+    assert!(in_its_file("rules/x/NEW-1.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x/NEW.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x/NEW-2.md", "NEW-1", false));
+    assert!(in_its_file("rules/x.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x.md", "NEW-1", true));
+}
+
+#[test]
+#[should_panic(expected = "docs/rules/x/NEW-1.md line 1: a second heading for NEW-1")]
+fn a_rule_given_in_two_files_is_refused() {
+    // Two stages, so that no entry is repeated: only the heading is.
+    let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+    rows_in(&[
+        file("rules/x.md", "# X\n\n## NEW-1\n\nparser: done\n"),
+        file("rules/x/NEW-1.md", "## NEW-1\n\nanalyser: done\n"),
+    ]);
 }
 
 #[test]

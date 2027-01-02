@@ -2,6 +2,10 @@ module sheet.nodes part capabilities
 
 # What a node may inject, beside `out`. A second file of `sheet.nodes`.
 
+# UNIT-10, TIME-9. Only a call selects a wake.
+# expect-error(name, "name.unknown")
+const fn wake() -> bool => scheduled
+
 fn polled(price: i64) -> str {
     inject scheduler
     when scheduled() { return "woken" }
@@ -39,7 +43,17 @@ fn beaten(const every: duration) -> bool {
     when scheduled() { return true }
 }
 
+# TIME-8 checks the evaluation instant on both clocks.
+fn again(x: i64) -> bool {
+    inject scheduler, clock
+    when scheduled() { return true }
+    when modified(x) {
+        schedule(scheduler, clock.evaluation_time, on_wall_clock: true)
+    }
+}
+
 test wakes_asked_for {
+    assert eval again([1]) == []
     assert eval polled(price: [1]) == ["asked", _, "woken"]
     assert eval polled(price: [1, 0]) == ["asked", "asked"]
     assert eval keep_named_wake(explicit_null: false) == [_, true]
@@ -82,10 +96,22 @@ test capabilities {
     assert eval counted(price: [5, _, 5]) == [1, _, 2]
 }
 
+# CAP-9, UNIT-13
+const fn zero() -> i64 => 0
+# expect-error(type, "constant.failure")
+const EMPTY: BufferPool = make_buffer_pool{buffer_size: zero()}()
+
 const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()
 fn pooled(beat: i64) -> bool {
     inject buffer_pool
     when { return FEEDS.used_bytes >= 0 && buffer_pool.used_bytes >= 0 }
+}
+
+# SOURCE-1, TIME-13. No source injects the pool, even unread.
+fn unpooled() -> i64 {
+    # expect-error(phase, "source.statement")
+    inject buffer_pool
+    { yield 1us: 1 }
 }
 
 test buffer_pools {

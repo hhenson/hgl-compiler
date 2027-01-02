@@ -9,11 +9,15 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
+pub mod heard;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{LazyLock, Mutex};
+
+use hgl_driver::case_results::CaseResult;
 
 /// The SDK tag pinned by the workspace.
 pub const HGRAPH_TAG: &str = include_str!("../../../../HGRAPH_TAG").trim_ascii();
@@ -30,6 +34,19 @@ pub fn workspace() -> PathBuf {
 /// Runs `hgl` with `arguments` and waits for it to finish.
 pub fn hgl(arguments: &[&str]) -> Output {
     hgl_with(arguments, &[])
+}
+
+/// Runs `hgl` with `arguments` in the directory `project`: its status, and
+/// all it says.
+pub fn hgl_at(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(project)
+        .env(PROGRESS, "off")
+        .args(arguments)
+        .output()
+        .unwrap();
+    let said = text(&output.stdout) + &text(&output.stderr);
+    (output.status.code(), said)
 }
 
 /// Runs `hgl` with `arguments` and with each of `environment`, a name
@@ -57,6 +74,65 @@ pub fn hgl_in(arguments: &[&str], set: &[(&str, &str)], unset: &[&str]) -> Outpu
         command.env_remove(name);
     }
     command.output().expect("the hgl binary runs")
+}
+
+/// What one `hgl test` with `--results-json` gave.
+pub struct TestRun {
+    /// The exit status, and what it printed.
+    pub output: Output,
+    /// The results, which a run with a failed case has too. Where it wrote none,
+    /// what it printed.
+    pub results: Result<Vec<CaseResult>, String>,
+}
+
+/// Runs `hgl test` on `root` with `arguments`, in `directory`. With `None`,
+/// `hgl` finds `hgl.toml` in `directory` (LIB-12). The results name each file
+/// as `root` or the manifest does.
+pub fn test_run(directory: &Path, root: Option<&str>, arguments: &[String]) -> TestRun {
+    let scratch = tempfile::tempdir().expect("a directory for the results");
+    let report = scratch.path().join("results.json");
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .arg("test")
+        .args(root)
+        .arg("--results-json")
+        .arg(&report)
+        .args(arguments)
+        .current_dir(directory)
+        .env(PROGRESS, "off")
+        .output()
+        .expect("the hgl binary runs");
+    let results = match fs::read(&report) {
+        Ok(rows) => serde_json::from_slice(&rows).map_err(|error| error.to_string()),
+        Err(_) => {
+            let printed = [&output.stdout, &output.stderr];
+            Err(printed.map(|text| String::from_utf8_lossy(text)).concat())
+        }
+    };
+    TestRun { output, results }
+}
+
+/// Lists the cases in `files` of the program in `root`, as [`test_run`] gives
+/// them. It names no target, so that nothing is built. A rejection case can
+/// fail the command, and the list is still whole.
+pub fn test_list(
+    directory: &Path,
+    root: Option<&str>,
+    files: &[String],
+    integration: bool,
+) -> TestRun {
+    let mut arguments = test_paths(files);
+    if integration {
+        arguments.push("--integration".to_owned());
+    }
+    test_run(directory, root, &arguments)
+}
+
+/// The options that select the cases in `files` (TST-14).
+pub fn test_paths(files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| format!("--test-path={file}"))
+        .collect()
 }
 
 /// The variable that chooses how `hgl` shows its progress on standard
@@ -101,6 +177,32 @@ pub fn scratch(test: &str) -> PathBuf {
     fs::remove_dir_all(&directory).ok();
     fs::create_dir_all(&directory).unwrap();
     directory
+}
+
+/// What [`copy_directory`] copies of the directory `from`, itself first.
+fn entries_to_copy(from: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    walkdir::WalkDir::new(from)
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry"))
+}
+
+/// Copies every file under `from` to the same place under `to`.
+pub fn copy_directory(from: &Path, to: &Path) {
+    for entry in entries_to_copy(from) {
+        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target).expect("a directory of the copy");
+        } else {
+            fs::copy(entry.path(), &target).expect("a file of the copy");
+        }
+    }
+}
+
+/// The files of the directory `from` that [`copy_directory`] copies.
+pub fn copied_files(from: &Path) -> impl Iterator<Item = PathBuf> {
+    entries_to_copy(from)
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
 }
 
 /// Writes `text` to `directory/name`, making the directories on the way,

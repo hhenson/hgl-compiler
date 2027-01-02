@@ -1,0 +1,117 @@
+module demo.atomic_entries
+# eval-run: compiler, 9 tests: The hgraph node that reads an entry of an atomic dictionary, or a part of one, at a live key (#4514)
+
+# TYPE-9, EXPR-7, GEN-21: an entry of an atomic dictionary is read of the whole
+# value, each time the dictionary or the key ticks.
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Leg {
+    qty: f64
+    of: atomic<Instrument?> = null
+}
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+struct Row {
+    quote: Quote
+    sizes: tuple<i64, str>
+}
+
+fn size_of(book: atomic<dict<str, i64>>, key: str) -> i64 => book[key]
+fn size_a(book: atomic<dict<str, i64>>) -> i64 => book["a"]
+
+test an_entry_ticks_with_the_whole_and_the_key {
+    assert eval size_of(
+        book: [{"a": 1, "b": 2}, _, {"a": 1, "b": 3}, _, {"a": 1, "b": 3}],
+        key: ["a", "b", _, _, _]
+    ) == [1, 2, 3, _, 3]
+    assert eval size_of(book: [{"a": 1}, _], key: [_, "a"]) == [_, 1]
+    assert eval size_a(book: [{"a": 1}, {"a": 1, "b": 2}]) == [1, 1]
+}
+
+# The struct of the entry has an atomic optional field, and no parent.
+fn qty_of(legs: atomic<dict<str, Leg>>, key: str) -> f64 => legs[key].qty
+fn is_open(legs: atomic<dict<str, Leg>>, key: str) -> bool => legs[key].of == null
+
+test a_field_of_an_entry {
+    let legs = {"a": Leg(qty: 2.0, of: Share(id: "s")), "b": Leg(qty: 1.0)}
+    assert eval qty_of(legs: [legs, _], key: ["a", "b"]) == [2.0, 1.0]
+    assert eval is_open(legs: [legs, _], key: ["a", "b"]) == [false, true]
+}
+
+# TYPE-9 (#4542): the entry is a connection of its own, and so is the struct
+# alone, whose atomic optional field is one endpoint of the optional.
+fn kept_qty(legs: atomic<dict<str, Leg>>, key: str) -> f64 {
+    let leg = legs[key]
+    return leg.qty
+}
+fn plain(leg: Leg) -> f64 => leg.qty
+fn plain_open(leg: Leg) -> bool => leg.of == null
+
+test an_entry_kept_as_a_connection {
+    let legs = {"a": Leg(qty: 2.0, of: Share(id: "s")), "b": Leg(qty: 1.0)}
+    assert eval kept_qty(legs: [legs, _], key: ["a", "b"]) == [2.0, 1.0]
+}
+
+test a_struct_with_an_atomic_optional_field {
+    assert eval plain(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [2.0, 1.0]
+    assert eval plain_open(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [false, true]
+}
+
+# The optional may be of a leaf that has such a field itself.
+abstract struct Position { name: str }
+struct Hedge : Position { of: atomic<Instrument?> = null }
+struct Holder {
+    n: i64
+    hedge: atomic<Hedge?> = null
+}
+fn holder_size(holder: Holder) -> i64 => holder.n
+fn unhedged(holder: Holder) -> bool => holder.hedge == null
+
+test an_optional_leaf_as_a_field {
+    let hedged = Holder(n: 1, hedge: Hedge(name: "h", of: Share(id: "s")))
+    assert eval holder_size(holder: [hedged, Holder(n: 2)]) == [1, 2]
+    assert eval unhedged(holder: [hedged, Holder(n: 2)]) == [false, true]
+}
+
+fn whole(rows: atomic<dict<str, Quote>>, key: str) -> Quote => rows[key]
+fn ask_of(rows: atomic<dict<str, Row>>, key: str) -> i64 => rows[key].quote.ask
+fn name_of(rows: atomic<dict<str, Row>>, key: str) -> str => rows[key].sizes[1]
+
+test a_deeper_part {
+    let row = Row(quote: Quote(bid: 1, ask: 2), sizes: (3, "x"))
+    assert eval whole(rows: [{"a": Quote(bid: 1, ask: 2)}], key: ["a"]) == [Quote(bid: 1, ask: 2)]
+    assert eval ask_of(rows: [{"a": row}], key: ["a"]) == [2]
+    assert eval name_of(rows: [{"a": row}], key: ["a"]) == ["x"]
+}
+
+# GEN-21a, condition 2: a key that is a struct is given whole.
+fn by_quote(rows: atomic<dict<Quote, i64>>, key: atomic<Quote>) -> i64 => rows[key]
+
+test a_struct_key {
+    let key = Quote(bid: 1, ask: 2)
+    assert eval by_quote(rows: [{key: 7}], key: [key]) == [7]
+}
+
+# TIME-9a.2: a key that is a plain abstract struct is read whole.
+fn by_instrument(rows: atomic<dict<Instrument, i64>>, key: Instrument) -> i64 => rows[key]
+fn by_share(rows: atomic<dict<Instrument, i64>>, key: Share) -> i64 => by_instrument(rows, key)
+fn by_constant(rows: atomic<dict<Instrument, i64>>) -> i64 => rows[Share(id: "s")]
+
+test an_abstract_key {
+    let rows: dict<Instrument, i64> = {Share(id: "s"): 7, Share(id: "t"): 8}
+    assert eval by_share(rows: [rows, _], key: [Share(id: "s"), Share(id: "t")]) == [7, 8]
+    assert eval by_constant(rows: [rows]) == [7]
+}
+
+# ERR-6, GEN-21b: a key the dictionary has not fails the read.
+test a_key_that_is_not_there {
+    assert raises("value.missing_key") { eval size_of(book: [{"a": 1}], key: ["b"]) }
+    assert raises("value.missing_key") { eval qty_of(legs: [{"a": Leg(qty: 2.0)}, {:}], key: ["a", _]) }
+}

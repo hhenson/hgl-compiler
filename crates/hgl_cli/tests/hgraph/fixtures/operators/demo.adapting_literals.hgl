@@ -1,16 +1,19 @@
 module demo.adapting_literals
 
+# Candidates that differ in how a literal inside a tuple, a constructor or a
+# call has to adapt.
+
 struct Box<T> {
     value: T
 }
 
 const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
 
-operator combine(r: any, b: any) -> str
+operator combine<R, B>(r: R, b: B) -> str
 impl const fn combine(r: i64, b: Box<i64>) -> str => "unwrapped-int"
 impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole-float"
 
-operator pair(r: any, b: any) -> str
+operator pair<R, B>(r: R, b: B) -> str
 impl const fn pair(r: i64, b: tuple<i64>) -> str => "unwrapped-int"
 impl const fn pair(r: result<i64, error>, b: tuple<f64>) -> str => "whole-float"
 
@@ -43,7 +46,7 @@ struct Bounds<A, B> {
 
 const fn make_bounds<A, B>(opening: A, closing: B) -> Bounds<A, B> => Bounds(opening: opening, closing: closing)
 
-operator span(b: any) -> f64
+operator span<B>(b: B) -> f64
 impl const fn span(b: Bounds<f64, i64>) -> f64 => b.opening + convert<f64>(b.closing)
 impl const fn span(b: Bounds<i64, f64>) -> f64 => convert<f64>(b.opening) + b.closing
 impl const fn span(b: Bounds<f64, f64>) -> f64 => b.opening + b.closing

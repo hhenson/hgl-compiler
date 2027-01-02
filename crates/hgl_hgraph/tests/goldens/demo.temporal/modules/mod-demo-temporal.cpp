@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-temporal.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::temporal_hgl::m_
@@ -13,6 +14,7 @@ struct impl_
     // The call of `add_` on line 8, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.temporal:add_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
@@ -30,7 +32,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(1));
+        return ::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(1));
     }
 };
 }  // namespace n_::add_one_hgl
@@ -51,6 +53,7 @@ struct impl_
     // The call of `mul_` on line 13, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.temporal:mul_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Float>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Float> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Float>> out_)
         {
@@ -68,7 +71,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Float>(2.5));
+        return ::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Float>(2.5));
     }
 };
 }  // namespace n_::scaled_hgl
@@ -135,7 +138,7 @@ namespace w_
 // count_publications(value: i64) -> i64 (node), module demo.temporal, line 17
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> count_publications_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::count_publications_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::count_publications_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -168,7 +171,7 @@ namespace w_
 // first_of(a: i64, b: i64) -> i64 (node), module demo.temporal, line 27
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> first_of_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::first_of_hgl::impl_>(wiring_, a_hgl, b_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::first_of_hgl::impl_>(wiring_, a_hgl, b_hgl);
 }
 }  // namespace w_
 
@@ -266,7 +269,7 @@ namespace w_
 // ticks(const values: list<i64>) -> i64 (source), module demo.temporal, line 33
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ticks_hgl(::hgraph::Wiring& wiring_, const ::hglrt::list<::hgraph::Int>& values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::ticks_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -323,7 +326,7 @@ namespace w_
 // stamped(value: i64) -> datetime (node), module demo.temporal, line 46
 ::hgraph::Port<::hgraph::TS<::hgraph::DateTime>> stamped_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::stamped_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::stamped_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -349,7 +352,7 @@ namespace w_
 // noted(value: i64) (node), module demo.temporal, line 52
 void noted_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::noted_hgl::impl_>(wiring_, value_hgl);
+    ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::noted_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -375,7 +378,7 @@ namespace w_
 // name(value: i64) -> i64 (node), module demo.temporal, line 58
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> name_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::name_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::name_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 
@@ -428,7 +431,7 @@ namespace w_
 // pick(value: bool, const first: bool, const second: bool) -> bool (node), module demo.temporal, line 68
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl, ::hgraph::Bool first_hgl, ::hgraph::Bool second_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::pick_hgl::impl_>(wiring_, value_hgl, first_hgl, second_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::pick_hgl::impl_>(wiring_, value_hgl, first_hgl, second_hgl);
 }
 }  // namespace w_
 
@@ -492,7 +495,7 @@ namespace w_
 // bumped(value: i64) -> i64 (node), module demo.temporal, line 81
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bumped_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::temporal_hgl::m_::n_::bumped_hgl::impl_>(wiring_, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::temporal_hgl::m_::n_::bumped_hgl::impl_>(wiring_, value_hgl);
 }
 }  // namespace w_
 

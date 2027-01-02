@@ -728,10 +728,13 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
 }
 
 #[cfg(feature = "nightly")]
-const MAP_BOUNDARIES: &str = include_str!("fixtures/map_children/demo.map_boundaries.hgl");
+const MAP_BOUNDARIES: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_boundaries.hgl"
+);
 
 /// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
-/// the child can survive the loss of its input value.
+/// the child can survive the loss of its input value. FN-3, FN-9: the child
+/// is wired once, as the map is, and hgraph takes that graph.
 #[cfg(feature = "nightly")]
 #[test]
 fn map_child_forwarding_depends_on_the_split() {
@@ -741,6 +744,16 @@ fn map_child_forwarding_depends_on_the_split() {
     let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
     let cpp = std::fs::read_to_string(out.join("modules/mod-demo-map_boundaries.cpp")).unwrap();
+    // MAP-2, MAP-6, MAP-9: the SDK supplies the position. Only the three
+    // list ports participate in the join, skipping the whole scale input.
+    let (_, scores) = cpp.split_once("namespace n_::scores_hgl").unwrap();
+    let (scores, _) = scores.split_once("}  // namespace n_::").unwrap();
+    let (before_map, _) = scores
+        .split_once("::hgraph::compiled::map_(")
+        .expect(scores);
+    assert!(before_map.contains("split_{0, 2, 3}"), "{scores}");
+    assert_eq!(before_map.matches("::hglrt::position_entries<").count(), 3);
+    assert!(before_map.contains("::hglrt::joined_map_keys("), "{scores}");
     for (graph, forwarded) in [
         ("by_entry", false),
         ("echoed", true),
@@ -750,10 +763,11 @@ fn map_child_forwarding_depends_on_the_split() {
         let start = format!("namespace n_::{graph}_hgl");
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
-        assert!(body.contains("::hgraph::compiled::map_("), "{body}");
+        let (_, map) = body.split_once("::hgraph::compiled::map_(").expect(body);
+        let (map, _) = map.split_once('\n').unwrap();
         assert!(
-            body.contains(&format!("boundary_.preserve_terminal = {};", !forwarded)),
-            "{body}"
+            map.contains("::hglrt::compile_child<keyed_map_00_>("),
+            "{map}"
         );
         assert!(
             body.contains(&format!("::hglrt::keyed_map_child_result<{forwarded}>(")),
@@ -762,7 +776,9 @@ fn map_child_forwarding_depends_on_the_split() {
     }
 }
 
-const MAP_SWITCHES: &str = include_str!("fixtures/map_children/demo.map_switches.hgl");
+const MAP_SWITCHES: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_switches.hgl"
+);
 
 /// MAP-2, MAP-5, TIME-10: stabilize only split ports. The explicit map
 /// also has a whole pulse, and only the lifecycle reader takes stable keys.

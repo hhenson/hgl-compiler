@@ -1,0 +1,220 @@
+module demo.map_over_sets
+
+# A map that splits a set: each child reads the member under its own key
+# (MAP-1, MAP-2, hgl-compiler#4519).
+# eval-run: compiler, 19 tests: Hgraph dictionary of its members that a split set is wired as #4519
+
+fn price(id: str) -> f64 { when { return convert<f64>(len(id)) } }
+
+fn book(wanted: set<str>) -> dict<str, f64> => map(price, wanted)
+
+test over_a_set {
+    assert eval book(wanted: [{"VOD", "B"}, delta<set<str>>(added: {"BARC",}, removed: {"B",})]) == [
+        {"VOD": 3.0, "B": 1.0},
+        delta<dict<str, f64>>(updated: {"BARC": 4.0}, removed: {"B",}),
+    ]
+}
+
+# TIME-9: a set with no member gives a dictionary with no entry.
+test over_an_empty_set {
+    assert eval book(wanted: [{,}, {"A",}]) == [{:}, {"A": 1.0}]
+}
+
+# FN-3: a constant set is a connection that publishes once.
+fn constant(tick: i64) -> dict<str, f64> => map(price, {"east", "north"})
+test over_a_constant_set {
+    assert eval constant(tick: [0, 1]) == [{"east": 4.0, "north": 5.0}, _]
+}
+
+# FN-17: a graph that gives its input back.
+fn same(wanted: set<str>) -> dict<str, str> => map(fn(id: str) => id, wanted)
+test an_anonymous_function_gives_the_member {
+    assert eval same(wanted: [{"A",}, delta<set<str>>(added: {"B",}, removed: {"A",})]) == [
+        {"A": "A"},
+        delta<dict<str, str>>(updated: {"B": "B"}, removed: {"A",}),
+    ]
+}
+
+# MAP-10: a function with no result, by the set's members and by `keys`.
+fn told(id: str) { when { debug_print("{}", id) } }
+fn without_a_result(wanted: set<str>, chosen: set<str>) {
+    map(told, wanted)
+    map{keys: chosen}(told, wanted)
+}
+test a_function_without_a_result {
+    eval without_a_result(wanted: [{"A",}, {"A", "B"}], chosen: [{"B", "C"}])
+}
+
+# MAP-5, MAP-8: `keys` makes the children. A child whose key the set has not
+# reads its member as invalid, and keeps its key.
+fn has_member(key: str, id: str, tick: i64) -> bool {
+    when modified(tick) && valid(tick) && valid(key) { return valid(id) }
+}
+fn by_keys(wanted: set<str>, chosen: set<str>, tick: i64) -> dict<str, bool> =>
+    map{keys: chosen}(has_member, wanted, tick)
+test the_keys_given_choose_the_children {
+    assert eval by_keys(
+        wanted: [{"A",}, delta<set<str>>(added: {"B",}), delta<set<str>>(removed: {"A",})],
+        chosen: [{"A", "B"}], tick: [0, 1, 2],
+    ) == [
+        {"A": true, "B": false}, {"A": true, "B": true}, {"A": false, "B": true},
+    ]
+}
+
+# MAP-5: the join of a set and a dictionary, in the order of the parameters.
+fn valued(id: str, size: i64) -> i64 { when { return size } }
+fn beside(wanted: set<str>, sizes: dict<str, i64>) -> dict<str, i64> => map(valued, wanted, sizes)
+test beside_a_dictionary {
+    assert eval beside(
+        wanted: [{"A", "B"}, delta<set<str>>(added: {"C",}), delta<set<str>>(removed: {"B",})],
+        sizes: [{"B": 2, "C": 3}],
+    ) == [
+        {"B": 2},
+        delta<dict<str, i64>>(updated: {"C": 3}),
+        delta<dict<str, i64>>(removed: {"B",}),
+    ]
+}
+
+fn sides(id: str, size: i64, tick: i64) -> i64 {
+    when modified(tick) && valid(tick) {
+        let member = if valid(id) { 1 } else { 0 }
+        let entry = if valid(size) { 2 } else { 0 }
+        return member + entry
+    }
+}
+fn outer(wanted: set<str>, sizes: dict<str, i64>, tick: i64) -> dict<str, i64> =>
+    map{join: .outer}(sides, wanted, sizes, tick)
+fn left(wanted: set<str>, sizes: dict<str, i64>, tick: i64) -> dict<str, i64> =>
+    map{join: .left}(sides, wanted, sizes, tick)
+test joins_with_a_dictionary {
+    assert eval outer(wanted: [{"A", "B"}], sizes: [{"B": 2, "C": 3}], tick: [0]) == [{"A": 1, "B": 3, "C": 2}]
+    assert eval left(wanted: [{"A", "B"}], sizes: [{"B": 2, "C": 3}], tick: [0]) == [{"A": 1, "B": 3}]
+}
+
+fn joined(first: str, second: str) -> str => first + second
+fn two_sets(first: set<str>, second: set<str>) -> dict<str, str> => map(joined, first, second)
+test two_sets_join {
+    assert eval two_sets(first: [{"x", "y"}], second: [{"y", "z"}]) == [{"y": "yy"}]
+}
+
+# MAP-2, MAP-8: a parameter of `T?` splits a set of its T.
+fn either(id: str?, size: i64?) -> bool { when valid([]) { return valid(id) } }
+fn nullable(wanted: set<str>, sizes: dict<str, i64>) -> dict<str, bool> =>
+    map{join: .outer}(either, wanted, sizes)
+test nullable_parameters {
+    assert eval nullable(wanted: [{"A",}], sizes: [{"B": 1}]) == [{"A": true, "B": false}]
+}
+
+# MAP-9: a renamed key leaves the parameter `key` to the members.
+fn by_its_key(key: str) -> str { when { return key } }
+fn renamed(wanted: set<str>) -> dict<str, str> => map{key: "member"}(by_its_key, wanted)
+test a_renamed_key {
+    assert eval renamed(wanted: [{"A",}]) == [{"A": "A"}]
+}
+
+# MAP-2, MAP-4: a set of the parameter's own type is whole, and gives no key.
+fn after(all: set<i64>, id: str) -> bool { when { return has(all, len(id)) } }
+fn whole_first(all: set<i64>, wanted: set<str>) -> dict<str, bool> => map(after, all, wanted)
+test a_whole_set_before_a_split_one {
+    assert eval whole_first(all: [{1,}, {1, 2}], wanted: [{"a", "bb"}]) == [
+        {"a": true, "bb": false}, {"a": true, "bb": true},
+    ]
+}
+
+# MAP-2, MAP-9, TYPE-9: a struct member by its fields, and whole as an atomic.
+struct Pair {
+    first: i64
+    second: i64
+}
+fn total(pair: Pair) -> i64 { when all_valid(pair) { return pair.first + pair.second } }
+fn product(pair: atomic<Pair>) -> i64 { when { return pair.first * pair.second } }
+fn totals(wanted: set<Pair>) -> dict<Pair, i64> => map(total, wanted)
+fn products(wanted: set<Pair>) -> dict<Pair, i64> => map(product, wanted)
+test members_that_are_structs {
+    let one = Pair(first: 3, second: 4)
+    let two = Pair(first: 5, second: 6)
+    assert eval totals(wanted: [{one,}, {one, two}]) == [{one: 7}, delta<dict<Pair, i64>>(updated: {two: 11})]
+    assert eval products(wanted: [{one,}, {one, two}]) == [{one: 12}, delta<dict<Pair, i64>>(updated: {two: 30})]
+}
+
+fn weighed(pair: atomic<Pair>, size: i64) -> i64 { when { return pair.first * size } }
+fn by_its_keys(sizes: dict<Pair, i64>) -> dict<Pair, i64> => map(weighed, keys(sizes), sizes)
+test the_keys_of_a_dictionary_beside_it {
+    let one = Pair(first: 3, second: 4)
+    assert eval by_its_keys(sizes: [{one: 10}, {one: 20}]) == [{one: 30}, {one: 60}]
+}
+
+# MAP-2, MAP-7: a member ticks as it enters. One that both sets hold keeps its
+# child, and does not tick, as the set comes to be the other one.
+fn pick(flag: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn arrivals(id: i64) -> i64 {
+    state count: i64 = 0
+    when modified(id) {
+        count += 1
+        return count * 100 + id
+    }
+}
+fn switched(flag: bool, a: set<i64>, b: set<i64>) -> dict<i64, i64> => map(arrivals, pick(flag, a, b))
+test a_member_ticks_as_it_enters {
+    assert eval switched(flag: [false, true, false], a: [{1, 2}], b: [{2, 3}]) == [
+        {1: 101, 2: 102},
+        delta<dict<i64, i64>>(updated: {3: 103}, removed: {1,}),
+        delta<dict<i64, i64>>(updated: {1: 101}, removed: {3,}),
+    ]
+}
+
+# FN-16, END-10: a reference reader designates the member of its own child.
+fn designations(ref id: str) -> i64 {
+    state count: i64 = 0
+    when modified(id) {
+        count += 1
+        return count
+    }
+}
+fn designated(wanted: set<str>) -> dict<str, i64> => map(designations, wanted)
+fn designated_rows(rows: dict<str, set<str>>) -> dict<str, dict<str, i64>> =>
+    map(fn(wanted: set<str>) => map(designations, wanted), rows)
+test a_reference_reader {
+    assert eval designated(wanted: [{"A",}, {"A", "B"}]) == [
+        {"A": 1}, delta<dict<str, i64>>(updated: {"B": 1}),
+    ]
+    assert eval designated_rows(rows: [{"x": {"A",}}]) == [{"x": {"A": 1}}]
+}
+
+# MAP-10: a map over the sets of a dictionary.
+fn rows(groups: dict<str, set<str>>) -> dict<str, dict<str, f64>> => map(book, groups)
+test a_map_in_a_map {
+    assert eval rows(groups: [
+        {"x": {"A",}},
+        delta<dict<str, set<str>>>(updated: {"x": delta<set<str>>(added: {"BB",})}),
+    ]) == [
+        {"x": {"A": 1.0}},
+        delta<dict<str, dict<str, f64>>>(updated: {"x": delta<dict<str, f64>>(updated: {"BB": 2.0})}),
+    ]
+}
+
+# MAP-2, MAP-9, TYPE-1: a set whose members are sets, each the key of its child.
+fn themselves(groups: set<set<i64>>) -> dict<set<i64>, set<i64>> =>
+    map(fn(members: set<i64>) => members, groups)
+test members_that_are_sets {
+    assert eval themselves(groups: [{{1, 2},}, {{2, 1}, {3,}}, {{3,},}]) == [
+        {{1, 2}: {1, 2}},
+        delta<dict<set<i64>, set<i64>>>(updated: {{3,}: delta<set<i64>>(added: {3,})}),
+        delta<dict<set<i64>, set<i64>>>(removed: {{1, 2},}),
+    ]
+}
+
+fn counted(key: set<i64>, size: i64) -> i64 { when { return len(key) * 10 + size } }
+fn by_group(sizes: dict<set<i64>, i64>) -> dict<set<i64>, i64> => map(counted, sizes)
+fn of_group(sizes: dict<set<i64>, i64>, group: set<i64>) -> i64 => sizes[group]
+test a_set_is_a_key {
+    assert eval by_group(sizes: [{{1, 2}: 7}, delta<dict<set<i64>, i64>>(updated: {{3,}: 1})]) == [
+        {{1, 2}: 27}, delta<dict<set<i64>, i64>>(updated: {{3,}: 11}),
+    ]
+    assert eval of_group(sizes: [{{1, 2}: 7}], group: [{1,}, {1, 2}]) == [_, 7]
+}

@@ -1,7 +1,10 @@
-//! The warning a body's written terms decide, `statement.no_effect`, and
-//! what `@suppress_warning` may name (ERR-10). Part of the checks made once
-//! the whole program is typed ([`crate::analyse`]): an error reported before
-//! then is not followed by a warning about the same source (ERR-9).
+//! The warnings a body's written form decides, `statement.no_effect` and
+//! `switch.return_value`, and what `@suppress_warning` may name (ERR-10). Part of the checks made once
+//! the whole program is typed ([`crate::analyse`]). An error reported before
+//! then is not followed by `statement.no_effect` about the same source (ERR-9).
+//! `switch.return_value` can stand beside one: the form of the line alone
+//! decides it (CTRL-6), so `return missing default:` has both it and the
+//! `name.unknown` of `missing`.
 //!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
@@ -9,14 +12,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
 use crate::body::walk::Edge;
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
+use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, Use};
 use crate::hir;
-use crate::program::{Program, WarningRead};
+use crate::program::{Module, Program, Typed, WarningRead};
 use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
@@ -27,24 +30,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     warn_hidden_callables(program, store, &errors.sites, diagnostics);
     let void = void_functions(program);
     for module in &program.modules {
-        let functions = module
-            .declarations
-            .iter()
-            .filter_map(|declaration| Some((declaration.file, declaration.owner?)));
-        let tests = module.tests.iter().map(|test| (test.file, test.owner));
-        // A block among the values these are given can drop one of its own.
-        let store_statements = module
-            .store
-            .iter()
-            .map(|statement| (statement.file, statement.owner));
-        let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
-        let run = module.run.iter().map(|run| (run.file, run.owner));
-        let owners = functions
-            .chain(tests)
-            .chain(store_statements)
-            .chain(binds)
-            .chain(run);
-        for (file, owner) in owners {
+        for (file, owner) in owners(module) {
             let file = module.files[file].file;
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
@@ -53,6 +39,55 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
         }
     }
+}
+
+/// What `module` declares, tests and states that can hold a statement, each
+/// with the position of its file.
+fn owners(module: &Module) -> impl Iterator<Item = (usize, OwnerId)> + '_ {
+    let functions = module
+        .declarations
+        .iter()
+        .filter_map(|declaration| Some((declaration.file, declaration.owner?)));
+    let tests = module.tests.iter().map(|test| (test.file, test.owner));
+    // A block among the values these are given can drop one of its own.
+    let store_statements = module
+        .store
+        .iter()
+        .map(|statement| (statement.file, statement.owner));
+    let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
+    let run = module.run.iter().map(|run| (run.file, run.owner));
+    functions
+        .chain(tests)
+        .chain(store_statements)
+        .chain(binds)
+        .chain(run)
+}
+
+/// Each owner written in `module` that is not left out (TST-13), with its
+/// file: the [`owners`], and what the module writes and does not use, such as
+/// a second run statement (UNIT-14). An owner can be given twice.
+fn written_owners(program: &Program, module: &Module) -> Vec<(FileId, OwnerId)> {
+    let store = &program.body_tree;
+    let items = module.files.iter().flat_map(|file| {
+        let items = store.files[file.header].items.iter();
+        items.map(|&owner| (file.file, owner))
+    });
+    let mut pending: Vec<_> = items.collect();
+    // The next to visit is taken from the end.
+    pending.reverse();
+    let mut written = Vec::new();
+    while let Some((file, owner)) = pending.pop() {
+        let body = store.owner(owner);
+        if body.declaration.omitted {
+            continue;
+        }
+        written.push((file, owner));
+        pending.extend(body.children.iter().rev().map(|&child| (file, child)));
+    }
+    // SDOC-9: an example is no item of its file, and no owner in it says that
+    // it is left out. The module lists only those that are not.
+    written.extend(owners(module).map(|(file, owner)| (module.files[file].file, owner)));
+    written
 }
 
 /// ERR-9, GEN-7: a rejection reported at the call also has an error
@@ -194,6 +229,44 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
     }
 }
 
+/// CTRL-6: a `return` that takes a name as its value, with a label behind it
+/// on the same line, is warned of wherever it stands. The form of the line
+/// alone decides, so an error elsewhere changes nothing.
+///
+/// For the same reason `pipeline` asks once for a whole program, and not in
+/// each of its readings (UNIT-14): `program` has all its applications and tests.
+pub(crate) fn names_before_labels(program: &Program) -> Vec<Diagnostic> {
+    let code = codes::SWITCH_RETURN_VALUE;
+    let mut found = Vec::new();
+    // GEN-14: both readings of an expression can hold the same `return`, and
+    // `written_owners` can give an owner twice.
+    let mut seen = HashSet::new();
+    for module in &program.modules {
+        for (file, owner) in written_owners(program, module) {
+            for returned in &program.body_tree.owner(owner).label_returns {
+                let at = Location::new(file, returned.at);
+                if !seen.insert(at) || program.acknowledges_warning_in(owner, returned.at, code) {
+                    continue;
+                }
+                let (name, label) = (&returned.name, &returned.label);
+                found.push(
+                    warning(
+                        Category::Type,
+                        code,
+                        at,
+                        format!("this returns `{name}`, and `{label}` is the next label"),
+                        "CTRL-6",
+                    )
+                    .with_note(format!(
+                        "write `return ({name}) {label}` to show that `{name}` is the value",
+                    )),
+                );
+            }
+        }
+    }
+    found
+}
+
 /// The anonymous functions that the typing pass read, by where
 /// each is written, with whether each gives no result (FN-7, FN-17): the
 /// parameter one is given to says so, and not its text. One read more than
@@ -213,26 +286,16 @@ fn void_functions(program: &Program) -> HashMap<Location, bool> {
             *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
         });
     };
-    for module in &program.modules {
-        for body in module
-            .bodies
-            .iter()
-            .flatten()
-            .chain(module.statement_bodies())
-        {
-            hir::walk_statements(&body.statements, &mut read);
-        }
-        for expected in &module.expectations {
-            for line in &expected.lines {
-                line.condition.walk(&mut read);
+    for (_, typed) in program.modules.iter().flat_map(|module| module.typed()) {
+        match typed {
+            Typed::Body(body) => hir::walk_statements(&body.statements, &mut read),
+            Typed::Value(written) => written.value.walk(&mut read),
+            Typed::Expectations(expected) => {
+                for line in &expected.lines {
+                    line.condition.walk(&mut read);
+                }
             }
-        }
-        let defaults = module.defaults.iter().flatten().flatten();
-        for written in defaults.chain(module.constants.iter().flatten()) {
-            written.value.walk(&mut read);
-        }
-        if let Some(run) = &module.run_body {
-            run.call.walk(&mut read);
+            Typed::Run(run) => run.call.walk(&mut read),
         }
     }
     // GEN-7: a selected branch can be typed only in a concrete instance.

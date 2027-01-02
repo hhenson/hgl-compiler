@@ -24,8 +24,8 @@ use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
 use super::nodes::{
-    Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm, ResultForms,
-    Role, nested, registration,
+    Again, Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm,
+    ResultForms, Role, nested, registration,
 };
 use super::statements::Scope;
 use super::store;
@@ -82,16 +82,6 @@ impl Family for Sources {
                     .temporal
                     .as_ref()
                     .and_then(|context| context.result.clone());
-                if let Some(result) = &result
-                    && (super::nullables::refuses_published_delta(
-                        emitter,
-                        result,
-                        *publication,
-                        value.at,
-                    ) || super::losses::refuses_lost_field(emitter, result, value))
-                {
-                    return true;
-                }
                 if super::windows::refuses_whole(emitter, value) {
                     return true;
                 }
@@ -250,7 +240,7 @@ impl Emitter<'_> {
         }
         let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
-        // CEVAL-2: core's `replay` yields a test's cells (`nullables`).
+        // CEVAL-2: core's `replay` yields a test's cells (`windows`).
         context.replay = instance.is_some()
             && program.core() == Some(self.module)
             && declaration.name == "replay";
@@ -272,14 +262,20 @@ impl Emitter<'_> {
             self.in_context(&mut context, |emitter| {
                 written = emitter.publish_result(result, "value_", at, &INDENT.repeat(4));
             });
-            let caller =
-                if self.position.is_some() && forms.as_ref().is_some_and(|f| f.success.is_some()) {
-                    ", &caller_"
-                } else {
-                    ""
-                };
+            // C++ warns of a capture that the lambda does not read.
+            let selects = forms.as_ref().is_some_and(|f| f.success.is_some());
+            let mode = if selects {
+                format!(", &{RESULT_FORM}")
+            } else {
+                String::new()
+            };
+            let caller = if selects && self.position.is_some() {
+                ", &caller_"
+            } else {
+                ""
+            };
             format!(
-                "[&{OUT}, &{RESULT_OUT}, &{RESULT_FORM}{caller}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
+                "[&{OUT}, &{RESULT_OUT}{mode}{caller}]({payload} value_) {{\n{written}{INDENT}{INDENT}{INDENT}}}"
             )
         } else if mixed {
             format!(
@@ -436,9 +432,14 @@ impl Emitter<'_> {
             &format!("{qualified}::state_type_"),
             &placed.state_name(program, self.module, index, None),
         ));
-        let Some((prototype, wiring)) =
-            self.node_wiring(signature, &placed, shown, body, forms.as_ref(), (&[], &[]))
-        else {
+        let Some((prototype, wiring)) = self.node_wiring(
+            signature,
+            &placed,
+            shown,
+            body,
+            forms.as_ref(),
+            Again::default(),
+        ) else {
             return;
         };
         whole.push_str(&wiring);

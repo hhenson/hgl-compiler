@@ -1,0 +1,163 @@
+module demo.cancelled_whole
+
+# eval-run: compiler, 14 tests: one whole publication across handlers and failures
+# TIME-7, END-4, END-5. A reader with no validity guard exposes every wake.
+fn scalar(cmd: i64) -> i64 {
+    inject out
+    when {
+        if cmd == 1 {
+            out = 9
+            invalidate(out)
+        }
+        if cmd == 2 { out = 5 }
+        if cmd == 3 { invalidate(out) }
+    }
+}
+
+fn see_scalar(x: i64) -> str {
+    when valid([]) {
+        if modified(x) { return "tick" }
+        if valid(x) { return "held" }
+        return "invalid"
+    }
+}
+fn r_scalar(cmd: i64) -> str => see_scalar(scalar(cmd))
+
+test controls { assert eval r_scalar(cmd: [0, 2, 3, 0]) == [_, "tick", "invalid", _] }
+test scalar_never_valid { assert eval r_scalar(cmd: [1, 2]) == [_, "tick"] }
+test scalar_after_a_loss { assert eval r_scalar(cmd: [2, 1, 1]) == ["tick", "invalid", _] }
+
+# TIME-1, TIME-7, TIME-9. Later handlers see staged validity and value.
+fn two(cmd: i64) -> i64 {
+    inject out
+    when modified(cmd) {
+        if cmd == 1 || cmd == 2 { out = 9 }
+    }
+    when modified(cmd) {
+        if cmd == 1 && valid(out) { invalidate(out) }
+    }
+}
+fn reads(cmd: i64) -> i64 {
+    inject out
+    when {
+        out = cmd + 1
+        if out == 2 { invalidate(out) }
+    }
+}
+fn shown(x: i64) -> i64 { when modified(x) { return x } }
+fn r_two(cmd: i64) -> str => see_scalar(two(cmd))
+fn r_reads(cmd: i64) -> str => see_scalar(reads(cmd))
+fn s_reads(cmd: i64) -> i64 => shown(reads(cmd))
+
+test two_handlers { assert eval r_two(cmd: [1, 2, 0, 1, 1]) == [_, "tick", _, "invalid", _] }
+test read_back { assert eval r_reads(cmd: [1, 5, 1, 1]) == [_, "tick", "invalid", _] }
+test read_back_value { assert eval s_reads(cmd: [1, 5, 1, 6]) == [_, 6, _, 7] }
+
+# ERR-8: completed writes settle before the failure reaches capture.
+fn fails(cmd: i64, d: i64) -> i64 {
+    inject out
+    when {
+        out = 9
+        if cmd == 1 { invalidate(out) }
+        if 12 // d == 5 { invalidate(out) }
+    }
+}
+fn both(v: i64, e: error) -> str {
+    when valid([]) {
+        if modified(e) && modified(v) { return "error and tick" }
+        if modified(e) && valid(v) { return "error and held" }
+        if modified(e) { return "error" }
+        if modified(v) { return "tick" }
+        return "wake"
+    }
+}
+fn caught(cmd: i64, d: i64) -> str {
+    let p = capture(fails, cmd, d)
+    return both(p.value, p.error)
+}
+test error_after_clear { assert eval caught([1], [0]) == ["error"] }
+test error_after_write { assert eval caught([0], [0]) == ["error and tick"] }
+test quiet_after_clear { assert eval caught([1], [3]) == [_] }
+
+# TYPE-15, TYPE-16, END-4: null publishes, a cancelled null stays quiet.
+fn maybe(cmd: i64) -> i64? {
+    inject out
+    when {
+        out = delta<i64?>()
+        if cmd == 0 { invalidate(out) }
+        if cmd > 0 { out = cmd }
+    }
+}
+fn read_maybe(x: i64?) -> i64 {
+    when valid([]) {
+        if !valid(x) { return -2 }
+        if x == null { return -1 }
+        return x
+    }
+}
+fn r_maybe(cmd: i64) -> i64 => read_maybe(maybe(cmd))
+test nullable_wakes { assert eval r_maybe([0, -1, -1, 0, 0, 7]) == [_, -1, -1, -2, _, 7] }
+
+# TIME-1, TIME-7, END-4: read the write before deciding whether to clear it.
+fn clear_null(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        if out == null { invalidate(out) }
+    }
+}
+fn r_clear_null(x: i64?) -> i64 => read_maybe(clear_null(x))
+test nullable_read_back {
+    assert eval r_clear_null([null, 5, null, null, 7]) == [_, 5, -2, _, 7]
+}
+
+# TYPE-9, TIME-7: the atomic struct is a single place.
+struct Fill { quantity: i64 }
+fn fill(cmd: i64) -> atomic<Fill> {
+    inject out
+    when {
+        out = Fill(quantity: 9)
+        if cmd == 0 { invalidate(out) }
+        if cmd > 0 { return Fill(quantity: cmd) }
+    }
+}
+fn read_fill(x: atomic<Fill>) -> i64 {
+    when valid([]) {
+        if valid(x) { return x.quantity }
+        return -1
+    }
+}
+fn r_fill(cmd: i64) -> i64 => read_fill(fill(cmd))
+test atomic_wakes { assert eval r_fill([0, 2, 2, 0, 0]) == [_, 2, 2, -1, _] }
+
+# ERR-15: contextual views publish only the last completed outcome.
+fn outcome(cmd: i64) -> result<i64, error> {
+    inject out
+    when {
+        let first: result<i64, error> = ok(7)
+        out = first
+        if cmd == 0 { invalidate(out) }
+        if cmd > 0 { return ok(cmd) }
+    }
+}
+fn possible(cmd: i64) -> i64? => outcome(cmd)
+fn r_possible(cmd: i64) -> i64 => read_maybe(possible(cmd))
+test contextual_wakes { assert eval r_possible([0, 4, 0, 0, -1]) == [_, 4, -2, _, 7] }
+
+# TYPE-16, TIME-7: a nullable struct delta uses the preceding write.
+struct Pair {
+    a: i64
+    b: i64
+}
+fn pair(cmd: i64) -> Pair? {
+    inject out
+    when {
+        out = Pair(a: cmd, b: 7)
+        return delta<Pair?>(value: delta<Pair>(b: 8))
+    }
+}
+fn sum_pair(x: Pair?) -> i64 {
+    when all_valid(x) && x != null { return x.a + x.b }
+}
+fn total(cmd: i64) -> i64 => sum_pair(pair(cmd))
+test nullable_delta { assert eval total([1, 2]) == [9, 10] }

@@ -4,9 +4,10 @@
 //! graph's or node's `expect` lines report told as a value function's
 //! is (FN-20). One application that several paths reach is told once.
 
-use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 
 use super::MakingCall;
+use crate::codes;
 
 /// `report` with each call of `paths` that makes an instance related,
 /// named, once (GEN-7p: "this call makes the instance").
@@ -32,7 +33,8 @@ pub(super) fn with_making_calls(mut report: Diagnostic, paths: &[Vec<MakingCall>
 /// call is told of it already, by this walk or by the reading of a graph's
 /// body, the calls of this path that it does not name are added to that
 /// report (GEN-7p). Another application, or the same one in another
-/// instance, is a fault of its own. A type and the construction that writes
+/// instance, is a fault of its own. So is one at the same place whose index
+/// has another value, or another tuple's bounds (EXPR-7). A type and the construction that writes
 /// it start together, and are one application.
 pub(super) fn tell_application(
     report: Diagnostic,
@@ -49,12 +51,20 @@ pub(super) fn tell_application(
                 .any(|part| part.message == label && start(part.location) == start(call.at))
     };
     let condition = report.related.first().map(|part| part.location);
+    // EXPR-7: the message gives the bounds, and the first related part the
+    // index and its value.
+    let one_index = |told: &Diagnostic| {
+        report.code != Code::Catalogued(codes::TUPLE_INDEX)
+            || told.message == report.message
+                && (report.related.first()).is_none_or(|index| told.related.contains(index))
+    };
     let told = diagnostics.as_slice().iter().position(|told| {
         let places = || told.related.iter().map(|part| part.location);
         told.code == report.code
             && start(told.primary) == start(report.primary)
             && places().any(|at| start(at) == start(made))
             && condition.is_none_or(|condition| places().any(|at| at == condition))
+            && one_index(told)
             && path.first().is_none_or(|call| names(told, call))
     });
     path.reverse();
@@ -64,9 +74,10 @@ pub(super) fn tell_application(
         return;
     };
     path.retain(|call| !names(&diagnostics.as_slice()[index], call));
-    if !path.is_empty() {
-        let told = diagnostics.remove(index);
-        diagnostics.emit(with_making_calls(told, &[path]));
+    if path.is_empty() {
+        diagnostics.note(index);
+    } else {
+        diagnostics.amend(index, |told| with_making_calls(told, &[path]));
     }
 }
 
@@ -76,7 +87,7 @@ pub(super) fn tell_application(
 /// them named (`paths`), as a value function's is: a line is no
 /// destination of the graph and no read of a hook. The other reports
 /// are given back.
-pub(super) fn tell_line_reports(
+pub(in crate::values) fn tell_line_reports(
     unit: &crate::program::Module,
     declaration: usize,
     reports: Diagnostics,
@@ -101,7 +112,7 @@ pub(super) fn tell_line_reports(
     for report in reports.as_slice() {
         if !in_line(report) {
             rest.emit(report.clone());
-        } else if !diagnostics.as_slice().contains(report) {
+        } else if !diagnostics.contains(report) {
             super::emit_instance_report(report.clone(), &paths, diagnostics);
         }
     }

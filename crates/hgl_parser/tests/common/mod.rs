@@ -14,8 +14,8 @@ mod spec;
 use std::fs;
 
 use hgl_diagnostics::{Category, Diagnostics, render};
-use hgl_lexer::{Token, TokenKind, lex, literal};
-use hgl_parser::{Comparisons, Entry, Limits, SyntaxKind, SyntaxNode, outline, parse};
+use hgl_lexer::{Token, TokenKind, lex};
+use hgl_parser::{Comparisons, Entry, Limits, SyntaxKind, SyntaxNode, outline, parse_file};
 use hgl_source::SourceMap;
 pub use spec::hgl_blocks;
 use spec::{files_under, spec_root};
@@ -85,9 +85,7 @@ pub fn run_within(limits: Limits, entry: Entry, text: &str) -> Outcome {
     let mut sources = SourceMap::new();
     let file = sources.add("test.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let parsed = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+    let parsed = parse_file(&sources, file, entry, limits, &mut diagnostics);
     let tree = parsed.syntax();
     diagnostics.sort_by_location();
 
@@ -153,6 +151,20 @@ pub fn entry_for(text: &str) -> Entry {
         // UNIT-14: `application` is a name; it heads a file when a name
         // follows it.
         (Some((TokenKind::Ident, "application")), Some((TokenKind::Ident, _))) => Entry::SourceFile,
+        // UNIT-14, RUN-6: a fragment starting with this injection
+        // can contain application items, including a SVC-11 binding.
+        (Some((TokenKind::KwInject, _)), Some((TokenKind::Ident, "run_config"))) => {
+            Entry::Declarations
+        }
+        // SVC-2, SVC-10, LEX-10: service declaration fragments start
+        // with a contextual word followed by the declared name.
+        (
+            Some((
+                TokenKind::Ident,
+                "feed" | "subscribe" | "request" | "publish" | "channel" | "adaptor",
+            )),
+            Some((TokenKind::Ident, _)),
+        ) => Entry::Declarations,
         // LEX-10, GEN-39, GEN-40, ERR-16: declaration fragments in the corpus.
         (Some((TokenKind::Ident, "dispatch" | "mesh")), Some((TokenKind::Ident, _)))
         | (Some((TokenKind::Ident, "errors")), Some((TokenKind::LBrace, _))) => Entry::Declarations,

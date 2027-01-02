@@ -3,4 +3,10 @@ application sheet.market_replay
 use sheet.market::{replay}
 use sheet.market as market
 
-eval replay(market::Side.buy)
+# UNIT-14, UNIT-16, UNIT-17: what an implementation is for stands in a module.
+# expect-error(operator, "application.implementation")
+impl const fn len(container: market::Side) -> i64 => 1
+# expect-error(operator, "application.operator")
+operator lot_cost(side: market::Side) -> i64
+
+eval replay{lot_size: 10}(market::Side.buy)

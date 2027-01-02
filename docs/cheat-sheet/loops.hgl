@@ -14,6 +14,10 @@ const fn held(book: dict<str, i64>) -> i64 {
 # EXPR-17, GEN-5d: the loop supplies the size.
 const fn width<const N: i64>(values: list<i64, N>) -> i64 => N
 
+# EXPR-17, UNIT-13: the constant's entries give the size.
+const LOTS: dict<str, i64> = {"a": 1, "b": 2}
+const fn lot_sizes() -> list<i64, 2> => [for name, size in LOTS: size]
+
 # ERR-12: the guard is false wherever the while exits normally.
 operator which(v: i64?) -> str
 impl const fn which(v: i64) -> str => "present"
@@ -28,6 +32,8 @@ test in_value_code {
     assert width([for i in 0..<3: i]) == 3
     assert sum([1, 2, 3]) == 6
     assert held({"a": 1, "b": 2}) == 3
+    let lots = lot_sizes()
+    assert lots[0] + lots[1] == 3
     assert after_while(1) == "present"
     assert after_while(null) == "absent"
 }
@@ -40,15 +46,72 @@ fn total(base: i64, pair: list<i64, 2>) -> i64 {
     for price in pair { total = total + price }
     return total
 }
+# CTRL-15, CTRL-17: over ordinary values the passes are wired once, as the graph is built.
+fn with_sizes(base: i64, const sizes: list<i64>) -> i64 {
+    var total = base
+    for size in sizes { total = total + size }
+    return total
+}
+fn with_book(base: i64, const book: dict<str, i64>) -> i64 {
+    var total = base
+    for name, size in book { total = total + size }
+    return total
+}
+fn countdown(base: i64, const count: i64) -> i64 {
+    var left = count
+    var total = base
+    while left > 0 {
+        total = total + left
+        left -= 1
+    }
+    return total
+}
+test ordinary_loops_in_a_graph {
+    assert eval with_sizes([10, 20], [1, 2]) == [13, 23]
+    assert eval with_book([10], {"a": 1, "b": 2}) == [13]
+    assert eval countdown([10], 3) == [16]
+}
+# GEN-8c.3, EXPR-17 count a constant call.
+const fn sizes{n: i64 = 1}() -> list<i64> => [n, 2]
+fn shifted_sizes(offset: i64) -> list<i64, 2> => [for size in sizes{n: 3}(): size + offset]
 fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes: size + offset]
 fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
 
 # CTRL-16: over constant bounds the name is a constant in each pass.
-fn sides(legs: tuple<i64, i64>) -> list<i64, 2> => [for i in 0..<2: legs[i]]
+const fn leg_count() -> i64 => 2
+fn sides(legs: tuple<i64, i64>) -> list<i64, 2> => [for i in 0..<leg_count(): legs[i]]
 fn first_leg(base: i64, legs: tuple<i64, str>) -> i64 {
     var total = base
     for i in 0..<2 { if i == 0 { total = total + legs[i] } }
+    return total
+}
+
+# CTRL-16, TYPE-10, GEN-8: the name sizes a written list and is an operator's
+# generic argument.
+operator weighted<const level: i64>(price: f64) -> f64
+impl const fn weighted<const level: i64>(price: f64) -> f64 => price * level
+fn ladder_total(price: f64) -> f64 {
+    var total = price
+    for i in 1..<3 {
+        let row: list<f64, i> = [for j in 0..<i: weighted<i>(price)]
+        total = total + row[i - 1]
+    }
+    return total
+}
+
+# CTRL-16, TYPE-11: the name sizes a written window, and its minimum too where
+# none is written.
+fn recent_of<const N: i64>(price: i64) -> rolling_window<i64, N> { when { return price } }
+fn held_count<const N: i64>(prices: rolling_window<i64, N>) -> i64 {
+    when all_valid(prices) { return len(prices) }
+}
+fn windows_total(price: i64) -> i64 {
+    var total = price
+    for i in 1..<3 {
+        let recent: rolling_window<i64, i> = recent_of<i>(price)
+        total = total + held_count(recent)
+    }
     return total
 }
 
@@ -63,6 +126,8 @@ test constant_range {
     assert eval sides(legs: [(1, 2)]) == [[1, 2]]
     assert eval first_leg(base: [10], legs: [(5, "x")]) == [15]
     assert (eval sum_prefix([[1.0, 2.0]])) == [4.0]
+    assert eval ladder_total(price: [1.0]) == [4.0]
+    assert eval windows_total(price: [10, 20]) == [_, 23]
 }
 
 # EXPR-17, UNIT-12, CTRL-15: the ordinary switch binds in the pass.
@@ -83,10 +148,41 @@ fn looped(prices: dict<str, i64>) {
 }
 # expect-error(type, "for.sequence")
 fn listed(prices: list<i64>) -> list<i64> => [for price in prices: twice(price)]
+# MAP-7, FN-3: the two calls are made in the enclosing graph.
+fn fixed_prices(prices: list<i64, 2>) -> list<i64, 2> => map(twice, prices)
+# FN-17, GEN-34: the prices give `price` its type.
+fn raised(prices: list<i64, 2>) -> list<i64, 2> => map(fn(price) => price + 1, prices)
+# MAP-2, MAP-7, FN-1: each fixed position gets the same ordinary fee.
+fn add_fee(price: i64, const fee: i64) -> i64 => price + fee
+fn prices_with_fee(prices: list<i64, 2>) -> list<i64, 2> => map(add_fee, prices, fee: 3)
+fn named_prices_with_fee(prices: dict<str, i64>) -> dict<str, i64> => map(add_fee, prices, fee: 3)
+# expect-error(phase, "connection.as_constant")
+fn prices_with_live_fee(prices: dict<str, i64>, fee: i64) -> dict<str, i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn listed_with_live_fee(prices: list<i64>, fee: i64) -> list<i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn members_with_live_fee(prices: set<i64>, fee: i64) -> dict<i64, i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn prices_with_split_fee(prices: dict<str, i64>) -> dict<str, i64> => map(add_fee, prices, fee: {"a": 3})
 fn doubled(prices: dict<str, i64>) -> dict<str, i64> => map(twice, prices)
+# MAP-2, TYPE-11. Each child reads the same window.
+fn recent_price(price: i64) -> rolling_window<i64, 2, 1> { when { return price } }
+fn add_oldest(lot: i64, prices: rolling_window<i64, 2, 1>) -> i64 {
+    when all_valid(prices) && valid(lot) { return lot + prices[0] }
+}
+fn priced(lots: dict<str, i64>, price: i64) -> dict<str, i64> =>
+    map(add_oldest, lots, recent_price(price))
+
+fn letters(name: str) -> i64 { when { return len(name) } }
+fn lengths(names: set<str>) -> dict<str, i64> => map(letters, names)
 fn note(price: i64) { when { debug_print("{}", price) } }
 fn noted(prices: dict<str, i64>) { map(note, prices) }
 fn noted_list(prices: list<i64>) { map(note, prices) }
+
+# MAP-2, FN-17: each child gets its price and the same function.
+fn charged(price: i64, charge: fn(i64) -> i64) -> i64 => charge(price)
+fn all_charged(prices: dict<str, i64>, fee: i64) -> dict<str, i64> =>
+    map(charged, prices, fn(price) => price + fee)
 
 # MAP-2, TYPE-14, UNIT-8: each child gets its quote and the same reference.
 struct Quote { bid: i64 }
@@ -95,6 +191,16 @@ fn bid_spread(quote: atomic<Quote>?, reference: atomic<Quote>?) -> i64 {
 }
 fn spreads(quotes: dict<str, atomic<Quote>>, reference: atomic<Quote>) -> dict<str, i64> =>
     map(bid_spread, quotes, reference: reference)
+
+# MAP-2, TYPE-14: each child gets the whole pair where it takes a `T?`.
+const fn plus_pair(lot: i64, pair: tuple<i64, i64>?) -> i64 =>
+    if pair == null { lot } else { lot + pair[0] + pair[1] }
+fn plus_pairs(lots: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(plus_pair, lots, pair)
+
+# UNIT-8, FN-3: an atomic input left out is a constant of its default.
+fn default_bid(quote: atomic<Quote>? = Quote(bid: 5)) -> i64 { when valid(quote) { return quote.bid } }
+fn left_out_bid() -> i64 => default_bid()
+test a_default_quote { assert eval left_out_bid() == [5] }
 
 # CTRL-16, GEN-7j: a field name and a type test can select together.
 const fn selected_field<T>(row: Quote, value: T) -> i64 {
@@ -109,6 +215,10 @@ const fn field_names(row: Quote) -> list<str> => [for name in row: name]
 const fn field_values(row: Quote) -> list<i64, 1> => [for name, value in row: value]
 
 # CTRL-16, GEN-7j: the instance supplies the name to look for.
+const fn indexed_field<const Keys: list<str, 1>>(row: Quote) -> i64 {
+    for name in row { if name == Keys[0] { return row.bid } }
+    return 0
+}
 const fn named_field<const Key: str>(row: Quote) -> i64 {
     for name in row { if name == Key { return row.bid } }
     return 0
@@ -130,6 +240,42 @@ struct PairOfQuotes {
 const fn empty_names(row: Empty) -> list<str> => [for name in row: name]
 fn quote_names<S>(row: S) -> list<str, 1> requires S in struct => [for name in row: name]
 
+# CTRL-15, CTRL-17: both passes keep the fields of the first pair.
+struct Prices {
+    bid: i64
+    ask: i64
+}
+# CTRL-15, CTRL-16: one pass for each field.
+const fn field_total(row: Prices) -> i64 {
+    var total = 0
+    for name, value in row { total += value }
+    return total
+}
+fn held_prices(pair: Prices, replacement: Prices, base: i64) -> i64 {
+    var held = pair
+    var total = base
+    for name, value in held {
+        if name == "bid" {
+            held = replacement
+            held.ask = replacement.ask + 1
+        }
+        total = total + value + getattr_(held, name)
+    }
+    return total
+}
+fn atomic_prices(base: i64, held: atomic<Prices>?) -> i64 {
+    var total = base
+    for name, value in held { total = total + value }
+    return total
+}
+
+test value_fields { assert field_total(Prices(bid: 1, ask: 2)) == 3 }
+
+test graph_fields {
+    assert eval held_prices(pair: [Prices(bid: 1, ask: 2)], replacement: [Prices(bid: 10, ask: 20)], base: [0]) == [34]
+    assert eval atomic_prices(base: [0], held: [Prices(bid: 1, ask: 2)]) == [3]
+}
+
 test field_pass_selection {
     let pair = PairOfQuotes(first: Quote(bid: 1), second: Quote(bid: 2))
     assert accepts_rows(pair) == [true, true]
@@ -140,6 +286,7 @@ test field_pass_selection {
     assert field_values(Quote(bid: 5)) == [5]
     assert selected_field(Quote(bid: 5), 1) == 5
     assert selected_field(Quote(bid: 5), "ignored") == 0
+    assert indexed_field<["bid"]>(Quote(bid: 5)) == 5
     assert named_field<"bid">(Quote(bid: 5)) == 5
     assert named_field<"ask">(Quote(bid: 5)) == 0
 }
@@ -149,21 +296,93 @@ const fn position<const Key: i64>() -> i64 => Key + 1
 
 const fn sum_positions<...Ps>() -> i64 {
     var total = 0
+    # UNIT-10, GEN-17b. The local below is visible only after its declaration.
     for k in arg_keys(Ps) { total += position<k>() }
-    return total
+    let arg_keys = total
+    return arg_keys
+}
+
+# CTRL-16, GEN-10c: only the selected arm needs two types.
+const SECOND: i64 = 1
+struct Pair<A, B> {
+    first: A
+    last: B
+}
+struct Duo<...Ts> { pair: Pair<...Ts> }
+const fn has_pair<...Ps>(items: ...Ps) -> bool {
+    if SECOND in arg_keys(Ps) {
+        let pending: Duo<...Ps>? = null
+        return pending == null
+    }
+    return false
+}
+
+# CTRL-16, GEN-7j: no pass needs a set of floating-point keys.
+const fn key_count<T, ...Ps>(x: T, items: ...Ps) -> i64 {
+    var count = 0
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Ps) {
+            let keys: set<T>? = null
+            count += 1
+        }
+    }
+    return count
 }
 
 test pack_key_arguments {
+    assert key_count(1.5) == 0
+    assert key_count("x", true) == 1
+    assert has_pair(1) == false
+    assert has_pair(1, "two")
     assert sum_positions<i64, str>() == 3
 }
 
 test in_a_graph {
+    assert eval priced(lots: [{"a": 1, "b": 2}], price: [5]) == [{"a": 6, "b": 7}]
     assert eval total(base: [10, _], pair: [[1, 2], [5, 2]]) == [13, 17]
     assert eval both(pair: [[1, 2]]) == [[2, 4]]
+    assert sizes() == [1, 2]
+    assert eval shifted_sizes([10]) == [[13, 12]]
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
     assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
+    assert eval fixed_prices(prices: [[1, 2]]) == [[2, 4]]
+    assert eval raised(prices: [[1, 2]]) == [[2, 3]]
+    assert eval prices_with_fee(prices: [[1, 2]]) == [[4, 5]]
     assert eval doubled(prices: [{"a": 1}, {"b": 3}]) == [{"a": 2}, {"b": 6}]
+    assert eval plus_pairs(lots: [[10, 20]], pair: [(1, 2)]) == [[13, 23]]
+    assert eval lengths(names: [{"a",}, {"a", "bcd"}]) == [{"a": 1}, delta<dict<str, i64>>(updated: {"bcd": 3})]
     eval noted(prices: [{"a": 1}, {"b": 3}])
     eval noted_list(prices: [[1], [1, 3]])
     assert eval spreads(quotes: [{"a": Quote(bid: 5), "b": Quote(bid: 8)}], reference: [Quote(bid: 3)]) == [{"a": 2, "b": 5}]
+}
+
+# CTRL-16, EXPR-17. The index and field name select the same arm together.
+fn bid_at_zero(row: Quote, x: i64) -> i64 {
+    var bid_value = x
+    for i in 0..<1 {
+        let xs = [for name in row: if i == 0 && name == "bid" { x } else { x + 1 }]
+        bid_value = xs[0]
+    }
+    return bid_value
+}
+
+test a_range_and_a_field { assert eval bid_at_zero(row: [Quote(bid: 3)], x: [5]) == [5] }
+
+# GEN-10, GEN-16, TYPE-12. Compare the values held by the fields.
+struct Fees { amounts: atomic<list<i64>> }
+
+const fn compare_fields<S>(lhs: S, rhs: S) -> CmpResult
+    requires S in struct && each T in field_types(S) { compare_(T, T) -> CmpResult }
+{
+    for name in lhs {
+        let outcome = getattr_(lhs, name) <=> getattr_(rhs, name)
+        if outcome != .equivalent { return outcome }
+    }
+    return .equivalent
+}
+
+test fee_fields {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert compare_fields(before, after) == .less
 }

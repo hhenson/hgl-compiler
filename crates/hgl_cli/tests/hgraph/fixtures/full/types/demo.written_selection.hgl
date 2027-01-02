@@ -1,4 +1,4 @@
-# eval-run: compiler, 20 tests: which candidate or definition this compiler emits for what a call writes
+# eval-run: compiler, 21 tests: which candidate or definition this compiler emits for what a call writes
 module demo.written_selection
 
 # GEN-7e, FN-17: each instance selects the candidate of an operator given by
@@ -170,6 +170,25 @@ test a_typed_argument_is_its_own {
     let value: f64 = 7
     assert pick<f64>(value) == 2
     assert pick(value) == 2
+}
+
+# GEN-8, GEN-5h.2: a parameter the call leaves unwritten takes its type from
+# the place, so its literal still counts as widened (#4570).
+
+struct Pair<A, B> {
+    left: A
+    right: B
+}
+const fn make_pair<A, B>(left: A, right: B) -> Pair<A, B> =>
+    Pair(left: left, right: right)
+operator label<A, B>(p: list<Pair<A, B>>, tag: str?) -> str
+impl const fn label(p: list<Pair<i64, i64>>, tag: str?) -> str => "ints"
+impl const fn label(p: list<Pair<i64, f64>>, tag: str) -> str => "widened_float"
+
+test a_written_prefix_leaves_the_other_literals {
+    assert label([make_pair(1, 2)], "ok") == "ints"
+    assert label([make_pair<i64>(1, 2)], "ok") == "ints"
+    assert label([make_pair<i64, i64>(1, 2)], "ok") == "ints"
 }
 
 # GEN-5h, GEN-6b.4: it types no literal of a parameter that does not name it.
