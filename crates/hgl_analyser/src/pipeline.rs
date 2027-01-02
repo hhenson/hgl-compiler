@@ -751,12 +751,81 @@ fn resolved_core_requires_all_unchanged_inputs() {
     assert!(checks.core.is_none());
 }
 
+/// Parse a small custom core and two user files, building the frozen core and
+/// combined body store for tie-warning tests.
+#[cfg(test)]
+fn three_source_tie_fixture(
+    core: &[u8],
+    first: (&str, Vec<u8>),
+    second: (&str, Vec<u8>),
+) -> (ResolvedCore, Arc<body::BodyStore>) {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), core.to_vec()),
+            (first.0.into(), first.1),
+            (second.0.into(), second.1),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
+    let store = body::build(&files);
+    (frozen, store)
+}
+
+/// GEN-6h, UNIT-14: a type that one application declares can witness a tie,
+/// whichever application comes first and with no comparison that needs the
+/// type (#6003).
+#[test]
+fn a_type_of_any_application_witnesses_a_tie() {
+    let core = b"module core\n\
+        export operator pick<T>(x: i64) -> i64 requires T in enum\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n";
+    let tie = hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_CANDIDATES_TIE);
+    // The modules are in path order.
+    for (first, second, expected) in [
+        ("enum Side { buy, sell }\n", "", 2),
+        ("", "enum Side { buy, sell }\n", 2),
+        ("", "", 0),
+    ] {
+        let application = |name: &str, items: &str| {
+            format!("application {name}\n{items}fn g() -> i64 => 1\neval g()\n").into_bytes()
+        };
+        let (frozen, store) = three_source_tie_fixture(
+            core,
+            ("aaa.hgl", application("aaa", first)),
+            ("bbb.hgl", application("bbb", second)),
+        );
+        for core in [None, Some(&frozen)] {
+            let mut diagnostics = Diagnostics::new();
+            let omitted: [&[Span]; 3] = [&[], &[], &[]];
+            let (mut program, _) =
+                resolve_store(&store, &omitted, &[false; 3], core, &mut diagnostics);
+            prepare_signatures(&mut program, &mut diagnostics);
+            values::warn_ties(
+                &program,
+                &mut diagnostics,
+                true,
+                core.map(|core| &core.ties),
+            );
+            diagnostics.publish_warnings();
+            let ties = (diagnostics.as_slice().iter())
+                .filter(|report| report.code == tie)
+                .count();
+            assert_eq!(ties, expected, "{first:?} {second:?}: {}", core.is_some());
+        }
+    }
+}
+
 /// GEN-6h, GEN-16, TST-1: an enum and a test candidate each enable a
 /// different warning. A direct extension creates another tie (UNIT-11).
 #[test]
 fn core_ties_follow_witnesses_and_requirements() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
-
     let core = b"module core\n\
         export operator helper<T>(value: T) -> i64\n\
         export operator choose<A, B>(a: A, b: B) -> i64\n\
@@ -781,19 +850,11 @@ fn core_ties_follow_witnesses_and_requirements() {
         test separate {\n\
         impl const fn other(value: i64) -> i64 => value\n\
         assert true\n}\n";
-    let inputs = ProgramSources {
-        files: vec![
-            ("core.hgl".into(), core.to_vec()),
-            ("aaa.hgl".into(), user.to_vec()),
-            ("bbb.hgl".into(), unrelated.to_vec()),
-        ],
-        trees: Default::default(),
-    };
-    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
-        .unwrap()
-        .files;
-    let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
-    let store = body::build(&files);
+    let (frozen, store) = three_source_tie_fixture(
+        core,
+        ("aaa.hgl", user.to_vec()),
+        ("bbb.hgl", unrelated.to_vec()),
+    );
     let check = |cache| {
         let mut diagnostics = Diagnostics::new();
         values::take_core_searches();

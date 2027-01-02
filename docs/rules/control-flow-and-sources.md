@@ -393,6 +393,7 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
+- The plan of a block that stands as a statement of a hook or a value function says whether a path in it returns from the owner, as that of a value block does (#5305, #5860). Tests: `a_block_of_a_value_function_has_a_plan`.
 - In a graph, a block with no statements gives its tail as a connection. A block
   with a temporal exit follows CTRL-5 above. Other blocks with statements are
   `Block` steps.
@@ -594,6 +595,9 @@ hgl-rust: partial
   `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
   is one part of a node's output, that part alone is kept
   (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
+- A moving mesh reader that leaves a member with a `reduce` by a graph as its result compares with the result from
+  before the cycle (RED-2, `moving_from_a_reduction_by_a_graph_uses_its_old_result`, #5903). Left: a run fails where a
+  later walk of a cycle evaluates such a `reduce`, also for the first time in that cycle.
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).

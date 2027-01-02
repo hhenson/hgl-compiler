@@ -178,9 +178,10 @@ impl Place {
 
 /// FN-16: hgraph gives each fixed position its own REF input. A sample
 /// needs no extra port. Preserve lowering's order for the state indices.
-fn followed(found: Vec<Designation>) -> Vec<Place> {
+fn followed(found: &[Designation]) -> Vec<Place> {
     let mut ports = Vec::new();
     for Designation { local, path, .. } in found {
+        let local = *local;
         let projection = match path {
             Path::Sample => continue,
             Path::Whole => Projection::Whole,
@@ -193,7 +194,7 @@ fn followed(found: Vec<Designation>) -> Vec<Place> {
             }
             Path::Element(()) => Projection::Element,
             Path::Key(()) => Projection::Key,
-            Path::Field(members) => Projection::Field(members),
+            Path::Field(members) => Projection::Field(members.clone()),
         };
         ports.push(Place { local, projection });
     }
@@ -308,20 +309,20 @@ impl Emitter<'_> {
         })
     }
 
-    /// The follower inputs of a node's reference result (FN-16).
+    /// The follower inputs of a node's reference result, which can
+    /// designate `found` (FN-16, [`hgl_lower::nodes::Node::designates`]).
     /// Report unsupported forms in the order first designated.
     pub(super) fn designated_inputs(
         &mut self,
-        signature: &Signature,
         body: &Body,
+        found: &[Designation],
     ) -> Option<Designations> {
-        let found = follow::candidates(signature, body);
-        for item in &found {
+        for item in found {
             // Report an unsupported container before its projection.
             if !matches!(item.path, Path::Whole | Path::Sample) {
                 self.temporal_schema(&body.locals[item.local].ty, item.at)?;
             }
-            if mixed(item, &found) {
+            if mixed(item, found) {
                 self.refuse(item.at, &reasons::MIXED_DESIGNATION);
                 return None;
             }
@@ -489,19 +490,20 @@ impl Emitter<'_> {
         format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
     }
 
-    /// The ports the wiring function of the node of `signature`, whose
-    /// body is `body`, gives a second time, after its parameters: each
+    /// The ports the wiring function of the node whose body is `body`, and
+    /// whose result can designate `found`, gives a second time, after its
+    /// parameters: each
     /// input it follows, named as the wiring function's parameter is, and
     /// each position it follows, that position's connection (TIME-9: "a
     /// child of one, `parts[1]`"), as its `REF` input takes it
     /// ([`Self::designated_port`]).
     pub(super) fn designated_ports(
         &mut self,
-        signature: &Signature,
         body: &Body,
+        found: &[Designation],
         local_names: &names::LocalNames,
     ) -> Vec<String> {
-        followed(follow::candidates(signature, body))
+        followed(found)
             .into_iter()
             .map(|place| {
                 let port = local_names.local(&body.locals, place.local);
@@ -773,6 +775,6 @@ mod tests {
             position,
         ];
         assert!(!mixed(&sampled[1], &sampled));
-        assert_eq!(followed(sampled.into()).len(), 2);
+        assert_eq!(followed(&sampled).len(), 2);
     }
 }

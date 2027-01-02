@@ -211,6 +211,11 @@ const fn slot_fee<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] =
 instantiate slot_fee<1>
 # expect-error(type, "tuple.index")
 instantiate slot_fee<2>
+operator slot_cap<const slot: i64>() -> i64 requires slot == 2 || (4, 5)[slot] == 5
+impl const fn slot_cap() -> i64 => 1
+instantiate slot_cap<1>
+# expect-error(type, "tuple.index")
+instantiate slot_cap<2>
 
 # GEN-8a.3: the second slot stays open in both requests.
 const fn keyed<T, U>(x: T, y: U) -> i64 {

@@ -35,7 +35,20 @@ impl<T: Recorded> Recording<T> {
     }
 
     /// TST-4. Holds it to a trace written out.
-    pub fn expect(&self, mut trace: Expected<'_, T::Cell>) -> TestResult {
+    pub fn expect(&self, trace: Expected<'_, T::Cell>) -> TestResult {
+        self.expect_timed(&[], trace)
+    }
+
+    /// TST-7. The same where `times`, the keys of the trace, each with its place, are known
+    /// only as the test runs. They have to rise. A bad option is found before they are held
+    /// to that, as on hgraph (NUM-4).
+    pub fn expect_timed(
+        &self,
+        times: &[(Time, Place)],
+        mut trace: Expected<'_, T::Cell>,
+    ) -> TestResult {
+        Within::check(trace.within.as_ref())?;
+        ordered_times(times)?;
         let mut tolerance = trace.tolerance();
         let mut seen = self.cells.iter();
         let mismatch = seen.find_map(|(time, value)| trace.compare(*time, value, &mut tolerance));
@@ -129,10 +142,10 @@ fn instant(time: Time) -> DateTime {
     DateTime::from_micros(time).expect("a run is in the years of a datetime")
 }
 
-/// TST-7. Fails where `times`, the keys of a trace that are worked out as the test runs,
+/// TST-7. Fails where `times`, the keys of a trace that are known only as the test runs,
 /// do not rise. Each has its place. As on hgraph the failure has no code: the
 /// catalogue's `trace.key_order` is that of a source.
-pub fn ordered_times(times: &[(Time, Place)]) -> Result<(), Fault> {
+pub(super) fn ordered_times(times: &[(Time, Place)]) -> Result<(), Fault> {
     for pair in times.windows(2) {
         if pair[0].0 >= pair[1].0 {
             let said = Str::from("the keys of a timed trace must strictly increase");
