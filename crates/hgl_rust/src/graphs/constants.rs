@@ -76,6 +76,12 @@ impl Writer<'_> {
         if let Some(leaf) = leaf_type(ty).or_else(|| failure_type(ty)) {
             return Some(format!("wiring.replay::<{leaf}>(vec![(0, value)])"));
         }
+        // TYPE-10. A list that grows has an edit of its own, and no index beside its elements.
+        if let Some(element) = listed(ty) {
+            return Some(format!(
+                "wiring.replay_list::<{element}>(vec![(0, {COLLECTIONS}::ListEdit::Whole(value))])"
+            ));
+        }
         // COLL-1, COLL-2. Value code holds an index beside the entries, and an edit does not.
         if let Some(keyed) = Keyed::of(ty) {
             return Some(format!(
@@ -100,11 +106,6 @@ impl Writer<'_> {
                 "wiring.replay_entries::<{}, {}>(vec![(0, {COLLECTIONS}::EntriesEdit::Whole({given}))])",
                 entries.key,
                 entries.shape.places()
-            ));
-        }
-        if let Some(element) = listed(ty) {
-            return Some(format!(
-                "wiring.replay_list::<{element}>(vec![(0, {COLLECTIONS}::ListEdit::Whole(value))])"
             ));
         }
         let Some(of) = struct_of(held) else {

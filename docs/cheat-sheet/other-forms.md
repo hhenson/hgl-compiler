@@ -19,6 +19,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function. Refused for the compiler's own `sequence.braces_expected` and `operator.sequence_reading` | none | [ERR-10][err] |
 | `# format: off` | `hgl format` leaves the next statement, member or declaration as it is written | none | [SDOC-5][sdoc] |
 | `[format] width = 100` | In `hgl.toml`, the columns that `hgl format` lays lines out for, from 40 to 400; 120 by default. A long name, string or comment stays longer, and deep code keeps 40 columns of its own. `--width` replaces it for one run | none | [SDOC-5][sdoc] |
+| `source = ["."]` | In `hgl.toml`. `hgl format` with no path formats the files under `source` and `tests` of the nearest one, here or above. It visits no `path` library and no fetched one, also where they lie inside | none | [SDOC-5][sdoc] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

@@ -118,11 +118,10 @@ hgraph: partial
   Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
   `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
-  and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
-  own or a parent's, is one too: its separate bundle names its parents
-  (`hglrt::parted`, #5343). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
-- Left: Reports self-containing structs (TYPE-6), a plain connection of a struct with a
-  nullable tuple field (#5464), unsupported fields or bases, and
+  and takes a concrete child for it (TIME-9a). A child with a nullable struct or tuple
+  field, its own or a parent's, is one too: its separate bundle names its parents
+  (`hglrt::parted`, #5343, #5464). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
+- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -202,8 +201,11 @@ hgl-rust: partial
   have a field that is an enum, a nullable of a scalar or an enum, a tuple or a fixed
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
-- Left: a field that a node leaves out or to its default, and in a connection an abstract
-  struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
+- A construction in value code can leave a field out: it has its default, lowered in a scope
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). One that
+  takes more than 1024 defaults inside one another is refused.
+- Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
+  in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.
 
 ## TYPE-6
@@ -314,8 +316,10 @@ hgl-rust: partial
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
 - A member converts from and to its number, and to its name, in value code and lifted
   (OPS-6, OPS-7). A lifted function takes a member as a setting.
+- A construction from a number or a name is written in value code, and fails with
+  `enum.no_member` (#5306).
 - Left: a member as a key, and as a `const` argument of a node or a
-  graph; and a construction from a number or a name.
+  graph.
 
 ## TYPE-8
 
@@ -571,7 +575,14 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
+- Writes a struct with a nullable tuple field, `cells: tuple<i64, str>?`, in two forms
+  (TYPE-14, #5464). In a plain connection the field is a null mark beside an endpoint for
+  each of the tuple's positions. An `atomic<S>` is one endpoint of the whole struct, whose
+  value holds the tuple or nothing. Tests: `nullable_structs`, `given.nullable_fields`,
+  `examples.pricing`.
+- Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
+  not write alone, and a nullable of a generic struct applied to an atomic collection,
+  `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value
   argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
@@ -599,11 +610,18 @@ hgl-rust: partial
   dictionary is one too, in the form of value code, and so is one of a list that grows. A
   graph reads a list in it, and an element of a list at a literal index. A test gives one and
   records it, in any order of a set or a dictionary in it (#5302).
+- A nullable struct has a leaf for its null beside its parts (`composite::nullable`), and a
+  nullable set, dictionary or growing list of scalars is that collection with a mark
+  (`collections::nullable`). A node takes, tests, reads and gives one, a branch gives one, and a
+  trace and a record have one (`nullables.hgl`, #5215).
 - A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
   scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
   its own, and lies in place in the result of a node (`composite::rolled`, #5316).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
-  that is a set or a dictionary, and an index that is no literal.
+  of an `atomic` that is a set or a dictionary, and an index that is no literal; the
+  nullable of a tuple, a fixed list or a dictionary of composites; and of any nullable
+  composite a child or a test in a graph, a lifted call over it, its `delta_value`, a
+  `delta<V?>` that a node writes, a write of a part, and one that a source gives.
 
 ## TYPE-10
 
@@ -688,12 +706,18 @@ hgl-rust: partial
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
 - Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
-  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
-  `map` splits and gives one.
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
-  unsized input of a node or a graph, and a list held in a local as a node's result.
+- A list of scalars that grows is the engine's dictionary of its positions, with its size and a
+  stamp for each (`table::endpoint::positions`). It is an input and a result of a node, a result of a
+  source, an argument and a result of a lifted call, and the result of a branch or a `capture`
+  (`lists.hgl`, #5215).
+- A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
+  past the end extends the list (IDX-7).
+- A graph passes a growing one on, a test gives and expects one (`collections::listed`), and
+  `map` splits and gives one (MAP-6, #5192).
+- Left, as a connection: an empty fixed list, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result; and a
+  growing one of anything but scalars, as an entry of a dictionary or among several results,
+  and a position of it in a graph.
 
 ## TYPE-11
 
@@ -943,7 +967,7 @@ hgraph: partial
 - Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
   gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
-  of a struct with a tuple field other than the request key,
+  of a struct with a tuple field other than the request key, nullable or not,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field) are declined, also where a connection of the
@@ -963,7 +987,7 @@ hgl-rust: partial
   one, and a null written in a graph is published (TYPE-15, #5200).
 - A graph tests a connection of a nullable scalar or enum against null and compares two of a
   nullable scalar whole. One that lost its value reads as null (OPS-2, FN-11, #5311).
-- Left: nullable composite interfaces (#5215), `not_null` and collection key checks.
+- Left: what TYPE-9 names of nullable composites, `not_null` and collection key checks.
 
 ## TYPE-15
 
@@ -1087,6 +1111,7 @@ hgl-rust: partial
   (#5212).
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
+  A node reads and publishes one, `size_modified` too (#5215).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
   (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
@@ -1094,12 +1119,11 @@ hgl-rust: partial
   (`replay_moves`, #5307). A `T?` given to a nullable field of a change sets it, and its null
   leaves it alone. A `T?` and a `delta<T?>?` are compared as the latter (TYPE-16g, OPS-2, #5732).
   Tests: `deltas.hgl`, which hgraph is held to as well.
-  Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
-  of `size_modified`, a change of a dictionary of anything else, and one of a list that
-  grows in a node. A change of a composite is held in a local, and its properties are read,
-  only where each part is a scalar. A computed position is refused in a change that is not
-  written where it stands, and in one that lies in another change. A loss inside a part that has parts itself is not expected by a
-  trace.
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, and a
+  change of a dictionary of anything else. A change of a composite is held in a local, and
+  its properties are read, only where each part is a scalar. A computed position is refused
+  in a change that is not written where it stands, and in one that lies in another change.
+  A loss inside a part that has parts itself is not expected by a trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
   window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that
@@ -1216,8 +1240,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The flat byte value helper preserves both the octets and their allocation
-  through `contiguous`. The shared cases test both. Segmented byte storage,
-  constants and `is_contiguous` emission still wait.
+  through `contiguous`. The shared cases test both. `is_contiguous` of an
+  ordinary value is true, as the octets are in one block (#5306). Segmented byte
+  storage and constants still wait.
 
 ## TYPE-25
 
