@@ -71,7 +71,7 @@ test once {
     assert_eq!(ran.len(), 1);
     assert!(matches!(ran[0].0, CaseOutcome::Passed), "{:?}", ran[0].0);
 
-    let output = streams_of(&made, &workspace, "m::once");
+    let output = streams_of(&made, &workspace, "printed::once");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).as_ref(),
         "other\ntail\nnoted\n"
