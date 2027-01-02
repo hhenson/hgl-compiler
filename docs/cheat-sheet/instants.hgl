@@ -108,6 +108,35 @@ fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
 }
 
+# TYPE-14, TYPE-12, GEN-10, GEN-17: `Own` shows the atomic that `Led` writes,
+# so its `?` is a null (`[null]`, rejecting bare `null`). `Given` shows the
+# atomic given as its argument, so its `?` marks omission (bare `null`,
+# rejecting `[null]`).
+struct Nth<const k: i64, ...Us> { value: Us[k] }
+struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
+struct Own<T> { held: Led<0, T> }
+fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
+struct Given<T> { held: Led<1, T> }
+fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_null_of_a_struct_that_writes_its_atomic {
+    assert eval own_is_null(xs: [null]) == [true]
+}
+
+test an_atomic_given_as_an_argument {
+    assert eval given_arrives(xs: null) == []
+}
+
+test own_rejects_omission {
+    # expect-error(type, "type.mismatch")
+    assert eval own_is_null(xs: null) == []
+}
+
+test given_rejects_null_cell {
+    # expect-error(type, "type.mismatch")
+    assert eval given_arrives(xs: [null]) == [true]
+}
+
 # TYPE-11: a null arrives as any price does, and a set arrives whole.
 fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
     when { return price }
@@ -385,6 +414,23 @@ test an_entry_of_the_result_is_asked {
     ]
 }
 
+# TIME-9, END-6: a position of a growing list was last published in the evaluation before, and
+# its own write does not move that time.
+fn at_the_time_before(price: f64) -> list<f64> {
+    inject out
+    inject clock
+    state before: datetime? = null
+    when {
+        out[0] = price
+        if last_modified(out[0]) == before { out[1] = price }
+        before = clock.evaluation_time
+    }
+}
+
+test a_position_of_the_result_is_asked {
+    assert eval at_the_time_before(price: [1.0, 2.0, _, 3.0]) == [[1.0, 1.0], [2.0, 2.0], _, [3.0, 3.0]]
+}
+
 # TIME-1, TIME-7: the ask is unset when the bid is read.
 fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
     inject out
@@ -532,6 +578,22 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         # expect-error(phase, "out.write_after_invalidate")
         out[0] = price
     }
+}
+
+# TIME-7, END-11: a position of a list that grows is written and cleared alone.
+fn placed(slot: i64, price: f64) -> list<f64> {
+    inject out
+    when {
+        if price < 0.0 { invalidate(out[slot]) } else { out[slot] = price }
+    }
+}
+test a_position_of_a_growing_list_is_written_and_cleared {
+    assert eval placed(slot: [0, 1, 0, 0], price: [1.0, 2.0, 3.0, -1.0]) == [
+        [1.0],
+        delta<list<f64>>(updated: {1: 2.0}, size_modified: 2),
+        delta<list<f64>>(updated: {0: 3.0}),
+        delta<list<f64>>(removed: {0,}),
+    ]
 }
 
 # TIME-7, CTRL-16. Each pass names an entry of its own.

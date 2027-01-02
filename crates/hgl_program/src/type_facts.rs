@@ -159,18 +159,28 @@ fn in_a_delta(program: &Program, asked: (StructId, usize)) -> bool {
     }
 }
 
+/// How [`held_value_as`] handles a struct's own type arguments (TYPE-3, TYPE-9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StructArguments {
+    /// Replace each `atomic<V>` inside a struct's type arguments with `V`.
+    UnwrapAll,
+    /// Unwrap `atomic<V>` except in arguments that a field places inside a `delta`.
+    KeepDelta,
+    /// Keep a struct's type arguments as written, preserving its nominal identity.
+    KeepAll,
+}
+
 /// TYPE-9: `ty` as the ordinary value held: each `atomic<V>` in it is its V,
-/// in a collection and in a struct's type argument too. A key and a set's
-/// member are ordinary already (TYPE-12), and a `delta` is the type it is
-/// written as. With `deltas`, a struct keeps the argument that its fields have
-/// inside a `delta`. `window` gives what a window is taken as (TYPE-11).
-pub fn held_value(
+/// in a collection and, as `structs` says, in a struct's type argument too. A
+/// key and a set's member are ordinary already (TYPE-12), and a `delta` is the
+/// type it is written as. `window` gives what a window is taken as (TYPE-11).
+pub fn held_value_as(
     program: &Program,
     ty: &Type,
-    deltas: bool,
+    structs: StructArguments,
     window: &dyn Fn(&Type) -> Type,
 ) -> Type {
-    let value = |part: &Type| held_value(program, part, deltas, window);
+    let value = |part: &Type| held_value_as(program, part, structs, window);
     match ty {
         Type::Atomic(payload) => payload.as_ref().clone(),
         Type::RollingWindow { .. } => window(ty),
@@ -187,11 +197,12 @@ pub fn held_value(
             key: key.clone(),
             value: Box::new(value(of)),
         },
-        Type::Named { .. } => {
+        Type::Named { .. } if structs != StructArguments::KeepAll => {
             let mut ty = ty.clone();
             let Some((id, read)) = declared_struct(program, &ty) else {
                 return ty;
             };
+            let deltas = structs == StructArguments::KeepDelta;
             if let Type::Named {
                 arguments, widths, ..
             } = &mut ty
@@ -214,6 +225,22 @@ pub fn held_value(
         }
         other => other.clone(),
     }
+}
+
+/// [`held_value_as`] with [`StructArguments::KeepDelta`] where `deltas`, and
+/// [`StructArguments::UnwrapAll`] otherwise.
+pub fn held_value(
+    program: &Program,
+    ty: &Type,
+    deltas: bool,
+    window: &dyn Fn(&Type) -> Type,
+) -> Type {
+    let structs = if deltas {
+        StructArguments::KeepDelta
+    } else {
+        StructArguments::UnwrapAll
+    };
+    held_value_as(program, ty, structs, window)
 }
 
 // ---- Queries ----
@@ -343,7 +370,7 @@ impl ConstantValue {
             | V::Unevaluated
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_) => true,
+            | V::DeferredDefaultQuery { .. } => true,
             other => other.symbolic_form(),
         }
     }
@@ -458,12 +485,18 @@ impl ConstantValue {
             (V::Octets { read, .. }, other) => read.compared(other, floats),
             (_, V::Octets { read, .. }) => self.compared(read, floats),
             (
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
                 _,
             )
             | (
                 _,
-                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                V::Unevaluated
+                | V::Unknown
+                | V::DeferredTypeQuery(_)
+                | V::DeferredDefaultQuery { .. },
             ) => None,
             (
                 V::InstanceTypeQuery { at, bindings },
@@ -1036,7 +1069,7 @@ impl ConstantValue {
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
-            | V::DeferredDefaultQuery(_)
+            | V::DeferredDefaultQuery { .. }
             | V::Unevaluated
             | V::Unknown => return None,
         })

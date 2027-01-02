@@ -162,10 +162,7 @@ fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
         Category::Type,
         codes::CONSTANT_FAILURE,
         at,
-        format!(
-            "evaluating {what} fails: an operation in it is out of its type's range, divides by \
-             zero, or reads what a list or a dictionary does not hold"
-        ),
+        format!("evaluating {what} fails: {}", crate::constant::FAILURES),
         "ERR-9",
     )
 }
@@ -350,6 +347,14 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// [`Self::computed_value`] of `node` with its comparisons of constants as
+    /// they are written, so that what fails in it can still be told (ERR-9).
+    pub(super) fn uncompared_value(&self, node: Written<'_>) -> Result<Typed, Fault> {
+        self.value_scope(node, |used, scope| {
+            crate::constant::computed(used, None, scope)
+        })
+    }
+
     /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
     /// the supplied arguments in place, before selecting a branch.
     pub(super) fn computed_default_part(
@@ -365,7 +370,9 @@ impl<'a> Typer<'a> {
                 arguments: &arguments,
                 ..*scope
             };
-            crate::constant::computed_default(used, expected, &scope)
+            self.in_default_scope(node.owner, &scope, |scope| {
+                crate::constant::computed_default(used, expected, scope)
+            })
         })
     }
 
@@ -455,10 +462,21 @@ impl<'a> Typer<'a> {
         Some(self.substitute_given(value))
     }
 
-    /// GEN-13: normalize a named struct once its generic slot and field
-    /// layout are available, even if the declaration reader lacked them.
+    /// EXPR-9: emit each duplicate member or key revealed by folding struct
+    /// constants, skipping any already reported at the same places.
+    pub(super) fn emit_struct_repeats(&mut self, repeats: &[crate::constant::Repeated]) {
+        for repeated in repeats {
+            if !repeated.reported_in(self.results.diagnostics.as_slice(), repeated.again()) {
+                self.results.diagnostics.emit(repeated.report_direct());
+            }
+        }
+    }
+
+    /// GEN-13, EXPR-9: normalize a named struct once its generic slot and field
+    /// layout are available, even if the declaration reader lacked them,
+    /// reporting any repeated set member or dictionary key that folding reveals.
     pub(super) fn normalize_struct_argument(
-        &self,
+        &mut self,
         node: Written<'_>,
         value: ConstantValue,
         expected: Option<&Type>,
@@ -466,22 +484,53 @@ impl<'a> Typer<'a> {
         let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
             return value;
         };
-        self.value_scope(node, |_, scope| {
-            crate::constant::struct_argument(&value, expected, scope.program, scope.constants)
-        })
-        .unwrap_or(value)
+        let mut repeats = Vec::new();
+        let folded = self.value_scope(node, |_, scope| {
+            crate::constant::struct_argument_with_repeats(
+                &value,
+                expected,
+                scope.program,
+                scope.constants,
+                Some(&mut repeats),
+            )
+        });
+        if !repeats.is_empty() {
+            self.emit_struct_repeats(&repeats);
+            return ConstantValue::Unknown;
+        }
+        folded.unwrap_or(value)
     }
 
-    /// UNIT-13: a struct constant that a parameter takes by default is the
-    /// argument that the same constant written out is.
+    /// UNIT-13, EXPR-9: a struct constant that a parameter takes by default is
+    /// the argument that the same constant written out is. Returns any repeated
+    /// member or key revealed by folding when `expected` is a collection of structs.
     pub(super) fn normalize_default(
         &self,
         default: &SourceUse,
         constant: &mut Constant,
         expected: &Type,
-    ) {
+    ) -> Vec<crate::constant::Repeated> {
         let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
-        constant.value = self.normalize_struct_argument(default.view(), value, Some(expected));
+        if !crate::constant::holds_name(&value) {
+            constant.value = value;
+            return Vec::new();
+        }
+        let mut repeats = Vec::new();
+        let folded = self.value_scope(default.view(), |_, scope| {
+            crate::constant::struct_argument_with_repeats(
+                &value,
+                expected,
+                scope.program,
+                scope.constants,
+                Some(&mut repeats),
+            )
+        });
+        constant.value = if repeats.is_empty() {
+            folded.unwrap_or(value)
+        } else {
+            ConstantValue::Unknown
+        };
+        repeats
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
@@ -593,7 +642,9 @@ impl<'a> Typer<'a> {
                 present: &present,
                 ..*scope
             };
-            crate::constant::typed((default.owner, default.used), expected, &scope)
+            self.in_default_scope(default.owner, &scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
         })
     }
 
@@ -744,6 +795,38 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         self.in_constant_scope(node, parameter, arguments, |scope| {
             crate::constant::typed((node.owner, node.used), expected, scope)
+        })
+    }
+
+    /// GEN-2d.8, TST-1: runs `read` in `scope`, where it reads a default that
+    /// the declaration at `owner` writes for a generic parameter. The default of
+    /// a struct is read with the candidates that its declaration sees, whoever
+    /// constructs one.
+    fn in_default_scope<R>(
+        &self,
+        owner: OwnerId,
+        scope: &Scope<'_>,
+        read: impl FnOnce(&Scope<'_>) -> R,
+    ) -> R {
+        let apart = self.constants.of_default(self.env.program, owner);
+        read(&Scope {
+            constants: apart.as_ref().unwrap_or(scope.constants),
+            ..*scope
+        })
+    }
+
+    /// [`Self::typed_value`] of `default`, which a declaration writes for a
+    /// generic parameter ([`Self::in_default_scope`]).
+    pub(super) fn typed_own_default(
+        &self,
+        default: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        self.value_scope(default.view(), |used, scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed(used, expected, scope)
+                    .map(|read| crate::constant::compared_in(read, scope))
+            })
         })
     }
 
@@ -1048,7 +1131,12 @@ impl<'a> Typer<'a> {
         // GEN-2d: nothing that the caller is given is in the default's scope.
         let expected = expected.filter(|expected| whole(expected));
         let fit = |read| crate::constant::fit(read, expected, self.env.program);
-        let value = match self.typed_in_scope(default, expected, &|_| None, &[]) {
+        let read = self.in_constant_scope(default, &|_| None, &[], |scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
+        });
+        let value = match read {
             Err(Fault::NotConstant) if declaration.kind == DeclarationKind::Struct => self
                 .computed_struct_default(declaration, default, expected)
                 .and_then(fit)

@@ -877,6 +877,59 @@ const BELOW: M = M(amount: -1, note: "a")
     }
 }
 
+/// GEN-8c, OPS-12, GEN-5: a `compare_` may call an operator of the program, as
+/// it may a plain `const fn`. The value candidates are typed before the calls
+/// that need the comparison's value, so an argument for a parameter that only
+/// the candidate has, and an `expect` line, leave it known (#5867).
+#[test]
+fn a_comparison_whose_body_calls_a_programs_operator_has_a_value() {
+    let line = "\n    expect lhs.amount > 0 raises \"numeric.out_of_range\"\n";
+    for (further, given) in [("", ""), (", forced: bool = false", ", forced: true")] {
+        for line in ["", line] {
+            for (rate, holds, fails) in [(0, "M1 == M2", "M1 != M2"), (1, "M1 < M2", "M1 == M2")] {
+                let declarations = format!(
+                    r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?{further}) -> i64 => {rate}
+struct M {{ amount: i64 }}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult{line} =>
+    if rated(lhs.amount{given}) == 0 {{ .equivalent }} else {{ .less }}
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+"#
+                );
+                compare(&declarations, &[holds], &[fails]);
+            }
+        }
+    }
+}
+
+/// GEN-5, TST-1: a candidate that a test declares may take the call in the
+/// body of a `compare_`. The comparison then has no value in a test, and keeps
+/// the one it has outside.
+#[test]
+fn a_test_candidate_of_a_called_operator_leaves_a_comparison_open() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?) -> i64 => 0
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if rated(lhs.amount) == 0 { .equivalent } else { .less }
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {
+    impl const fn rated(x: i64) -> i64 => 1
+    assert told<(M1 == M2)>()
+}
+"#
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+}
+
 /// OPS-2, ERR-9: as when the program runs, the first part that differs
 /// decides, and a comparison after it that would fail is not made.
 #[test]
@@ -1119,6 +1172,110 @@ const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
     let picked = format!("{shared}const fn picked() -> Maybe<C> => pick<0>()\n");
     let checked = module(&picked);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-9, UNIT-13 (#5962): folding a named struct constant inside a set or a
+/// dictionary can make two entries the same constant. Both entry origins are
+/// preserved so `set.duplicate_member` or `dict.duplicate_key` is reported
+/// with the first occurrence, without discarding the diagnostic into an
+/// unevaluated fallback.
+#[test]
+fn folding_struct_constants_in_braces_reports_duplicates_with_both_origins() {
+    let shared = r#"
+struct K { n: i64 }
+struct Hold { p: K? }
+const K1: K = K(n: 1)
+struct Bag<const s: set<K>> { q: i64 }
+struct Book<const d: dict<K, i64>> { q: i64 }
+const fn use_bag<const s: set<K>>() -> i64 => 1
+const fn use_book<const d: dict<K, i64>>() -> i64 => 1
+const fn use_hold<const s: set<Hold>>() -> i64 => 1
+"#;
+    for (tail, expected) in [
+        (
+            "const fn f(x: Bag<{K1, K(n: 1)}>) -> i64 => x.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f(x: Book<{K1: 1, K(n: 1): 2}>) -> i64 => x.q\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_bag<{K1, K(n: 1)}>()\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f() -> i64 => use_book<{K1: 1, K(n: 1): 2}>()\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_bag(s: {K1, K(n: 1)})\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f() -> i64 => use_book(d: {K1: 1, K(n: 1): 2})\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_hold<{Hold(p: K1), Hold(p: K(n: 1))}>()\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "struct DefaultBag<const s: set<K> = {K1, K(n: 1)}> { q: i64 }\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn def_bag<const s: set<K> = {K1, K(n: 1)}>() -> i64 => 1\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "instantiate use_bag<{K1, K(n: 1)}>\n",
+            "type/set.duplicate_member",
+        ),
+    ] {
+        let checked = module(&format!("{shared}{tail}"));
+        let found: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(found, [expected], "{tail}:\n{}", checked.report);
+        assert!(
+            checked.report.contains("first written here"),
+            "{tail}:\n{}",
+            checked.report
+        );
+        assert!(
+            checked.report.contains("EXPR-9"),
+            "{tail}:\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-13 (#5962): expanding named struct constants within one argument shares
+/// the per-argument step budget so repeated references in a collection cannot
+/// multiply the bound.
+#[test]
+fn struct_constant_materialization_is_bounded_per_argument() {
+    let text = "a".repeat(2500);
+    let shared = format!(
+        r#"
+struct Tag {{ text: str }}
+struct Maybe<const s: Tag?> {{ q: i64 }}
+struct Listed<const xs: list<Tag>> {{ q: i64 }}
+const BIG: Tag = Tag(text: "{text}")
+const fn single(x: Maybe<BIG>) -> Maybe<Tag(text: "{text}")> => x
+"#
+    );
+    let checked = module(&shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // Two copies exceed the 4096-step shared budget, so the list is not expanded
+    // to two 2500-char copies and retains its named references.
+    let over = format!(
+        "{shared}const fn pair(x: Listed<[BIG, BIG]>) -> Listed<[Tag(text: \"{text}\"), Tag(text: \"{text}\")]> => x\n"
+    );
+    assert_eq!(codes(&over), ["type/type.mismatch"]);
 }
 
 /// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the

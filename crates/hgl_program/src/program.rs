@@ -17,7 +17,7 @@ use crate::instance_set::InstanceSet;
 use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
+    Argument, CallArguments, ConstantValue, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
@@ -106,14 +106,23 @@ impl ReportedParts {
 #[cfg(any(test, feature = "test_hooks"))]
 thread_local! {
     /// Lower [`Limit::WitnessPaths`] for a single test thread.
-    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    pub static TEST_WITNESS_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// GEN-10b: what is left of the witness paths that one call may try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitnessPaths {
+    /// This many more may start. At zero the allowance is used exactly.
+    Left(u64),
+    /// A path beyond the allowance was refused.
+    PastLimit,
 }
 
 /// Nested calls have their own allowance. Restore the enclosing search
 /// even when a tentative read exits early.
 pub struct WitnessAllowance<'a> {
     program: &'a Program,
-    outer: Option<usize>,
+    outer: Option<WitnessPaths>,
 }
 
 impl<'a> WitnessAllowance<'a> {
@@ -121,12 +130,12 @@ impl<'a> WitnessAllowance<'a> {
     /// Its limit does not depend on the number of declarations instantiated
     /// (GEN-13), and all GEN-10b witness groups share it.
     pub fn enter(program: &'a Program) -> Self {
-        let limit = program.limits.of(Limit::WitnessPaths);
+        let limit = program.limits.value(Limit::WitnessPaths);
         #[cfg(any(test, feature = "test_hooks"))]
         let limit = limit.min(TEST_WITNESS_LIMIT.get());
-        // None means outside a call. Reserve zero to distinguish an
-        // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit.saturating_add(1)));
+        // None means outside a call.
+        let allowed = WitnessPaths::Left(limit);
+        let outer = program.witness_paths.replace(Some(allowed));
         Self { program, outer }
     }
 }
@@ -138,6 +147,12 @@ impl Drop for WitnessAllowance<'_> {
 }
 
 impl Program {
+    /// GEN-13: the most instances of one generic declaration that one call is
+    /// followed to in this program ([`crate::INSTANCES`]).
+    pub fn most_instances(&self) -> usize {
+        self.limits.of(Limit::Instances)
+    }
+
     /// GEN-7b, condition 2, GEN-7c, condition 2: reads `side` in place of the
     /// `requires` of its owner, or the whole `requires` again for `None`. The
     /// caller puts that back when the side has been judged.
@@ -179,10 +194,14 @@ impl Program {
 
     /// Reserve one GEN-10b path before constructing its trial.
     pub fn start_witness_path(&self) -> bool {
-        let left = self.witness_paths.get().expect("a scoped witness search");
-        let left = left.saturating_sub(1);
-        self.witness_paths.set(Some(left));
-        left != 0
+        let now = self.witness_paths.get().expect("a scoped witness search");
+        let next = match now {
+            WitnessPaths::Left(left) => left.checked_sub(1).map(WitnessPaths::Left),
+            WitnessPaths::PastLimit => None,
+        };
+        self.witness_paths
+            .set(Some(next.unwrap_or(WitnessPaths::PastLimit)));
+        next.is_some()
     }
 }
 
@@ -336,7 +355,7 @@ pub struct Program {
     /// GEN-10b: counter of the current call's witness searches, read as
     /// [`Program::witness_paths`] says.
     /// Type-only callback probes also read the program by shared reference.
-    pub witness_paths: std::cell::Cell<Option<usize>>,
+    pub witness_paths: std::cell::Cell<Option<WitnessPaths>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
     pub has_dependent_type_queries: bool,
     /// Generic bodies whose fit accepted an unresolved TYPE-18 identity.
@@ -347,6 +366,11 @@ pub struct Program {
     pub graph_sources: HashMap<OwnerId, crate::program_tables::ReadSources>,
     /// TYPE-18: sources of deferred constants and the queries they contain.
     pub(crate) query_sources: Table<HashMap<Location, Site>>,
+    /// GEN-2d.8: what the default of a struct's generic parameter comes to where
+    /// the struct is named bare, with the other arguments in it and the struct's
+    /// owner, by where the parameter is declared
+    /// ([`Program::keep_bare_default`]).
+    pub(crate) bare_defaults: Table<HashMap<Location, (OwnerId, ConstantValue)>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
@@ -363,18 +387,22 @@ pub struct Program {
     pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
-    /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
-    /// names where only a generic argument tells that a struct stands there:
-    /// the `C` of `W<T, C>`. An instance gives the type its fields. `None`
+    /// UNIT-13, GEN-13: the fields and materialization step cost of each struct
+    /// constant that a declaration names where only a generic argument tells
+    /// that a struct stands there: the `C` of `W<T, C>`. An instance gives the
+    /// type its fields within the per-argument materialization bound. `None`
     /// before the members of each struct are known, and in a program with no
     /// struct that can take such a constant.
-    pub struct_constants: Option<HashMap<(usize, usize), crate::types::ConstantValue>>,
+    pub struct_constants: Option<HashMap<(usize, usize), (crate::types::ConstantValue, usize)>>,
     /// UNIT-13: the constants that are or hold a struct and whose fields the
-    /// analyser has read, by module and declaration. No type that it gives a
-    /// target holds one of these by its name; any other name is kept because
-    /// its fields are not all known. Empty until the bodies are typed, and in
-    /// a program with no struct that can take such a constant.
-    pub read_struct_constants: HashSet<(usize, usize)>,
+    /// analyser has read, by module and declaration, with each constant's
+    /// materialization step cost. No type that it gives a target holds one of
+    /// these by its name when the argument fits within the materialization
+    /// bound; any other name is kept because its fields are not all known or
+    /// expanding the whole argument would exceed the bound. Empty until the
+    /// bodies are typed, and in a program with no struct that can take such a
+    /// constant.
+    pub read_struct_constants: HashMap<(usize, usize), usize>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -660,6 +688,20 @@ impl Program {
         let mut sources = self.query_sources.borrow_mut();
         let saved = sources.entry(at).or_insert(site);
         debug_assert_eq!(*saved, site);
+    }
+
+    /// GEN-2d.8, TST-1: keeps `value`, the default of the parameter declared at
+    /// `at` of the struct `owner`, until the constants it compares can be read.
+    /// Its type holds `at` alone, as a deferred query does. A bare struct is
+    /// given no argument, so the value is one for every use.
+    pub fn keep_bare_default(&self, at: Location, owner: OwnerId, value: ConstantValue) {
+        self.note_entry(|program| &program.bare_defaults, &at);
+        self.bare_defaults.borrow_mut().insert(at, (owner, value));
+    }
+
+    /// The default kept for the parameter at `at`, with the struct's owner.
+    pub fn bare_default(&self, at: Location) -> Option<(OwnerId, ConstantValue)> {
+        self.bare_defaults.borrow().get(&at).cloned()
     }
 
     /// The retained site of a deferred value (TYPE-18).
@@ -1242,6 +1284,7 @@ const _: fn(&Program, &Module) = |program, module| {
         // where a declaration is read and where a body is typed.
         modules: _,
         query_sources: _,
+        bare_defaults: _,
         // The typing.
         journal: _,
         dispatch_tables: _,
@@ -1371,10 +1414,9 @@ impl Program {
         &self.dispatch_tables
     }
 
-    /// GEN-10b: the counter of the current call's witness allowance, `None` outside a
-    /// call. It is one more than the paths that may still start: `Some(1)` says that the
-    /// allowance is used exactly, and `Some(0)` that a path beyond it was refused.
-    pub fn witness_paths(&self) -> Option<usize> {
+    /// GEN-10b: what is left of the current call's witness allowance, `None`
+    /// outside a call.
+    pub fn witness_paths(&self) -> Option<WitnessPaths> {
         self.witness_paths.get()
     }
 
@@ -2606,20 +2648,20 @@ mod tests {
         assert_eq!(program.witness_paths(), None);
     }
 
-    /// GEN-10b: the counter is one more than the paths left, and zero once a path
-    /// beyond the allowance was refused.
+    /// GEN-10b: an allowance used exactly differs from one that a path beyond
+    /// it was asked of.
     #[test]
     fn the_witness_counter_tells_a_used_allowance_from_an_overrun() {
         let program = Program::default();
         let limit = TEST_WITNESS_LIMIT.replace(2);
         {
             let _allowance = WitnessAllowance::enter(&program);
-            assert_eq!(program.witness_paths(), Some(3));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(2)));
             assert!(program.start_witness_path());
             assert!(program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(1));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(0)));
             assert!(!program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(0));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::PastLimit));
         }
         assert_eq!(program.witness_paths(), None);
         TEST_WITNESS_LIMIT.set(limit);

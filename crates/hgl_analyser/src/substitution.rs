@@ -1204,7 +1204,7 @@ pub(crate) fn named_arguments(
 /// One that only an instance selects, by `XS[N]`, is not in it and is read here.
 fn give_struct_fields(
     program: &Program,
-    known: &HashMap<(usize, usize), ConstantValue>,
+    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
     ty: &mut Type,
 ) {
     if let Type::Named {
@@ -2702,7 +2702,7 @@ pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMu
         | V::Parameter { .. }
         | V::Named { .. }
         | V::DeferredTypeQuery(_)
-        | V::DeferredDefaultQuery(_)
+        | V::DeferredDefaultQuery { .. }
         | V::Unevaluated
         | V::Unknown => {}
     }

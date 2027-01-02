@@ -806,7 +806,21 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                             diagnostics.emit(report);
                         }
                     }
-                    Ok(_) => {}
+                    Ok(value) => {
+                        let mut repeats = Vec::new();
+                        crate::constant::struct_argument_with_repeats(
+                            &value,
+                            ty,
+                            program,
+                            &constants,
+                            Some(&mut repeats),
+                        );
+                        for repeated in repeats {
+                            if !repeated.reported_in(diagnostics.as_slice(), repeated.again()) {
+                                diagnostics.emit(repeated.report_direct());
+                            }
+                        }
+                    }
                 }
             };
             for generic in generics {

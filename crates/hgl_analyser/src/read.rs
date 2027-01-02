@@ -372,9 +372,14 @@ fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>
 /// name, the `C` of `W<C>`, the value a call's argument has: its fields
 /// ([`crate::constant::struct_argument`]). The two spellings are then one
 /// type. It runs once each struct's members are known, which an inherited
-/// field needs. Returns whether a struct's parents or fields changed, so that
+/// field needs. EXPR-9: a set member or dictionary key that folding makes the
+/// same constant as an earlier entry is reported to `diagnostics` with both
+/// entry origins. Returns whether a struct's parents or fields changed, so that
 /// its members can be recomputed.
-pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
+pub(crate) fn normalize_struct_arguments(
+    program: &mut Program,
+    diagnostics: &mut Diagnostics,
+) -> bool {
     // The structs with a generic value parameter that can take a struct. Most
     // programs, and core, have none.
     let takers: Takers = (program.modules.iter().enumerate())
@@ -396,10 +401,30 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
         false
     });
     let constants = Constants::default();
+    let mut repeats = Vec::new();
     let mut read = (held.iter())
-        .map(|(value, slot)| crate::constant::struct_argument(value, slot, program, &constants))
+        .map(|(value, slot)| {
+            let before = repeats.len();
+            let folded = crate::constant::struct_argument_with_repeats(
+                value,
+                slot,
+                program,
+                &constants,
+                Some(&mut repeats),
+            );
+            if repeats.len() > before {
+                Some(ConstantValue::Unknown)
+            } else {
+                folded
+            }
+        })
         .collect::<Vec<_>>()
         .into_iter();
+    for repeated in repeats {
+        if !repeated.reported_in(diagnostics.as_slice(), repeated.again()) {
+            diagnostics.emit(repeated.report_direct());
+        }
+    }
     // GEN-13: an instance tells the other slots, and takes the fields then.
     let mut names = Vec::new();
     for (value, _) in held.iter().filter(|(_, slot)| names_parameter(slot)) {
@@ -422,7 +447,7 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
             let Detail::Constant(own) = program.modules[id.0].details.get(id.1)? else {
                 return None;
             };
-            let fields = crate::constant::struct_argument(&value, own, program, &constants)?;
+            let fields = crate::constant::struct_argument_cost(&value, own, program, &constants)?;
             Some((id, fields))
         })
         .collect();
@@ -708,6 +733,9 @@ struct Reader<'a> {
     /// (UNIT-13).
     constants: Constants,
     diagnostics: &'a mut Diagnostics,
+    /// What was reported before each list of arguments being read whose
+    /// reports are kept apart, the innermost last (ERR-9).
+    set_aside: Vec<Diagnostics>,
 }
 
 impl<'a> Reader<'a> {
@@ -751,6 +779,7 @@ impl<'a> Reader<'a> {
             paired_default_names: HashMap::new(),
             constants: Constants::deferred(),
             diagnostics,
+            set_aside: Vec::new(),
         })
     }
 }

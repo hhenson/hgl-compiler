@@ -357,7 +357,13 @@ struct Passed<const limit: DeskLimit?> { order: Order }
 
 const RETAIL: DeskLimit = DeskLimit(lots: 10, price: 500.0)
 
-const fn retail(order: Order) -> Passed<RETAIL> => Passed<RETAIL>(order: order)
+/** Checks an order against `RETAIL` before stamping it with that limit. */
+const fn retail(order: Order) -> Passed<RETAIL>? {
+    let count: i64? = checked(order)
+    if count == null { return null }
+    if count > RETAIL.lots || order.limit > RETAIL.price { return null }
+    return Passed<RETAIL>(order: order)
+}
 
 /** Books only what passed the limit written here, which `RETAIL` names. */
 const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str => passed.order.id
@@ -366,7 +372,10 @@ const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str =
 ```hgl
 test a_named_limit_is_its_value {
     let order = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
-    assert book_retail(retail(order)) == "a1"
+    let too_big = Order(id: "a2", instrument: "AAPL", quantity: 1100, limit: 2.5)
+    let passed = retail(order)
+    assert passed != null && book_retail(passed) == "a1"
+    assert retail(too_big) == null
     assert Passed<null>(order: order).order.id == "a1"
 }
 ```
