@@ -320,6 +320,17 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
 /// (FN-19).
 #[test]
 fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
+    // CTRL-10, EXPR-6: what is read does not depend on how deep it is written.
+    let deep = |guard: bool, source: &str| {
+        format!(
+            "eq_<const a: bool, const b: bool, const c: bool = {guard}>(lhs: i64, rhs: i64) \
+             requires a == ({source}) && b == a"
+        )
+    };
+    let arms = format!("{}b{}", "if c { ".repeat(20), " } else { c }".repeat(20));
+    let negated = format!("{}c || b", "!".repeat(40));
+    let [deep_b, deep_c] = [true, false].map(|guard| deep(guard, &arms));
+    let [negated_b, negated_c] = [false, true].map(|guard| deep(guard, &negated));
     for (candidate, counts) in [
         ("", false),
         ("eq_(lhs: i64, rhs: i64, forced: bool)", false),
@@ -458,6 +469,10 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
              requires d == (c, !c) && a == (d[1] || b) && b == a",
             true,
         ),
+        (deep_b.as_str(), false),
+        (deep_c.as_str(), true),
+        (negated_b.as_str(), false),
+        (negated_c.as_str(), true),
         // GEN-3c: an equality of tuples binds no name inside them.
         (
             "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \

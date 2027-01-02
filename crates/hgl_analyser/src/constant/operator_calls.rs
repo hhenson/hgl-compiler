@@ -12,7 +12,7 @@
 //!
 //! [`left_out`]: super::left_out
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -504,6 +504,7 @@ fn may_resolve_all(
         open,
         told: HashMap::new(),
         given: HashMap::new(),
+        steps: Cell::new(OFFER_STEPS),
     };
     offers.take_defaults(defaults);
     offers.settle()
@@ -517,8 +518,13 @@ enum Told {
     Integer(i64),
 }
 
-/// How many operations deep [`Offers::tell`] follows a value.
-const TOLD_DEPTH: usize = 32;
+/// How many places [`Offers`] reads for one candidate. Values passed from one
+/// parameter to the next can share parts, so the text alone does not bound this.
+const OFFER_STEPS: usize = 1 << 16;
+/// How much stack is left when [`Offers`] asks for more.
+const RED_ZONE: usize = 128 * 1024;
+/// How much it asks for.
+const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// GEN-3c: what the equalities of a candidate's `requires` offer its generic value
 /// parameters, each known by where its name is declared.
@@ -536,9 +542,25 @@ struct Offers<'p> {
     /// Where the value of one of the others is written, such as a tuple whose
     /// parts are read: no name, `if` or projection that could be followed.
     given: HashMap<Span, Use>,
+    /// How many places may still be read. With none left nothing more is known, and
+    /// [`Offers::settle`] counts the candidate: the comparison then has no value
+    /// here, and never a wrong one.
+    steps: Cell<usize>,
 }
 
 impl Offers<'_> {
+    /// Reads one more place with `read`, or gives `None` where no step is left.
+    fn step<T>(&self, read: impl FnOnce() -> Option<T>) -> Option<T> {
+        self.steps.set(self.steps.get().checked_sub(1)?);
+        // `stacker` gives the thread more stack where it runs low.
+        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, read)
+    }
+
+    /// Whether no step is left, so that an answer may rest on a place not read.
+    fn spent(&self) -> bool {
+        self.steps.get() == 0
+    }
+
     /// The generic parameters that the expression or type at `used` names.
     fn reads(&self, used: Use) -> Vec<Span> {
         (generic_reads(self.program, (self.of, used)).map(|at| at.span)).collect()
@@ -581,10 +603,10 @@ impl Offers<'_> {
     /// Notes what is told of the value of `own`, which the expression at `source`
     /// gives (GEN-3c.3).
     fn note(&mut self, own: Span, source: Use) {
-        if let Some(value) = self.tell(source, TOLD_DEPTH) {
+        if let Some(value) = self.tell(source) {
             self.told.insert(own, value);
         }
-        if let Some([written]) = (self.sources(source, &mut Vec::new(), TOLD_DEPTH)).as_deref() {
+        if let Some([written]) = self.sources(source, &mut Vec::new()).as_deref() {
             self.given.insert(own, *written);
         }
     }
@@ -609,8 +631,8 @@ impl Offers<'_> {
             })
     }
 
-    /// Whether every parameter gets a value. What one conjunct gives, another can
-    /// read (GEN-3c.3).
+    /// Whether every parameter gets a value, or may where no step is left to say.
+    /// What one conjunct gives, another can read (GEN-3c.3).
     fn settle(mut self) -> bool {
         while !self.open.is_empty() {
             let offered: Vec<(Span, Option<Use>)> = (self.open.iter())
@@ -619,6 +641,9 @@ impl Offers<'_> {
                     Some((*own, offer?))
                 })
                 .collect();
+            if self.spent() {
+                return true;
+            }
             if offered.is_empty() {
                 return false;
             }
@@ -677,6 +702,9 @@ impl Offers<'_> {
     fn may_have_value(&self, used: Use) -> bool {
         let mut needed = vec![used];
         while let Some(used) = needed.pop() {
+            if self.step(|| Some(())).is_none() {
+                return true;
+            }
             let term = self.term(used);
             if let Term::Ref(_) = term {
                 if self.reads(used).iter().any(|name| self.open.contains(name)) {
@@ -684,11 +712,11 @@ impl Offers<'_> {
                 }
             } else if let Some((left, right, skips)) = self.connective(used) {
                 needed.push(left);
-                if self.tell(left, TOLD_DEPTH) == Some(Told::Bool(!skips)) {
+                if self.tell(left) == Some(Told::Bool(!skips)) {
                     needed.push(right);
                 }
             } else if chooses(term) {
-                match self.sources(used, &mut needed, TOLD_DEPTH).as_deref() {
+                match self.sources(used, &mut needed).as_deref() {
                     None => {}
                     Some([source]) if *source != used => needed.push(*source),
                     Some([_]) => needed.extend(term.uses()),
@@ -729,8 +757,12 @@ impl Offers<'_> {
     /// all for an index outside the parts. `None` where it may be a null or a
     /// default that is not written here. What has to be read to choose is added to
     /// `needed`.
-    fn sources(&self, used: Use, needed: &mut Vec<Use>, depth: usize) -> Option<Vec<Use>> {
-        let depth = depth.checked_sub(1)?;
+    fn sources(&self, used: Use, needed: &mut Vec<Use>) -> Option<Vec<Use>> {
+        self.step(|| self.sources_of(used, needed))
+    }
+
+    /// [`Offers::sources`], in a step of its own.
+    fn sources_of(&self, used: Use, needed: &mut Vec<Use>) -> Option<Vec<Use>> {
         let used = walk::ungrouped(self.body, used);
         let term = self.body.term(used.term);
         let chosen = match term {
@@ -754,7 +786,7 @@ impl Offers<'_> {
                 };
                 // The name of a member reads nothing.
                 needed.push(key.value);
-                let bases = self.sources(base.value, needed, depth)?;
+                let bases = self.sources(base.value, needed)?;
                 let mut parts = Vec::new();
                 for base in bases {
                     match self.parts_read(base, key.value) {
@@ -774,7 +806,7 @@ impl Offers<'_> {
         let [one] = chosen.as_slice() else {
             let mut found = Vec::new();
             for place in chosen {
-                for source in self.sources(place, &mut Vec::new(), depth)? {
+                for source in self.sources(place, &mut Vec::new())? {
                     if !found.contains(&source) {
                         found.push(source);
                     }
@@ -782,7 +814,7 @@ impl Offers<'_> {
             }
             return Some(found);
         };
-        self.sources(*one, needed, depth)
+        self.sources(*one, needed)
     }
 
     /// The bodies of the arms that may be chosen. The guards tested for that are
@@ -796,7 +828,7 @@ impl Offers<'_> {
                 Match::Label(_) | Match::Static(_) => None,
             };
             needed.extend(guard);
-            match guard.and_then(|guard| self.tell(guard, TOLD_DEPTH)) {
+            match guard.and_then(|guard| self.tell(guard)) {
                 Some(Told::Bool(true)) => return Some(vec![arm.body]),
                 Some(Told::Bool(false)) => {}
                 _ => {
@@ -842,7 +874,7 @@ impl Offers<'_> {
                             _ => true,
                         }
                 });
-                let parts = match self.tell(key, TOLD_DEPTH) {
+                let parts = match self.tell(key) {
                     Some(Told::Integer(index)) if one_each && *aggregate != Aggregate::Braces => {
                         // EXPR-7: an index outside the parts gives no value.
                         (position(index, inputs.len()).into_iter())
@@ -861,17 +893,21 @@ impl Offers<'_> {
     /// value, `-`, `!`, `&&` and `||` give it, or where each place that it may be
     /// taken from gives the same. A comparison is not told: a declared candidate may
     /// decide it (OPS-12).
-    fn tell(&self, used: Use, depth: usize) -> Option<Told> {
-        let depth = depth.checked_sub(1)?;
+    fn tell(&self, used: Use) -> Option<Told> {
+        self.step(|| self.told_of(used))
+    }
+
+    /// [`Offers::tell`], in a step of its own.
+    fn told_of(&self, used: Use) -> Option<Told> {
         if let Some((left, right, skips)) = self.connective(used) {
-            return match self.tell(left, depth)? {
+            return match self.tell(left)? {
                 Told::Bool(left) if left == skips => Some(Told::Bool(left)),
-                Told::Bool(_) => self.tell(right, depth),
+                Told::Bool(_) => self.tell(right),
                 Told::Integer(_) => None,
             };
         }
         if let Some(operand) = walk::negated(self.body, used) {
-            return match self.tell(operand, depth)? {
+            return match self.tell(operand)? {
                 Told::Integer(value) => value.checked_neg().map(Told::Integer),
                 Told::Bool(_) => None,
             };
@@ -886,17 +922,21 @@ impl Offers<'_> {
                     | Head::Primitive(Primitive::Predicate(Predicate::Not)),
                 inputs,
             } if !walk::configured(self.body, walk::ungrouped(self.body, used)) => {
-                match self.tell(inputs.first()?.value, depth)? {
+                match self.tell(inputs.first()?.value)? {
                     Told::Bool(value) => Some(Told::Bool(!value)),
                     Told::Integer(_) => None,
                 }
             }
             term if chooses(term) => {
-                let sources = self.sources(used, &mut Vec::new(), depth)?;
+                let sources = self.sources(used, &mut Vec::new())?;
+                // The value of a part that is not written here is not told.
+                if sources.iter().any(|source| chooses(self.term(*source))) {
+                    return None;
+                }
                 let (first, others) = sources.split_first()?;
-                let value = self.tell(*first, depth)?;
+                let value = self.tell(*first)?;
                 (others.iter())
-                    .all(|other| self.tell(*other, depth) == Some(value))
+                    .all(|other| self.tell(*other) == Some(value))
                     .then_some(value)
             }
             _ => None,

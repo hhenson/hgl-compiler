@@ -300,7 +300,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
-| `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
+| `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, where the constant reader follows what a `requires` gives an option, and where the body builder nests deeply |
 | `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
@@ -330,6 +330,8 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+A test that only lost lines is edited too. So is one that a macro makes, where
+the change is in the macro's row with its name (#5943).
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
