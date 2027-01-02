@@ -18,6 +18,10 @@ use crate::{Result, analyser_layers, packed::children};
 mod checkout;
 #[cfg(unix)]
 pub(crate) use checkout::pin_paths;
+#[cfg(unix)]
+mod runtime_readers;
+#[cfg(unix)]
+pub(crate) use runtime_readers::{covers, runtime_programs};
 #[cfg(test)]
 mod source_tests;
 // It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
@@ -135,7 +139,9 @@ const STATIC: &[Check] = &[
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
-            "list_checks::step_inputs::the_changed_tests_start_for_each_program_they_read",
+            "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
+            "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
@@ -150,6 +156,8 @@ const STATIC: &[Check] = &[
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
             "test_pack::order::every_listed_program_has_its_source",
+            "test_pack::selection::tests::a_program_of_unit_tests_names_its_modules_as_the_source_does",
+            "test_pack::selection::tests::every_program_of_unit_tests_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -206,7 +214,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_cli",
         program: Program::Test("hgraph"),
-        tests: &["documents::every_checked_document_has_an_ignored_test"],
+        tests: &[
+            "documents::each_case_names_the_files_that_it_reads",
+            "documents::every_checked_document_has_an_ignored_test",
+        ],
     },
     Check {
         krate: "hgl_cli",
@@ -335,11 +346,6 @@ const STATIC: &[Check] = &[
             "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
             "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
-    },
-    Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
     },
     Check {
         krate: "hgl_analyser",
@@ -854,16 +860,20 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
         }
     }
 
-    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
+    // #5317, #5426: on each host a pull request builds the C++ test files that it changes.
     for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
-        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+        // The owner's pause of 2 January 2027: a pull request compiles them, a manual run runs them.
+        for (plan, suffix, on) in [
+            (&build, "", &["pull-request", "workflow-dispatch"][..]),
+            (&tests, "-test", &["workflow-dispatch"]),
+        ] {
             let name = format!("{prefix}runtime-changed{suffix}");
             let mut steps = plan["step"].as_array().unwrap().iter();
             let step = steps.find(|s| s["name"].as_str() == Some(&name));
             let step = step.unwrap_or_else(|| panic!("the step {name}"));
             for (key, wanted) in [
                 ("platforms", &[host][..]),
-                ("on", &["pull-request"]),
+                ("on", on),
                 (
                     "paths",
                     &[

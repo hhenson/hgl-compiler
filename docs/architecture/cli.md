@@ -308,7 +308,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function for the same parameter than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
@@ -603,11 +603,11 @@ libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
 is passed over, and an `hgl.toml` that is no file is none. A manifest that is
 there and cannot be read stops the command before any file is changed, also for
-a library outside `source`: it may name one inside. One in a tree that the
-cache has an inventory for (LIB-11), also a damaged tree, is not read, as a
-fetched library names no directory (LIB-7), unless the project is in that tree
-too. Any other library below the cache is read. Giving a path reads no
-library's manifest for this.
+a library outside `source`: it may name one inside. One at the root of a tree
+that the cache has an inventory for (LIB-11), also a damaged tree, is not read,
+as a fetched library names no directory (LIB-7), unless the project is in that
+tree too. Any other library below the cache, including one nested inside a
+fetched checkout, is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
@@ -818,7 +818,8 @@ No other command reads them.
 - A code local to this compiler is in no catalogue, and is unknown here.
 
 The exit status is 2 for an unknown rule or code. The message names the
-nearest one, if at most a third of the name differs.
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
 
 `--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
 For a code it has these keys:

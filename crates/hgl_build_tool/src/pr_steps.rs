@@ -245,7 +245,7 @@ fn group_pack() -> String {
 if {GROUP}; then
     note="$HGL_AI_BUILD_DIR/pr-group"
     mkdir -p "$note"
-    printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"
+    printf '#!/bin/sh\necho "A landing group runs no tests: they run on landed main."\n' > "$note/hgl-tests"
     chmod 755 "$note/hgl-tests"
     tar -C "$note" -czf "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" hgl-tests
     exit 0
@@ -272,4 +272,24 @@ pub(crate) fn check(build: &str, tests: &str) -> Result<()> {
     assert_eq!(tests, consumers, "regenerate tests.toml");
     assert_eq!(generate(&producer, &consumers)?, (producer, consumers));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_test_is_named_in_the_recipe_alone() -> Result<()> {
+        let build = include_str!("../../../recipe.toml");
+        let tests = include_str!("../../../tests.toml");
+        let inert = "\ninert = [\n";
+        assert!(build.contains(inert));
+        let added = "    \"runtime/rust/tests/graph/added.rs\",\n";
+        let build = build.replacen(inert, &format!("{inert}{added}"), 1);
+        let (_, generated) = generate(&build, tests)?;
+        // `test-changed` and its pull-request variant.
+        assert_eq!(generated.matches(added).count(), 2);
+        assert_eq!(generated.replace(added, ""), tests);
+        Ok(())
+    }
 }

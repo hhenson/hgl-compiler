@@ -116,7 +116,7 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
 
 /// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
 /// `source`.
-fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+pub(crate) fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
     lowered(&[("m.hgl", source)], |lowered| {
         let mut diagnostics = Diagnostics::new();
         transpile(lowered, &mut diagnostics);

@@ -153,6 +153,23 @@ test written_type {
     assert fee_lots<Premium<(GOLD == ALSO_GOLD)>>(1) == 2
 }
 
+# UNIT-13, GEN-8: a struct constant and its fields written out are one argument.
+const fn client_level<const c: Client>() -> i64 => c.level
+instantiate client_level<GOLD>, client_level<Client(level: 1)>
+
+# GEN-6f.3, GEN-10b.1: the operator does not declare n, so an `any` tests its default.
+operator has_row<...Ts>(rows: ...Ts) -> bool
+impl const fn has_row<const n: i64 = 3, ...Ts>(rows: ...Ts) -> bool
+    requires any T in types(Ts) { T == list<i64, n> } => true
+const fn has_three(row: list<i64, 3>) -> bool => has_row(row)
+const fn has_two(row: list<i64, 2>) -> bool => has_row{n: 2}(row)
+# expect-error(operator, "operator.no_candidate")
+const fn has_two_by_default(row: list<i64, 2>) -> bool => has_row(row)
+test an_option_keeps_its_default {
+    assert has_three([1, 2, 3])
+    assert has_two([1, 2])
+}
+
 operator desk_lots<Desk>(lots: i64) -> i64
 # expect-error(operator, "impl.parameter")
 impl const fn desk_lots<Other>(lots: i64) -> i64 => lots
@@ -170,6 +187,19 @@ const fn flagged_lots() -> i64 => unit_lots<bool>(3)
 test a_type_that_an_alternative_leaves {
     assert unit_lots<str, i64>(3) == 3
     assert unit_lots<bool>([true, false]) == 2
+}
+
+# GEN-6, GEN-8d, GEN-3c: `U in {T, list<T>}` leaves a choice for every input, so
+# each candidate declares `U` by name and takes what the call writes.
+operator shape_lots<U, T>(lots: T) -> str requires U in {T, list<T>}
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == T => "one"
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == list<T> => "list"
+operator missed_shape<U, T>(lots: T) -> str requires U in {T, list<T>}
+# expect-error(operator, "impl.parameter")
+impl const fn missed_shape<T>(lots: T) -> str => "one"
+test a_type_that_an_input_leaves_open {
+    assert shape_lots<i64, i64>(7) == "one"
+    assert shape_lots<list<i64>, i64>(7) == "list"
 }
 
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
