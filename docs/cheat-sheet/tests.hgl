@@ -127,10 +127,10 @@ const fn filled(lots: i64, size: i64 = lot_size("tea")) -> i64 => lots * size
 const TEA_LOT: i64 = lot_size("tea")
 
 test omitted_argument {
-    # TST-1, UNIT-8: the default of `size` uses this test's candidate.
+    # TST-26: the default of `size` keeps the module's candidate.
     impl const fn lot_size(item: str) -> i64 => 10
-    assert filled(3) == 30
-    assert filled(3, 5) == 15
+    assert filled(3) == 300
+    assert filled(3, lot_size("tea")) == 30
     # UNIT-13: a module constant is no part of what the test calls.
     assert TEA_LOT == 100
 }

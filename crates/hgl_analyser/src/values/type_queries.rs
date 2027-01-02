@@ -1820,7 +1820,7 @@ impl<'a> Typer<'a> {
                     && !crate::constant::unsettled_comparison(
                         &value,
                         self.env.program,
-                        &self.constants,
+                        self.constants_at(node),
                     )
                     && !crate::constant::has_deferred_type_query(&value) =>
             {

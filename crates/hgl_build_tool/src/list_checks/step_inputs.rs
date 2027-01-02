@@ -210,13 +210,21 @@ fn the_changed_tests_start_for_each_program_they_read() {
         inputs: read,
     } in inputs::READERS
     {
-        let krate = program.split_once("-lib-").unwrap().1;
-        let (module, name) = test.rsplit_once("::").unwrap();
-        let module = format!("crates/{krate}/src/{}", module.replace("::", "/"));
-        let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
-        let file = files.iter().find(|file| tree.exists(file));
-        let file = file.unwrap_or_else(|| panic!("no file of the module {module}"));
-        let text = tree.text(file);
+        // A unit test is in the file of its module, and another one in its program's root.
+        let (file, name) = if let Some((_, krate)) = program.split_once("-lib-") {
+            let (module, name) = test.rsplit_once("::").unwrap();
+            let module = format!("crates/{krate}/src/{}", module.replace("::", "/"));
+            let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
+            let file = files
+                .into_iter()
+                .find(|file| tree.exists(file))
+                .unwrap_or_else(|| panic!("no file of the module {module}"));
+            (file, name)
+        } else {
+            let (krate, root) = program.split_once("-test-").unwrap();
+            (format!("crates/{krate}/tests/{root}.rs"), *test)
+        };
+        let text = tree.text(&file);
         assert!(
             text.contains(&format!("#[test]\nfn {name}()")),
             "{file} has no plain test {name}"

@@ -266,10 +266,11 @@ const FIRST_TRADE: SpotTrade = SpotTrade(book: "new", quantity: 1, price: Money(
 /** A book and its desk: the one that takes its first trade, unless another is given. */
 const fn book_and_desk(book: str, desk: str = booking_desk(FIRST_TRADE)) -> tuple<str, str> => (book, desk)
 
-# TST-1: the omitted `desk` is chosen among this test's candidates too.
+# TST-26: the omitted `desk` keeps the module's choice. TST-1: the test's own call has its candidate.
 test a_new_book_can_try_another_desk {
     impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
-    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("rates") == ("rates", "general")
+    assert book_and_desk("rates", booking_desk(FIRST_TRADE)) == ("rates", "spot")
     assert book_and_desk("metals", "forwards") == ("metals", "forwards")
 }
 

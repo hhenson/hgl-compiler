@@ -788,8 +788,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// The generic adaptor `adaptor`, called with no generic argument: what
-    /// the defaults of an unused binding are read with. In a test they select
-    /// among the candidates of the module's tests too (TST-1).
+    /// the defaults of an unused binding are read with. In a test those of an
+    /// adaptor that a test declares select among the candidates of tests (TST-1).
     fn unapplied(&self, (module, declaration): (usize, usize)) -> Callee {
         Callee::Function {
             module,
@@ -891,12 +891,8 @@ mod tests {
                  fn one() -> i64 {{ when {{ return 1 }} }}\ntest t {{\n{binds}    assert eval one() == [1]\n}}\n"
             ));
             let mut diagnostics = Diagnostics::new();
-            let lowered = hgl_lower::lower(
-                &program,
-                crate::CALLABLE_LIMITS,
-                crate::RETURNING_PASSES,
-                &mut diagnostics,
-            );
+            let lowered =
+                hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
             BINDING_VISITS.set(0);
             let output = crate::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
             assert!(diagnostics.is_empty(), "{diagnostics:?}");

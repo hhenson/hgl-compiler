@@ -158,7 +158,9 @@ impl Drop for Around {
     }
 }
 
-/// What `make` gives. It is called only the first time that the statement is wired.
+/// What `make` gives. It is called only the first time that the statement is wired. So the
+/// calls that `make` itself makes are none of the statement: they stand [`apart`], and a
+/// `once` among them takes no place in the log.
 pub fn once<T: Clone + 'static>(make: impl FnOnce() -> T) -> T {
     if HERE.with_borrow(Option::is_none) {
         return make();
@@ -166,7 +168,7 @@ pub fn once<T: Clone + 'static>(make: impl FnOnce() -> T) -> T {
     if let Some(given) = HERE.with_borrow_mut(|here| here.as_mut()?.given()) {
         return given;
     }
-    let given = make();
+    let given = apart(make);
     HERE.with_borrow_mut(|here| {
         if let Some(reading) = here {
             reading.keep(given.clone());

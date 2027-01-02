@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use hgl_analyser::{
     Argument, ConstantValue, DeclarationKind, Detail, NamedKind, Program, Role, Scalar, Type,
+    held_value,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::code::Call;
@@ -54,26 +55,82 @@ pub(super) fn parameter(name: &str) -> String {
     )
 }
 
-/// `ty` as an ordinary value holds it: with no `atomic` (TYPE-9), one null
-/// where that leaves two (TYPE-14), and no size of a list of any length.
-fn held(ty: &Type) -> Type {
-    let inner = |ty: &Type| Box::new(held(ty));
+/// Counts `Type::Atomic` wrappers in `ty` (including inside `Type::Named`
+/// type arguments) so normalization terminates strictly by decreasing count.
+fn atomic_count(ty: &Type) -> usize {
     match ty {
-        Type::Atomic(value) => held(value),
-        Type::Nullable(payload) => match held(payload) {
-            nullable @ Type::Nullable(_) => nullable,
-            payload => Type::Nullable(Box::new(payload)),
-        },
-        Type::List { element, size } => Type::List {
-            element: inner(element),
-            size: fixed_list_size(size.as_ref()).cloned(),
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key: inner(key),
-            value: inner(value),
-        },
-        Type::Tuple(positions) => Type::Tuple(positions.iter().map(held).collect()),
-        other => other.clone(),
+        Type::Atomic(inner) => 1 + atomic_count(inner),
+        Type::Nullable(inner)
+        | Type::List { element: inner, .. }
+        | Type::Set(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner)
+        | Type::Keyed(inner, _)
+        | Type::RollingWindow { value: inner, .. } => atomic_count(inner),
+        Type::Dict { key, value } => atomic_count(key) + atomic_count(value),
+        Type::Result { value, error } => atomic_count(value) + atomic_count(error),
+        Type::Tuple(positions) => positions.iter().map(atomic_count).sum(),
+        Type::Named { arguments, .. } => arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(given) => atomic_count(given),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// `ty` as an ordinary value holds it: with no `atomic` except where a struct
+/// uses the parameter inside a `delta` (TYPE-9, TYPE-16), one null where that
+/// leaves two (TYPE-14), and no size of a list of any length (TYPE-10).
+/// Windows stay unexpanded so [`undescribed`] still refuses them.
+fn held(program: &Program, ty: &Type) -> Type {
+    let mut current = held_value(program, ty, true, &Type::clone);
+    let mut remaining = atomic_count(&current);
+    // `held_value` returns an `atomic<V>` payload as-is; repeat only while
+    // another pass strictly removes `atomic` wrappers (e.g. `atomic<Box<atomic<Leg>>>`).
+    // Never compare `Type` for equality here: unresolved list sizes are not equal
+    // to themselves (ERR-9).
+    while remaining > 0 {
+        let next = held_value(program, &current, true, &Type::clone);
+        let next_count = atomic_count(&next);
+        if next_count >= remaining {
+            break;
+        }
+        current = next;
+        remaining = next_count;
+    }
+    strip_unbounded_sizes(&mut current);
+    current
+}
+
+/// Drops explicit `unbounded` list sizes in place so growing lists share one
+/// description regardless of spelling (TYPE-10).
+fn strip_unbounded_sizes(ty: &mut Type) {
+    match ty {
+        Type::Atomic(inner) | Type::Nullable(inner) => strip_unbounded_sizes(inner),
+        Type::List { element, size } => {
+            strip_unbounded_sizes(element);
+            *size = fixed_list_size(size.as_ref()).cloned();
+        }
+        Type::Dict { key, value } => {
+            strip_unbounded_sizes(key);
+            strip_unbounded_sizes(value);
+        }
+        Type::Tuple(positions) => {
+            for position in positions {
+                strip_unbounded_sizes(position);
+            }
+        }
+        Type::Named { arguments, .. } => {
+            for argument in arguments {
+                if let Argument::Type(given) = argument {
+                    strip_unbounded_sizes(given);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -132,7 +189,7 @@ fn undescribed(program: &Program, ty: &Type, root: &str) -> Option<(String, Type
     let mut seen: Vec<Type> = Vec::new();
     let mut left = vec![(root.to_string(), ty.clone())];
     while let Some((path, ty)) = left.pop() {
-        let ty = held(&ty);
+        let ty = held(program, &ty);
         // What `ty` holds, in order. `None` where it has no description.
         let parts = match &ty {
             Type::Scalar(scalar) => scalar_kind(*scalar).map(|_| Vec::new()),
@@ -217,7 +274,8 @@ impl Emitter<'_> {
                 self.missing_reason(at, &reasons::VALUE_CALL);
                 return None;
             };
-            let whole = held(ty).to_string();
+            // TYPE-25.6: reflected key parts follow declaration order.
+            let whole = held(program, ty).reflected_spelling(program);
             if let Some((path, ty)) = undescribed(program, ty, &whole) {
                 let subject = if path == whole {
                     format!("`{whole}`")
@@ -257,7 +315,7 @@ impl Emitter<'_> {
     /// The number of the description of `ty`. A type with none yet takes the
     /// next, and [`Emitter::description_of`] then writes it.
     fn description_number(&mut self, ty: &Type) -> usize {
-        let ty = held(ty);
+        let ty = held(self.program, ty);
         if let Some(index) = self.descriptions.iter().position(|known| known.ty == ty) {
             return index;
         }
@@ -341,11 +399,15 @@ impl Emitter<'_> {
                 for (field, ty) in fields_of(program, ty).unwrap_or_default() {
                     let part = self.description_number(&ty);
                     parts.push(part);
+                    // TYPE-5: an optional field with no written default
+                    // defaults to null when omitted at construction.
+                    let has_default = field.has_default
+                        || matches!(self.descriptions[part].ty, Type::Nullable(_));
                     fields.push_str(&format!(
                         "    {{{}, {}, {}}},\n",
                         names::string(&field.name),
                         constant(part),
-                        field.has_default
+                        has_default
                     ));
                 }
                 if fields.is_empty() {
@@ -361,7 +423,7 @@ impl Emitter<'_> {
         let definition = format!(
             "{tables}constinit const ::{library}::description {own}{{.kind = \
              ::{library}::kind::{kind}, .text = {}{rest}}};\n",
-            names::string(&ty.to_string())
+            names::string(&ty.reflected_spelling(program))
         );
         (definition, parts)
     }
@@ -375,6 +437,35 @@ impl Emitter<'_> {
             let definition = Arc::clone(&description.definition);
             if self.piece.descriptions.insert(index, definition).is_none() {
                 pending.extend(&description.parts);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_analyser::Constant;
+
+    /// ERR-9, TYPE-10: normalizing a list with an unresolved size terminates
+    /// and leaves `undescribed` to refuse it.
+    #[test]
+    fn unresolved_list_size_terminates_and_is_refused() {
+        let program = Program::default();
+        for value in [ConstantValue::Unknown, ConstantValue::Unevaluated] {
+            let list = Type::List {
+                element: Box::new(Type::Scalar(Scalar::I64)),
+                size: Some(Constant {
+                    text: "N".to_string(),
+                    value,
+                }),
+            };
+            let wrapped = Type::Atomic(Box::new(list.clone()));
+            for ty in [&list, &wrapped] {
+                let normalized = held(&program, ty);
+                assert!(matches!(normalized, Type::List { size: Some(_), .. }));
+                let refused = undescribed(&program, ty, "list<i64, N>");
+                assert!(refused.is_some());
             }
         }
     }
