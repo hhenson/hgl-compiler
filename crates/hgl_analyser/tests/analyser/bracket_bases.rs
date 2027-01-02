@@ -693,6 +693,42 @@ fn a_bracket_hides_no_settled_call_of_its_body() {
     }
 }
 
+/// CTRL-6, GEN-7, ERR-9 (#6023): a settled call inside a reread generic body is
+/// already an independent root and is not re-walked through its caller, whether
+/// the body rereads for formatting or indexing, with or without a type pack.
+#[test]
+fn a_reread_body_does_not_repeat_a_settled_two_hop_failure() {
+    let leaf = "const fn leaf<const K: i64>(x: i64) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n";
+    for (body, bad) in [
+        (
+            "const fn mid<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 => leaf<K>(x)\n\
+             const fn outer<const P: str>(x: i64) -> str => format(P, x) + format(\"{}\", mid<0>(x, (1,)))\n\
+             const fn user(x: i64) -> str => outer<\"{}\">(x)\n",
+            "mid<0>(x, (1,))",
+        ),
+        (
+            "const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)\n\
+             const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64 => xs[0] + mid<0>(x)\n\
+             const fn user() -> i64 => outer<2>([1, 2], 0)\n",
+            "mid<0>(x)",
+        ),
+    ] {
+        let rejected = module(&format!("{leaf}{body}"));
+        let found: Vec<_> = (rejected.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", bad)],
+            "{body}: {}",
+            rejected.report
+        );
+        let valid = module(&format!("{leaf}{}", body.replace("mid<0>", "mid<1>")));
+        assert!(valid.findings.is_empty(), "{}", valid.report);
+    }
+}
+
 /// GEN-7e, GEN-7p, GEN-19: a call given an element of a `T` has its type in
 /// each instance, and no instance is made where it is declared. One with no
 /// candidate rejects at the call outside, naming both instances (#5549).

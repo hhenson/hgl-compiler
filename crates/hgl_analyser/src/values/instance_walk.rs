@@ -678,18 +678,10 @@ impl BodyCalls {
             if needs_instance || awaits_instance || call.depends_on_caller(declared) {
                 self.passed.entry((index, position)).or_default().push(call);
             } else {
-                let checks_const_inputs = call.constants.limit.is_some()
-                    || call.constants.outgrown
-                    || !call.constants.values.is_empty();
-                // A concrete reread checks the calls whose inputs changed.
-                // This call already has its own independent checking root.
-                // So has one with a settled pack, in a body that is read again.
-                // An instance reads its lines again wherever it is made.
-                let settled_pack = (indexed || forwards) && !call.type_packs.is_empty();
-                if of_line.is_some()
-                    || call_index < body_calls
-                        && (independent.is_some() || checks_const_inputs || settled_pack)
-                {
+                // GEN-7, ERR-9: this call already has its own independent
+                // checking root. A concrete reread of the body or its `expect`
+                // lines only needs to follow calls whose inputs changed.
+                if of_line.is_some() || call_index < body_calls {
                     self.independent_roots
                         .entry((index, position))
                         .or_default()

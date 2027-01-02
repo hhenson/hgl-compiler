@@ -45,6 +45,11 @@ pub(crate) const READERS: &[Reader] = &[
         test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_written",
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
+    Reader {
+        program: DRIVER,
+        test: "tests::packs::the_passing_cases_are_written",
+        inputs: &["runtime/rust/ci/passing_cases.toml"],
+    },
 ];
 
 /// The readers of any path of this NUL-delimited diff.
@@ -84,12 +89,14 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let passing = "the_passing_cases_are_written";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
                 b"crates/hgl_rust_driver/tests/goldens/windows.hgl\0",
                 &[records],
             ),
+            (b"runtime/rust/ci/passing_cases.toml\0", &[passing]),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\
                   examples/pricing/pricing.hgl\0",

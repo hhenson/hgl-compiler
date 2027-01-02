@@ -1362,6 +1362,41 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
     }
 }
 
+/// FN-8b, GEN-17 (#6023): once a spread is expanded in an instance, a call
+/// omitting a fixed named input of a forwarding callback is rejected for
+/// functions and operators alike.
+#[test]
+fn an_expanded_spread_checks_each_fixed_input_of_a_forwarding_callback() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        let common = format!(
+            "const fn cb(a: f64, b: i64) -> bool => a > 0.0\n\
+             {declarations}\n\
+             const fn forward<...Vs, ...Ks>(g: const fn(a: f64, ...{{Vs}}) -> bool, args: ...{{Ks}}) -> bool => sample(g, ...args)\n"
+        );
+        let rejected = module(&format!(
+            "{common}const fn bad() -> bool => forward(cb, c: 1.5, b: 2)\n"
+        ));
+        let codes: Vec<_> = (rejected.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, ["type/argument.missing"], "{}", rejected.report);
+        assert!(
+            rejected.report.contains("given no `a`"),
+            "{}",
+            rejected.report
+        );
+
+        let accepted = module(&format!(
+            "{common}const fn ok() -> bool => forward(cb, a: 1.5, b: 2)\n"
+        ));
+        assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
