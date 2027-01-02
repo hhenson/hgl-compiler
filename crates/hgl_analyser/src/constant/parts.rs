@@ -1231,8 +1231,14 @@ pub(crate) fn struct_argument(
             }
         )
     };
+    // ERR-9: a root that is no value of the type written for the name has been
+    // reported at that declaration, so the name keeps the type written for it.
+    let refuses = |ty: &Type, place: &Type| {
+        same_type(ty, place) == Some(false) && !inherits(ty, place, program)
+    };
     if ![own, written, slot].into_iter().all(plain)
-        || same_type(written, slot) == Some(false) && !inherits(written, slot, program)
+        || refuses(written, slot)
+        || refuses(own, written)
     {
         return None;
     }

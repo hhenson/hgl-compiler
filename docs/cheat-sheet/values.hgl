@@ -1597,6 +1597,7 @@ test a_computed_constant {
     assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert sized_by<kept_count<i64>(4)>(3) == 12
+    assert sized_by<(fn(n: i64) => n + 1)(RUNGS)>(3) == 9
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 
@@ -1959,6 +1960,9 @@ const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
     sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
 
+# GEN-8c, OPS-2: the fields of the two constants say which size is taken.
+const fn chosen_lots() -> i64 => sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)
+
 test constants_in_types {
     assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
     assert sized_by<BOOK.legs[0].lots>(3) == 12
@@ -1969,6 +1973,7 @@ test constants_in_types {
     assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
+    assert chosen_lots() == 2
 }
 
 # GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.

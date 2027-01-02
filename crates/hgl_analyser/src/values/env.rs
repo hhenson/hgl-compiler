@@ -46,6 +46,10 @@ pub(super) struct InstanceInputs<'a> {
     /// The written types that are read as unknown, as a size in each is at
     /// fault, with what each is but for that (ERR-9).
     pub(super) faulty_sizes: Option<&'a HashMap<TermKey, Type>>,
+    /// Annotations in unjudged branches of a default whose written type can
+    /// still fail a size check once a loop pass supplies its bindings
+    /// (ERR-9, GEN-7j, #5925).
+    pub(super) branch_size_candidates: Option<&'a HashSet<TermKey>>,
     /// Call results unavailable when reading a body for independent calls.
     pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
     /// The nullable types the declared body settled for its calls' result
@@ -276,6 +280,7 @@ impl<'a> Env<'a> {
             && same(mine.absent_type_uses, theirs.absent_type_uses)
             && same(mine.guarded_pack_faults, theirs.guarded_pack_faults)
             && same(mine.faulty_sizes, theirs.faulty_sizes)
+            && same(mine.branch_size_candidates, theirs.branch_size_candidates)
             && same(mine.unsettled_results, theirs.unsettled_results)
             && std::ptr::eq(mine.const_inputs, theirs.const_inputs)
             && same(

@@ -401,7 +401,7 @@ impl Emitter<'_> {
         let composite = matches!(
             ty,
             Type::Dict { .. } | Type::List { .. } | Type::Tuple(_) | Type::Named { .. }
-        );
+        ) || matches!(ty, Type::Nullable(inner) if hgl_lower::types::has_members(inner));
         if composite && super::composites::changes_whole(ty) {
             let delta = self.written_type(&Type::delta(ty.clone()), at)?;
             Some(format!("{held}, {delta}"))

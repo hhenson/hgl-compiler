@@ -851,6 +851,8 @@ channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>
 fn symbolic_pack_keys_select_one_place_at_an_end() {
     channels(
         r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
+struct WrapTimed<const k: i64, ...Us> { inner: TimedPick<k, ...Us> }
 struct Firsts<const k: i64, H, ...Us> {
     a: Pick<k, H, atomic<Pair>, ...Us>
     b: Pick<k, atomic<Pair>, H, ...Us>
@@ -868,6 +870,10 @@ channel passed_lasts<const k: i64, ...Ts>(send: PassedLasts<k, atomic<Pair>, ...
 channel another_key<const j: i64, const k: i64, ...Ts{1:*}>(send: tuple<Pick<j, i64, atomic<Pair>>, Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
 channel twice<const k: i64, ...Ts{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
 channel outside<const k: i64, ...Ts{1:*}>(send: tuple<Ts[k], Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_wrapped_timed<const k: i64, ...Ts{1:*}>(send: tuple<WrapTimed<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_delta_pick<const k: i64, ...Ts{1:*}>(send: tuple<delta<Pick<k, ...Ts>>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel inside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts, i64>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?)
 channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
 channel lasts_head<const k: i64, ...Ts{1:*}>(send: Lasts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
 channel firsts_beyond<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>, i64>?)

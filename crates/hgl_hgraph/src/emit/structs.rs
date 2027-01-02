@@ -48,8 +48,8 @@
 //! value (TIME-9a.3): what a graph knows of the struct given is `given`'s.
 //!
 //! Not this family's, and reported: a plain abstract struct with no field, a
-//! struct with an unsupported generic value argument kind (such as `str`,
-//! non-finite `f64`, or a pack beside a generic value), a tuple field with an
+//! struct with an unsupported generic value argument kind (such as `str` or
+//! non-finite `f64`), a tuple field with an
 //! atomic position, a tuple as a list's element in a struct's bundle, or as that of
 //! a window that is not itself the field, a struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
@@ -245,11 +245,6 @@ fn abstract_atomic_in(
     {
         return false;
     }
-    if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && !bundle_generics(&read.generics)
-    {
-        return false;
-    }
     arguments.iter().all(|argument| match argument {
         Argument::Type(ty) => bundle_field(program, ty, depth + 1, checked).is_some(),
         Argument::Constant(constant) => {
@@ -314,18 +309,15 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
     {
         return false;
     }
-    // GEN-10: bundle traits are written for a struct with a type pack only
-    // where it has no generic value (`bundle_generics`).
     // TYPE-11: a generic struct's bundle traits are written in its
     // template, so a window extent the template cannot write declines
     // each application, as `bundle_traits` declines the template.
     if let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
-        && (!bundle_generics(&read.generics)
-            || !read.generics.is_empty()
-                && !read
-                    .members
-                    .iter()
-                    .all(|member| generic_maximums(&member.ty)))
+        && !read.generics.is_empty()
+        && !read
+            .members
+            .iter()
+            .all(|member| generic_maximums(&member.ty))
     {
         return false;
     }
@@ -336,7 +328,16 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
         fields.iter().all(|(member, field)| {
-            let whole_atomic = alone || declared_whole(program, &member.ty);
+            // TYPE-9: a generic struct applied to an atomic collection holds
+            // that field as one whole endpoint in its `parted` temporal form,
+            // while its ordinary nominal bundle holds the collection value.
+            let whole_atomic = alone
+                || declared_whole(program, &member.ty)
+                || super::composites::changes_whole(ty)
+                    && matches!(field, Type::Atomic(payload)
+                        if whole_collection(payload)
+                            && !matches!(**payload, Type::Nullable(_))
+                            && bundle_field(program, payload, depth, checked).is_some());
             !closes_cycle(program, (*module, *declaration), &member.name, field)
                 && member_field(program, whole_atomic, field, depth, checked).is_some()
         })
@@ -349,9 +350,10 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
 
 /// True where the type argument `ty` of a generic struct can be named in the
 /// struct's nominal schema (`BundleArguments`): each a field may be
-/// ([`bundle_field`]), and a list, a dictionary or a tuple with a list of tuples
-/// in it. Such a list is no field of a bundle, but a window of it holds each
-/// sample whole (TYPE-9, TYPE-11). `bundles` asks how each field holds it.
+/// ([`bundle_field`]), an atomic collection whose payload can be named, and a
+/// list, a dictionary or a tuple with a list of tuples in it. Such a list is
+/// no field of a bundle, but a window of it holds each sample whole (TYPE-9,
+/// TYPE-11). `bundles` asks how each field holds it.
 fn named_argument(
     program: &Program,
     ty: &Type,
@@ -362,6 +364,11 @@ fn named_argument(
         return true;
     }
     match ty {
+        // TYPE-9: an atomic collection argument has the payload's C++ value
+        // type and collection schema in `BundleArguments`.
+        Type::Atomic(payload) if whole_collection(payload) => {
+            named_argument(program, payload, depth, checked)
+        }
         Type::List { element, size } => {
             fixed_list_size(size.as_ref())
                 .is_none_or(|size| matches!(size.value, ConstantValue::Int(count) if count >= 0))
@@ -377,17 +384,6 @@ fn named_argument(
         }),
         _ => false,
     }
-}
-
-/// True where a struct with `generics` has its nominal bundle written
-/// (`bundle_traits`): each a type or a generic value, or a type pack (GEN-10)
-/// beside no generic value, whose schema name has no spelling for the pack's
-/// types beside a value yet.
-fn bundle_generics(generics: &[GenericParameter]) -> bool {
-    let has =
-        |wanted: fn(&GenericKind) -> bool| generics.iter().any(|generic| wanted(&generic.kind));
-    !(has(|kind| matches!(kind, GenericKind::Pack { .. }))
-        && has(|kind| matches!(kind, GenericKind::Value(_))))
 }
 
 /// TYPE-3: the nearest types that `kept` takes on each path up from `from`,
@@ -437,13 +433,13 @@ fn nearest_parents(
     Some(result)
 }
 
-/// TYPE-3, GEN-10: an ordinary C++ parent can lack a nominal schema (a
-/// value beside a pack). Keep the nearest representable parents on each
-/// path, with the arguments given to them. Held and ordinary forms must
-/// name the same origins in the same order.
+/// TYPE-3: an ordinary C++ parent can lack a nominal schema (for example one
+/// holding `Type` with no temporal ancestor). Keep the nearest representable
+/// parents on each path, with the arguments given to them. Held and ordinary
+/// forms must name the same origins in the same order.
 fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
-    nearest_parents(program, parents, |_, declared, generics| {
-        bundle_generics(generics) && super::composites::nominal_layout(program, declared)
+    nearest_parents(program, parents, |_, declared, _| {
+        super::composites::nominal_layout(program, declared)
     })
 }
 
@@ -988,6 +984,41 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
         .then_some(schema)
 }
 
+/// True where `ty` (or a struct nested inside it) is a generic struct applied
+/// to an atomic collection whose field was not declared whole (`declared_whole`).
+/// Its temporal field is `TS<V>` where its ordinary nominal bundle holds the
+/// collection schema, so hgraph's `HeldNominalBundle` cannot project it and
+/// `hglrt::parted` is used instead (TYPE-9).
+fn holds_whole_atomic_arg(program: &Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| {
+            let Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } = part
+            else {
+                return false;
+            };
+            super::composites::changes_whole(part)
+                && !stands_alone(program, *module, *declaration)
+                && fields_of(program, part).is_some_and(|fields| {
+                    fields.iter().any(|(member, field)| {
+                        !declared_whole(program, &member.ty)
+                            && matches!(
+                                field.omission_removed(),
+                                Type::Atomic(payload) if whole_collection(payload)
+                            )
+                    })
+                })
+        },
+        &mut Vec::new(),
+    )
+}
+
 /// True where the temporal form of the struct `ty` is not of the ordinary
 /// bundle's own name in hgraph, which holds one form of each: `ty` is a
 /// generic struct applied to an atomic, whose field is one endpoint where
@@ -1160,7 +1191,8 @@ impl Family for Structs {
                 // `NativeTSB` where each is as its mapping has it, and
                 // otherwise, an optional field or an atomic one, at any
                 // depth, `NominalTSB` of each field's own form.
-                let parted = super::nullables::holds_with_parts(program, ty);
+                let parted = super::nullables::holds_with_parts(program, ty)
+                    || holds_whole_atomic_arg(program, ty);
                 if parted || held_form(program, ty) {
                     let ns = runtime::NAMESPACE;
                     let origin = if super::composites::changes_whole(ty) {
@@ -1760,9 +1792,6 @@ impl Emitter<'_> {
         let Some(Detail::Struct(read)) = declared.details.get(index) else {
             return String::new();
         };
-        if !bundle_generics(&read.generics) {
-            return String::new();
-        }
         let is_abstract = self.abstract_structs.contains(&(self.module, index));
         let generic = !parameters.is_empty();
         let has_value_generics = read
@@ -1844,7 +1873,11 @@ impl Emitter<'_> {
                         schema_args.push(format!("::{ns}::type_arg_slot"));
                         type_args.push(schema_of(param_name));
                     }
-                    GenericKind::Pack { .. } => unreachable!(),
+                    GenericKind::Pack { .. } => {
+                        let pack = param_name.trim_end_matches("...");
+                        schema_args.push(format!("::{ns}::pack_arg_slot<{pack}>..."));
+                        type_args.push(schema_of(param_name));
+                    }
                 }
             }
             (

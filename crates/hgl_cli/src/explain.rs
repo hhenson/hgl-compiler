@@ -17,7 +17,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Args;
-use hgl_diagnostics::{Diagnostics, Severity, catalogue};
+use hgl_diagnostics::{Code, Diagnostics, Severity, catalogue};
 use serde_json::{Value, json};
 
 use crate::project::failure;
@@ -60,12 +60,14 @@ pub fn run(arguments: &ExplainArgs) -> ExitCode {
 }
 
 /// Whether an error among the reports has a code of the catalogue, which
-/// `hgl explain` knows. It knows no code local to this compiler, and none that
-/// a program lists.
+/// `hgl explain` knows. It knows no code local to this compiler. One that a
+/// program lists is the program's own, also where it is spelled as one of the
+/// catalogue (FN-20).
 pub fn knows_an_error(diagnostics: &Diagnostics) -> bool {
     diagnostics.as_slice().iter().any(|diagnostic| {
         let code = diagnostic.code.as_str();
         diagnostic.severity == Severity::Error
+            && matches!(diagnostic.code, Code::Catalogued(_))
             && (catalogue::category_of(code).is_some()
                 || catalogue::is_execution(code)
                 || catalogue::is_warning(code))
