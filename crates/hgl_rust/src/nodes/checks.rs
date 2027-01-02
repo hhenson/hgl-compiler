@@ -15,8 +15,8 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
+use hgl_analyser::{Program, Type};
 use hgl_lower::nodes::{Check, Node};
 
 use super::repr::Repr;
@@ -37,10 +37,10 @@ pub(crate) fn takes_its_call(node: &Node) -> bool {
 
 /// Whether an input of `ty` has its ordinary value wherever it is valid. One with parts
 /// must be valid in all of them (FN-12), and has another form in a node.
-fn whole(ty: &Type) -> bool {
+fn whole(program: &Program, ty: &Type) -> bool {
     match ty {
-        Type::Nullable(of) => scalar_type(of).is_some(),
-        _ => scalar_type(ty).is_some() || Keyed::of(ty).is_some(),
+        Type::Nullable(of) => scalar_type(program, of).is_some(),
+        _ => scalar_type(program, ty).is_some() || Keyed::of(program, ty).is_some(),
     }
 }
 
@@ -78,7 +78,8 @@ impl Writer<'_> {
         let mut inside = String::new();
         for &local in &check.reads {
             let ty = &self.bindings[local].ty;
-            let repr = Repr::of(self.lowered.program, ty).filter(|_| whole(ty));
+            let repr =
+                Repr::of(self.lowered.program, ty).filter(|_| whole(self.lowered.program, ty));
             let Some(repr) = repr else {
                 let what = format!("an `expect` check of an input of the type `{ty}`");
                 return self.missing(at, what);

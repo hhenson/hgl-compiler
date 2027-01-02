@@ -105,13 +105,25 @@ fn analysis_rejects_an_invalid_date_literal() {
 
 /// What is written for `files`, and each report: its line and what it is of.
 pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
-    lowered(files, |lowered| {
-        let mut diagnostics = Diagnostics::new();
-        let output = transpile(lowered, &mut diagnostics);
-        let said = diagnostics.as_slice().iter();
-        let said = said.map(|report| said_at(lowered, report)).collect();
-        (output, said)
-    })
+    written_with(files, true)
+}
+
+/// As [`written`], with the source of core given rather than supplied by the compiler.
+pub(crate) fn written_with_source_core(files: &[(&str, &str)]) -> (Output, Vec<String>) {
+    written_with(files, false)
+}
+
+fn written_with(files: &[(&str, &str)], supplied: bool) -> (Output, Vec<String>) {
+    let (program, sources) = analysed_with(files, supplied).unwrap_or_else(|said| panic!("{said}"));
+    let mut diagnostics = Diagnostics::new();
+    let lowered = Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
+    let said = render::to_string(&sources, &diagnostics);
+    assert!(!said.contains("error["), "{said}");
+    let mut diagnostics = Diagnostics::new();
+    let output = transpile(&lowered, &mut diagnostics);
+    let said = diagnostics.as_slice().iter();
+    let said = said.map(|report| said_at(&lowered, report)).collect();
+    (output, said)
 }
 
 /// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module

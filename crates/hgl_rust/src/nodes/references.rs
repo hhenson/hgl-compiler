@@ -18,8 +18,8 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
+use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
 use hgl_lower::nodes::{Input, Node};
@@ -61,11 +61,11 @@ pub(super) struct Followed {
 
 /// The Rust of the values that a reference can lead to: a scalar, an enum, or a nullable
 /// of one that is no text. `None` for any other type.
-fn target(ty: &Type) -> Option<String> {
-    if let Some(single) = single_type(ty) {
+fn target(program: &Program, ty: &Type) -> Option<String> {
+    if let Some(single) = single_type(program, ty) {
         return (single != CMP).then(|| single.to_owned());
     }
-    nullable_scalar(ty).filter(|_| !text_payload(ty))
+    nullable_scalar(program, ty).filter(|_| !text_payload(program, ty))
 }
 
 /// The type of an input for a reference to the values `of`.
@@ -78,7 +78,7 @@ impl Writer<'_> {
     /// ordinary connection.
     pub(super) fn reference_input(&mut self, input: &Input, at: Location) -> Port {
         let name = self.locals[input.local].clone();
-        let ty = target(&input.ty).unwrap_or_else(|| {
+        let ty = target(self.lowered.program, &input.ty).unwrap_or_else(|| {
             let name = &self.bindings[input.local].name;
             let what = format!("the `ref` input `{name}` of the type `{}`", input.ty);
             self.decline(at, what);
@@ -169,7 +169,7 @@ impl Writer<'_> {
                 continue;
             };
             let keyed = matches!(designation.path, Path::Key(()));
-            let ty = match Keyed::of(&binding.ty) {
+            let ty = match Keyed::of(self.lowered.program, &binding.ty) {
                 Some(Keyed::Dict(key, _)) if keyed => format!("::hgl_engine::Keyed<{key}, {ty}>"),
                 _ if keyed => {
                     self.decline(at, "a designation of an entry of this dictionary");
@@ -284,7 +284,7 @@ impl Writer<'_> {
                 )
             }
             (Path::Key(key), Some((_, name))) => {
-                let of = match Keyed::of(&self.bindings[local].ty) {
+                let of = match Keyed::of(self.lowered.program, &self.bindings[local].ty) {
                     Some(Keyed::Dict(key, _)) => Some(Repr::Scalar(key)),
                     _ => None,
                 };

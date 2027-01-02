@@ -224,7 +224,7 @@ impl Writer<'_> {
             return self.edit(&shape, &of.path, None, at, depth);
         }
         if let [Step::Key(key)] = of.path.as_slice() {
-            let key_ty = match Keyed::of(&root) {
+            let key_ty = match Keyed::of(self.lowered.program, &root) {
                 Some(Keyed::Dict(key_ty, _)) => Some(key_ty),
                 // These two ask each part of the entry.
                 _ if matches!(of.asks, None | Some(EndpointOperation::AllValid)) => None,
@@ -236,7 +236,7 @@ impl Writer<'_> {
         }
         if let [Step::Position(index)] = of.path.as_slice()
             && self.endpoint(of.root)
-            && matches!(Keyed::of(&root), Some(Keyed::List(_)))
+            && matches!(Keyed::of(self.lowered.program, &root), Some(Keyed::List(_)))
         {
             return self.position(of, index, at, depth);
         }
@@ -569,6 +569,11 @@ impl Writer<'_> {
 
     /// The other way.
     pub(super) fn to_engine(&self, ty: &Type, value: String) -> String {
+        if let Some(Shape::List(element, length)) = self.shape(ty)
+            && element.is_leaf()
+        {
+            return format!("{PATH}::row::<{}, {length}>(&{value})", element.value());
+        }
         let value = if matches!(ty, Type::Dict { .. }) {
             format!("({value}).into_vec()")
         } else {

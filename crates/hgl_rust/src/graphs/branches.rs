@@ -194,8 +194,8 @@ impl Writer<'_> {
         let program = self.lowered.program;
         // What one wire carries and is published whole.
         let whole = |ty: &Type| {
-            single_type(ty).is_some()
-                || nullable_scalar(ty).is_some()
+            single_type(program, ty).is_some()
+                || nullable_scalar(program, ty).is_some()
                 || is_signal(ty)
                 || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
         };
@@ -203,8 +203,8 @@ impl Writer<'_> {
         let gives = |ty: &Type| {
             !holds_window(program, ty)
                 && (whole(ty)
-                    || Keyed::of(ty).is_some()
-                    || nullable_keyed(ty).is_some()
+                    || Keyed::of(program, ty).is_some()
+                    || nullable_keyed(program, ty).is_some()
                     || Entries::of(program, ty).is_some()
                     || Shape::of(program, ty).is_some()
                     || nullable_shape(program, ty).is_some())
@@ -263,7 +263,7 @@ impl Writer<'_> {
             .find(|ty| !takes(ty));
         let selects = |ty: &Type| match ty {
             Type::Named { kind, .. } => *kind == NamedKind::Enum,
-            ty => matches!(scalar_type(ty), Some("bool" | "i64" | STR)),
+            ty => matches!(scalar_type(program, ty), Some("bool" | "i64" | STR)),
         };
         // CTRL-14, TIME-9a.1: a copy of what follows can know more of such a
         // struct than what all the branches have in common.

@@ -2,7 +2,7 @@
 //! computed constants. The driver's `generated::ordinary` compiles and runs a program
 //! of them.
 
-use crate::tests::{holds, module, uses, written};
+use crate::tests::{crate_text, holds, module, uses, written, written_with_source_core};
 
 /// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
 /// and a nullable, and two are compared as their type is.
@@ -158,6 +158,27 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
     );
 }
 
+/// TYPE-5, TYPE-10: a call in a field default gives an ordinary fixed list, which the
+/// construction converts to the engine's row.
+#[test]
+fn a_call_can_supply_a_fixed_list_field_default() {
+    let (text, said) = module(
+        "module m
+const fn pair() -> list<i64, 2> => [1, 2]
+struct S {
+    xs: list<i64, 2> = pair()
+    n: i64
+}
+fn made(x: i64) -> S { when { return S(n: x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &["::hgl_engine::composite::row::<i64, 2>(&{ crate::pair()? })"],
+    );
+}
+
 /// TYPE-5, CTRL-10, FN-14: a default can be a block. One that makes other structs is written out
 /// with their defaults, up to a count, also where a function written in place makes them. A
 /// field that is null because it has no default is none of them.
@@ -223,6 +244,7 @@ const fn four() -> list<i64> => [for i in 0..<4: i]
 const fn held(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
 const fn rows(s: set<i64>) -> list<list<i64>> => [for x in s: [for i in 0..<x: i]]
 fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
+fn pairs(x: i64) -> list<tuple<i64, i64>, 2> { when { return [for i in 0..<2: (x, i)] } }
 ",
     );
     assert_eq!(said, [""; 0]);
@@ -238,7 +260,39 @@ fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
             "let temp3: ::std::vec::Vec<i64> = {\n",
             "temp101.push(temp3);\n",
             "::hgl_engine::composite::row::<i64, 2>(&{\n",
+            "::hgl_engine::composite::row::<::hgl_engine::composite::Both<i64, \
+             ::hgl_engine::composite::Both<i64, ()>>, 2>(&{\n",
         ],
+    );
+}
+
+/// TYPE-7, UNIT-11: only core's own `CmpResult` has the comparison's Rust representation.
+/// A user's five-member enum of that name is constructed by name without indexing that table.
+#[test]
+fn an_enum_named_as_cores_comparison_is_an_ordinary_enum() {
+    let (output, said) = written_with_source_core(&[
+        ("core.hgl", "module core\n"),
+        (
+            "m.hgl",
+            "module m
+enum CmpResult { a, b, c, d, e }
+const fn pick(s: str) -> CmpResult => CmpResult(s)
+",
+        ),
+    ]);
+    assert_eq!(said, [""; 0]);
+    let text = crate_text(&output, "m");
+    holds(
+        text,
+        &[
+            "match temp3.as_str() {",
+            "\"e\" => Some(::hgl_engine::types::Member::new(4, \"CmpResult.e\"))",
+            "None::<::hgl_engine::types::Member>",
+        ],
+    );
+    assert!(
+        !text.contains("::hgl_value_rules::compare::CmpResult"),
+        "{text}"
     );
 }
 

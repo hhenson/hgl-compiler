@@ -454,12 +454,25 @@ fn depth_note(depth: Depth) -> str? {
     when all_valid(depth) { return depth.note }
 }
 
+# TIME-1, TIME-9, ERR-14. An unset nullable child fails by default, but is null under all_valid.
+fn nullable_at(xs: list<i64?, 2>, i: i64) -> bool {
+    when { return xs[i] == null }
+}
+fn nullable_at_all(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) { return xs[i] == null }
+}
+
 test reads_fields_of_each_kind {
     assert eval behind_best(depth: [
         Depth(side: BookSide.bids, note: null, sizes: [5, 3]),
         delta<Depth>(sizes: delta<list<i64, 2>>(updated: {1: 4})),
     ]) == [3, 4]
     assert eval depth_note(depth: [Depth(side: BookSide.offers, note: "thin", sizes: [5, 3])]) == ["thin"]
+    assert raises("value.unset_read") {
+        eval nullable_at([delta<list<i64?, 2>>(updated: {0: 7})], [1])
+    }
+    assert eval nullable_at_all([delta<list<i64?, 2>>(updated: {0: 7})], [1, 0]) == [true, false]
+    assert eval nullable_at_all([[null, 3]], [0]) == [true]
 }
 
 test reads_the_parts {

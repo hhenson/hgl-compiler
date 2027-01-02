@@ -190,15 +190,27 @@ impl Writer<'_> {
             let ty = value.ty.to_string();
             return self.missing_for(value.at, &reasons::MADE_TYPE, Some(&ty));
         };
-        let Some(head) = self.loop_head(&of.names, &of.over, value.at, depth + 1) else {
+        self.looped(of, &element, element.text(), value.at, depth)
+    }
+
+    /// A loop whose entries have the representation `element` and the Rust type `ty`.
+    fn looped(
+        &mut self,
+        of: &Comprehension,
+        element: &Repr,
+        ty: String,
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let Some(head) = self.loop_head(&of.names, &of.over, at, depth + 1) else {
             return String::new();
         };
-        let entry = self.fitted(&of.entry, Some(&*element), depth + 2);
+        let entry = self.fitted(&of.entry, Some(element), depth + 2);
         let known = of.passes.filter(|count| *count <= ROOM);
         let room = known.map_or("new()".to_owned(), |count| {
             format!("with_capacity({count})")
         });
-        let (ty, outer, tab) = (element.text(), indent(depth), indent(depth + 1));
+        let (outer, tab) = (indent(depth), indent(depth + 1));
         format!(
             "{{\n{tab}let mut {ENTRIES}: ::std::vec::Vec<{ty}> = ::std::vec::Vec::{room};\n\
              {head}{tab}    let temp3: {ty} = {entry};\n\
@@ -207,7 +219,7 @@ impl Writer<'_> {
     }
 
     /// TYPE-10, EXPR-17. The same in the form of an endpoint, where `value` is made by a loop
-    /// and its type is a fixed list of scalars. `None` for any other value.
+    /// and its type is a fixed list whose parts are written. `None` for any other value.
     pub(super) fn row_by_loop(&mut self, value: &Value, depth: usize) -> Option<String> {
         let Some(Collection::Each(of)) = value.collection() else {
             return None;
@@ -215,11 +227,9 @@ impl Writer<'_> {
         let Shape::List(element, length) = self.shape(&value.ty)? else {
             return None;
         };
-        if !element.is_leaf() {
-            return None;
-        }
-        let made = self.made_by_loop(of, value, depth);
-        let ty = Repr::part(&element).text();
+        let expected = Repr::part(&element);
+        let ty = element.value();
+        let made = self.looped(of, &expected, ty.clone(), value.at, depth);
         Some(format!(
             "{}::row::<{ty}, {length}>(&{made})",
             composites::PATH

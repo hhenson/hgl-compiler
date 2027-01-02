@@ -128,9 +128,9 @@ impl Writer<'_> {
         }
         // What it published is its whole value.
         let ty = &self.bindings[input].ty;
-        let whole = single_type(ty).is_some()
-            || nullable_scalar(ty).is_some()
-            || failure_type(ty).is_some()
+        let whole = single_type(self.lowered.program, ty).is_some()
+            || nullable_scalar(self.lowered.program, ty).is_some()
+            || failure_type(self.lowered.program, ty).is_some()
             || matches!(ty, Type::Atomic(_));
         whole.then(|| {
             let read = self.read(input, at);

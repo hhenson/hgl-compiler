@@ -514,6 +514,30 @@ fn defaults_loops_and_properties_are_written() {
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
 
+/// TYPE-7, UNIT-11: a user's enum named `CmpResult` works with a supplied minimal core.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_enum_named_as_cores_comparison_compiles_and_runs() {
+    let core = "module core\n";
+    let source = r#"module m
+enum CmpResult { a, b, c, d, e }
+const fn pick(s: str) -> CmpResult => CmpResult(s)
+const fn is_e(of: CmpResult) -> bool {
+    switch of {
+        case CmpResult.e: return true
+        default: return false
+    }
+}
+test members {
+    assert is_e(pick("e")) && !is_e(pick("a"))
+    assert raises("enum.no_member") { pick("f") }
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("core.hgl", core), ("m.hgl", source)]);
+    assert_eq!(made.matches("\npassed\n").count(), 1, "{made}");
+}
+
 /// What `defaults_loops_and_properties_compile_and_run` runs.
 const FORMS: &str = r#"module m
 enum Side { buy = 4, sell = 7 }
@@ -535,6 +559,10 @@ struct Checked {
     first: i64
     second: i64 = 1 // zero()
 }
+struct S {
+    xs: list<i64, 2> = pair()
+    n: i64
+}
 struct Pair {
     a: i64
     b: i64 = {
@@ -544,6 +572,7 @@ struct Pair {
 }
 const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
 const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
+const fn pair() -> list<i64, 2> => [1, 2]
 const fn of_set(s: set<i64>) -> list<i64> => [for x in s: x + 1]
 const fn of_dict(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
 const fn nested(n: i64) -> list<list<i64>> => [for row in [for i in 0..<n: [i, i + 1]]: [for x in row: x * 2]]
@@ -565,6 +594,10 @@ fn both(x: i64) -> i64 => total(made(x))
 fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
 fn second(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[1] } }
 fn walked(x: i64) -> i64 => second(row(x))
+fn pair_rows(x: i64) -> list<tuple<i64, i64>, 2> {
+    when { return [for i in 0..<2: (x, i)] }
+}
+fn defaulted(x: i64) -> S { when { return S(n: x) } }
 fn day(d: date) -> i64 { when { return d.day } }
 fn rows(const n: i64) -> list<i64, 2> {
     let first: list<i64, 2> = [for i in 0..<2: i + n]
@@ -577,6 +610,7 @@ test defaults {
     assert Steady().speed == 1 && Fast().speed == 3
     assert Box<i64>(value: 1).more == [] && Box<str>(value: "a").value == "a"
     assert Checked(second: 5, first: 1).second == 5
+    assert S(n: 3).xs == [1, 2]
     assert raises("value.index_out_of_range") { Checked(first: past([1])) }
     assert raises("numeric.division_by_zero") { Checked(first: 1) }
 }
@@ -602,6 +636,8 @@ test hooks {
     assert eval quoted([1.0]) == [2.5]
     assert eval both([1, 2]) == [3, 4]
     assert eval walked([1, 5]) == [2, 6]
+    assert eval pair_rows([7]) == [[(7, 0), (7, 1)]]
+    assert eval defaulted([4]) == [S(n: 4)]
     assert eval day([@2024-02-29]) == [29]
 }
 test sources { assert eval rows(n: 3) == [_, [0, 3], [3, 4]] }

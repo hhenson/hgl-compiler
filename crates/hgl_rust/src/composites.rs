@@ -179,11 +179,11 @@ impl Shape {
                 *leaves = leaves.checked_sub(1)?;
                 match ty {
                     Type::Nullable(inner) => {
-                        let payload = single_type(inner).filter(|&name| name != CMP);
+                        let payload = single_type(program, inner).filter(|&name| name != CMP);
                         payload.map(Self::Nullable)
                     }
                     Type::RollingWindow { .. } => Self::rolling(program, ty),
-                    ty => single_type(ty).map(Self::Leaf),
+                    ty => single_type(program, ty).map(Self::Leaf),
                 }
             }
         }
@@ -336,14 +336,14 @@ fn optional(payload: &str) -> String {
 }
 
 /// The Rust type of a part of the type `ty` that is one wire: see [`Shape::is_leaf`].
-pub(crate) fn leaf_type(ty: &Type) -> Option<String> {
-    let single = single_type(ty).map(str::to_owned);
-    single.or_else(|| nullable_scalar(ty))
+pub(crate) fn leaf_type(program: &Program, ty: &Type) -> Option<String> {
+    let single = single_type(program, ty).map(str::to_owned);
+    single.or_else(|| nullable_scalar(program, ty))
 }
 
 /// The same of a part that can be a window too, which is one wire.
 pub(crate) fn wire_type(program: &Program, ty: &Type) -> Option<String> {
-    leaf_type(ty).or_else(|| Window::part(program, ty).map(|window| window.text()))
+    leaf_type(program, ty).or_else(|| Window::part(program, ty).map(|window| window.text()))
 }
 
 /// TYPE-10. Whether an endpoint of `ty` has a list in a `Row` that value code has in a
@@ -353,7 +353,7 @@ pub(crate) fn wire_type(program: &Program, ty: &Type) -> Option<String> {
 /// tuples, lists and scalars keeps the engine's form in the locals of a node.
 pub(crate) fn converts(program: &Program, ty: &Type) -> bool {
     fn plain(ty: &Type) -> bool {
-        let part = |ty: &Type| scalar_type(ty).is_some() || plain(ty);
+        let part = |ty: &Type| scalar_type(program, ty).is_some() || plain(ty);
         match ty {
             Type::Tuple(positions) => positions.iter().all(part),
             Type::List { element, .. } => part(element),
@@ -412,25 +412,25 @@ fn published(program: &Program, ty: &Type) -> bool {
             let mut fields = fields.iter();
             fields.all(|(_, field)| of(&program.equality_field_type(field)))
         }),
-        ty => single_type(ty).is_some_and(|name| name != CMP),
+        ty => single_type(program, ty).is_some_and(|name| name != CMP),
     }
 }
 
 /// TYPE-14. A nullable scalar or enum is a single wire with a nullable payload: its
 /// `None` is a null that was published, and a wire with no value has no payload at all.
-pub(crate) fn nullable_scalar(ty: &Type) -> Option<String> {
+pub(crate) fn nullable_scalar(program: &Program, ty: &Type) -> Option<String> {
     let Type::Nullable(inner) = ty else {
         return None;
     };
-    let scalar = single_type(inner).filter(|&name| name != CMP)?;
+    let scalar = single_type(program, inner).filter(|&name| name != CMP)?;
     Some(optional(scalar))
 }
 
 /// TYPE-9. The set, the dictionary or the growing list of scalars that `ty` is the nullable
 /// of. Its connection is that of its V: the engine's output says whether it holds a null.
-pub(crate) fn nullable_keyed(ty: &Type) -> Option<Keyed> {
+pub(crate) fn nullable_keyed(program: &Program, ty: &Type) -> Option<Keyed> {
     match ty {
-        Type::Nullable(held) => Keyed::of(held),
+        Type::Nullable(held) => Keyed::of(program, held),
         _ => None,
     }
 }
@@ -470,11 +470,11 @@ pub(crate) const OUTCOME: &str = "::hgl_engine::Outcome";
 
 /// ERR-2, ERR-4, TYPE-13. The Rust type of an `error` or of a `result<T, error>` with a
 /// scalar or an enum `T`, as what one connection carries.
-pub(crate) fn failure_type(ty: &Type) -> Option<String> {
+pub(crate) fn failure_type(program: &Program, ty: &Type) -> Option<String> {
     match ty {
         Type::Error => Some(ERROR.to_owned()),
         Type::Result { value, error } if **error == Type::Error => {
-            single_type(value).map(|value| format!("{OUTCOME}<{value}>"))
+            single_type(program, value).map(|value| format!("{OUTCOME}<{value}>"))
         }
         _ => None,
     }
@@ -487,22 +487,22 @@ pub(crate) fn failure_type(ty: &Type) -> Option<String> {
 /// composite (TYPE-9). `None` for a type that is not written, and for a composite,
 /// which is a connection for each part.
 pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
-    if let Some(single) = single_type(ty) {
+    if let Some(single) = single_type(program, ty) {
         return Some(single.to_string());
     }
-    if let Some(nullable) = nullable_scalar(ty) {
+    if let Some(nullable) = nullable_scalar(program, ty) {
         return Some(nullable);
     }
     if is_signal(ty) {
         return Some(SIGNAL.to_owned());
     }
-    if let Some(failure) = failure_type(ty) {
+    if let Some(failure) = failure_type(program, ty) {
         return Some(failure);
     }
     if let Type::Atomic(whole) = ty {
         return atomic_type(program, whole).map(|(text, _)| text);
     }
-    if let Some(keyed) = Keyed::of(ty).or_else(|| nullable_keyed(ty)) {
+    if let Some(keyed) = Keyed::of(program, ty).or_else(|| nullable_keyed(program, ty)) {
         return Some(keyed.endpoint());
     }
     if let Some(entries) = Entries::of(program, ty) {

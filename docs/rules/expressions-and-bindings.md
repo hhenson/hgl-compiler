@@ -520,7 +520,8 @@ hgl-rust: partial
 
 - A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
 - One in value code walks as a `for` does (`hgl_lower::code::Comprehension`), also in a graph
-  where no part of it is a connection (#5306).
+  where no part of it is a connection (#5306). A hook returns a fixed list of scalars, structs,
+  tuples or fixed lists made this way, with each entry written in the engine's form.
 - Left: one in a graph over a collection or a connection that gives connections, and one of
   connections whose count only wiring knows.
 

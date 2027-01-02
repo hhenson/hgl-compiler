@@ -122,7 +122,7 @@ impl Writer<'_> {
                     FixedSource::Configured(_) => self.owned(&input.ty),
                     FixedSource::Captured(_) => {
                         let configured = &map.child.captures.configured;
-                        scalar_type(&input.ty) == Some(STR)
+                        scalar_type(self.lowered.program, &input.ty) == Some(STR)
                             || (configured.contains(&slot) && self.owned(&input.ty))
                     }
                     _ => false,

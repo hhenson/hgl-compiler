@@ -153,13 +153,14 @@ pub(crate) fn comparison_member(index: usize) -> String {
 }
 
 /// Scalar representations shared by graph and ordinary code.
-pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn scalar_type(program: &hgl_analyser::Program, ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Named {
+            module,
             name,
             kind: hgl_analyser::NamedKind::Enum,
             ..
-        } if name == "CmpResult" => Some(CMP),
+        } if name == "CmpResult" && program.core() == Some(*module) => Some(CMP),
         Type::Scalar(Scalar::I64) => Some("i64"),
         Type::Scalar(Scalar::F64) => Some("f64"),
         Type::Scalar(Scalar::Bool) => Some("bool"),
@@ -196,7 +197,7 @@ pub(crate) fn enum_member(
 }
 
 /// The Rust type of what a connection of `ty` carries that is a scalar or an enum.
-pub(crate) fn single_type(ty: &Type) -> Option<&'static str> {
+pub(crate) fn single_type(program: &hgl_analyser::Program, ty: &Type) -> Option<&'static str> {
     let member = matches!(
         ty,
         Type::Named {
@@ -204,16 +205,16 @@ pub(crate) fn single_type(ty: &Type) -> Option<&'static str> {
             ..
         }
     );
-    scalar_type(ty).or(member.then_some(MEMBER))
+    scalar_type(program, ty).or(member.then_some(MEMBER))
 }
 
 /// A string, also inside a nullable, needs a clone when read by value.
-pub(crate) fn text_payload(ty: &Type) -> bool {
+pub(crate) fn text_payload(program: &hgl_analyser::Program, ty: &Type) -> bool {
     let inner = match ty {
         Type::Nullable(inner) => inner.as_ref(),
         _ => ty,
     };
-    scalar_type(inner) == Some(STR)
+    scalar_type(program, inner) == Some(STR)
 }
 
 /// FN-3, TYPE-5, TYPE-10. A graph can pass the same array of wires to
@@ -462,7 +463,7 @@ impl<'a> Writer<'a> {
 
     /// The Rust of a value's type.
     fn scalar(&mut self, ty: &Type, at: Location) -> &'static str {
-        scalar_type(ty).unwrap_or_else(|| {
+        scalar_type(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline_for(at, &reasons::VALUE_TYPE, Some(&ty.to_string()));
             "()"
         })
@@ -485,18 +486,18 @@ impl<'a> Writer<'a> {
     /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
         port_type(self.lowered.program, ty)
-            .or_else(|| nested(ty))
+            .or_else(|| nested(self.lowered.program, ty))
             .unwrap_or_else(|| self.single(ty, at).to_string())
     }
 
     /// The Rust of a connection's scalar or enum.
     fn single(&mut self, ty: &Type, at: Location) -> &'static str {
-        single_type(ty).unwrap_or_else(|| self.scalar(ty, at))
+        single_type(self.lowered.program, ty).unwrap_or_else(|| self.scalar(ty, at))
     }
 
     /// The Rust of the member at `index` of the enum `ty` (TYPE-7).
     fn member_of(&self, ty: &Type, index: usize) -> String {
-        if scalar_type(ty) == Some(CMP) {
+        if scalar_type(self.lowered.program, ty) == Some(CMP) {
             return comparison_member(index);
         }
         let Type::Named {
@@ -928,7 +929,8 @@ impl<'a> Writer<'a> {
                 }
                 // TYPE-14. The value of a default is fitted to such a type.
                 Ok(from @ Operand::Default { .. })
-                    if let Some(ty) = wanted.filter(|ty| scalar_type(ty).is_none())
+                    if let Some(ty) =
+                        wanted.filter(|ty| scalar_type(self.lowered.program, ty).is_none())
                         && let Some(value) = self.ordinary(from, ty) =>
                 {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
@@ -959,8 +961,8 @@ impl<'a> Writer<'a> {
             if matches!(input.from, Ok(Operand::Input { .. }))
                 && let Some((given, _, _)) = input.configuration_source()
                 && let Some((wanted, _)) = &input.constant
-                && scalar_type(given) == Some("i64")
-                && scalar_type(wanted) == Some("f64")
+                && scalar_type(self.lowered.program, given) == Some("i64")
+                && scalar_type(self.lowered.program, wanted) == Some("f64")
             {
                 arguments[slot] = format!("({} as f64)", arguments[slot]);
             }
@@ -970,7 +972,8 @@ impl<'a> Writer<'a> {
                 && let Some((given, false, _)) = input.configuration_source()
                 && !matches!(given, Type::Nullable(_))
             {
-                let wide = scalar_type(given) == Some("i64") && scalar_type(payload) == Some("f64");
+                let wide = scalar_type(self.lowered.program, given) == Some("i64")
+                    && scalar_type(self.lowered.program, payload) == Some("f64");
                 let cast = if wide { " as f64" } else { "" };
                 arguments[slot] = format!("Some({}{cast})", arguments[slot]);
             }
@@ -1064,16 +1067,19 @@ impl<'a> Writer<'a> {
         let order = call.evaluation_order();
         let (row, native) = match operation {
             None => (natives::boolean_equality_row(), &natives::BOOL_EQUAL),
-            Some(id) => match natives::resolve(id, signature, call.callee.generics()) {
-                Ok(body) => body,
-                Err(option) => {
-                    let suffix =
-                        option.map_or_else(String::new, |option| format!(" with {option}"));
-                    let called = format!("`{name}`{suffix}");
-                    self.decline_for(at, &reasons::LIFTED_CALL, Some(&called));
-                    return String::new();
+            Some(id) => {
+                match natives::resolve(self.lowered.program, id, signature, call.callee.generics())
+                {
+                    Ok(body) => body,
+                    Err(option) => {
+                        let suffix =
+                            option.map_or_else(String::new, |option| format!(" with {option}"));
+                        let called = format!("`{name}`{suffix}");
+                        self.decline_for(at, &reasons::LIFTED_CALL, Some(&called));
+                        return String::new();
+                    }
                 }
-            },
+            }
         };
         if matches!(name, "all_" | "any_") {
             return self.boolean_pack(lifted, native, row);
@@ -1137,7 +1143,7 @@ impl<'a> Writer<'a> {
                         self.decline_for(at, &reasons::INPUT_FALLBACK, Some(&input()));
                     } else if admits.holds_back {
                         self.decline_for(at, &reasons::INPUT_HOLDS_BACK, Some(&input()));
-                    } else if scalar_type(&admits.input) != Some(ty) {
+                    } else if scalar_type(self.lowered.program, &admits.input) != Some(ty) {
                         let input = format!("{} with connection type `{}`", input(), admits.input);
                         self.decline_for(at, &reasons::INPUT_TYPE, Some(&input));
                     }
@@ -1200,7 +1206,9 @@ impl<'a> Writer<'a> {
                 Cycle::None,
             );
             let expression = self.piece.expression(piece);
-            if expected == Some("f64") && scalar_type(&value.ty) == Some("i64") {
+            if expected == Some("f64")
+                && scalar_type(self.lowered.program, &value.ty) == Some("i64")
+            {
                 format!("({expression} as f64)")
             } else {
                 expression
