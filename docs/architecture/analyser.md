@@ -26,7 +26,7 @@ It is built in passes:
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. The check reads the program after typing | UNIT-13 | done: see "Constants" below |
-| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
+| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, each in the view of its declaration (TST-1), and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Expected calls | A call whose compile-time constants make an `expect` line of its callee false, in the bodies as declared and in each instance: `expected_calls`. It reads the program after typing | FN-20, GEN-7 | in part: a condition the constant reader does not run is left to the program as it runs |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
@@ -534,26 +534,17 @@ call records it as an answer. Instances with different answers are
 different instances (`InstanceKey::answers`).
 
 Each application is a program of its own: the modules and that
-application (UNIT-14). A body is read in one view of the candidates
-(`TestCandidateScope`). The ordinary view has the modules' candidates and
-the first application's; every other application, and each module's
-testing run, has a view of its own where its candidates differ. A call
-carries its view to what it calls, whose instance in that view is a
-separate one (`InstanceKey::scope`). A module's body that no other
-application's run reaches is read again in that view for its reports
-alone (`values/application_views.rs`).
+application (UNIT-14). Its file declares no candidate (UNIT-16), so what the
+modules are does not depend on it, and all are read in one analysis. A body is
+read in one view of the program (`TestCandidateScope`). The ordinary view has
+the modules' candidates. A module's testing run has a view of its own where its
+tests declare a candidate, and so has an application whose own types a
+comparison can meet (OPS-14). A call carries its view to what it calls, whose
+instance in that view is a separate one (`InstanceKey::scope`).
 A parameter default is read again where a call in a testing run's view
-leaves it out (`DefaultInputs::test_candidates`): it is part of the
-function a test calls (TST-1). A module constant and a field default have
-one value in a program. Where the modules' tests reach one that selects
-otherwise without an application, the modules alone are one more program,
-which has those tests (`unlike_released`, `pipeline::Apart`). What is in
-error only there, and no test evaluates, is left out of it: `cycles::Needed`
-follows the typed tests to the candidates they select and the defaults they
-leave out. A production build makes that reading for its reports alone. Where
-programs are read apart, the store keys of the modules' tests are compared with
-those of each application, each with the types of its own reading
-(`ReadKeys::check_tests`, TIME-12).
+leaves it out (`DefaultInputs::test_candidates`). A module constant has one
+value in a program: a reader in another view has it, its entries and its fields
+worked out in the ordinary one (`Constants::released`, UNIT-13).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -616,7 +607,8 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
-| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order, after one of the modules alone where their tests need it. Each starts from the unbound store with just its own application header, or none | UNIT-13, UNIT-14, GEN-5 | none |
+| It declares no candidate of an operator, a dispatch or a mesh, in a test there too. Such a candidate is left out of the program | UNIT-14, UNIT-16 | `application.implementation` |
+| It declares no operator, dispatch or mesh | UNIT-17 | `application.operator` |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -1284,8 +1276,7 @@ for a statement with no effect (ERR-10) is given once the program is typed
 `return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
 each `return` that takes a name with a label behind it on the same line in its
 owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
-The form of the line alone decides, so nothing is analysed for it, and a
-program that is read once for each application (UNIT-14) is asked once.
+The form of the line alone decides, so nothing is analysed for it.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

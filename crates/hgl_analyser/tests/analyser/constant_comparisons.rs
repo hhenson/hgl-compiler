@@ -334,9 +334,13 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         };
         let text = format!(
             r#"
-const fn missing_value<T>() -> T? => null
-const LEFT_NUMBER: i64? = missing_value<i64>()
-const RIGHT_TEXT: str? = missing_value<str>()
+const fn slow<T>(value: T?) -> T? {{
+    var last = value
+    for i in 0..<100_000 {{ last = value }}
+    return last
+}}
+const LEFT_NUMBER: i64? = slow<i64>(null)
+const RIGHT_TEXT: str? = slow<str>(null)
 const LEFT: any? = LEFT_NUMBER
 const RIGHT: any? = RIGHT_TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
@@ -379,7 +383,11 @@ fn an_equality_of_optional_boxes_decides_no_comparison_of_required_ones() {
     ] {
         let text = format!(
             r#"
-const fn given<T>(value: T) -> T => value
+const fn given<T>(value: T) -> T {{
+    var last = value
+    for i in 0..<100_000 {{ last = value }}
+    return last
+}}
 const NUMBER: i64 = given<i64>(1)
 const TEXT: str = given<str>("a")
 const LEFT: any = NUMBER

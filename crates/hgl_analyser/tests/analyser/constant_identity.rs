@@ -721,21 +721,43 @@ fn named_collection_defaults_keep_their_entry_types() {
     );
 }
 
-/// TYPE-14, EXPR-6: the two generic calls may both be absent. Their payload
-/// types cannot settle the comparison before the calls run.
+/// A generic function whose value takes more steps than a read may, so that a
+/// constant it computes is held by its name.
+const SLOW: &str = concat!(
+    "const fn slow<T>(x: T?) -> T? {\n",
+    "    var last = x\n",
+    "    for i in 0..<100_000 { last = x }\n",
+    "    return last\n",
+    "}\n",
+);
+
+/// TYPE-14, EXPR-6, UNIT-13: two calls with no value here may both be absent.
+/// Their payload types cannot settle the comparison before the calls run. Two
+/// that are worked out are both absent, and equal.
 #[test]
 fn lifted_calls_have_unresolved_presence() {
-    let checked = module(concat!(
-        "struct Flag<const X: bool> { v: i64 }\n",
-        "const fn missing<T>() -> T? => null\n",
-        "const I: i64? = missing<i64>()\n",
-        "const S: str? = missing<str>()\n",
-        "const A: any? = I\n",
-        "const B: any? = S\n",
-        "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
-    ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
-    assert_eq!(argument_keys(&checked, "probe"), [None]);
+    for (lifted, key) in [
+        ("const fn lifted<T>(x: T?) -> T? => x\n", Some("true")),
+        (SLOW.replace("slow", "lifted").as_str(), None),
+    ] {
+        let checked = module(&format!(
+            "{lifted}{}",
+            concat!(
+                "struct Flag<const X: bool> { v: i64 }\n",
+                "const I: i64? = lifted<i64>(null)\n",
+                "const S: str? = lifted<str>(null)\n",
+                "const A: any? = I\n",
+                "const B: any? = S\n",
+                "const fn probe(x: Flag<(A == B)>) -> i64 => x.v\n",
+            )
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(
+            argument_keys(&checked, "probe"),
+            [key.map(str::to_string)],
+            "{lifted}"
+        );
+    }
 }
 
 /// GEN-2d, ERR-9: a known type difference cannot skip a failing operand.
@@ -822,20 +844,28 @@ fn deferred_entries_keep_fitted_dictionary_keys() {
     assert_ne!(keys[0], keys[1]);
 }
 
-/// GEN-5k, UNIT-13: canonical types and instance arguments use the same
-/// declaration for a call inside either kind of aggregate.
+/// GEN-5k, UNIT-13: canonical types and instance arguments use the same key for
+/// a call inside either kind of aggregate: its value, or its declaration where
+/// it has no value here. Either keeps the type in the box.
 #[test]
 fn nested_boxes_keep_declared_keys() {
-    let keys = probe_keys(concat!(
-        "const fn make_optional<const N: i64>() -> i64? => N\n",
-        "const CALLED: i64? = make_optional<7>()\n",
-        "struct Batch<const XS: list<any>> { v: i64 }\n",
-        "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
-        "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
-    ));
-    assert_eq!(keys.len(), 2);
-    for key in keys {
-        assert!(key.contains("any<i64?>(m::CALLED)"), "{key}");
+    for (called, held) in [
+        ("const fn slow<T>(x: T?) -> T? => x\n", "any<i64?>(7)"),
+        (SLOW, "any<i64?>(m::CALLED)"),
+    ] {
+        let keys = probe_keys(&format!(
+            "{called}{}",
+            concat!(
+                "const CALLED: i64? = slow<i64>(7)\n",
+                "struct Batch<const XS: list<any>> { v: i64 }\n",
+                "struct Pair<const XS: tuple<any, any>> { v: i64 }\n",
+                "const fn probe(x: Batch<[CALLED]>, y: Pair<(CALLED, 1)>) -> i64 => x.v + y.v\n",
+            )
+        ));
+        assert_eq!(keys.len(), 2);
+        for key in keys {
+            assert!(key.contains(held), "{key}");
+        }
     }
 }
 
@@ -1923,11 +1953,12 @@ fn a_constant_that_only_its_typed_expression_tells_is_its_value() {
     );
     let forward = constants.concat();
     let backward: String = constants.iter().rev().copied().collect();
-    for text in [
-        format!("{COMPUTED}{forward}{uses}"),
-        format!("{uses}{backward}{COMPUTED}"),
+    // GEN-5: the brackets of `D` also fit a set, which is a warning at each.
+    for (text, warned) in [
+        (format!("{COMPUTED}{forward}{uses}"), 12),
+        (format!("{uses}{backward}{COMPUTED}"), 10),
     ] {
-        expect(&text, &[]);
+        expect(&text, &[&format!("{warned} operator.sequence_reading")]);
     }
     // And is no other.
     expect(
@@ -1935,7 +1966,11 @@ fn a_constant_that_only_its_typed_expression_tells_is_its_value() {
             "{COMPUTED}{forward}const fn c() -> Box<7> => Box<C>(value: 1)\n\
              const fn d() -> Box<5> => Box<D>(value: 1)\n"
         ),
-        &["15 type.mismatch", "16 type.mismatch"],
+        &[
+            "12 operator.sequence_reading",
+            "15 type.mismatch",
+            "16 type.mismatch",
+        ],
     );
 }
 
@@ -1972,7 +2007,12 @@ fn a_computed_constant_and_its_value_make_one_instance() {
             "const fn sum() -> i64 => width<D>() + width<4>() + width<C>() + width<6>()\n",
         )
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        found(&checked),
+        ["10 operator.sequence_reading"],
+        "{}",
+        checked.report
+    );
     common::monomorphise(&checked.program);
     let unit = (checked.program.modules.iter())
         .position(|unit| unit.path == "m")

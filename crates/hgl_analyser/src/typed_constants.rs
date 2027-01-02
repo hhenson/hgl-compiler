@@ -63,10 +63,16 @@ pub(crate) fn of_bound(program: &Program, expression: &Expr) -> Option<ConstantV
     };
     let mut found = Found::default();
     found.body(&demand.program, &body);
-    let Found { reads, calls } = found;
+    let Found {
+        reads,
+        instance_calls,
+    } = found;
     demand.read(
         reads.clone(),
-        calls.into_iter().map(|call| (None, call)).collect(),
+        instance_calls
+            .into_iter()
+            .map(|call| (None, call))
+            .collect(),
     );
     if !demand.is_sound(&reads) {
         return None;
@@ -81,7 +87,7 @@ struct Found {
     /// defaults a call may leave out.
     reads: Vec<Id>,
     /// The calls that an instance answers (GEN-7).
-    calls: Vec<Expr>,
+    instance_calls: Vec<Expr>,
 }
 
 impl Found {
@@ -128,7 +134,7 @@ impl Found {
         }
         self.answers(callee.requirements());
         if !callee.generics().is_empty() || !callee.type_packs().is_empty() {
-            self.calls.push(value.clone());
+            self.instance_calls.push(value.clone());
         }
     }
 
@@ -191,7 +197,12 @@ impl Demand {
                 let rejected = values::type_demanded(&mut self.program, id);
                 let found = self.declared(id);
                 waiting.extend(&found.reads);
-                calls.extend(found.calls.into_iter().map(|call| (Some(id), call)));
+                calls.extend(
+                    found
+                        .instance_calls
+                        .into_iter()
+                        .map(|call| (Some(id), call)),
+                );
                 let reads = found.reads;
                 self.read.insert(id, Read { rejected, reads });
             }
@@ -211,7 +222,7 @@ impl Demand {
                 found.body(&self.program, &lines.as_body());
             }
             waiting.extend(&found.reads);
-            calls.extend(found.calls.into_iter().map(|call| (by, call)));
+            calls.extend(found.instance_calls.into_iter().map(|call| (by, call)));
             if let Some(read) = by.and_then(|by| self.read.get_mut(&by)) {
                 read.reads.extend(found.reads);
             }
