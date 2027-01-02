@@ -20,8 +20,8 @@ use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt, Value,
-    ValueCategory,
+    AnonymousFunction, Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form,
+    LocalId, Stmt, Value, ValueCategory,
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
@@ -192,6 +192,61 @@ pub(crate) fn constant_argument(
     reader.evaluate(calls, argument, &[], Vec::new())
 }
 
+/// [`written_constant`], for a caller that asks no more.
+pub(crate) fn is_written_constant(program: &Program, value: &Expr) -> bool {
+    written_constant(program, value).is_ok()
+}
+
+/// FN-7, FN-14, FN-17: whether an anonymous function closes over no outer
+/// locals, packs or function parameters, and (when called directly in a
+/// constant expression) is a value lambda reading no connections, generic
+/// values or temporal callees.
+fn closed_anonymous_constant(
+    program: &Program,
+    function: &AnonymousFunction,
+    direct: bool,
+) -> bool {
+    if direct && !function.template.value {
+        return false;
+    }
+    if !function.captures.is_empty() || !function.pack_captures.is_empty() {
+        return false;
+    }
+    let mut constant = true;
+    crate::instance_set::walk_nested_calls(&function.body.statements, &mut |part| {
+        if direct {
+            constant &= part.category != ValueCategory::Connection
+                && !matches!(part.kind, ExprKind::GenericValue { .. });
+        }
+        if let Some(callee) = crate::instance_set::called_or_referenced(part) {
+            constant &= !matches!(callee, Callee::Parameter { .. });
+            if direct && let Some((module, at)) = callee.declaration() {
+                constant &=
+                    program.modules[module].declarations[at].kind.role() == Some(Role::Value);
+            }
+        }
+    });
+    constant
+}
+
+/// EXPR-9: whether `expression` reads an ordinary local, parameter or
+/// captured binding, rather than only written constants.
+fn reads_local(expression: &Expr) -> bool {
+    let captures_local = |callee: &Callee| match callee {
+        Callee::Parameter { .. } => true,
+        Callee::Anonymous(function) => !function.captures.is_empty(),
+        _ => false,
+    };
+    let mut local = false;
+    expression.walk(&mut |part| match &part.kind {
+        ExprKind::Local(_) | ExprKind::Narrowed(_) => local = true,
+        ExprKind::Call { callee, .. } => local |= captures_local(callee),
+        ExprKind::StaticCallable(callee) => local |= captures_local(callee),
+        _ => {}
+    });
+    local
+}
+
 /// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
 /// "of literals, enum members, constructors, other constants, and calls of
 /// value functions and operators, and an `if`, on those". One is none that
@@ -232,9 +287,13 @@ fn written_constant(program: &Program, value: &Expr) -> Result<(), Outcome> {
                         program.modules[module].declarations[at].kind.role() == Some(Role::Value);
                 }
                 // A function that a parameter holds is no constant (FN-17);
-                // any other callee here is not settled.
+                // a closed direct value lambda is (FN-7, FN-14); any other
+                // callee here is not settled.
                 None => match callee {
                     Callee::Parameter { .. } => constant = false,
+                    Callee::Anonymous(function) => {
+                        constant &= closed_anonymous_constant(program, function, true);
+                    }
                     _ => supported = false,
                 },
             },
@@ -244,13 +303,7 @@ fn written_constant(program: &Program, value: &Expr) -> Result<(), Outcome> {
                 // FN-14, FN-17: lexical captures and forwarded callables
                 // come from the caller. The lambda's own inputs do not.
                 Callee::Anonymous(function) => {
-                    constant &= function.captures.is_empty();
-                    crate::instance_set::walk_body_calls(&function.body, &mut |part| {
-                        constant &= !matches!(
-                            crate::instance_set::called_or_referenced(part),
-                            Some(Callee::Parameter { .. })
-                        );
-                    });
+                    constant &= closed_anonymous_constant(program, function, false);
                 }
                 _ => supported = false,
             },
@@ -661,18 +714,11 @@ impl<'a> Reader<'a> {
                 return self.read_declaration((module, declaration), None, returned, next, &[]);
             }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
-                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. })
-                    || (self.frame.is_some() && matches!(expression.ty, Type::Set(_))) =>
+                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
             {
                 let parts = parts
                     .iter()
-                    .map(|part| {
-                        let mut value = self.collection_part(part, next, generics)?;
-                        if let Type::Set(member) = &expression.ty {
-                            self.prepare_key(member, &mut value)?;
-                        }
-                        Ok(value)
-                    })
+                    .map(|part| self.collection_part(part, next, generics))
                     .collect::<Result<Vec<_>, Outcome>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
@@ -680,20 +726,19 @@ impl<'a> Reader<'a> {
                     ExprKind::Sequence(parts)
                 }
             }
+            ExprKind::Sequence(parts)
+                if self.frame.is_some() && matches!(expression.ty, Type::Set(_)) =>
+            {
+                let Type::Set(member) = &expression.ty else {
+                    return Err(unread());
+                };
+                ExprKind::Sequence(self.read_set(member, parts, expression.at, next, generics)?)
+            }
             ExprKind::Pairs(entries) if matches!(expression.ty, Type::Dict { .. }) => {
-                let entries = entries
-                    .iter()
-                    .map(|(key, value)| {
-                        let mut key = self.collection_part(key, next, generics)?;
-                        if self.value_calls.is_some()
-                            && let Type::Dict { key: ty, .. } = &expression.ty
-                        {
-                            self.prepare_key(ty, &mut key)?;
-                        }
-                        Ok((key, self.collection_part(value, next, generics)?))
-                    })
-                    .collect::<Result<_, Outcome>>()?;
-                ExprKind::Pairs(entries)
+                let Type::Dict { key, .. } = &expression.ty else {
+                    return Err(unread());
+                };
+                ExprKind::Pairs(self.read_dict(key, entries, expression.at, next, generics)?)
             }
             ExprKind::Construct {
                 module,
@@ -910,6 +955,73 @@ impl<'a> Reader<'a> {
         held.at = expression.at;
         held.ty = expression.ty.clone();
         Ok(held)
+    }
+
+    /// EXPR-9: evaluate each member of a set literal in written order.
+    /// Two written-constant members with the same key fail (ERR-9); a member
+    /// reading a local or ordinary parameter merges with an existing one.
+    fn read_set(
+        &mut self,
+        member: &Type,
+        parts: &[Expr],
+        at: Location,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Vec<Expr>, Outcome> {
+        let unread = || Outcome::Unsupported(at);
+        let mut seen_constants = HashSet::new();
+        let mut held = BTreeMap::new();
+        for part in parts {
+            let mut value = self.collection_part(part, depth, generics)?;
+            self.prepare_key(member, &mut value)?;
+            let mut key = String::new();
+            key_value(&value, &mut key).map_err(|_| unread())?;
+            if !reads_local(part) && !seen_constants.insert(key.clone()) {
+                return Err(Outcome::Failed(part.at));
+            }
+            held.entry(key).or_insert(value);
+        }
+        Ok(held.into_values().collect())
+    }
+
+    /// EXPR-9: evaluate each entry of a dictionary literal in written order.
+    /// When running with value calls, two written-constant keys with the same
+    /// identity fail (ERR-9), while a key reading a local or ordinary
+    /// parameter keeps the last value written for that key.
+    fn read_dict(
+        &mut self,
+        key_ty: &Type,
+        entries: &[(Expr, Expr)],
+        at: Location,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Vec<(Expr, Expr)>, Outcome> {
+        if self.value_calls.is_none() {
+            return entries
+                .iter()
+                .map(|(key, value)| {
+                    Ok((
+                        self.collection_part(key, depth, generics)?,
+                        self.collection_part(value, depth, generics)?,
+                    ))
+                })
+                .collect();
+        }
+        let unread = || Outcome::Unsupported(at);
+        let mut seen_constants = HashSet::new();
+        let mut held = BTreeMap::new();
+        for (key_expr, val_expr) in entries {
+            let mut key = self.collection_part(key_expr, depth, generics)?;
+            self.prepare_key(key_ty, &mut key)?;
+            let value = self.collection_part(val_expr, depth, generics)?;
+            let mut text = String::new();
+            key_value(&key, &mut text).map_err(|_| unread())?;
+            if !reads_local(key_expr) && !seen_constants.insert(text.clone()) {
+                return Err(Outcome::Failed(key_expr.at));
+            }
+            held.insert(text, (key, value));
+        }
+        Ok(held.into_values().collect())
     }
 
     /// TYPE-1, TYPE-8: insertion can fail even when nothing reads the

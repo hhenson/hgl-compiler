@@ -42,6 +42,20 @@ pub(crate) fn up<'a>(
     }
 }
 
+/// The enclosing frames alone, for [`Reach`](crate::beyond::Reach) to read an outside
+/// dictionary.
+pub(crate) fn around(host: Lower<'_>) -> Up<'_> {
+    Up {
+        host,
+        parent: None,
+        splits: &[None; MOST_SPLITS],
+        slots: &[],
+        valid: 0,
+        started: crate::NEVER,
+        stops: false,
+    }
+}
+
 /// A hint belongs to one live child.
 pub(crate) fn find(plan: &Plan, region: &mut Frame, at: Time, hint: Hint) -> Found {
     let mut found = Found::Nothing;
