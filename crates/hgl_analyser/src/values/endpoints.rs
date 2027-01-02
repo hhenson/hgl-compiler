@@ -301,11 +301,21 @@ if only.sequence() && only.view().entries().next().is_none());
         }) {
             return self.packed_endpoint(operation, at, arguments.iter().take(most));
         }
+        // END-11: `invalidate` takes a place in `out` too. Keep output
+        // places on their own path, which distinguishes atomic and reference
+        // results and the hook lifecycle.
+        if operation == EndpointOperation::Invalidate
+            && let [only] = arguments.as_slice()
+            && let Some(found) = self.invalidated_place(only)
+        {
+            return found;
+        }
         // TIME-9, END-8: "A child of a collection is an endpoint whether
         // or not it is valid: `valid`, `modified`, `delta_value` and
         // `last_modified` take it, and `all_valid` where it is a
         // collection". It is given alone; `is_active`, `activate` and
-        // `passivate` "operate on direct temporal inputs".
+        // `passivate` "operate on direct temporal inputs". An input child
+        // given to `invalidate` is read-only (FN-15).
         if let [only] = arguments.as_slice()
             && matches!(
                 operation,
@@ -314,6 +324,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     | EndpointOperation::Modified
                     | EndpointOperation::DeltaValue
                     | EndpointOperation::LastModified
+                    | EndpointOperation::Invalidate
             )
         {
             let reported = self.results.diagnostics.len();
@@ -325,13 +336,6 @@ if only.sequence() && only.view().entries().next().is_none());
                 self.check_child_all_valid(&read.0);
                 return read;
             }
-        }
-        // END-11: `invalidate` takes a place in `out` too.
-        if operation == EndpointOperation::Invalidate
-            && let [only] = arguments.as_slice()
-            && let Some(found) = self.invalidated_place(only)
-        {
-            return found;
         }
         let inputs: Option<Vec<LocalId>> = if arguments.is_empty() || most == 0 {
             None
@@ -795,8 +799,9 @@ if only.sequence() && only.view().entries().next().is_none());
     }
 
     /// The endpoint an argument of an endpoint operation names: a
-    /// temporal parameter of the node, or its injected `out`. Any other
-    /// is reported (`endpoint.argument`).
+    /// temporal parameter of the node, or its injected `out`. An input given
+    /// to `invalidate` is `binding.immutable` (FN-15); any other argument that
+    /// fits neither is reported (`endpoint.argument`).
     fn endpoint_named(
         &mut self,
         operation: EndpointOperation,
@@ -808,8 +813,8 @@ if only.sequence() && only.view().entries().next().is_none());
             operation,
             EndpointOperation::Activate | EndpointOperation::Passivate
         );
-        // END-4: invalidate clears this node's own output. A direct
-        // input, including a ref input, is another node's endpoint.
+        // END-11: invalidate clears this node's own output. A direct input,
+        // including a ref input, is read-only (FN-15).
         let output_only = operation == EndpointOperation::Invalidate;
         match local {
             Some(local)
@@ -822,6 +827,12 @@ if only.sequence() && only.view().entries().next().is_none());
                 Some(local)
             }
             _ => {
+                // This is already an endpoint; rejecting mutation does not read
+                // its payload as well, notably for ref (ERR-9).
+                if output_only && local.is_some_and(|local| self.is_temporal_input(local)) {
+                    self.invalidate_input(node.at());
+                    return None;
+                }
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::ENDPOINT_ARGUMENT,
@@ -838,11 +849,6 @@ if only.sequence() && only.view().entries().next().is_none());
                     },
                     if output_only { "END-4" } else { "TIME-9" },
                 ));
-                // This is already an endpoint; rejecting mutation does
-                // not read its payload as well, notably for ref (ERR-9).
-                if output_only && local.is_some_and(|local| self.is_temporal_input(local)) {
-                    return None;
-                }
                 // A pack, or a slice of one (FN-19d), has no value to read.
                 if self.pack_named(node.view()).is_some() {
                     return None;
