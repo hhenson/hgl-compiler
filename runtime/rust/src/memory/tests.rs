@@ -60,6 +60,16 @@ mod values {
         DROPPED.take()
     }
 
+    #[test]
+    fn scratch_freed_read() {
+        let ptr = Box::into_raw(Box::new(42_i64));
+        // SAFETY: intentionally reading freed memory for Miri scratch verification (#3003).
+        unsafe {
+            drop(Box::from_raw(ptr));
+            let _ = std::hint::black_box(*ptr);
+        }
+    }
+
     /// A value whose `drop` is heard, and panics if it is negative.
     pub struct Loud(pub i64);
     impl Drop for Loud {
