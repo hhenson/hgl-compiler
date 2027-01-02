@@ -2112,7 +2112,7 @@ impl InstanceWalk<'_> {
             Option<crate::TestCandidateScope>,
         ),
         given: (&[Argument], &[hir::TypePackArgument]),
-        laws: Option<&[(Location, Callee)]>,
+        laws: Option<&[LawAnswer]>,
         diagnostics: &mut Diagnostics,
     ) -> bool {
         let program = self.program;

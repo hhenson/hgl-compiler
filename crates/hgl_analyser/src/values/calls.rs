@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         signature: &Signature,
         given: Option<&CallArguments>,
-        (sources, faulty, braces_only): (&[Option<SourceUse>], bool, bool),
+        (sources, faulty, braces_only): (&[Option<super::Written<'_>>], bool, bool),
         reported: usize,
         found: &mut [Option<Argument>],
     ) -> (Vec<(usize, SourceUse)>, bool) {

@@ -1105,7 +1105,7 @@ impl<'a> Defaults<'a> {
         (default, own, carry_path): (&'a hir::DefaultExpr, &[Location], bool),
         (specialized, used, path, mut applied): (
             hir::DefaultExpr,
-            DefaultUse,
+            usize,
             Rc<MakingPath>,
             Vec<Made>,
         ),

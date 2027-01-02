@@ -72,7 +72,7 @@ fn collect_parameters(value: &ConstantValue, found: &mut HashSet<Location>) {
         }
         ConstantValue::Boxed(_, inner, _)
         | ConstantValue::BoxRead(_, inner)
-        | ConstantValue::Compared(inner)
+        | ConstantValue::Compared(inner, _)
         | ConstantValue::PackKeyMembership { key: inner, .. }
         | ConstantValue::Unary(_, inner)
         | ConstantValue::Field(inner, _, _)
