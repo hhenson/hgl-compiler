@@ -136,12 +136,13 @@ parser = "lines"
 needs = ["tool:cargo", "tool:git"]
 
 # The checks that only read source files (#5594). They use no crate of the compiler, so a wrong
-# table or a file that is too long is reported in seconds. Each step that compiles the compiler
-# needs this one. It has no `on` and no `paths`, as a step whose need did not run does not run
-# either. In the build of a landing group it passes and tests nothing (owner, 31 December 2026).
+# table or a file that is too long is reported in seconds. Each test-pack build needs this one.
+# Single changes and landing groups only compile during the owner's pause (2 January 2027):
+# afterwards remove `on` here and add `needs = ["step:source-checks"]` to `clippy`.
 [[step]]
 name = "source-checks"
 compile = "check"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = '''
 set -eu
 if git log -1 --format=%s | grep -q '^Batch: merge #'; then
@@ -178,6 +179,7 @@ patterns = { error = ['^Diff in (?P<file>.+?):(?P<line>\d+):'] }
 # would share the build scripts and the procedural macros alone. One group would also make the
 # two steps wait for each other, and the code behind `nightly`, `probe` and `table-reads` would
 # have no lint.
+# Restore `needs = ["step:source-checks"]` after the 2 January 2027 pause.
 [[step]]
 name = "clippy"
 compile = "check"
@@ -189,7 +191,6 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
-needs = ["step:source-checks"]
 
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.

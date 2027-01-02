@@ -366,7 +366,8 @@ a planned test has no result at its limit of seven minutes (#5877).
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime, set `OCCASION` in `crates/hgl_build_tool/src/pr_steps.rs`
 and the `on` of `runtime-changed-test` back to `pull-request`, and do the same
-in `list_checks.rs`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+in `list_checks.rs`. Also remove `on` from `source-checks` and add
+`needs = ["step:source-checks"]` back to `clippy` in `recipe.toml`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
 source steps or the engine's tests in `inert`. This copies the limits, filters
 and commands from the full steps and changes the trigger, archive, flags and

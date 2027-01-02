@@ -199,7 +199,7 @@ fn variants(input: &str, names: &[&str]) -> Result<String> {
             } else if line == "set -eu" {
                 group_pack()
             } else if line.starts_with("needs = ") {
-                // `source-checks` runs for each trigger, so it has no copy for pull requests.
+                // `source-checks` has no copy for pull requests; every test-pack producer shares it.
                 line.replace("step:", "step:pr-")
                     .replace("step:pr-source-checks", "step:source-checks")
             } else {
