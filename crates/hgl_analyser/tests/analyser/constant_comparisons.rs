@@ -792,7 +792,8 @@ const L: list<i64> = [1]
 /// different sizes. Where one in scope may, the comparison has no value, and is
 /// no guess from their lengths. Two of one size have theirs, but for those that
 /// an `eq_` takes, or a `ne_` for `!=`: the compiler works out none that one of
-/// these decides, and `!=` is then no negation of `==` (OPS-12).
+/// these decides, and `!=` is then no negation of `==` (OPS-12). An `eq_` of two
+/// lists that needs a further argument takes none of them (GEN-6f, #5792).
 #[test]
 fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let unknown = &["type/generic.argument_constant"][..];
@@ -800,6 +801,8 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let compare = "compare_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> CmpResult => .greater";
     let equal = "eq_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => true";
     let equal_lists = "eq_(lhs: list<i64>, rhs: list<i64>) -> bool => false";
+    let needs_more = "eq_(lhs: list<i64>, rhs: list<i64>, forced: bool) -> bool => forced";
+    let has_default = "eq_(lhs: list<i64>, rhs: list<i64>, forced: bool = true) -> bool => forced";
     let unequal_lists = "ne_(lhs: list<i64>, rhs: list<i64>) -> bool => true";
     let unequal_sizes = "ne_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => false";
     let unequal_structs = "ne_(lhs: Cell, rhs: Cell) -> bool => true";
@@ -811,6 +814,8 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
         (equal, "ONE == TWO", unknown),
         (equal_lists, "L == L", unknown),
         (equal_lists, "S == S", none),
+        (needs_more, "L == L", none),
+        (has_default, "L == L", unknown),
         (unequal_lists, "L != L", unknown),
         (unequal_lists, "L == L", none),
         (unequal_sizes, "ONE != TWO", unknown),

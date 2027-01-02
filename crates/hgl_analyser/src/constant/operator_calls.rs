@@ -1160,7 +1160,8 @@ fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
 fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
     let compared = Some(Shape::Collection(constructor));
     comparison_operators(program, BinaryOperator::NotEqual, true).any(|operator| {
-        (outside_core(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+        (outside_core(program, operator).iter())
+            .any(|&id| takes_two(program, operator, id, compared))
     })
 }
 
