@@ -24,7 +24,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Side, Spot, Stamped, Stored};
+use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, NEVER, Out, Stamp, Time, Write};
@@ -32,11 +32,18 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
 mod forms;
+mod nullable;
 mod rolled;
+mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
+pub use nullable::{
+    NullChange, OrNull, PartsOrNull, all_valid_or_null, forwarded_or_null, given_or_null, is_null,
+    null, present, present_forwarded, read_or_null,
+};
 pub use rolled::Rolled;
+pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -188,8 +195,11 @@ impl<P: SnapshotParts> Out<'_, InPlace<P>> {
     /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
     /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
-        self.save_part(|old, whole, part| old.0.snapshot_part(whole.inside().parts(), part));
-        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
+        let whole = self.inside_saving_parts(
+            |old| InPlace(old.0.snapshot_parts()),
+            |old, whole, part| old.0.snapshot_part(whole.inside().parts(), part),
+        );
+        &mut whole.0
     }
 }
 
@@ -799,7 +809,8 @@ pub fn all_valid(input: &impl Seen) -> bool {
 }
 
 /// TIME-1, TIME-9. The read of `part`, a nullable part of `parent`. One that is not valid
-/// is null where `all_valid` of the parent admits it, and `None` where nothing does.
+/// is null where `all_valid` of the parent admits it, and `None` where nothing does. This is
+/// for a read that a guard admits: any other takes the value of the part alone.
 pub fn optional<T: Stored + Clone>(
     parent: &impl Seen,
     part: In<'_, Option<T>>,
@@ -929,41 +940,87 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
         }
     }
 
-    /// Whether the publication meets the written expectation.
-    pub fn meets(&self, expected: &Self) -> bool {
-        if expected.change.is_some() {
-            self.change == expected.change
+    /// The publication without the whole value: all that a comparison of two recordings
+    /// reads (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+            valid: self.valid.clone(),
+            names: PhantomData,
+        }
+    }
+
+    /// Whether the publication meets the written expectation, each number `within`
+    /// the tolerance (TST-4).
+    pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
+        if let Some(change) = &expected.change {
+            let seen = self.change.as_ref();
+            seen.is_some_and(|seen| P::close_change(seen, change, D::NAMES, within))
+        } else if let Some(held) = &expected.held {
+            let seen = self.held.as_ref();
+            seen.is_some_and(|seen| seen.near(held, D::NAMES, within))
         } else {
-            self.held == expected.held
+            self.held.is_none()
         }
     }
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
+        match self.texts() {
+            (Some(change), held) => crate::collections::holding(change, held),
+            (None, held) => held.unwrap_or_default(),
+        }
+    }
+
+    /// The text of the change, and that of the whole, where each is there.
+    fn texts(&self) -> (Option<String>, Option<String>) {
         let held = self.held.as_ref().map(|value| value.told(D::NAMES));
-        let Some(change) = &self.change else {
-            return held.unwrap_or_default();
-        };
-        let delta = match P::describe_change(change, D::NAMES, true, &self.valid) {
-            Moved::Given(text) => text,
-            _ => format!("delta<{}>()", D::NAMES.ty),
-        };
-        crate::collections::holding(delta, held)
+        let change = self.change.as_ref().map(|change| {
+            match P::describe_change(change, D::NAMES, true, &self.valid) {
+                Moved::Given(text) => text,
+                _ => format!("delta<{}>()", D::NAMES.ty),
+            }
+        });
+        (change, held)
     }
 
     /// CEVAL-4. Observe all the result wires together at recorder rank.
     pub fn record(wiring: &mut crate::Wiring, wires: P::Wires) {
-        let result = wiring.node::<RecordParts<P, D>>((), (wires,));
-        wiring.result(result);
+        record::<Self>(wiring, wires);
     }
 }
 
-struct RecordParts<P, D>(PhantomData<crate::replay::Of<P, D>>);
-registered! {
-    [P: EntryParts, D: Described] RecordParts<P, D> { Self(marker) }
+/// The record of a result that has parts, made of the views of these.
+trait Observed: Stored + Default {
+    /// The parts of the result.
+    type Parts: Placed;
+
+    /// What they published in this cycle (TST-16).
+    fn observed(views: &<Self::Parts as Placed>::Views<'_>) -> Self;
 }
 
-impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
+impl<P: EntryParts, D: Described> Observed for PartsRecord<P, D> {
+    type Parts = P;
+
+    fn observed(views: &P::Views<'_>) -> Self {
+        Self::observed(views)
+    }
+}
+
+/// Adds the node that records the parts `wires` as an `R`, and gives that as the result.
+fn record<R: Observed>(wiring: &mut crate::Wiring, wires: <R::Parts as Placed>::Wires) {
+    let result = wiring.node::<RecordParts<R>>((), (wires,));
+    wiring.result(result);
+}
+
+struct RecordParts<R>(PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] RecordParts<R> { Self(marker) }
+}
+
+impl<R: Observed> crate::Piece for RecordParts<R> {
     const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
         name: "record",
         at: crate::Place {
@@ -972,8 +1029,8 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
         },
     };
     type Consts = ();
-    type In = (Group<P>,);
-    type Out = PartsRecord<P, D>;
+    type In = (Group<R::Parts>,);
+    type Out = R;
 
     fn init(_: &()) -> Result<Self, crate::Fault> {
         Ok(Self(PhantomData))
@@ -982,12 +1039,12 @@ impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
     fn run(
         &mut self,
         _: &(),
-        (parts,): (P::Views<'_>,),
-        out: &mut Out<'_, Self::Out>,
+        (parts,): (<R::Parts as Placed>::Views<'_>,),
+        out: &mut Out<'_, R>,
         _: &mut crate::Cx<'_>,
     ) -> Result<(), crate::Fault> {
         if parts.modified() {
-            out.write(PartsRecord::<P, D>::observed(&parts));
+            out.write(R::observed(&parts));
         }
         Ok(())
     }

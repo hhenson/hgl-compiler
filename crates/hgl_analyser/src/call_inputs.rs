@@ -458,7 +458,7 @@ pub fn keyed_map_call<'e>(
                 .then_some((argument, function))
         })
         && (matches!(call.expected, Some(Type::Dict { .. }))
-            || matches!(call.expected, None | Some(Type::Unknown))
+            || matches!(call.expected, None | Some(Type::Unknown | Type::Hole))
                 && deferred_map_splits_dictionary(arguments, &function.parameters))
     {
         // The checker can defer a forwarded function argument before the
@@ -1017,9 +1017,10 @@ fn default_for_parameter<'p>(
             type_packs: callee.type_packs(),
             test_candidates: callee.test_candidates(),
         };
-        // TST-1: the default is part of the function a test calls, so its
-        // calls select among the candidates of the module's tests too.
-        if (given.tests_view(default).is_some()
+        // TST-1: the calls of a default that a test writes select among the
+        // candidates of the module's tests.
+        let in_tests = |owner| given.tests_view(program, owner, default).is_some();
+        if (callee.declaration().is_some_and(in_tests)
             || !callee.generics().is_empty()
                 && (default.needs_contextual_specialization(&parameter.ty) || names_generics()))
             && let Some(owner) = callee.declaration()
@@ -1139,6 +1140,7 @@ fn may_hold_dynamic_key(ty: &Type) -> bool {
                     | Type::Parameter { .. }
                     | Type::PackMember { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|_| false,

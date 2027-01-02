@@ -19,6 +19,7 @@
 //!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
 //!   `capture` in `graphs::captures`. What a graph does with the run's
 //!   store is in `graphs::store`.
+//! - `homes`: the crate in which each function is written.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
 //!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
@@ -30,8 +31,10 @@
 //!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
 //!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
-//! - `reasons`: the named refusals. `graphs.rs` refuses with them alone, but for what
-//!   its submodules give it as text.
+//! - `reasons`: the named refusals. `graphs`, `graphs::loops`, `graphs::test_body`,
+//!   `nodes::capabilities`, `nodes::parts` and `nodes::values` refuse with them alone, but
+//!   for what the other submodules give as text, and `program` refuses with one what no crate
+//!   can hold.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
@@ -39,7 +42,9 @@
 
 mod collections;
 mod composites;
+mod designations;
 mod graphs;
+mod homes;
 mod names;
 mod natives;
 mod nodes;
@@ -57,23 +62,9 @@ use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
-use hgl_lower::instances::CallableLimits;
 
 /// The name `--target` takes for this target.
 pub const TARGET: &str = "hgl-rust";
-
-/// FN-17: the bounds on copied callable bodies. They are the hgraph target's,
-/// so that `check` and `test` accept the same programs on both.
-pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
-    size: 200_000,
-    total: 2_000_000,
-    depth: 512,
-    growth: 64,
-};
-
-/// CTRL-5: the passes of loops that return that one graph may hold, the hgraph
-/// target's too.
-pub const RETURNING_PASSES: usize = 128;
 
 /// The codes of this target's own diagnostics, which are local to the compiler.
 pub mod codes {
@@ -170,7 +161,7 @@ impl Test {
 
 /// Writes the lowered program as Rust.
 ///
-/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
+/// `lowered` is made under the limits that its caller gives ([`Lowered::limits`]). Each
 /// form that is not written is reported to `diagnostics` where it stands, and
 /// blocks the tests that reach it. One in a function of core is reported at the
 /// call that a program or a test of core makes (UNIT-11).

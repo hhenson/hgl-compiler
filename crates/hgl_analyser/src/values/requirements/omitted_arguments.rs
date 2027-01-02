@@ -119,8 +119,9 @@ impl Typer<'_> {
                 if held.contains(&generics[index].at) {
                     return None;
                 }
-                let default = defaults.get(index)?.as_ref()?;
-                let argument = defaulted_argument(self, default.clone(), index, &own, found);
+                let default = defaults.get(index)?.clone()?;
+                let default = (default, declaration.typing_owner());
+                let argument = defaulted_argument(self, default, index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -385,11 +386,15 @@ impl Typer<'_> {
                 }
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
-                // A pending view can still bind this slot before a default.
-                if any.iter().any(|term| {
-                    self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, found, index)
-                }) {
+                // A pending view can still bind this slot before a default,
+                // unless it only tests that default (GEN-6f.3).
+                let tested = quantifiers::tests_default(program, declaration, generic);
+                if !tested
+                    && any.iter().any(|term| {
+                        self.witness_can_supply_value(term, generics, index)
+                            && !witnesses.membership_rules_out_binding(term, found, index)
+                    })
+                {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);
@@ -397,7 +402,8 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
+                let argument =
+                    defaulted_argument(self, (read.constant, read.writer), index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };

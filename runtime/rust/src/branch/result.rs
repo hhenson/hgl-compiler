@@ -14,12 +14,12 @@ use std::any::Any;
 
 use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
-use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
-use crate::memory::{Side, Spot};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Side, Touched};
+use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
-use crate::wiring::{Connection, Sources};
+use crate::wiring::{Connection, Signal, Sources};
 use crate::{CapturedError, Dict, In, Outcome};
 
 /// What one walk changed in the host's output. It is `pub` only because
@@ -279,8 +279,9 @@ mod scalars {
     }
     crate::roles!(role);
 }
-// TYPE-9. The last two are the value of an `atomic` composite.
+// TYPE-12, TYPE-9. The last two are the value of an `atomic` composite.
 wholes!(
+    [] Signal,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
     [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,
@@ -299,7 +300,10 @@ macro_rules! dictionaries {
                 entering: bool,
                 out: &mut Out<'_, Self>,
             ) -> bool {
-                out.$retain(input, ticked, entering) == News::Keys
+                let news = out.$retain(input, ticked, entering);
+                // TYPE-9. A null that the branch gives is one here.
+                out.retain_null(input);
+                news == News::Keys
             }
 
             fn lose(out: &mut Out<'_, Self>) -> bool {
@@ -316,6 +320,7 @@ dictionaries!(
 impl<K: Key> Single for Set<K> {
     fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
         out.retain_set(input, entering);
+        out.retain_null(input);
         false
     }
 }

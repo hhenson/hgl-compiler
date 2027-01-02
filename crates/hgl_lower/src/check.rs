@@ -49,7 +49,7 @@
 //! broken rule; `cargo test --workspace` runs the check over every
 //! fixture and golden. A release build checks nothing.
 
-use hgl_analyser::EndpointShapes;
+use hgl_analyser::{EndpointShapes, Program, Type};
 use std::fmt;
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};
@@ -345,6 +345,35 @@ pub(crate) fn debug_graph(value: &Graph, site: &Site) {
                 .graph(value)
         });
     }
+}
+
+/// TYPE-3: whether a struct `of` may stand where a `wanted` is expected: it is
+/// one, or inherits from it. Any other pair of types is for the checker of the
+/// converted value, which has no program to ask for the parents.
+pub(crate) fn widens(program: &Program, of: &Type, wanted: &Type) -> bool {
+    use hgl_analyser::NamedKind;
+    let is_struct = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    };
+    !is_struct(of)
+        || !is_struct(wanted)
+        || of == wanted
+        || crate::types::inherits(program, of, wanted)
+}
+
+/// In a debug build, panics where a struct is converted to one that is not its
+/// parent.
+pub(crate) fn debug_widening(program: &Program, of: &Type, wanted: &Type) {
+    debug_assert!(
+        widens(program, of, wanted),
+        "{of:?} does not inherit from {wanted:?}"
+    );
 }
 
 fn fail(checked: Result<(), Vec<Violation>>, printed: impl FnOnce() -> String) {
@@ -1120,7 +1149,10 @@ fn stages(code: Code, body: &crate::nodes::Stages) -> Result<(), &'static str> {
 // TYPE-8, CTRL-10, TIME-3. Only an unresolved condition can still be open.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(value.ty, Type::Unknown | Type::Scalar(Scalar::Bool))
+    matches!(
+        value.ty,
+        Type::Unknown | Type::Hole | Type::Scalar(Scalar::Bool)
+    )
 }
 
 /// What the code of a hook or of a default reads by index: each has locals
@@ -1302,6 +1334,7 @@ fn block(
                 }
             }
             StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
+            StatementKind::Designate { .. } => return Err("a designation has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1343,6 +1376,7 @@ fn open_type(ty: &hgl_analyser::Type) -> bool {
     matches!(
         ty,
         Type::Unknown
+            | Type::Hole
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::Scalar(Scalar::Any)
@@ -1474,7 +1508,7 @@ fn expression(
     evaluating: bool,
 ) -> Result<bool, &'static str> {
     use crate::code::{self, Constant, Taken, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{NamedKind, Scalar, Type, hir::Value as Literal};
     let mut exits = false;
     let child = |part: &code::Value| expression(code, part, evaluating);
     let boolean = Type::Scalar(Scalar::Bool);
@@ -1543,7 +1577,19 @@ fn expression(
                 Type::Result { value, error } => **error == Type::Error && **value == of.ty,
                 _ => false,
             };
-            if !numeric && !boxed && !wrapped {
+            // TYPE-3: a struct given where its parent is expected. Whether it
+            // is its parent is asked as it is lowered ([`debug_widening`]).
+            let inherited = of.ty != value.ty
+                && [&of.ty, &value.ty].into_iter().all(|ty| {
+                    matches!(
+                        ty,
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        }
+                    )
+                });
+            if !numeric && !boxed && !wrapped && !inherited {
                 return Err("invalid widening");
             }
             exits |= child(of)?;

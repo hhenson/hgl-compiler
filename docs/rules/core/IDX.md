@@ -110,6 +110,12 @@ hgraph: done
 
 - Reads each property in UTC, in the value's zone or as written, and ticks with the input (#2499). Tests: `date_parts`, `demo.date_parts`.
 
+hgl-rust: partial
+
+- A property of a connection is read at each tick, a `datetime` in UTC, and equal reads are one node (FN-3, #5311).
+- One of an ordinary value is read in value code (#5306).
+- Left: a value with a zone.
+
 ## IDX-9
 
 analyser: done
@@ -133,5 +139,5 @@ hgl-rust: partial
 - Value code slices a `str` and a `bytes`. Over a connection `slice(text, 0, 1)` takes its
   ends, its step and `closed` as settings. Tests: `hgl_value_rules` against the cases of
   `slices_tests.cpp`, `a_slice_takes_its_ends`.
-- Left: a slice of a list, whose walk is written and whose entries core takes by a list
-  comprehension (#5306), and a lifted slice with an end of `i64?` (#5517).
+- A slice of a list is core's own, which takes the entries by a list comprehension (#5306).
+- Left: a lifted slice with an end of `i64?` (#5517).

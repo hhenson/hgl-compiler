@@ -17,11 +17,12 @@ use hgl_analyser::hir::ErrorPart;
 use hgl_diagnostics::Location;
 use hgl_lower::code::{ResultOp, Taken, Value};
 
-use super::Writer;
 use super::repr::Repr;
+use super::{Inside, Writer};
 use crate::composites::{ERROR, OUTCOME};
 use crate::graphs::STR;
 use crate::program::place;
+use crate::reasons;
 
 /// ERR-4. The method of the engine that reads `part`.
 pub(crate) fn part_method(part: ErrorPart) -> &'static str {
@@ -102,6 +103,11 @@ impl Writer<'_> {
                 }
                 format!("{}.publications()", self.locals[*local])
             }
+            // TST-4. The writer of the test has the runs that it compares.
+            ResultOp::Compared(of) => match (self.nested.as_mut(), value.expression()) {
+                (Some(nested), Some(source)) => (**nested)(Inside::Compared(source, of), depth),
+                _ => self.missing_for(value.at, &reasons::TYPED_VALUE, None),
+            },
             // END-3, END-9, ERR-14. Only the plain form propagates a
             // missing change. A result place keeps it for the caller.
             ResultOp::Arrival(local) | ResultOp::Departure(local) => {
@@ -114,6 +120,17 @@ impl Writer<'_> {
                 let at = place(self.lowered, self.module, value.at);
                 let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                 if checked {
+                    // TYPE-11, TYPE-16g. What arrived is the change of the window, which a null
+                    // is too. What left is a value, whose null is no change.
+                    let held = match self.bindings[*local].ty.omission_removed() {
+                        Type::RollingWindow { value, .. }
+                            if matches!(op, ResultOp::Departure(_)) =>
+                        {
+                            (**value).clone()
+                        }
+                        window => Type::delta(window.clone()),
+                    };
+                    let read = self.widened(read, &held, value);
                     format!("{OUTCOME}::from({read})")
                 } else {
                     format!("{read}?")

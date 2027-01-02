@@ -54,6 +54,23 @@ pub fn with_core(
     parsed
 }
 
+/// Parses `text`, which starts `module m`, once and analyses it twice into one
+/// sink (ERR-9). After each reading the report with `code` is the only one,
+/// and `check` is given module `m` and the number of the reading.
+pub fn read_twice(text: &str, code: &str, mut check: impl FnMut(&hgl_analyser::Module, usize)) {
+    let mut diagnostics = Diagnostics::new();
+    let parsed = with_core(&mut SourceMap::new(), text, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for read in 1..=2 {
+        let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+        let codes: Vec<&str> = (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "read {read}: {text}");
+        check(program.module("m").expect("the module exists"), read);
+    }
+}
+
 /// [`with_core`] for a program of several files, each a name and its text,
 /// which parses. Core's files are marked as the compiler's own.
 pub fn files_with_core(
@@ -198,6 +215,13 @@ pub struct Finding {
     pub related: Vec<hgl_diagnostics::Related>,
 }
 
+impl Finding {
+    /// Whether it is among those of [`Checked::judging`].
+    fn judges(&self) -> bool {
+        self.rule != "GEN-16i"
+    }
+}
+
 /// What the compiler makes of a program.
 pub struct Checked {
     /// The analysed program.
@@ -244,9 +268,7 @@ impl Checked {
     /// body does not use, or uses with an option the test is about.
     /// `requirement_matches_body.rs` tests the warnings.
     pub fn judging(&self) -> impl Iterator<Item = &Finding> {
-        self.findings
-            .iter()
-            .filter(|finding| finding.rule != "GEN-16i")
+        self.findings.iter().filter(|finding| finding.judges())
     }
 
     /// [`Checked::summary`] of [`Checked::judging`].
@@ -647,6 +669,19 @@ fn check_configured(
 /// `local:category/code`, as in [`Checked::summary`].
 #[track_caller]
 pub fn marked(files: &[(&str, &str)]) -> Checked {
+    marked_among(files, |_| true)
+}
+
+/// As [`marked`], of the findings of [`Checked::judging`] alone: a stub that
+/// states a requirement its body does not use needs no mark for it.
+#[track_caller]
+pub fn marked_judging(files: &[(&str, &str)]) -> Checked {
+    marked_among(files, Finding::judges)
+}
+
+/// [`marked`], of the findings that `counts` holds of.
+#[track_caller]
+fn marked_among(files: &[(&str, &str)], counts: impl Fn(&Finding) -> bool) -> Checked {
     let mut wanted: Vec<String> = Vec::new();
     for (name, text) in files {
         for (index, line) in split_lines(text).into_iter().enumerate() {
@@ -662,6 +697,7 @@ pub fn marked(files: &[(&str, &str)]) -> Checked {
     let mut found: Vec<String> = checked
         .findings
         .iter()
+        .filter(|finding| counts(finding))
         .map(|finding| {
             // `file:line:column`: the marks give no column.
             let (line, _) = finding.at.rsplit_once(':').expect("a position");
@@ -755,7 +791,26 @@ pub fn visit_selected(
     function: &str,
     mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
 ) {
-    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+    visit_selected_of(&checked.program, body(checked, function), &mut visit);
+}
+
+/// The same for the body of each instance of `function` of module `m`.
+pub fn visit_selected_in_instances(
+    checked: &Checked,
+    function: &str,
+    mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    each_instance_body(checked, function, &mut |program, body| {
+        visit_selected_of(program, body, &mut visit);
+    });
+}
+
+fn visit_selected_of(
+    program: &Program,
+    body: &Body,
+    visit: &mut dyn FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    walk_statement_nodes(&body.statements, &mut |node| {
         let Node::Expression(Expr {
             kind:
                 ExprKind::Call {
@@ -773,7 +828,7 @@ pub fn visit_selected(
         else {
             return;
         };
-        let unit = &checked.program.modules[*module];
+        let unit = &program.modules[*module];
         let Detail::Callable(signature) = &unit.details[*declaration] else {
             return;
         };

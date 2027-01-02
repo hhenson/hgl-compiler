@@ -10,6 +10,11 @@ use crate::common;
 use common::{Checked, check, example_modules, marked};
 
 use hgl_analyser::hir::{Bind, ExprKind, Stmt};
+use hgl_analyser::{
+    Argument, Constant, ConstantValue, Program, Scalar, ServiceInstances, Type, analyse,
+};
+use hgl_diagnostics::Diagnostics;
+use hgl_source::SourceMap;
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -234,6 +239,336 @@ run strategy()
 "#,
         ),
     ]);
+}
+
+/// An application named `name` whose one `bind` leaves out the arguments of
+/// `adaptor`, a generic adaptor of the module `m`.
+fn app_binds_open(name: &str, adaptor: &str) -> String {
+    format!(
+        "application {name}\nuse m as m\nfn strategy() -> i64 => 1\n\
+         bind m::{adaptor}\nrun strategy()\n"
+    )
+}
+
+/// An application whose one `bind` leaves out the arguments of `adaptor`, a
+/// generic adaptor of the module `m`.
+fn binds_open(adaptor: &str) -> String {
+    app_binds_open("live", adaptor)
+}
+
+/// The one `bind` of `application` with `arguments`, where it is admitted.
+fn applied_in(
+    program: &Program,
+    application: &str,
+    arguments: &[Argument],
+    sink: &mut Diagnostics,
+) -> Option<Bind> {
+    let index = (program.modules.iter())
+        .position(|module| module.path == application)
+        .expect("the application exists");
+    program.applied_bind(index, 0, arguments, sink)
+}
+
+/// The one `bind` of [`binds_open`] with `arguments`, where it is admitted.
+fn applied(program: &Program, arguments: &[Argument], sink: &mut Diagnostics) -> Option<Bind> {
+    applied_in(program, "live", arguments, sink)
+}
+
+/// The type `scalar` and the constant `number`, as generic arguments.
+fn type_and_number(scalar: Scalar, number: i64) -> [Argument; 2] {
+    let constant = Constant {
+        text: number.to_string(),
+        value: ConstantValue::Int(number),
+    };
+    [
+        Argument::Type(Type::Scalar(scalar)),
+        Argument::Constant(constant),
+    ]
+}
+
+/// The code of each report.
+fn codes(diagnostics: &Diagnostics) -> Vec<&str> {
+    (diagnostics.as_slice().iter())
+        .map(|report| report.code.as_str())
+        .collect()
+}
+
+/// SVC-35, SVC-42 and ERR-9: what an open `bind` does not admit is
+/// refused each time it is asked, into a sink that has the report too, and
+/// is told once.
+#[test]
+fn an_open_bind_refuses_the_same_arguments_each_time() {
+    let module = r#"module m
+export subscribe keyed<K>(symbol: K) -> i64
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
+"#;
+    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("keying"))]);
+    let float = [Argument::Type(Type::Scalar(Scalar::F64))];
+    let mut sink = Diagnostics::new();
+    for ask in 1..=2 {
+        let bind = applied(&checked.program, &float, &mut sink);
+        assert!(bind.is_none(), "ask {ask}");
+        assert_eq!(codes(&sink), ["key.unstable"], "ask {ask}");
+    }
+}
+
+/// Adaptors whose body instances reject on-site (`bad`, `requires.unmet`) and
+/// off-site (`reserved`, `name.reserved` at `unused<Type>`), each also carrying
+/// a repeated channel call (`channel.call`, SVC-13).
+const REJECTED_ADAPTORS: &str = r#"module m
+export feed numbers<T, const K: i64>() -> T
+channel wire(send: i64) -> i64
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+@suppress_warning("requires.unused")
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+const fn unused<Type>() -> i64 => 1
+export adaptor bad<T, const K: i64> serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    let checked = mid<T>()
+    numbers = quiet(checked + K)
+}
+export adaptor reserved<T, const K: i64> serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    let checked = unused<T>()
+    numbers = quiet(checked + K)
+}
+"#;
+
+/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: an adaptor whose body an instance
+/// rejects is not asked for its channel calls, each time it is checked, into a
+/// sink that has the report too — whether the report points at the `bind` or
+/// elsewhere (TYPE-18). Without the check of its body they are told.
+#[test]
+fn a_rejected_adaptor_instance_ends_its_check_each_time() {
+    for (adaptor, expected, at_bind) in [
+        ("bad", "requires.unmet", true),
+        ("reserved", "name.reserved", false),
+    ] {
+        let checked = marked(&[
+            ("m.hgl", REJECTED_ADAPTORS),
+            ("live.hgl", &binds_open(adaptor)),
+        ]);
+        let program = &checked.program;
+        let mut sink = Diagnostics::new();
+        let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
+            .expect("the bind is admitted");
+        assert!(sink.is_empty(), "{adaptor}: {sink:?}");
+        for check in 1..=2 {
+            program.check_adaptor_instance(&bind, true, &mut sink);
+            assert_eq!(
+                codes(&sink),
+                [expected],
+                "{adaptor}, check {check}: {sink:?}"
+            );
+            assert_eq!(
+                sink.as_slice()[0].primary == bind.call.at,
+                at_bind,
+                "{adaptor}, check {check}: {sink:?}"
+            );
+        }
+        let mut channels = Diagnostics::new();
+        program.check_adaptor_instance(&bind, false, &mut channels);
+        assert_eq!(
+            codes(&channels),
+            ["channel.call"],
+            "{adaptor}: {channels:?}"
+        );
+    }
+}
+
+/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: two distinct `bind`s to an
+/// adaptor whose instance rejects at a generic parameter outside the `bind`
+/// both end their check in one sink, in either order, without treating the
+/// first `bind`'s report as a declaration error of the callee.
+#[test]
+fn two_binds_to_an_off_site_rejected_adaptor_both_end_in_one_sink() {
+    let first = app_binds_open("first", "reserved");
+    let second = app_binds_open("second", "reserved");
+    let checked = marked(&[
+        ("m.hgl", REJECTED_ADAPTORS),
+        ("first.hgl", &first),
+        ("second.hgl", &second),
+    ]);
+    let program = &checked.program;
+    let args = type_and_number(Scalar::Bool, 2);
+    for order in [["first", "second"], ["second", "first"]] {
+        let mut sink = Diagnostics::new();
+        let binds: Vec<_> = order
+            .into_iter()
+            .map(|app| applied_in(program, app, &args, &mut sink).expect("the bind is admitted"))
+            .collect();
+        assert!(sink.is_empty(), "{order:?}: {sink:?}");
+        for round in 1..=2 {
+            for (step, bind) in binds.iter().enumerate() {
+                program.check_adaptor_instance(bind, true, &mut sink);
+                let expected = if round == 1 && step == 0 {
+                    vec!["name.reserved"]
+                } else {
+                    vec!["name.reserved", "name.reserved"]
+                };
+                assert_eq!(
+                    codes(&sink),
+                    expected,
+                    "{order:?}, round {round}, step {step}: {sink:?}"
+                );
+            }
+        }
+        for (app, bind) in order.into_iter().zip(&binds) {
+            let mut channels = Diagnostics::new();
+            program.check_adaptor_instance(bind, false, &mut channels);
+            assert_eq!(codes(&channels), ["channel.call"], "{app}: {channels:?}");
+        }
+    }
+}
+
+/// CTRL-6, GEN-7p, ERR-9: two instances of one open `bind` that repeat the
+/// same `switch` label are one report, which names both, however often each is
+/// checked.
+#[test]
+fn two_instances_of_one_bind_share_the_report_of_a_repeated_label() {
+    let module = r#"module m
+export feed numbers<T, const K: i64>() -> T
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+const fn placed<V, const Key: i64>(route: i64) -> i64 {
+    switch route {
+        case Key: return 1
+        case 0: return 2
+        default: return 3
+    }
+}
+export adaptor labelled<T, const K: i64> serves numbers<T, K> {
+    let got = placed<T, K>(0)
+    numbers = quiet(got + K)
+}
+"#;
+    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("labelled"))]);
+    let program = &checked.program;
+    let mut sink = Diagnostics::new();
+    for (check, scalar, named) in [
+        (1, Scalar::I64, 1),
+        (2, Scalar::Str, 2),
+        (3, Scalar::I64, 2),
+        (4, Scalar::Str, 2),
+    ] {
+        let bind =
+            applied(program, &type_and_number(scalar, 0), &mut sink).expect("the bind is admitted");
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(
+            codes(&sink),
+            ["switch.duplicate_label"],
+            "check {check}: {sink:?}"
+        );
+        let instances = (sink.as_slice()[0].notes.iter())
+            .filter(|note| note.starts_with("this call makes the instance `"))
+            .count();
+        assert_eq!(instances, named, "check {check}: {sink:?}");
+    }
+}
+
+/// GEN-13a, GEN-7, ERR-9: an adaptor that its declaration rejects, with a
+/// parameter of no kind, is not read again for a `bind`, each time it is
+/// checked into the sink that has the declaration's reports — whether that
+/// error is a plain type mismatch or an independent call inside the body that
+/// names an instance. A sink without them has the instance's.
+#[test]
+fn an_adaptor_its_declaration_rejects_is_not_read_for_a_bind() {
+    let given = [Scalar::I64, Scalar::Bool].map(|scalar| Argument::Type(Type::Scalar(scalar)));
+    let unmet = |diagnostics: &Diagnostics| {
+        (codes(diagnostics).iter())
+            .filter(|code| **code == "requires.unmet")
+            .count()
+    };
+    let live = binds_open("bad");
+    for (name, line, expected_code) in [
+        ("mismatch", "let wrong: str = 1", "type.mismatch"),
+        (
+            "instance",
+            "let dup = placed<i64, 0>(0)",
+            "switch.duplicate_label",
+        ),
+    ] {
+        let module = format!(
+            r#"module m
+export feed numbers<N, T>() -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+@suppress_warning("requires.unused")
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+const fn placed<V, const Key: i64>(route: i64) -> i64 {{
+    switch route {{
+        case Key: return 1
+        case 0: return 2
+        default: return 3
+    }}
+}}
+export adaptor bad<N, T> serves numbers<N, T> {{
+    {line}
+    let checked = mid<T>()
+    numbers = quiet(checked)
+}}
+"#
+        );
+        let files = [("m.hgl", module.as_str()), ("live.hgl", live.as_str())];
+        let mut declared = Diagnostics::new();
+        let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
+        let program = analyse(&parsed, &mut declared);
+        let mut sink = Diagnostics::new();
+        let bind = applied(&program, &given, &mut sink).expect("the bind is admitted");
+        assert!(
+            codes(&declared).contains(&expected_code),
+            "{name}: {declared:?}"
+        );
+        assert_eq!(unmet(&declared), 0, "{name}: {declared:?}");
+        for check in 1..=2 {
+            program.check_adaptor_instance(&bind, true, &mut declared);
+            assert_eq!(unmet(&declared), 0, "{name}, check {check}: {declared:?}");
+        }
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(unmet(&sink), 1, "{name}: {sink:?}");
+    }
+}
+
+/// SVC-35, GEN-7, ERR-9 (#6023): a roots-only adaptor walk into a fresh sink
+/// (as admission runs via `check_adaptor_instances`) still follows a settled
+/// two-hop failing call reached by a reread adaptor body, while whole-program
+/// analysis reports that settled call once at its call site.
+#[test]
+fn a_roots_only_adaptor_reread_still_reports_a_settled_two_hop_failure() {
+    let module = r#"module m
+export feed numbers<const P: str>() -> str
+fn quiet<R>(x: str) -> R { when valid(x) { } }
+const fn leaf<const K: i64>(x: i64) -> i64 {
+    switch x {
+        case K: return 1
+        case 0: return 2
+        default: return 3
+    }
+}
+const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)
+export adaptor reread<const P: str> serves numbers<P> {
+    numbers = quiet(format(P, 1) + format("{}", mid<0>(0)))
+}
+"#;
+    let live = binds_open("reread");
+    let files = [("m.hgl", module), ("live.hgl", live.as_str())];
+    let mut declared = Diagnostics::new();
+    let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
+    let program = analyse(&parsed, &mut declared);
+    assert_eq!(codes(&declared), ["switch.duplicate_label"], "{declared:?}");
+
+    let pattern = [Argument::Constant(Constant {
+        text: "\"{}\"".to_string(),
+        value: ConstantValue::Str("{}".to_string()),
+    })];
+    let mut sink = Diagnostics::new();
+    let bind = applied(&program, &pattern, &mut sink).expect("the bind is admitted");
+    program.check_adaptor_instances(&[&bind.call], &mut sink);
+    assert_eq!(codes(&sink), ["switch.duplicate_label"], "{sink:?}");
+
+    program.check_adaptor_instance(&bind, true, &mut declared);
+    assert_eq!(codes(&declared), ["switch.duplicate_label"], "{declared:?}");
 }
 
 /// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is

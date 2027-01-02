@@ -734,8 +734,9 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
 /// Whether the first report tells the second one already at a call.
 type ToldAt = fn(&Diagnostic, &Diagnostic, Location) -> bool;
 
-/// Adds to a report the instances that the call at an index makes (GEN-7p).
-type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize) -> Diagnostic;
+/// Tells a report at the call at an index, with the instances that the call
+/// makes (GEN-7p).
+type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize, &mut Diagnostics);
 
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
@@ -750,31 +751,20 @@ pub(super) fn report_instance_checks(
     (told_at, named): (ToldAt, NamesInstances<'_>),
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report)
+        if diagnostics.contains(report)
             || crate::key_types::call_key_already_reported(report, diagnostics)
         {
             continue;
         }
         for (index, &root) in from.iter().enumerate() {
             let told = |existing: &Diagnostic| told_at(existing, report, root);
-            if diagnostics.as_slice().iter().any(told) {
+            if let Some(index) = diagnostics.as_slice().iter().position(told) {
+                diagnostics.note(index);
                 continue;
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            // GEN-7p, condition 3: two instances that one call leads to can
-            // have the same fault. It is told once, naming both routes.
-            let repeats = |existing: &Diagnostic| {
-                (&existing.code, existing.rule) == (&here.code, here.rule)
-                    && (existing.primary, &existing.message) == (here.primary, &here.message)
-                    && existing.related.starts_with(&here.related)
-                    && existing.notes.starts_with(&here.notes)
-            };
-            let repeated = diagnostics.as_slice().iter().position(repeats);
-            if let Some(index) = repeated {
-                here = diagnostics.remove(index);
-            }
-            diagnostics.emit(named(here, index));
+            named(here, index, diagnostics);
         }
     }
 }
@@ -930,12 +920,10 @@ fn category_with_facts(
                     module,
                     declaration,
                     ..
-                } if matches!(
-                    program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Mesh | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(Role::Temporal)
-                        | DeclarationKind::Interface(_)
-                ) =>
+                } if program.modules[*module].declarations[*declaration]
+                    .kind
+                    .binding_role()
+                    == Some(Role::Temporal) =>
                 {
                     Connection
                 }
@@ -1182,7 +1170,7 @@ fn pending_fields(kind: &ExprKind) -> bool {
 /// the type that its siblings settle as, offers no type of its own. The settled
 /// type must read it once.
 pub(super) fn waiting_entry(entry: &Expr) -> bool {
-    matches!(entry.kind, ExprKind::Unread) && entry.ty == Type::Unknown
+    matches!(entry.kind, ExprKind::Unread) && entry.ty.is_untold()
 }
 
 /// GEN-7, EXPR-9: whether the source of `entry` is kept for the instance to read
@@ -1621,7 +1609,7 @@ fn first_values(locals: &[Local], statements: &[Stmt]) -> Vec<Option<Location>> 
 /// previously known positions, including members typed by an annotation.
 pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
     match (current, inferred) {
-        (current @ (Type::Unknown | Type::Hole), inferred) if inferred != Type::Unknown => {
+        (current @ (Type::Unknown | Type::Hole), inferred) if !inferred.is_untold() => {
             *current = inferred;
             true
         }
@@ -2025,7 +2013,7 @@ fn settled_type(
                     let (keys, values): (Vec<_>, Vec<_>) =
                         entries.iter_mut().map(|(key, value)| (key, value)).unzip();
                     for (part, ty) in [(keys, key), (values, value)] {
-                        if **ty != Type::Unknown {
+                        if !ty.is_untold() {
                             resolve_entries(&mut part.into_iter(), ty, typer.as_deref_mut());
                         }
                     }
@@ -2106,7 +2094,7 @@ fn settled_type(
         },
         _ => return None,
     };
-    (ty != Type::Unknown).then_some(ty)
+    (!ty.is_untold()).then_some(ty)
 }
 
 /// Records what `value` is and, for a call, whether it is lifted, as
@@ -2451,7 +2439,7 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
         if !contextual.is_empty() && !type_packs.is_empty()
             || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
             || generics.iter().enumerate().any(|(index, argument)|
-                matches!(argument, Argument::Type(Type::Unknown))
+                matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                     && !type_packs.iter().any(|pack| pack.parameter == index)))
 }
 

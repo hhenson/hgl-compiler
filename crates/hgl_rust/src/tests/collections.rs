@@ -2,7 +2,7 @@
 //! `nodes::keyed`). The driver's `generated::keyed` compiles and runs a program of
 //! them.
 
-use crate::tests::{module, written};
+use crate::tests::{module, refusals, written};
 
 /// Asserts that `text` has each of `parts`.
 fn holds(text: &str, parts: &[&str]) {
@@ -137,14 +137,14 @@ fn shown(x: i64) -> i64 {
     holds(
         &text,
         &[
-            "let temp7 = ::std::cell::Cell::new(false);",
-            "let _ = { temp7.set(true); temp0.invalidate() };",
-            "if temp7.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
+            "let _cleared = ::std::cell::Cell::new(false);",
+            "let _ = { _cleared.set(true); temp0.invalidate() };",
+            "if _cleared.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
         ],
     );
     let (text, said) = module("module m\nfn same(x: i64) -> i64 { when { return x } }\n");
     assert_eq!(said, [""; 0]);
-    assert!(!text.contains("temp7"), "{text}");
+    assert!(!text.contains("_cleared"), "{text}");
 }
 
 /// TIME-10, IDX-6, TST-5: a graph follows the entry of a key, and a cell is a whole
@@ -457,6 +457,25 @@ const fn grown(x: i64) -> i64 {
             "15: this place in a call of `append`",
         ]
     );
+}
+
+/// TYPE-9, TIME-7: a node has no part of an output that can hold a null yet. The refusal has
+/// the name in the catalogue that one of any other output has.
+#[test]
+fn a_part_of_a_nullable_output_is_named() {
+    let said = refusals(
+        "module m
+fn again(step: i64) -> list<i64>? {
+    inject out
+    when {
+        if valid(out[0]) { return null }
+        return [step]
+    }
+}
+",
+    );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(said, [(Some("OUTPUT_PART"), "5: a part of this output")]);
 }
 
 /// TYPE-16c, END-3: a property is taken from the change that an input received, and of a
@@ -908,6 +927,163 @@ fn filtered(books: dict<i64, Book>) -> dict<i64, Book> {
             "::hgl_engine::composite::engine::<::std::vec::Vec<(i64, ",
             "(snapshot.clone()).into_vec()",
             "temp0.replace_wholes(temp2, ",
+        ],
+    );
+}
+
+/// TYPE-10, TYPE-16c, TYPE-16e, TIME-7, END-8, END-11: a node reads a list that grows, its
+/// positions and its change, and publishes each of them.
+#[test]
+fn a_node_has_a_list_that_grows() {
+    let (text, said) = module(
+        "module m
+fn same(xs: list<i64>) -> list<i64> { when { return xs } }
+fn total(xs: list<f64>) -> f64 {
+    when {
+        var sum = 0.0
+        for x in xs { sum += x }
+        return sum
+    }
+}
+fn long(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn at(xs: list<i64>, i: i64) -> i64 { when valid(xs[i]) { return xs[i] } }
+fn resized(xs: list<i64>) -> i64? {
+    when modified(xs) { return delta_value(xs).size_modified }
+}
+fn placed(i: i64, x: i64) -> list<i64> {
+    inject out
+    when {
+        if x < 0 { invalidate(out[i]) } else { out[i] = x }
+    }
+}
+fn cut(n: i64) -> list<i64> {
+    when {
+        if n < 0 { return delta<list<i64>>(size_modified: n) }
+        return [n]
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "xs: Wire<::hgl_engine::Dict<i64, i64>>",
+            "if let Some(temp2) = xs.position_delta() {",
+            "temp0.apply_positions(temp2, ",
+            "xs.value().and_then(|temp3| temp3.listed(Some(f64::NAN)))",
+            "xs.value().and_then(|temp3| temp3.listed_length(false))",
+            "xs.at_position(temp4).valid()",
+            "xs.at_position(temp4).value().cloned()",
+            ").size_modified",
+            "temp0.invalidate_position(temp4)",
+            "temp0.put_position(temp2, temp3, ",
+            "size_modified: temp5 }",
+            "temp0.replace_positions(temp2, ",
+        ],
+    );
+}
+
+/// FN-6, FN-12, CTRL-13, FN-3: a list that grows in a lifted call, from a branch, and
+/// written out as a connection.
+#[test]
+fn a_graph_has_a_list_that_grows() {
+    let (text, said) = module(
+        "module m
+const fn first(xs: list<i64>) -> i64 => xs[0]
+const fn one(x: i64) -> list<i64> => [x]
+fn head(xs: list<i64>) -> i64 => first(xs)
+fn lifted(x: i64) -> list<i64> => one(x)
+fn long(xs: list<i64>) -> i64 => len(xs)
+fn rows(on: bool, xs: list<i64>) -> list<i64> => if on { xs }
+fn fixed() -> i64 => head([1, 2])
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let Some(p0) = p0.value()",
+            "let p0 = p0.listed(None).ok_or_else(|| Fault::new(\"value.unset_read\", Self::DESC.at))?;",
+            "out.replace_positions(",
+            "p0.listed_length(false).ok_or_else(",
+            "wiring.if_then(",
+            "wiring.replay_list::<i64>(vec![(0, ::hgl_engine::collections::ListEdit::Whole(vec![1, 2]))])",
+        ],
+    );
+}
+
+/// TYPE-9, TYPE-14, TIME-7, TIME-9, ERR-12: a nullable set, dictionary or list has the
+/// connection of its V, and a node tests it, reads it whole or a child of it, and gives one.
+#[test]
+fn a_node_has_a_nullable_collection() {
+    let (text, said) = module(
+        "module m
+fn same(row: set<i64>?) -> set<i64>? { when { return row } }
+fn present(row: list<i64>?) -> bool { when { return row != null } }
+fn size(row: set<i64>?) -> i64 {
+    when {
+        if row == null { return 0 } else { return len(row) }
+    }
+}
+fn entry(row: dict<str, i64>?) -> i64 { when all_valid(row) { return row[\"a\"] } }
+fn made(step: i64) -> list<i64>? {
+    when {
+        if step == 0 { return null }
+        if step == 1 { return [1, 2] }
+        return delta<list<i64>>(updated: {0: step})
+    }
+}
+fn widened(row: set<i64>) -> i64 => size(row)
+fn nothing() -> i64 => size(null)
+fn either(on: bool, row: set<i64>?) -> set<i64>? => if on { row }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "row: Wire<::hgl_engine::Set<i64>>",
+            "if let Some(temp2) = row.delta() {",
+            "if row.null() == Some(true) { temp0.publish_null(",
+            "temp0.publish_present(|temp0| temp0.apply(temp2, ",
+            "(!(row.null()).ok_or_else(",
+            "(row.null() != Some(true)).then_some(())",
+            "row.all_valid()",
+            "temp0.publish_present(|temp0| temp0.replace_positions(temp2, ",
+            "temp0.publish_present(|temp0| temp0.apply_positions(temp2, ",
+            "wiring.replay_nullable::<::hgl_engine::Set<i64>, \
+             ::hgl_engine::collections::SetEdit<i64>>(vec![(0, \
+             ::hgl_engine::collections::NullEdit::Null)])",
+            "wiring.if_then(",
+        ],
+    );
+}
+
+/// END-6, TYPE-9: when a position was last published, of a list that grows, of its nullable
+/// and of the node's own result.
+#[test]
+fn a_position_has_a_time_of_its_own() {
+    let (text, said) = module(
+        "module m
+fn plain(xs: list<i64>, i: i64) -> datetime? { when valid(i) { return last_modified(xs[i]) } }
+fn held(row: list<i64>?) -> datetime? { when { return last_modified(row[0]) } }
+fn own(x: i64) -> list<i64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "xs.at_position(temp4).last_modified()",
+            "row.at_position(temp4).last_modified()",
+            "temp0.position_modified(temp4)",
         ],
     );
 }

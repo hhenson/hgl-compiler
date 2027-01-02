@@ -16,15 +16,15 @@ use hgl_value_rules as rules;
 
 use crate::hir::{BinaryOperator, UnaryOperator, Value};
 use crate::program::Program;
-use crate::type_facts::{contains_query, temporal_type};
+use crate::type_facts::{contains_query, symbolic, temporal_type};
 use crate::types::{
     ConstantValue, Detail, EntryOrigin, EnumOf, MemberOf, NamedKind, ProjectionType, Scalar, Type,
 };
 
 use crate::constant_scalars::{
-    displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
+    displaced_date, divided_duration, float, rounded_quotient, scaled_duration,
 };
-pub(crate) use crate::constant_scalars::{negated_or_not, ordered};
+pub(crate) use crate::constant_scalars::{negated_or_not, one_type, ordered};
 
 /// TYPE-14: after substitution a lifted nullable may turn out to be
 /// absent. Only a nullable held whole can have a null inside the box.
@@ -80,14 +80,23 @@ impl Keyed {
         parts: &[ConstantValue],
         origins: &[EntryOrigin],
     ) -> Option<(usize, usize)> {
+        self.repeats(parts, origins).next()
+    }
+
+    /// Each of `parts` that repeats one before it, after the first such one.
+    pub(crate) fn repeats(
+        self,
+        parts: &[ConstantValue],
+        origins: &[EntryOrigin],
+    ) -> impl Iterator<Item = (usize, usize)> {
         let mut written = Written::default();
         // EXPR-9: only written constants can conflict. A local entry
         // between two constants does not hide their duplicate.
-        let mut parts = parts
+        parts
             .iter()
             .enumerate()
-            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
-        parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
+            .filter(move |(i, _)| origins.get(*i).is_none_or(|origin| !origin.local))
+            .filter_map(move |(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
     /// Recheck after fitting or substitution, when more keys may be known.
@@ -513,25 +522,78 @@ pub(crate) fn combined(
 /// a `Type` and a tuple as its values. A `null` beside a `Type` is a
 /// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
 /// Parameters in both are given their arguments as in any other list.
-pub(crate) fn with_type(ty: Type, value: ConstantValue) -> ConstantValue {
+/// TST-1: where a test of the module at `tests` wrote it, that is beside the
+/// value, `[type, (value, module)]`: an instance settles a type far from the
+/// declaration that wrote it (`constant::settled_in_type`).
+/// EXPR-5, TYPE-14: for an open collection, an optional third tuple entry holds
+/// its `constant::literal_shape` (`[type, (value, module_or_null, shape)]`).
+pub(crate) fn with_type(
+    ty: Type,
+    value: ConstantValue,
+    tests: Option<usize>,
+    shape: Option<ConstantValue>,
+) -> ConstantValue {
+    let mut held = vec![value];
+    if tests.is_some() || shape.is_some() {
+        held.push(match tests.and_then(|module| i64::try_from(module).ok()) {
+            Some(module) => ConstantValue::Int(module),
+            None => ConstantValue::Null,
+        });
+        if let Some(shape) = shape {
+            held.push(shape);
+        }
+    }
     ConstantValue::List(vec![
         ConstantValue::Type(Box::new(ty)),
-        ConstantValue::Tuple(vec![value]),
+        ConstantValue::Tuple(held),
     ])
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
 pub(crate) fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
+    held_operand(operand).map(|(ty, value, _, _)| (ty, value))
+}
+
+/// The declared type, value, declaring test module, and optional literal shape
+/// of an operand that [`with_type`] made.
+pub(crate) fn held_operand(
+    operand: &ConstantValue,
+) -> Option<(&Type, &ConstantValue, Option<usize>, Option<&ConstantValue>)> {
     let ConstantValue::List(parts) = operand else {
         return None;
     };
     let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
         return None;
     };
-    let [value] = held.as_slice() else {
-        return None;
+    match held.as_slice() {
+        [value] => Some((ty, value, None, None)),
+        [value, ConstantValue::Int(module)] => {
+            Some((ty, value, usize::try_from(*module).ok(), None))
+        }
+        [value, ConstantValue::Int(module), shape] => {
+            Some((ty, value, usize::try_from(*module).ok(), Some(shape)))
+        }
+        [value, ConstantValue::Null, shape] => Some((ty, value, None, Some(shape))),
+        _ => None,
+    }
+}
+
+/// GEN-7, OPS-12: `operand` as it is held once an instance has given its type.
+/// One of a type parameter that is then a scalar, an enum or a `Type` is held
+/// as an operand written of that type is (`constant::waits_for_selection`). Any
+/// other value is unchanged.
+pub(crate) fn whole_operand(operand: ConstantValue) -> ConstantValue {
+    let whole = |ty: &Type| match ty {
+        Type::Scalar(_) | Type::TypeValue => true,
+        Type::Named { kind, .. } => *kind != NamedKind::Struct,
+        _ => false,
     };
-    Some((ty, value))
+    if let Some((ty, value, tests, _)) = held_operand(&operand)
+        && whole(non_null(ty))
+    {
+        return value.clone().compared_operand(tests);
+    }
+    operand
 }
 
 /// Fold arithmetic and string concatenation after both operands are known.
@@ -659,7 +721,7 @@ pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
     contains_query(value, &|value| {
         matches!(
             value,
-            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery(_)
+            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery { .. }
         )
     })
 }
@@ -713,14 +775,14 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
     match value {
         ConstantValue::Unevaluated
         | ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_) => false,
+        | ConstantValue::DeferredDefaultQuery { .. } => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
         ConstantValue::Struct(ty, fields) => {
             !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))
         }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -794,6 +856,17 @@ fn constructed<'m>(
 /// The payloads copied with a constant, including the outer value.
 /// The iterator keeps the pending children between calls to `next`.
 pub(crate) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, false)
+}
+
+/// The [`copied_parts`] that every instance evaluates: not the right side of
+/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
+/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
+pub(crate) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, true)
+}
+
+fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
     let mut waiting = vec![value];
     std::iter::from_fn(move || {
         let value = waiting.pop()?;
@@ -801,10 +874,16 @@ pub(crate) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
             | ConstantValue::BoxRead(_, of)
-            | ConstantValue::Compared(of)
+            | ConstantValue::Compared(of, _)
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
+            ConstantValue::Binary(operator, left, _)
+                if sure && skipping(*operator).is_some() && symbolic(left) =>
+            {
+                waiting.push(left)
+            }
+            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
             ConstantValue::Binary(_, left, right)
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
@@ -1056,7 +1135,7 @@ pub(crate) fn fails_when_given(
         }
         ConstantValue::Boxed(_, from, _)
         | ConstantValue::Field(from, _, _)
-        | ConstantValue::Compared(from) => fails_when_given(from, given),
+        | ConstantValue::Compared(from, _) => fails_when_given(from, given),
         // EXPR-7: an index outside a list "fails where it is evaluated".
         ConstantValue::Entry(of, key, _) => {
             fails_when_given(of, given)
@@ -1227,7 +1306,7 @@ impl ConstantValue {
 
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
-            ConstantValue::Compared(operand) => part(operand).compared_operand(),
+            ConstantValue::Compared(operand, tests) => part(operand).compared_operand(*tests),
             ConstantValue::Boxed(ty, value, lifted) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;
@@ -1352,7 +1431,9 @@ impl ConstantValue {
                 }
             }
             // `[N, 1]`: each element given its value.
-            ConstantValue::List(values) => ConstantValue::List(values.iter().map(part).collect()),
+            ConstantValue::List(values) => {
+                whole_operand(ConstantValue::List(values.iter().map(part).collect()))
+            }
             ConstantValue::Tuple(values) => ConstantValue::Tuple(values.iter().map(part).collect()),
             ConstantValue::Set(values, written) => placed_braces(
                 Keyed::Member,

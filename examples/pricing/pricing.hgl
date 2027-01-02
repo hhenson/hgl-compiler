@@ -146,6 +146,25 @@ test the_opening_venue_is_kept {
     ) == [100.0, _, 100.25]
 }
 
+/** The price of the venue selected first, of two feeds that give one price each. */
+export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
+    inject out
+    when modified(backup) && valid(backup) {
+        if !valid(out) {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+# FN-16, TIME-10: readers follow the primary's price, and not the backup's.
+test the_opening_price_follows_its_venue {
+    assert eval opening_price(
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
+}
+
 /** The price to buy at the selected venue. */
 export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
     let quote = venue_quote(backup, primary, secondary)
@@ -202,6 +221,24 @@ export fn has_reference(reference: tuple<f64, str>?) -> bool => reference != nul
 test an_unknown_reference_is_told_from_a_known_one {
     let known: tuple<f64, str>? = (100.0, "XNYS")
     assert eval has_reference(reference: [null, known, null]) == [false, true, false]
+}
+
+# TYPE-9, TYPE-14: the optional pair is a field of a plain struct connection.
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
 }
 
 # MAP-2, TYPE-14: each child gets the whole pair where it takes a `T?`.
@@ -278,6 +315,22 @@ test mark_updates_respect_the_published_depth {
     assert raises("value.index_out_of_range") {
         eval first_displayed_mark(slot: [1], mark: [100.0], depth: [1])
     }
+}
+
+# TYPE-16c, TYPE-16e: the size in a change is null where the depth stayed as it was.
+/** The displayed depth, each time it changes. */
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
+}
+
+/** The depth of a display that a feed fills, each time it changes. */
+export fn displayed_depth(slot: i64, mark: f64, depth: i64) -> i64 => depth_changes(resize_marks(slot, mark, depth))
+
+test the_displayed_depth_is_given_as_it_changes {
+    assert eval displayed_depth(slot: [0, 0, 1], mark: [100.0, 101.0, 99.5], depth: [1, _, 2]) == [1, _, 2]
 }
 
 /** The mark at the position a user has selected, below zero from the deepest one shown. */

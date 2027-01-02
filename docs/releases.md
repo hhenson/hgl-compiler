@@ -79,7 +79,7 @@ list. Each program is a module of its own in `docs/releases/VERSION/`. The
 note is a [checked document](examples.md) of that directory: the code it
 shows is theirs, the commands it shows print the output it shows, and the
 rules it cites exist. Its commands run in an SDK test, an entry of
-`sdk_tests!` in `crates/hgl_cli/tests/hgraph/documents.rs`, which the
+the list in `crates/hgl_cli/tests/hgraph/document_cases.rs`, which the
 note's change adds. The note is also the release's GitHub body
 (`scripts/release-body.sh`), with GitHub's list of merged pull requests
 after it under "All changes", so its links are absolute.

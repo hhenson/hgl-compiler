@@ -768,6 +768,118 @@ channel bad_second<const k: i64, ...Ts>(send: Both<k, i64, atomic<Pair>, ...tupl
 channel bad_first<const k: i64, ...Ts>(send: Both<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel good_both<const k: i64, ...Ts>(send: Both<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
 channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
+channel bad_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// GEN-10d, GEN-17, SVC-41, TYPE-12: a channel follows every type pack of a
+/// struct, not only the first. In a flat application each pack after the first
+/// holds one argument, so indexing or expanding it still exposes an `atomic`.
+#[test]
+fn a_channel_follows_every_pack_of_a_struct() {
+    channels(
+        r#"struct S<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+channel bad(send: S<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good(send: S<0, i64, list<i64>>?)
+channel bad_sym<const k: i64>(send: S<k, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_sym<const k: i64>(send: S<k, i64, i64>?)
+struct Shared<const k: i64, ...As, ...Ps> {
+    first: As[k]
+    second: Ps[k]
+}
+channel bad_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, atomic<list<i64>>, i64>?) #! local:type/channel.type SVC-41
+channel good_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, i64>?)
+struct Expanded<...As, ...Ps> {
+    left: delta<tuple<...As>>
+    right: tuple<...list<Ps>>
+}
+channel bad_expanded_empty(send: Expanded<atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel bad_expanded(send: Expanded<i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_expanded(send: Expanded<atomic<list<i64>>, i64>?)
+struct Passed<const k: i64, ...As, ...Ps> { inner: S<k, ...As, ...Ps> }
+channel bad_passed(send: Passed<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_passed(send: Passed<0, i64, list<i64>>?)
+"#,
+    );
+}
+
+/// GEN-17a, GEN-10d, SVC-41: an index that is not near one end of a pack can
+/// be near the other, and never near both in a pack that is long enough. So
+/// fields that need different ends have no common key, whatever the length.
+#[test]
+fn symbolic_pack_keys_do_not_select_both_ends() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Ends<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>>
+}
+struct Passed<const k: i64, ...Us> { inner: Ends<k, ...Us> }
+struct TwoEnds<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>, atomic<Pair>>
+}
+struct Starts<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, i64, ...Us>
+}
+struct Stops<const k: i64, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>>
+    b: Pick<k, ...Us, i64, atomic<Pair>>
+}
+channel conflict<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed<const k: i64, ...Ts{1:*}>(send: Passed<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two<const k: i64, ...Ts{2:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two_overlap<const k: i64, ...Ts{1:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?)
+channel one_length<const k: i64, ...Ts>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?)
+channel given_first<const k: i64, ...Ts{1:*}>(send: Ends<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel given_last<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel starts<const k: i64, ...Ts{1:*}>(send: Starts<k, ...tuple<Ts, atomic<Pair>>>?)
+channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>>>?)
+"#,
+    );
+}
+
+/// GEN-10d, GEN-17a, SVC-41: an index from one end of a pack of unknown
+/// length selects one place there. Fields that need different places have no
+/// common key, and those whose places can be as far from the end have one.
+#[test]
+fn symbolic_pack_keys_select_one_place_at_an_end() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
+struct WrapTimed<const k: i64, ...Us> { inner: TimedPick<k, ...Us> }
+struct Firsts<const k: i64, H, ...Us> {
+    a: Pick<k, H, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, H, ...Us>
+}
+struct Lasts<const k: i64, H, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>, H>
+    b: Pick<k, ...Us, H, atomic<Pair>>
+}
+struct PassedFirsts<const k: i64, H, ...Us> { inner: Firsts<k, H, ...Us, H> }
+struct PassedLasts<const k: i64, H, ...Us> { inner: Lasts<k, H, H, ...Us> }
+channel firsts<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel lasts<const k: i64, ...Ts{1:*}>(send: Lasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_firsts<const k: i64, ...Ts>(send: PassedFirsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_lasts<const k: i64, ...Ts>(send: PassedLasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel another_key<const j: i64, const k: i64, ...Ts{1:*}>(send: tuple<Pick<j, i64, atomic<Pair>>, Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel twice<const k: i64, ...Ts{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside<const k: i64, ...Ts{1:*}>(send: tuple<Ts[k], Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_wrapped_timed<const k: i64, ...Ts{1:*}>(send: tuple<WrapTimed<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_delta_pick<const k: i64, ...Ts{1:*}>(send: tuple<delta<Pick<k, ...Ts>>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel inside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts, i64>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?)
+channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel lasts_head<const k: i64, ...Ts{1:*}>(send: Lasts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel firsts_beyond<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel firsts_member<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...Ts>?)
+channel twice_empty<const k: i64, ...Ts>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?)
+channel same_length<const k: i64, ...As{1:*}, ...Bs{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<As, atomic<Pair>>>, Pick<k, i64, ...tuple<Bs, atomic<Pair>>>>?)
 "#,
     );
 }
@@ -775,18 +887,26 @@ channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
-    let pack = |ordinary_at| {
-        let mut arguments = ["atomic<Pair>"; 17];
-        arguments[ordinary_at] = "i64";
+    let pack = |length, ordinary_at: &[usize]| {
+        let mut arguments = vec!["atomic<Pair>"; length];
+        for &at in ordinary_at {
+            arguments[at] = "i64";
+        }
         arguments.join(", ")
     };
-    let first = pack(1);
-    let second = pack(2);
-    let last = pack(16);
+    let first = pack(17, &[1]);
+    let second = pack(17, &[2]);
+    let last = pack(17, &[16]);
+    // Neither end rules these out before the whole length is tried (GEN-13).
+    let (even, odd) = (pack(40, &[0, 38]), pack(40, &[1, 39]));
+    // Key 20, or -20, is the only one that suits both.
+    let (even_middle, odd_middle) = (pack(40, &[0, 20, 38]), pack(40, &[1, 20, 39]));
     channels(&format!(
         r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
 channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
 channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
+channel far_apart<const k: i64>(send: tuple<Pick<k, {even}>, Pick<k, {odd}>>?) #! local:type/channel.type SVC-41
+channel shared_middle<const k: i64>(send: tuple<Pick<k, {even_middle}>, Pick<k, {odd_middle}>>?)
 "#
     ));
 }

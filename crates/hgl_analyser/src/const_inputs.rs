@@ -7,6 +7,7 @@ use crate::instance::InstanceReads;
 use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::known_constants::KnownBindings;
 use crate::layout_queries::LayoutChecks;
+use crate::program::{Home, Typed};
 use crate::program_tables::{
     ChangingSlots, ConstInputFault, Demand, Demands, InstanceSlot, ReadInputs, SelectedDemand,
     StoreRoute,
@@ -440,7 +441,7 @@ impl Program {
         given: DefaultInputs<'_>,
         parameter: &crate::Parameter,
     ) -> Result<Option<Expr>, ConstInputFault> {
-        if given.tests_view(default).is_none() {
+        if given.tests_view(self, owner, default).is_none() {
             return Ok(None);
         }
         let mut reports = Diagnostics::new();
@@ -526,6 +527,7 @@ impl Program {
             };
             let declaration = (*module, *declaration);
             let Some(key) = crate::values::bounded_instance_key(
+                &self.limits,
                 declaration,
                 callee.generics(),
                 callee.type_packs(),
@@ -564,7 +566,7 @@ impl Program {
             }
             let count = followed.entry(declaration).or_default();
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > self.most_instances() {
                 // Only the root used this traversal's full budget.
                 let (root, _, _) = &paths[0];
                 self.keep_demand(root.clone(), SelectedDemand::Read(true));
@@ -1234,6 +1236,7 @@ impl Program {
             _ => return None,
         };
         let mut key = crate::values::bounded_instance_key(
+            &self.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1708,25 +1711,27 @@ fn resolved_store_changes(
             // Borrowed-store helpers get their input aliases from actual
             // callers. Nodes, tests and applications provide entry routes.
             for (module, unit) in program.modules.iter().enumerate() {
-                for (declaration, body) in unit.bodies.iter().enumerate() {
-                    let (Some(body), Some(Detail::Callable(signature))) =
-                        (body, unit.details.get(declaration))
-                    else {
-                        continue;
-                    };
-                    if signature.generics.is_empty() && !borrows_store(signature) {
-                        read.root(Some((module, declaration)), signature, body)?;
+                for (home, typed) in unit.typed() {
+                    match (home, typed) {
+                        (Home::Declaration(declaration), Typed::Body(body)) => {
+                            let Some(Detail::Callable(signature)) = unit.details.get(declaration)
+                            else {
+                                continue;
+                            };
+                            if signature.generics.is_empty() && !borrows_store(signature) {
+                                read.root(Some((module, declaration)), signature, body)?;
+                            }
+                        }
+                        (_, Typed::Body(body)) => read.root(None, &empty, body)?,
+                        (_, Typed::Run(run)) => {
+                            let body = crate::hir::Body {
+                                locals: run.locals.clone(),
+                                statements: vec![Stmt::Expr(run.call.clone())],
+                            };
+                            read.root(None, &empty, &body)?;
+                        }
+                        (_, Typed::Value(_) | Typed::Expectations(_)) => {}
                     }
-                }
-                for body in unit.statement_bodies() {
-                    read.root(None, &empty, body)?;
-                }
-                if let Some(run) = &unit.run_body {
-                    let body = crate::hir::Body {
-                        locals: run.locals.clone(),
-                        statements: vec![Stmt::Expr(run.call.clone())],
-                    };
-                    read.root(None, &empty, &body)?;
                 }
             }
             while let Some((node, body)) = read.pending.pop_front() {
@@ -1817,6 +1822,7 @@ impl StoreInstances<'_> {
         };
         let entries = pack_inputs_of(self.program, callee, signature, arguments);
         let mut key = crate::values::bounded_instance_key(
+            &self.program.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1834,7 +1840,7 @@ impl StoreInstances<'_> {
         }
         let count = self.counts.entry(declaration).or_default();
         *count += 1;
-        if *count > crate::INSTANCES || self.nodes.len() >= INPUT_BUDGET {
+        if *count > self.program.most_instances() || self.nodes.len() >= INPUT_BUDGET {
             return None;
         }
         let (taken, body) = if unit

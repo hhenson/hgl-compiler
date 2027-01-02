@@ -464,6 +464,9 @@ pub enum TestStatement {
     Compare {
         /// The trace evaluated first.
         left: Side,
+        /// `abs` and `rel`, each an `f64` evaluated once, in the order
+        /// written, between the two traces (EXPR-13). One left out is zero.
+        within: Vec<(Tolerance, Value)>,
         /// The trace evaluated second.
         right: Side,
         /// True for `!=`.
@@ -498,6 +501,34 @@ pub enum TestStatement {
     Other(Other),
 }
 
+/// An option of a comparison of traces (TST-4, NUM-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tolerance {
+    /// `abs`: how far apart two numbers may be.
+    Absolute,
+    /// `rel`: the same, as a part of the greater magnitude.
+    Relative,
+}
+
+impl Tolerance {
+    /// The option of the name `name`. The analyser refuses any other.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "abs" => Some(Self::Absolute),
+            "rel" => Some(Self::Relative),
+            _ => None,
+        }
+    }
+
+    /// As it is written.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Absolute => "abs",
+            Self::Relative => "rel",
+        }
+    }
+}
+
 /// Why a statement has no action in the run plan.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Other {
@@ -508,8 +539,48 @@ pub enum Other {
     Value(&'static str),
 }
 
+/// A comparison of two traces that is a value, and no assertion of its own (TST-4): bound by
+/// a `let`, or a part of a condition. [`TestStatement::Compare`] has the same parts.
+#[derive(Debug, Clone)]
+pub struct Compared {
+    /// The trace evaluated first.
+    pub left: Side,
+    /// The options, as [`TestStatement::Compare`] has them (EXPR-13).
+    pub within: Vec<(Tolerance, Value)>,
+    /// The trace evaluated second.
+    pub right: Side,
+    /// True for `!=`.
+    pub negated: bool,
+}
+
+impl Compared {
+    /// What `value` compares, where it is such a comparison and each side is a trace that
+    /// [`Side::of`] has.
+    pub(crate) fn of(value: &Expr, values: &Values) -> Option<Self> {
+        let ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            negated,
+        } = &value.kind
+        else {
+            return None;
+        };
+        let (left, right) = (Side::of(left)?, Side::of(right)?);
+        let within = within.iter().filter_map(|entry| {
+            Some((Tolerance::named(&entry.field)?, values.value(&entry.value)))
+        });
+        Some(Self {
+            left,
+            within: within.collect(),
+            right,
+            negated: *negated,
+        })
+    }
+}
+
 /// One side of a trace comparison or the value of a trace binding (TST-4, TST-16).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Side {
     /// A recording, by its place in [`Runs::eval`].
     Eval(Location),
@@ -588,17 +659,19 @@ impl TestStatement {
                 value: Side::of(value),
             },
             Stmt::Assert { condition, .. }
-                if let ExprKind::TraceCompare {
+                if let Some(compared) = Compared::of(condition, values) =>
+            {
+                let Compared {
                     left,
+                    within,
                     right,
                     negated,
-                } = &condition.kind
-                    && let (Some(left), Some(right)) = (Side::of(left), Side::of(right)) =>
-            {
+                } = compared;
                 Self::Compare {
                     left,
+                    within,
                     right,
-                    negated: *negated,
+                    negated,
                 }
             }
             Stmt::Assert { condition, .. } => Self::Assert {
@@ -653,9 +726,8 @@ impl Reads for Asserted<'_> {
             let source = std::slice::from_ref(statement);
             let made = self.0.block(source).statements.into_iter();
             made.map(|action| Action {
-                at: action.at,
-                kind: StatementKind::Typed(Box::new(statement.clone())),
                 plan: action.plan.or(Some(Box::new(action.kind))),
+                ..Action::new(action.at, StatementKind::Typed(Box::new(statement.clone())))
             })
         });
         Block {

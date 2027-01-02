@@ -14,11 +14,51 @@ fn passes(source: &str) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_incomplete_entry_fails_a_whole_dictionary_read() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!(
-            "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
-        ),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/whole_reads/hgraph.txt"),
+    matches_its_record("whole_reads/hgraph.txt");
+}
+
+/// TIME-7, TIME-1b.6, ERR-14: the dictionary of Core's case
+/// `a_whole_dictionary_distinguishes_unset_and_partial_entries`. A node that returns it as it
+/// is passes on each change, and nothing where an entry was given no part. One that returns
+/// a copy reads it whole, which fails where an entry is there in part. `passing_cases.toml`
+/// lists the mismatch of that case, which ends at its first assertion (hgl_core#726).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_dictionary_is_passed_on_by_its_change() {
+    passes(
+        "module m
+fn publish_book(step: i64) -> dict<str, tuple<i64, i64>> {
+    when {
+        if step == 0 { return {\"ready\": (7, 8)} }
+        let unset: delta<tuple<i64, i64>> = (null, null)
+        if step == 1 { return delta<dict<str, tuple<i64, i64>>>(updated: {\"unset\": unset}) }
+        let partial: delta<tuple<i64, i64>> = (3, null)
+        return delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": partial})
+    }
+}
+fn relay_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) { return book }
+}
+fn copy_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) {
+        let whole: dict<str, tuple<i64, i64>> = book
+        return whole
+    }
+}
+fn relayed(step: i64) -> dict<str, tuple<i64, i64>> => relay_book(step, publish_book(step))
+fn copied(step: i64) -> dict<str, tuple<i64, i64>> => copy_book(step, publish_book(step))
+test changes {
+    assert eval relayed([0, 1, 2]) == [
+        {\"ready\": (7, 8)},
+        _,
+        delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": (3, null)})
+    ]
+}
+test wholes {
+    assert eval copied([0, 1]) == [{\"ready\": (7, 8)}, {\"ready\": (7, 8)}]
+    assert raises(\"value.unset_read\") { eval copied([0, 1, 2]) }
+}
+",
     );
 }
 
@@ -413,6 +453,91 @@ test asked {
     assert raises(\"value.unset_read\") {
         eval sized([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)})], [\"a\"])
     }
+}
+",
+    );
+}
+
+/// TIME-1, TIME-7, END-5, END-6, END-8, END-11, IDX-7, TYPE-16f, SOURCE-1, ERR-8: what a node writes
+/// at a position of a list that grows, a position with no value, a source of one, one that a
+/// graph writes out, and one in a `capture`.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_list_that_grows_has_positions() {
+    passes(
+        "module m
+fn placed(i: i64, x: i64) -> list<i64> {
+    inject out
+    when {
+        if x < 0 { invalidate(out[i]) } else { out[i] = x }
+    }
+}
+fn totals(x: f64) -> list<f64> {
+    inject out
+    when {
+        if !valid(out) { return [x] }
+        out[-1] = x
+        out[len(out)] = out[-1] * 2.0
+    }
+}
+fn twice_at_first(x: f64) -> list<f64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
+    }
+}
+fn same(xs: list<f64>) -> list<f64> { when { return xs } }
+fn gaps(xs: list<f64>) -> i64 { when { return len(xs) } }
+fn length(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn all_there(xs: list<i64>) -> bool { when valid(xs) { return all_valid(xs) } }
+const fn sum(xs: list<i64>) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+fn summed(xs: list<i64>) -> i64 => sum(xs)
+fn made() -> i64 => length([1, 2, 3])
+fn counting(const n: i64) -> list<i64> {
+    yield 1us: [n]
+    yield 1us: delta<list<i64>>(updated: {1: n + 1})
+}
+fn counted() -> list<i64> => counting(4)
+fn halves(xs: list<i64>, by: i64) -> list<i64> { when { return [for_each(xs[0], by)] } }
+const fn for_each(x: i64, by: i64) -> i64 => x // by
+fn held_back(xs: list<i64>, by: i64) -> list<i64> => capture(halves, xs, by).value
+test positions {
+    assert eval placed([0, 2, 0, 0], [5, 7, 6, -1]) == [
+        [5],
+        delta<list<i64>>(updated: {2: 7}, size_modified: 3),
+        delta<list<i64>>(updated: {0: 6}),
+        delta<list<i64>>(removed: {0,}),
+    ]
+    assert raises(\"value.index_out_of_range\") { eval placed([-1], [5]) }
+    assert eval totals([1.0, 2.0]) == [[1.0], [2.0, 4.0]]
+    assert eval twice_at_first([1.0, 2.0]) == [[1.0, 1.0], delta<list<f64>>(updated: {0: 2.0})]
+}
+test a_gap {
+    assert eval gaps([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [1, 3]
+    assert eval same([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [
+        [1.0],
+        delta<list<f64>>(updated: {2: 3.0}, size_modified: 3),
+    ]
+    assert eval all_there([[1], delta<list<i64>>(updated: {2: 3}), delta<list<i64>>(updated: {1: 2})])
+        == [true, false, true]
+    assert raises(\"value.unset_read\") {
+        eval length([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+    assert raises(\"value.unset_read\") {
+        eval summed([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+}
+test sources {
+    assert eval made() == [3]
+    assert eval counted() == [_, [4], delta<list<i64>>(updated: {1: 5}, size_modified: 2)]
+}
+test captured {
+    assert eval held_back([[8]], [2, 4]) == [[4], [2]]
 }
 ",
     );

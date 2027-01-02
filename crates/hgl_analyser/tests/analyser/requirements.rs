@@ -5,13 +5,16 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
+mod core_comparison;
 mod cycles;
 mod equated_sizes;
 mod memberships;
 mod named_operators;
 mod packs_and_keys;
 mod reflected_members;
+mod refused_fields;
 mod result_arrows;
+mod sides;
 
 use crate::common;
 
@@ -20,6 +23,7 @@ use hgl_analyser::Detail;
 use hgl_analyser::hir::{
     Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
 };
+use hgl_analyser::limits::{Limit, Limits};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -217,7 +221,7 @@ fn tuple_growth_in_a_requirement_reports_the_instance_limit() {
 /// report the limit. Neither polarity can use exhaustion as proof.
 #[test]
 fn a_listed_field_past_the_bound_leaves_both_requirements_unknown() {
-    let label = "x".repeat(hgl_analyser::instance_set::ARGUMENTS / 2);
+    let label = "x".repeat(Limits::DEFAULT.of(Limit::ArgumentText) / 2);
     let checked = module(&format!(
         "struct Labels<const A: str, const B: str> {{ value: i64 }}\n\
          struct Wide<const S: str> {{ field: Labels<S, S> }}\n\

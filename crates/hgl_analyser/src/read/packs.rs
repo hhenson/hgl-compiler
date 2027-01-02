@@ -1,6 +1,6 @@
 //! Reads type expansions and dependent call packs in the analyser (GEN-10, FN-8, GEN-17).
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use hgl_source::Span;
 
 use super::declarations::{Form, cardinality, generic_forms};
@@ -46,18 +46,17 @@ impl<'a> Reader<'a> {
                 // expansion's pattern names is one type there (GEN-30).
                 if type_arguments && let Some(name) = self.unexpanded_pack(ty) {
                     accepted = false;
-                    if !self.reported_within(name.span) {
-                        self.diagnostics.emit(error(
-                            Category::Type,
-                            codes::PACK_UNEXPANDED,
-                            self.at(name.span),
-                            format!(
-                                "`{}` is a type pack: write `...{}` to give its types",
-                                name.text, name.text
-                            ),
-                            "GEN-28",
-                        ));
-                    }
+                    let report = error(
+                        Category::Type,
+                        codes::PACK_UNEXPANDED,
+                        self.at(name.span),
+                        format!(
+                            "`{}` is a type pack: write `...{}` to give its types",
+                            name.text, name.text
+                        ),
+                        "GEN-28",
+                    );
+                    self.reject_expansion(name.span, report);
                 }
                 continue;
             }
@@ -68,18 +67,19 @@ impl<'a> Reader<'a> {
             let origin = body.origin(input.at);
             // ERR-9: a missing operand or a name the resolver already
             // rejected has no pattern to diagnose.
-            if !body.origin(ty.at).is_written() || self.reported_within(origin.span) {
+            if !body.origin(ty.at).is_written() {
                 continue;
             }
             // GEN-30, condition 4 (proposed): at the expansion's `...`.
             let ellipsis = Span::new(origin.span.start, origin.span.start + 3);
-            self.diagnostics.emit(error(
+            let report = error(
                 Category::Type,
                 codes::PACK_UNDECLARED,
                 self.at(ellipsis),
                 "the expansion's pattern names no type pack of its declaration".to_string(),
                 "GEN-30",
-            ));
+            );
+            self.reject_expansion(origin.span, report);
         }
         if !accepted && self.in_signature {
             // GEN-13: an unread argument cannot settle a parameter's kind.
@@ -91,9 +91,21 @@ impl<'a> Reader<'a> {
         accepted
     }
 
+    /// Reports an expansion or a type pack's name, unless another error is
+    /// reported within `span`. Where an earlier reading gave this same report
+    /// it is given again, so that the list around it counts as rejected each
+    /// time; the sink keeps one (ERR-9).
+    fn reject_expansion(&mut self, span: Span, report: Diagnostic) {
+        let told = self.set_aside.iter().any(|sink| sink.contains(&report));
+        if told || !self.reported_within(span) {
+            self.diagnostics.emit(report);
+        }
+    }
+
     /// True where an error is already reported in the file within `span`.
     fn reported_within(&self, span: Span) -> bool {
-        self.diagnostics.as_slice().iter().any(|report| {
+        let before = self.set_aside.iter().flat_map(Diagnostics::as_slice);
+        before.chain(self.diagnostics.as_slice()).any(|report| {
             report.severity == hgl_diagnostics::Severity::Error
                 && report.primary.file == self.file
                 && (span.start..span.end.max(span.start + 1)).contains(&report.primary.span.start)
@@ -147,7 +159,7 @@ impl<'a> Reader<'a> {
             // every type of the pack, where the lone `Ts` is one; it is
             // held as an expansion to tell the two apart.
             return match expansion {
-                Some(pack) if self.expanding.contains(&pack) && ty != Type::Unknown => {
+                Some(pack) if self.expanding.contains(&pack) && !ty.is_untold() => {
                     Type::Expansion {
                         pack,
                         pattern: Box::new(ty),
@@ -165,7 +177,7 @@ impl<'a> Reader<'a> {
             },
         );
         self.expanding.pop();
-        if pattern == Type::Unknown {
+        if pattern.is_untold() {
             return Type::Unknown;
         }
         Type::Expansion {
@@ -477,6 +489,7 @@ impl<'a> Reader<'a> {
                         | Type::Parameter { .. }
                         | Type::PackMember { .. }
                         | Type::Unknown
+                        | Type::Hole
                 )
             });
             let generic_type = matches!(

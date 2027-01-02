@@ -135,7 +135,7 @@ pub(super) fn header_constants<'a>(
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());
                     }
-                } else if value.ty != integer && value.ty != Type::Unknown {
+                } else if value.ty != integer && !value.ty.is_untold() {
                     crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
                 }
             }
@@ -498,7 +498,7 @@ fn default_place<'a>(
     actual: &Type,
     written: Written<'_>,
 ) -> &'a Type {
-    if !matches!(expected, Type::Unknown) {
+    if !matches!(expected, Type::Unknown | Type::Hole) {
         return expected;
     }
     let payload = match declared {
@@ -571,7 +571,8 @@ fn property_identities<'a>(
                         annotation(program.body_tree.annotation_key(owner, domain))
                     })
                     .filter(|ty| {
-                        !crate::type_facts::mentions_any(ty) && !matches!(ty, Type::Unknown)
+                        !crate::type_facts::mentions_any(ty)
+                            && !matches!(ty, Type::Unknown | Type::Hole)
                     })
                     .map(|expected| (identity, expected)),
             );
@@ -586,7 +587,7 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
-        /// The view of a test that calls the function (TST-1).
+        /// The view of the tests, where one of them writes the default (TST-1).
         test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
@@ -598,7 +599,8 @@ pub(crate) enum ParameterDefaultRead<'a> {
 /// TST-1, GEN-2d: the default of the generic value parameter at `slot` of a
 /// function, with the generic arguments and the type packs that a call gives
 /// the function in place, and each call in it selected among the candidates of
-/// `view`. `None` where it has none, or does not read there.
+/// `view`, where a test writes it, or else among the module's (TST-26). `None`
+/// where it has none, or does not read there.
 pub(crate) fn reread_generic_default(
     program: &Program,
     owner: (usize, usize),
@@ -610,11 +612,9 @@ pub(crate) fn reread_generic_default(
     let Some(Detail::Callable(read)) = unit.details.get(owner.1) else {
         return None;
     };
-    let written = written_generic_default(
-        program,
-        &unit.declarations[owner.1],
-        read.generics.get(slot)?,
-    )?;
+    let declared = &unit.declarations[owner.1];
+    let view = crate::TestCandidateScope::of_writer(program, view, unit, declared);
+    let written = written_generic_default(program, declared, read.generics.get(slot)?)?;
     let map: Vec<_> = (read.generics.iter().map(|generic| generic.at))
         .zip(arguments)
         .collect();
@@ -676,7 +676,7 @@ fn read_in_application<R>(
     } else {
         super::selected_branches(program, initialized.owner)
     };
-    let projected = tables::project_instance(
+    let mut projected = tables::project_instance(
         program,
         owner.0,
         tables::Projection::Default(initialized),
@@ -685,6 +685,7 @@ fn read_in_application<R>(
         &branches,
         project,
     );
+    projected.forget_faulty_sizes(program, initialized.owner, &map);
     let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
@@ -696,6 +697,8 @@ fn read_in_application<R>(
         inputs: super::InstanceInputs {
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
+            faulty_sizes: Some(&projected.faulty_sizes),
+            branch_size_candidates: Some(&projected.branch_size_candidates),
             // UNIT-7: the types and keys are visible before the values.
             pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
                 values: &[],

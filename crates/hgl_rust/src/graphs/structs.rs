@@ -38,11 +38,12 @@ use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
 use super::constants::own_type;
-use super::test_body::TraceUse;
+use super::test_body::{TraceUse, timed};
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, listed, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together, wire_type,
+    self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_keyed, nullable_scalar,
+    nullable_shape, or_null, together, wire_type,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -51,6 +52,9 @@ use crate::program::place;
 
 /// What is said of a connection made of an ordinary value that is not written out.
 const ORDINARY: &str = "an ordinary value as a connection";
+
+/// The edit of a trace that publishes a null in place of a collection.
+pub(super) const NULL: &str = "::hgl_engine::collections::NullEdit::Null";
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
@@ -210,8 +214,16 @@ pub(crate) fn put_together(
 }
 
 impl Writer<'_> {
-    /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
+    /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`. Those of a
+    /// nullable come after the wire of its null (TYPE-9).
     pub(super) fn apart(&self, whole: &str, ty: &Type) -> String {
+        if let Type::Nullable(held) = ty {
+            let (null, fields) = (
+                format!("{whole}.null_or_silent(wiring)"),
+                self.apart(whole, held),
+            );
+            return format!("{PATH}::Both {{ first: {null}, rest: {fields} }}");
+        }
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
@@ -264,6 +276,10 @@ impl Writer<'_> {
     pub(super) fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
         if struct_of(ty).is_none() {
             return parts.to_owned();
+        }
+        if let Type::Nullable(held) = ty {
+            let whole = self.joined(&format!("{parts}.rest"), held, at);
+            return format!("{whole}.with_null({parts}.first)");
         }
         let struct_type = self.struct_type(ty, at);
         let mut fields = String::new();
@@ -329,15 +345,20 @@ impl Writer<'_> {
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
+            // TYPE-9: the connection of a V is one of its `V?`, which never holds a null.
+            Wired::View { of, ty, .. } if nullable_keyed(ty).is_some() => of,
             // TYPE-14: the publications of a T as those of a `T?`, which are never null.
             Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
+            }
+            // TYPE-12: that it ticks, and no more.
+            Wired::View { of, ty, .. } if is_signal(ty) => {
+                return Ok(format!("wiring.signal(&{})", self.taken(of, at)));
             }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Unsized { .. } => {
                 return Err("a fixed-size list given to an unsized `list<T>` input");
             }
-            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
             Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload { .. }) => {
@@ -611,30 +632,63 @@ impl Writer<'_> {
             lost,
             key,
         } = made;
+        let body = format!(
+            "            match whole.value() {{
+                Some(whole) => out.write({value}),
+                None => {lost},
+            }}"
+        );
+        self.stateless(name, &[("whole", from, of)], (to, &body), key, at)
+    }
+
+    /// A node at `at` with no state, which runs `body` at each tick and each loss of its
+    /// `inputs` and gives a `to`. Each of these has the name by which the body reads it, the
+    /// Rust type of what it carries, and the connection. Two nodes of one `key` over the
+    /// same connections are one (FN-3).
+    pub(super) fn stateless(
+        &mut self,
+        name: &str,
+        inputs: &[(&str, &str, &str)],
+        (to, body): (&str, &str),
+        key: &str,
+        at: Location,
+    ) -> String {
         self.piece.engine.extend(natives::ENGINE);
         let at = place_of(self, at);
         let n = self.node_count;
         self.node_count += 1;
         let said = name.to_lowercase();
+        let tuple = |part: &dyn Fn(&(&str, &str, &str)) -> String| {
+            let parts: Vec<_> = inputs.iter().map(part).collect();
+            format!("({},)", parts.join(", "))
+        };
+        let names = tuple(&|(name, ..)| (*name).to_owned());
+        let types = tuple(&|(_, ty, _)| (*ty).to_owned());
+        let views = tuple(&|(_, ty, _)| format!("In<'_, {ty}>"));
+        let wires = tuple(&|(.., wire)| (*wire).to_owned());
+        let nodes: Vec<_> = inputs
+            .iter()
+            .map(|(.., wire)| format!("{wire}.node()"))
+            .collect();
         let _ = writeln!(
             self.nodes,
             "    stored! {{ struct {name}{n} {{}} }}
     impl Piece for {name}{n} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {said:?}, at: {at} }};
         type Consts = ();
-        type In = ({from},);
+        type In = {types};
         type Out = {to};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-            match whole.value() {{
-                Some(whole) => out.write({value}),
-                None => {lost},
-            }}
+        fn run(&mut self, _: &Self::Consts, {names}: {views}, out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+{body}
             Ok(())
         }}
     }}"
         );
-        format!("wiring.value_call::<{name}{n}, _, _>({key:?}, (), ({of},), [{of}.node()], ())")
+        format!(
+            "wiring.value_call::<{name}{n}, _, _>({key:?}, (), {wires}, [{}], ())",
+            nodes.join(", ")
+        )
     }
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
@@ -672,7 +726,7 @@ impl Writer<'_> {
     }
 
     /// An operand, or nothing where lowering refused it.
-    fn taken(
+    pub(super) fn taken(
         &mut self,
         operand: &Result<Operand, hgl_lower::wire::Unwritten>,
         at: Location,
@@ -766,6 +820,9 @@ impl Writer<'_> {
         }
         match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
+            None if listed(ty).is_some() || nullable_keyed(ty).is_some() => {
+                format!("wiring.silent::<{}>()", self.port(ty, at))
+            }
             None if let Some(keyed) = Keyed::of(ty) => {
                 format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
             }
@@ -808,9 +865,29 @@ impl Writer<'_> {
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
-        // EXPR-9: a set or a dictionary that is written out.
+        // TYPE-15: a null that is written out is published.
+        if let (Type::Nullable(held), true) = (ty, is_null(value)) {
+            if let Some(keyed) = Keyed::of(held) {
+                let (endpoint, edit) = (keyed.endpoint(), keyed.value("Edit"));
+                return Ok(format!(
+                    "wiring.replay_nullable::<{endpoint}, {edit}>(vec![(0, {NULL})])"
+                ));
+            }
+            if struct_of(held).is_some() {
+                let silent = self.silent(ty, at);
+                return Ok(format!(
+                    "{{ let null = wiring.replay(vec![(0, true)]); {silent}.with_null(null) }}"
+                ));
+            }
+        }
+        // EXPR-9: a set or a dictionary that is written out, also where its nullable is
+        // taken (TYPE-14).
+        let held = match ty {
+            Type::Nullable(held) => held,
+            ty => ty,
+        };
         if let Operand::Value { value, .. } = value
-            && let Some(made) = self.keyed_constant(&value.value, ty)
+            && let Some(made) = self.keyed_constant(&value.value, held)
         {
             return Ok(made);
         }
@@ -953,9 +1030,8 @@ impl Writer<'_> {
     /// declared type has. A cell gives each part that it names, at one time.
     pub(super) fn parts_replay(&mut self, replayed: &Replayed, start: i64) -> String {
         let (ty, at) = (&replayed.ty, replayed.at);
-        if matches!(ty, Type::Nullable(_)) {
-            self.decline(at, format!("the type `{ty}`"));
-            return String::new();
+        if let Type::Nullable(held) = ty {
+            return self.nullable_replay(replayed, held, start);
         }
         // TST-7, TYPE-16. Transpose once in time order. A missing path
         // in a delta contributes no event to that wire.
@@ -969,6 +1045,50 @@ impl Writer<'_> {
             }
         }
         self.replayed((ty, at), &mut Vec::new(), &published, false)
+    }
+
+    /// TYPE-9, TYPE-16g. The trace of the nullable of the struct `held`. At a null each part
+    /// loses its value, so one source gives them all.
+    fn nullable_replay(&mut self, replayed: &Replayed, held: &Type, start: i64) -> String {
+        let (ty, at) = (&replayed.ty, replayed.at);
+        let (Some(shape), Trace::Cells(cells)) =
+            (nullable_shape(self.lowered.program, ty), &replayed.trace)
+        else {
+            self.decline(at, format!("the type `{ty}`"));
+            return String::new();
+        };
+        let places = shape.places();
+        let mut changes = Vec::new();
+        for (time, cell) in self.cells_or_null(cells, held, start, TraceUse::Replay) {
+            let change = if let Some(cell) = cell {
+                let leaves = cell.leaves.into_iter().collect();
+                let change = self.moved(held, &mut Vec::new(), &leaves);
+                format!("{PATH}::present::<{places}>({change})")
+            } else {
+                format!("{PATH}::null::<{places}>()")
+            };
+            changes.push((time, change));
+        }
+        let (whole, cells) = (or_null(&places), timed(&changes));
+        let joined = self.joined("parts", ty, at);
+        format!("{{ let parts = wiring.replay_parts::<{whole}>(vec![{cells}]); {joined} }}")
+    }
+
+    /// TST-5. The cells that a result of the nullable of the struct `held` is held to.
+    pub(super) fn expected_or_null(&mut self, cells: &[Cell], held: &Type, start: i64) -> String {
+        const NULLABLE: &str = "::hgl_engine::composite::PartsOrNull";
+        let mut written = Vec::new();
+        for (time, cell) in self.cells_or_null(cells, held, start, TraceUse::Expected) {
+            let cell = match cell {
+                None => format!("{NULLABLE}::null()"),
+                Some(cell) => match self.expected_part(held, cell) {
+                    Some(cell) => format!("{NULLABLE}::of({cell})"),
+                    None => continue,
+                },
+            };
+            written.push((time, cell));
+        }
+        timed(&written)
     }
 
     /// CEVAL-1. Only written traces can supply replay wires.
@@ -1095,30 +1215,68 @@ impl Writer<'_> {
         start: i64,
         usage: TraceUse,
     ) -> Vec<PartCell> {
+        let cells = (0..).zip(cells);
+        cells
+            .filter_map(|(index, cell)| self.part_cell((cell, index), ty, start, usage))
+            .collect()
+    }
+
+    /// The same for the nullable of the struct `held`, each with its time. A cell that
+    /// publishes a null has no parts (TYPE-16g). It keeps its turn among the others, whose
+    /// times and values can be worked out (EXPR-2, TST-7).
+    fn cells_or_null(
+        &mut self,
+        cells: &[Cell],
+        held: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<(String, Option<PartCell>)> {
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start) else {
+            let Some(value) = simple::composite_payload(value) else {
+                let time = self.cell_time(cell, index, start);
+                published.extend(time.map(|time| (time, None)));
                 continue;
             };
-            match self.trace_leaves(ty, value, usage) {
-                Some(leaves) => published.push(PartCell {
-                    time,
-                    leaves,
-                    at: value.at,
-                    delta: cell.publication.is_delta(),
-                }),
-                None => self.decline(value.at, NO_LITERAL),
-            }
+            let cell = Cell {
+                value: Some(value),
+                ..cell.clone()
+            };
+            let cell = self.part_cell((&cell, index), held, start, usage);
+            published.extend(cell.map(|cell| (cell.time.clone(), Some(cell))));
         }
         published
+    }
+
+    /// What `cell`, at the place `index` of a trace of the composite `ty`, publishes.
+    fn part_cell(
+        &mut self,
+        (cell, index): (&Cell, i64),
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Option<PartCell> {
+        let value = cell.value.as_ref()?;
+        let time = self.cell_time(cell, index, start)?;
+        let Some(leaves) = self.trace_leaves(ty, value, usage) else {
+            self.decline(value.at, NO_LITERAL);
+            return None;
+        };
+        Some(PartCell {
+            time,
+            leaves,
+            at: value.at,
+            delta: cell.publication.is_delta(),
+        })
     }
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
     /// than once, at any depth, is made once, and each place has a copy.
     pub(super) fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+        let ty = struct_of(ty).unwrap_or(ty);
         let mut made = String::new();
         let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
         if made.is_empty() {
@@ -1428,26 +1586,26 @@ impl Writer<'_> {
     /// TST-5. Whole expectations read every part, deltas only the ones named.
     pub(super) fn expected_parts(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
         let mut written = Vec::new();
-        for PartCell {
-            time,
-            leaves,
-            at,
-            delta,
-        } in self.cells_of(cells, ty, start, TraceUse::Expected)
-        {
-            let leaves = leaves.into_iter().collect();
-            let mut path = Vec::new();
-            let (kind, data) = if delta {
-                ("delta", self.moved(ty, &mut path, &leaves))
-            } else if let Some(whole) = self.plain(ty, &mut path, &leaves) {
-                ("whole", whole)
-            } else {
-                self.decline(at, NO_LITERAL);
-                continue;
-            };
-            written.push(format!("({time}, {PATH}::PartsRecord::{kind}({data}))"));
+        for cell in self.cells_of(cells, ty, start, TraceUse::Expected) {
+            let time = cell.time.clone();
+            written.extend(self.expected_part(ty, cell).map(|cell| (time, cell)));
         }
-        written.join(", ")
+        timed(&written)
+    }
+
+    /// What one of those cells holds the result to.
+    fn expected_part(&mut self, ty: &Type, cell: PartCell) -> Option<String> {
+        let leaves = cell.leaves.into_iter().collect();
+        let mut path = Vec::new();
+        let (kind, data) = if cell.delta {
+            ("delta", self.moved(ty, &mut path, &leaves))
+        } else if let Some(whole) = self.plain(ty, &mut path, &leaves) {
+            ("whole", whole)
+        } else {
+            self.decline(cell.at, NO_LITERAL);
+            return None;
+        };
+        Some(format!("{PATH}::PartsRecord::{kind}({data})"))
     }
 
     /// The names in the text of a value of `ty`, for the engine.

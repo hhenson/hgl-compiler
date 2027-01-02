@@ -552,7 +552,7 @@ impl<'a> Typer<'a> {
                 // GEN-18a: settle predicates before reading dependent defaults.
                 let constant = law(&default)
                     .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
-                let value = defaulted_argument(self, constant, index, own, found)?;
+                let value = defaulted_argument(self, (constant, default.owner), index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },
@@ -702,7 +702,7 @@ impl<'a> Typer<'a> {
                         let result = with_written_packs(result, &output_map, &written_packs);
                         placed(program.normalize_keys(result), &own_generics)
                     })
-                    .filter(|requested| !matches!(requested, Type::Unknown))
+                    .filter(|requested| !matches!(requested, Type::Unknown | Type::Hole))
             })
             .flatten();
         // GEN-4: an operator "owns ... generic relationships, and
@@ -1097,7 +1097,7 @@ impl<'a> Typer<'a> {
             .zip(&inferred)
             .zip(generics)
             .filter_map(|((generic, before), value)| {
-                (before.is_none() && !matches!(value, Argument::Type(Type::Unknown))
+                (before.is_none() && !matches!(value, Argument::Type(Type::Unknown | Type::Hole))
                     && !matches!(value, Argument::Constant(c) if matches!(c.value, crate::types::ConstantValue::Unknown)))
                     .then_some(generic.at)
             })

@@ -11,7 +11,9 @@ use crate::values::fit::{not_null, whole};
 use crate::values::held::{publications, trace_input_type, trace_pack_type};
 use crate::values::operands::{SourceOperands, takes_its_type};
 use crate::values::requirements::Omitted;
-use crate::values::shared_packs::{Reflections, SharedPack, entries_by_name, key_name};
+use crate::values::shared_packs::{
+    Reflections, SharedPack, entries_by_name, in_entry_order, key_name,
+};
 use crate::values::slots::{Slot, Takes};
 use crate::values::unification::{
     has_tuple_equation, infer, settle_tuple_inputs, tuple_pack_bindings,
@@ -169,14 +171,14 @@ impl<'a> Typer<'a> {
             let mark = self.mark();
             let value = if matches!(places.patterns[index], Type::Trace { .. }) {
                 let slot = Slot {
-                    ty: trace_input_type(self.env.program, Type::Unknown),
+                    ty: trace_input_type(self.env.program, Type::Hole),
                     ..*slot
                 };
                 let place = Some((&slot, true));
                 self.argument(Some(index), &entry.value, place, Takes::Parameters)
                     .value
             } else if matches!(slot.ty, Type::Endpoint(_)) {
-                let place = Type::Endpoint(Box::new(Type::Unknown));
+                let place = Type::Endpoint(Box::new(Type::Hole));
                 self.read_at_place(places, &entry.value, &place)
             } else {
                 let value = self.read_source(&entry.value, None);
@@ -259,13 +261,16 @@ impl<'a> Typer<'a> {
                             .filter(whole)
                             .or(settled_ty)
                             .or_else(given_ty)
-                            .unwrap_or(Type::Unknown);
+                            .unwrap_or(Type::Hole);
                         if !whole(&ty) && !takes_its_type(&entry.value) {
                             pending_entry = true;
                         }
                         (key, ty)
                     })
                     .collect();
+                // GEN-10b.5: an `any` binds from the first match in the pack's
+                // order, not in the order the call writes the names.
+                let entries = in_entry_order(own, entries);
                 let mut pack = hir::TypePackArgument::keyed(index, entries);
                 pack.infer_from_arguments = in_generic_graph
                     && places
@@ -343,7 +348,7 @@ impl<'a> Typer<'a> {
                     &mut trial,
                 )
                 .defaults();
-            let unresolved = Argument::Type(Type::Unknown);
+            let unresolved = Argument::Type(Type::Hole);
             let map = known_arguments(generics, &trial, Some(&unresolved));
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
@@ -354,6 +359,22 @@ impl<'a> Typer<'a> {
             );
             given.rejected_dependent |= rejected;
             packs.bound = bound;
+            // FN-8b, ERR-9: the call reports the input it leaves out, and not
+            // the count or the types that follow. A spread can still give it
+            // until the instance expands its entries.
+            if !rejected
+                && !given.computed
+                && (self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none())
+                && self.leaves_out_fixed_input(
+                    (name, list),
+                    callable,
+                    &given.assigned,
+                    &given.values,
+                )
+            {
+                given.rejected_dependent = true;
+                packs.bound.clear();
+            }
             (packs.deferred_parts, packs.owned_faults) = deferred;
         }
         for (entry, value) in given.assigned.iter().zip(&given.values) {

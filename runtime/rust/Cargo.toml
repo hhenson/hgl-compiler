@@ -48,3 +48,5 @@ test = true
 [features]
 # Count logical table reads separately from the timed benchmark.
 table-reads = []
+# Count the work of each run (`src/work.rs`). Off in a production build.
+work-counts = []

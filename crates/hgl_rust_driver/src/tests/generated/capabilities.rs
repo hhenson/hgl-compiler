@@ -38,7 +38,9 @@ fn integration_record(source: &str, name: &str) -> String {
         ..Selection::default()
     };
     let files = [("m.hgl", source)];
-    passed(ran_selected(scratch().path(), &files, &selection))
+    let directory = scratch();
+    let run = ran_selected(directory.path(), &files, &selection);
+    passed(directory.path(), run)
 }
 
 /// TIME-8, FN-9, CAP-2, CAP-4, CAP-6: what a value function is lent, a timer in a branch,
@@ -47,10 +49,7 @@ fn integration_record(source: &str, name: &str) -> String {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn capabilities_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.txt"),
-    );
+    matches_its_record("capabilities.txt");
 }
 
 /// CAP-3, CAP-4, CAP-6 to CAP-8, FN-9, RUN-6: the clock, the store in every hook, in a
@@ -63,22 +62,21 @@ fn what_a_run_gives_matches_the_baseline() {
 }
 
 /// CAP-4, CAP-5, TIME-3, TIME-11: tags, a wake that is moved, taken back or has passed, and
-/// an alarm, in a graph and in the members of a `map`. The one that waits has a `ref` input.
+/// an alarm, in a graph and in the members of a `map`, and beside a `ref` input (TIME-10).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn timers_match_the_baseline() {
     let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/waits.hgl");
-    baseline_record("bench.waits", source, &["polled_by_key"]);
+    baseline_record("bench.waits", source, &[]);
 }
 
 /// END-5, TIME-3, TIME-5, TIME-9: an input that is switched, alone, beside a timer and in
-/// the members of a `map`. Those that wait have a `ref` input.
+/// the members of a `map`, and a `ref` input, of which the reference is what wakes (TIME-10).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn switched_inputs_match_the_baseline() {
     let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/activity.hgl");
-    let waiting = ["references", "late_reference"];
-    baseline_record("bench.activity", source, &waiting);
+    baseline_record("bench.activity", source, &[]);
 }
 
 /// RUN-3, CRUN-5, CAP-4, TST-17: in real time a wake on the wall clock comes no sooner than

@@ -1,6 +1,6 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
 # (file.builder.recipe.v1). It builds, checks the source, lists the compiled tests and packs.
-# Only `hgl-rust-cargo` runs test bodies here because those tests need Cargo.
+# Only `hgl-rust-cargo` and `kept-engine` run test bodies here because those tests need Cargo.
 # tests.toml runs the packed tests on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
@@ -12,6 +12,7 @@
 #                       and on Linux the lld of the Rust toolchain
 #   *runtime-*          libhglrt with its tests, for ctest
 #   kept-runtime        libhglrt as hgl keeps it, which `hgl-tests packed` unpacks itself
+#   kept-engine         the built engine crates of hgl-rust, which `hgl-rust-cargo` unpacks here
 #   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
 #
 # A step for all platforms names none, as in v2. v3 has no Windows host (hgl-ai#2596), and
@@ -43,6 +44,7 @@ inert = [
     "runtime/rust/tests/counts/alarms.rs",
     "runtime/rust/tests/counts/branches.rs",
     "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
     "runtime/rust/tests/counts/reduce.rs",
     "runtime/rust/tests/graph/activity.rs",
     "runtime/rust/tests/graph/branch_parts.rs",
@@ -246,6 +248,28 @@ time = "60m"
 parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
 
+# --- The engine crates of the hgl-rust target ---
+# The tests of `hgl-rust-cargo` share them, built both ways, and this packs them as
+# `kept-runtime` is packed for C++ (#5596). One of those tests, in the packed program, builds
+# them, so `env` is that step's. As `kept-runtime`, it has the `on` of `test-programs` and no
+# `paths`. They stay in the group's Cargo directory too: a later build on the host takes them
+# from there while their sources are the same, and has Cargo bring them up to date.
+[[step]]
+name = "kept-engine"
+compile = "build"
+on = ["main", "nightly", "release", "workflow-dispatch"]
+env = { CARGO_PROFILE_DEV_STRIP = "none" }
+run = "sh scripts/pack/run-rust-driver-tests pack-engine"
+artifacts = ["$HGL_AI_BUILD_DIR/kept-engine.tar"]
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 6
+time = "20m"
+parser = "cargo"
+needs = ["step:test-programs", "tool:cargo", "tool:tar"]
+
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # The program is the one that `test-programs` packs, so the step compiles no crate of the
@@ -255,7 +279,8 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # driver alone does not, and the two steps strip differently. Cargo keeps a crate once for each
 # such set.
 # Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
-# the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
+# the driver's explicit host target and one for standalone Cargo (#4768), which
+# `kept-engine` packs. The log says "The engine crates were taken". Tests of a fresh
 # workspace build their own. The emitted workspace test and the pack test run alone. The packs
 # divide the step's jobs among themselves for both Cargo and native tests (#4834).
 # `paths` has what the program is compiled from or reads (#4899): the driver
@@ -298,9 +323,10 @@ paths = [
     "crates/hgl_program/src/body/build/**",
     "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
     "crates/hgl_rust/src/nodes/**",
-    "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
-    "crates/hgl_value_rules/src/**",
+    "crates/hgl_diagnostics/src/**", "crates/hgl_fetch/src/**", "crates/hgl_lexer/src/**",
+    "crates/hgl_manifest/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_stamp_and_path/src/**",
+    "crates/hgl_test_paths/src/**", "crates/hgl_value_rules/src/**",
     # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
     "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
     "runtime/rust/tests/common/**",
@@ -308,16 +334,21 @@ paths = [
     "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/waits.hgl",
     "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
+    "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/temporal/demo.tolerance_order.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
-    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl", "docs/cheat-sheet/unmatched_switch.hgl",
+    "examples/audit-records/audit_fields.hgl",
+    "examples/order-validation/desk_cap.hgl",
     "examples/positions/README.md",
     "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
 ]
@@ -333,7 +364,7 @@ job_budget_mib = 3072
 memcap_gb = 6
 time = "40m"
 parser = "cargo"
-needs = ["step:test-programs", "tool:cargo", "tool:tar"]
+needs = ["step:test-programs", "step:kept-engine", "tool:cargo", "tool:tar"]
 
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,
@@ -560,7 +591,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "runtime-changed"
 compile = "build"
-on = ["pull-request"]
+on = ["pull-request", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -590,7 +621,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 [[step]]
 name = "macos-runtime-changed"
 compile = "build"
-on = ["pull-request"]
+on = ["pull-request", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -622,7 +653,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "pr-test-programs"
 compile = "suites"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -634,7 +665,7 @@ set -eu
 if git log -1 --format=%s | grep -q '^Batch: merge #'; then
     note="$HGL_AI_BUILD_DIR/pr-group"
     mkdir -p "$note"
-    printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"
+    printf '#!/bin/sh\necho "A landing group runs no tests: they run on landed main."\n' > "$note/hgl-tests"
     chmod 755 "$note/hgl-tests"
     tar -C "$note" -czf "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" hgl-tests
     exit 0

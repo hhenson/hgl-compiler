@@ -64,6 +64,8 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
+- Left: a switch whose selector then matches no case keeps the value of its last branch
+  and no longer follows that branch's outside endpoint (ERR-8.5, CTRL-6, #5887).
 - Left: the place of a failure that native code held and threw again, as listed
   under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
@@ -83,8 +85,8 @@ hgl-rust: partial
 - Tested by hand in `runtime/rust/tests/graph/capture.rs` and
   `runtime/rust/src/capture/tests.rs`. A generated `map` in a capture
   gives the error of its member and starts fresh members at the next input (MAP-7,
-  #4736). Test: `generated::captures`. Window expiry, reference and nested
-  collection results and service inputs remain open.
+  #4736). Test: `generated::captures`. Window expiry, nested collection results and service
+  inputs remain open.
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
   of a struct is held and published alone (`generated::captures`, #5191). Its readers and
   those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
@@ -93,6 +95,10 @@ hgl-rust: partial
   composite, wherever in the part it was selected (#5488). It hears of its ticks and losses,
   in the failing cycle too, until a new part has a value. A later entry of the key is another
   one (END-10). A switch whose selector then matches no case leaves the endpoint of its last
-  branch (CTRL-6, #5685). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`.
+  branch (CTRL-6, #5685). What a `ref` result of the part designates is followed so too, also
+  where the node designated it in the cycle of the failure (ERR-8.1, #5710:
+  `review.capture_references.hgl`). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`
+  (with the cheat sheet's `unmatched_switch.hgl`).
 - Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
   dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).
+  A `capture` of what a `map` or a `reduce` makes of a reference is refused.

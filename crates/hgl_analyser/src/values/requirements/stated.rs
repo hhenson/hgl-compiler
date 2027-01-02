@@ -17,7 +17,7 @@ use super::pack_predicates::quantified_type;
 use super::{
     Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
     field_view, forwarded_parameter, guaranteed_member, identity, named_operator, pack_view,
-    required, requires_holds, strip_null_where_resolved,
+    required, required_of_body, requires_holds, strip_null_where_resolved,
 };
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
@@ -492,7 +492,7 @@ impl Typer<'_> {
         forwarded_values: &[Location],
     ) -> Vec<(Location, Vec<Argument>)> {
         let seeds = relevant.iter().chain(dependencies).copied();
-        let related = match self.env.declaration.written_condition(self.env.program) {
+        let related = match self.env.declaration.stated_condition(self.env.program) {
             Some(condition) => {
                 // GEN-10h: the type of a loop's field is no parameter of the
                 // declaration. What its conditions read can exclude it too.
@@ -570,8 +570,44 @@ impl Typer<'_> {
         let mut trials = domains.ordinary_trials(memberships);
         if trials.len() <= crate::INSTANCES {
             trials.retain(|trial| self.admits_trial(trial));
+            self.drop_impossible_arm_trials(&mut trials);
         }
         trials
+    }
+
+    /// GEN-3b.5, GEN-7c, GEN-7d: drop any trial that only survives because an
+    /// alternative of an `||` leaves another parameter or `type(N)` no type.
+    /// When every alternative is contradictory, keep the trials so a global
+    /// contradiction supplies no vacuous evidence.
+    fn drop_impossible_arm_trials<V: Borrow<Argument>>(
+        &self,
+        trials: &mut Vec<Vec<(Location, V)>>,
+    ) {
+        if trials.is_empty() {
+            return;
+        }
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
+            return;
+        };
+        if !condition
+            .operations()
+            .any(|node| matches!(node.predicate(), Some(Predicate::Or | Predicate::Not)))
+        {
+            return;
+        }
+        let expanded = condition_arms(&condition);
+        if !expanded.complete || expanded.arms.len() <= 1 {
+            return;
+        }
+        let live: Vec<_> = expanded
+            .arms
+            .iter()
+            .filter(|arm| !self.arm_contradictory(arm))
+            .collect();
+        if live.is_empty() || live.len() == expanded.arms.len() {
+            return;
+        }
+        trials.retain(|trial| live.iter().any(|arm| self.admits_trial_in(trial, arm)));
     }
 
     /// Whether the body's own `requires` leaves `trial` open. GEN-7c: a
@@ -674,7 +710,7 @@ impl Typer<'_> {
             let Some(Argument::Type(ty)) = selected(field.at) else {
                 continue;
             };
-            let Some(condition) = self.env.declaration.written_condition(program) else {
+            let Some(condition) = self.env.declaration.stated_condition(program) else {
                 continue;
             };
             for fact in self.field_conditions(&condition, *subject) {
@@ -747,7 +783,7 @@ impl Typer<'_> {
         let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
-            self.env.declaration.written_condition(program),
+            self.env.declaration.stated_condition(program),
         ) else {
             return;
         };
@@ -1291,7 +1327,7 @@ impl Typer<'_> {
             };
             let ty = substitute_within(ty, &given.map());
             // A bare `N` of the callee has the type of the value it is given.
-            let one = ty == Type::Unknown
+            let one = ty.is_untold()
                 || whole(&ty) && whole(own_ty) && same_type(&ty, own_ty) == Some(true);
             return Some(one && self.value_name(own) == Some(passed));
         }
@@ -1351,7 +1387,7 @@ impl Typer<'_> {
         domains: &FiniteDomains,
         equal: &EqualTypes,
     ) -> Option<Vec<Vec<Trial>>> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Some(Vec::new());
         };
         if domains.contradictory() || self.denies_equal_types(&condition, equal) {
@@ -1440,7 +1476,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let mut found: Vec<(StatedOf, Type)> = Vec::new();
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return found;
         };
         let named = structs_named(program, &condition);
@@ -1830,7 +1866,8 @@ impl<'a> Questions<'a> {
                 if declaration.at.file != at.file {
                     continue;
                 }
-                let Some((parameters, condition)) = required(self.program, (index, position))
+                let Some((parameters, condition)) =
+                    required_of_body(self.program, (index, position))
                 else {
                     continue;
                 };
@@ -2187,19 +2224,21 @@ fn declared_requirement(
     given: (&[Argument], &[TypePackArgument]),
     value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    let (_, condition) = required(scope.program, operator)?;
+    let (_, condition) = required_of_body(scope.program, operator)?;
     declared_condition_with_field(scope, operator, given, (&condition, None), value_types)
 }
 
 /// [`declared_requirement`] of `condition` alone, a part of the `requires` of
-/// the declaration `owner`.
+/// the declaration `owner`. `value_types` has the values known by their type
+/// alone, by slot (GEN-13b).
 pub(in crate::values) fn declared_condition(
     scope: &Scope,
     owner: (usize, usize),
     given: (&[Argument], &[TypePackArgument]),
     condition: &SourceUse,
+    value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    declared_condition_with_field(scope, owner, given, (condition, None), &[])
+    declared_condition_with_field(scope, owner, given, (condition, None), value_types)
 }
 
 /// A relation of a condition, and whether it holds or is denied.

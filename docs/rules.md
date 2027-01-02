@@ -218,7 +218,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | --- | --- |
 | A `const fn`, an HGL candidate of an operator, and each instance of a generic one | FN-1, GEN-2, GEN-4 |
 | A parameter, a `var` parameter, and a call that gives it a place; a copy where the copy rule says | FN-13, FN-15 |
-| A module constant, one value wherever it is read in each application | UNIT-13, UNIT-14 |
+| A module constant, one value wherever it is read | UNIT-13 |
 | An enum and its members; `switch` on one | TYPE-7, CTRL-6 |
 | The scalars, `tenor` among them, `T?` and `null`, tuples, lists and fixed lists, and their literals | TYPE-1, TYPE-2, TYPE-4, TYPE-10, TYPE-14, TYPE-17, LEX-11 |
 | `let`, `var`, assignment, compound assignment, a place of a list or a tuple | EXPR-3 |
@@ -364,6 +364,7 @@ the runtime case counts.
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
 | Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `host_run_tests.cpp`, `testing_tests.cpp` |
+| Two traces compared within `abs` and `rel`: each pair of numbers at any depth, with the first too far apart named, and a bad option refused for empty traces | TST-4, NUM-4, NUM-5 | `tolerance.h`, `any.h`, `traces.h` | `traces_tests.cpp` |
 | Traces of scalars, nullables, tuples and lists, written dense and timed, each cell whole or a delta; their comparison with an eval's recording and the values its result held, and where two first differ; what one written out replays to an input and gives a `const fn`, a cell written whole published from what each position of a list or a tuple held, a list of lists among them | TST-4, TST-5, TST-6, TST-7, TST-9, TST-16, CEVAL-2, TYPE-16 | `traces.h`, `testing.h` | `traces_tests.cpp`, `testing_tests.cpp` |
 | A dictionary of windows given to a `const fn` as a trace preserves arrivals and empty changes on expiry | TYPE-11, TYPE-16, TST-16, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |
 | A list, a fixed list or a tuple of windows keeps each arrival as its delta through its recording, its written traces and their replay; an empty one written whole, `[]`, `{:}` or `([], 3)`, removes what each position or key held, and a window written whole fails as an internal fault | TYPE-11, TYPE-16, TST-5, TST-9, TST-16, TIME-7, CEVAL-2, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |

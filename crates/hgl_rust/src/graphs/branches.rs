@@ -5,16 +5,19 @@
 //! ```text
 //! Selection --[Writer]--> wiring.if_else(.., |wiring| { .. }, |wiring| { .. })
 //!                         wiring.switch(.., |cases| { cases.case(.., |wiring| { .. }); })
+//!                         wiring.switch_in_order(.., |cases| { .. })
 //! ```
 //!
-//! Each branch is a Rust closure that wires a graph of its own, once, as the graph
-//! around it is built (FN-3). In it `wiring` is the branch's, and each connection
-//! that it takes has its name again, for the wire that `outer` or `held` brought in. An
-//! ordinary value is captured as any value of a closure is.
+//! Each branch is a Rust closure that wires a graph of its own, as the graph around it is
+//! built (FN-3). The engine calls it once. With `switch_in_order` it calls it up to what
+//! follows the selection first, and then whole ([`in_order`], CTRL-5). In it `wiring` is the
+//! branch's, and each connection that it takes has its name again, for the wire that `outer`
+//! or `held` brought in. An ordinary value is captured as any value of a closure is.
 //!
 //! A result of a selection is a scalar, an enum, a nullable of one, a struct, a tuple, a
 //! list of a fixed length, an `atomic` composite, a set of scalars, or a dictionary of
-//! scalars or of composites. That of a struct leaves its branch as the wires of its fields
+//! scalars or of composites. It can be the nullable of a struct or of a collection of
+//! scalars (TYPE-9). That of a struct leaves its branch as the wires of its fields
 //! ([`Apart`]), since the engine has one form for whatever has parts, and is a
 //! `StructWire` again after the selection. Several results are in `results`.
 
@@ -29,7 +32,9 @@ use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 use super::structs::{holds_window, silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{Shape, nullable_scalar, port_type, together};
+use crate::composites::{
+    PATH, Shape, is_signal, nullable_keyed, nullable_scalar, nullable_shape, port_type, together,
+};
 use crate::program::place;
 use crate::windows::Window;
 
@@ -45,6 +50,26 @@ pub(super) struct Apart {
 /// The Rust that makes `made` outside the graph's frame, in a box (RUN-4).
 pub(super) fn stored(made: &str) -> String {
     format!("::hgl_engine::composite::stored(|| {made})")
+}
+
+/// FN-3, CTRL-5: whether the work of a later branch of `selection` can show beside what
+/// follows it, which the first branch that goes on has a copy of. The engine then wires
+/// each branch up to that first.
+fn in_order(selection: &Selection) -> bool {
+    let shared = selection.shared.as_ref();
+    shared.is_some_and(|shared| shared.rehearsed)
+}
+
+/// The method of the engine for a `switch` whose closure adds its cases.
+fn switch_method(selection: &Selection, results: &[Type]) -> &'static str {
+    // CTRL-6: one with no label and no `default` has no closure that says what it
+    // gives, and Rust has to be told.
+    match (in_order(selection), results.is_empty()) {
+        (false, false) => "switch",
+        (false, true) => "switch::<_, ::hgl_engine::Wire<()>>",
+        (true, false) => "switch_in_order",
+        (true, true) => "switch_in_order::<_, ::hgl_engine::Wire<()>>",
+    }
 }
 
 impl Writer<'_> {
@@ -103,8 +128,8 @@ impl Writer<'_> {
         let apart = std::mem::replace(&mut self.apart, apart);
         self.around.push(selection.at);
         let (method, branches) = match selection.form {
-            Form::If => self.condition_branches(selection, results, depth),
-            Form::Switch => self.case_branches(selection, results, depth),
+            Form::If if !in_order(selection) => self.condition_branches(selection, results, depth),
+            Form::If | Form::Switch => self.case_branches(selection, results, depth),
         };
         self.around.pop();
         self.abort = abort;
@@ -143,9 +168,14 @@ impl Writer<'_> {
     /// What a branch gives that has no value, for a selection whose results are of the
     /// types `results` (CTRL-3).
     pub(super) fn nothing(&mut self, results: &[Type], at: Location) -> String {
-        let mut silent = |ty: &Type| match Shape::of(self.lowered.program, ty) {
-            Some(shape) => silent_wires(&shape),
-            None => self.silent(ty, at),
+        let program = self.lowered.program;
+        let mut silent = |ty: &Type| match (Shape::of(program, ty), nullable_shape(program, ty)) {
+            (Some(shape), _) => silent_wires(&shape),
+            (_, Some(shape)) => {
+                let (null, held) = (silent_wires(&Shape::Leaf("bool")), silent_wires(&shape));
+                format!("{PATH}::Both {{ first: {null}, rest: {held} }}")
+            }
+            _ => self.silent(ty, at),
         };
         match results {
             [] => "wiring.replay::<()>(vec![])".to_owned(),
@@ -166,6 +196,7 @@ impl Writer<'_> {
         let whole = |ty: &Type| {
             single_type(ty).is_some()
                 || nullable_scalar(ty).is_some()
+                || is_signal(ty)
                 || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
         };
         // A window has no value to hold where a branch starts (CTRL-2), by itself or as a part.
@@ -173,8 +204,10 @@ impl Writer<'_> {
             !holds_window(program, ty)
                 && (whole(ty)
                     || Keyed::of(ty).is_some()
+                    || nullable_keyed(ty).is_some()
                     || Entries::of(program, ty).is_some()
-                    || Shape::of(program, ty).is_some())
+                    || Shape::of(program, ty).is_some()
+                    || nullable_shape(program, ty).is_some())
         };
         let results: Vec<_> = selection
             .gives
@@ -187,7 +220,9 @@ impl Writer<'_> {
         let several = results.len() > 1;
         // The engine tells what changed in each of several results by its stamp alone. A
         // set or a dictionary among them would need its own change (TYPE-16).
-        let apart = |ty: &Type| whole(ty) || Shape::of(program, ty).is_some();
+        let apart = |ty: &Type| {
+            whole(ty) || Shape::of(program, ty).is_some() || nullable_shape(program, ty).is_some()
+        };
         let result = match results.iter().find(|ty| !gives(ty)) {
             Some(ty) => Err(format!("{what} that gives a connection of `{ty}`")),
             None => match results.iter().find(|ty| several && !apart(ty)) {
@@ -200,7 +235,9 @@ impl Writer<'_> {
         // Rust resolves the type of several results as it does that of a struct.
         let fits = |results: &[Type]| {
             let shapes = results.iter().map(|ty| {
-                let shape = Shape::of(program, ty);
+                let nullable = nullable_shape(program, ty);
+                let nullable = nullable.map(|held| Shape::Members(vec![Shape::Leaf("bool"), held]));
+                let shape = Shape::of(program, ty).or(nullable);
                 shape.unwrap_or(Shape::Leaf("()"))
             });
             results.len() < 2 || Shape::fits(shapes)
@@ -273,7 +310,8 @@ impl Writer<'_> {
         }
     }
 
-    /// The method for a `switch`, and the closure that adds its cases.
+    /// The method for a `switch`, or for an `if` whose branches are wired [`in_order`], and
+    /// the closure that adds its cases.
     fn case_branches(
         &mut self,
         selection: &Selection,
@@ -285,7 +323,9 @@ impl Writer<'_> {
         for branch in &selection.branches {
             let label = match &branch.key {
                 Key::Label(_, Some(LabelValue::Int(value))) => format!("case({value}, "),
-                Key::Label(_, Some(LabelValue::Bool(value))) => format!("case({value}, "),
+                Key::Condition(value) | Key::Label(_, Some(LabelValue::Bool(value))) => {
+                    format!("case({value}, ")
+                }
                 Key::Label(_, Some(LabelValue::Str(text))) => {
                     format!("case({STR}::from({text:?}), ")
                 }
@@ -299,20 +339,12 @@ impl Writer<'_> {
                 Key::Default => "default(".to_owned(),
                 // CTRL-6: the engine fails where no case matches.
                 Key::Unmatched => continue,
-                Key::Condition(_) => unreachable!("a `switch` has labels"),
             };
             let body = self.branch(selection, branch, results, depth + 1);
             let _ = writeln!(cases, "{tab}    cases.{label}{body});");
         }
         let _ = write!(cases, "{tab}}}");
-        // CTRL-6: one with no label and no `default` has no closure that says what it
-        // gives, and Rust has to be told.
-        let method = if results.is_empty() {
-            "switch::<_, ::hgl_engine::Wire<()>>"
-        } else {
-            "switch"
-        };
-        (method, cases)
+        (switch_method(selection, results), cases)
     }
 
     /// The closure that wires `branch`, whose text goes on at `depth`.

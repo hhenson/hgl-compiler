@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use clap::Args;
 use hgl_diagnostics::Diagnostics;
 use hgl_driver::report::{count, report};
-use hgl_driver::source::{discover_sources, read_source};
+use hgl_driver::source::{discover_own_sources, read_source};
 use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, out, outln};
 use hgl_format::{Options, Outcome};
@@ -22,7 +22,7 @@ use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
 
-use crate::project::{failure, in_cache, own_roots};
+use crate::project::{cache_directory, failure, in_cache, own_roots, path_libraries};
 
 /// Arguments of `hgl format`.
 #[derive(Args)]
@@ -166,16 +166,17 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
             None => ExitCode::from(EXIT_FAILED),
         };
     }
-    let roots: Vec<SourcePath> = if arguments.paths.is_empty() {
-        match project_roots(arguments.check, &mut widths) {
-            Ok(roots) => roots,
+    let (roots, libraries) = if arguments.paths.is_empty() {
+        let manifest = find_manifest(Path::new(".")).map_err(failure);
+        match manifest.and_then(|file| project_roots(file, arguments.check, &mut widths)) {
+            Ok(found) => found,
             Err(status) => return status,
         }
     } else {
         let given = arguments.paths.iter().cloned();
-        given.map(SourcePath::given).collect()
+        (given.map(SourcePath::given).collect(), BTreeSet::new())
     };
-    let sources = match discover_sources(&roots, |_, _, _| {}) {
+    let sources = match discover_own_sources(&roots, &libraries) {
         Ok(sources) => sources,
         Err(status) => return status,
     };
@@ -198,10 +199,16 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
     }
 }
 
-/// The roots of the project found from the current directory: its `source`
-/// and its `tests`, and no library.
-fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, ExitCode> {
-    let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
+/// The roots of the project whose manifest is `found`, looked for from the
+/// current directory: its `source` and its `tests`. With them come the
+/// directories of its `path` libraries and the cache of the fetched ones,
+/// whose files are not the project's own, also inside one of its roots.
+fn project_roots(
+    found: Option<PathBuf>,
+    check: bool,
+    widths: &mut Widths,
+) -> Result<(Vec<SourcePath>, BTreeSet<PathBuf>), ExitCode> {
+    let Some(file) = found else {
         return Err(failure(
             "no hgl.toml was found here or in any parent directory: give a PATH to format",
         ));
@@ -216,7 +223,10 @@ fn project_roots(check: bool, widths: &mut Widths) -> Result<Vec<SourcePath>, Ex
         )));
     }
     widths.add(&parsed);
-    own_roots(project, true, &BTreeSet::new()).map_err(failure)
+    let roots = own_roots(project, true, &BTreeSet::new()).map_err(failure)?;
+    let mut libraries = path_libraries(project).map_err(failure)?;
+    libraries.extend(cache_directory());
+    Ok((roots, libraries))
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.
@@ -356,6 +366,22 @@ fn standard_input(arguments: &FormatArgs, options: Options) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search itself is not made here: what it finds above a directory is
+    /// up to the machine.
+    #[test]
+    fn with_no_path_and_no_manifest_it_is_refused() {
+        let mut widths = Widths {
+            given: None,
+            read: HashMap::new(),
+        };
+        let Err(status) = project_roots(None, true, &mut widths) else {
+            panic!("there is no project");
+        };
+        // An `ExitCode` can be shown, but not compared.
+        let failed = ExitCode::from(EXIT_FAILED);
+        assert_eq!(format!("{status:?}"), format!("{failed:?}"));
+    }
 
     #[test]
     fn a_file_saved_meanwhile_is_not_replaced() {

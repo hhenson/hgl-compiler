@@ -556,7 +556,8 @@ no cycle fixes that arrival (CSVC-20). Under `conflate` all merge into the one
 pending (CSVC-11). No value is held there, so one delta cannot always say what
 they come to: a key removed and set again with fewer fields has lost some. The
 arrival is then two deltas, what was removed and what is set, which the call
-publishes in one evaluation. The form of the result type says what a delta's
+publishes in one evaluation. A third between them adds a dictionary's key whose
+entry was set and then lost its last part (TIME-7). The form of the result type says what a delta's
 parts are, as its C++ type does not: `Adaptors::bind` is given it.
 
 A provider's header declares the structs and enums it names again
@@ -948,7 +949,8 @@ from PCH and link steps, including across the full SDK gate.
 
 The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
-invocation (#4228). Full nightly runs leave sharing off. Set
+invocation (#4228), and takes those of earlier runs where the tester offers
+them ([pull request checks](#pull-request-checks)). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
 locks each key until it can publish the object and Ninja dependency file
 together. The key covers the compiler, arguments, Apple SDK settings,
@@ -993,7 +995,9 @@ absolute path (LIB-15f), and repeats its declarations in a comment, so that
 it is compiled again when one changes. The types header of a module with a native
 type includes it too, and `emit/natives.rs` writes there what the library asks of
 a value. That file also writes, in the module's own unit, the functions that
-convert the struct of a property or of a native function's call. The driver (`hgraph/providers.rs`)
+convert the struct of a property or of a native function's call. `emit/described.rs`
+writes the description of each type that a call gives a generic native function, a
+constant in the unnamed namespace of the unit that has the call. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes
 `modules/prov-MODULE.inputs`, a digest of what the provider is compiled
 from, which its object depends on: Ninja compares times, and a file put back
@@ -1173,23 +1177,34 @@ remaining files run afterwards in their original order. Declaration
 rejections also run in separate harnesses with individual results. A file
 with cases in a folder that no suite runs fails the step. The log marks
 proposed batch members as selected and reports elapsed time for the files
-that completed. It names a file with no case of its own, or one that does
-not fit in ten minutes, as "not run here". It also reports the number of
-runtime libraries built. The report,
+that completed. It names a file with no case of its own as "not run here".
+It fails if a file does not fit in ten minutes, and names it. Both steps
+fail if the pack has no comparison base (#5599). The log also reports the
+number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-After the fixtures, the same step runs the tests that the change adds or
-edits in the sources of the cheat sheet or of an example, and no other test
-or command of the document ([Checked documents](../examples.md)). The packer
-finds them by their lines, and the document's own test in
-`hgraph/documents.rs` runs them by name. A release note is not among them.
-On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
+After the fixtures, the same step runs each checked document of which the change
+touches a file, one harness for each, those with an edited case first
+([Where it is checked](../examples.md#where-it-is-checked)). An example or a
+release note runs whole. The cheat sheet has hundreds of generated units and does
+not fit in the limit on Linux. So a surviving source runs the cases that the
+change adds or edits, and all the ordinary cases of a source in which no case
+changed. Removing or moving a source out of the sheet passes an empty case list
+to the harness, running `hgl test . --rejections-only --target=hgraph` over the
+surviving sources so broken imports fail without compiling C++. A non-source
+file such as `hgl.toml` runs the cheat sheet whole, with any edited integration
+case run first because a whole run omits integration tests (TST-17). The packer
+finds them by the lines that the runner gives each case, and the document's own
+test in `hgraph/documents.rs` runs them.
+The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and the changed tests of the documents that they leave out. It
-fails if one does not fit or if the pack has no comparison base. Both steps
-unpack the SDK only if the change leaves them a file, which can be a
-companion module with no case.
+leave out, and the documents that they leave out. Of a document that they have
+it runs the changed integration tests, which its commands need not run (TST-17).
+It has a longer limit and the same two failures. It is paused on the landing
+train, whose groups only compile for now, and runs only when it is dispatched. It
+and `run-changed-fixtures` unpack the SDK only if the change leaves them a file,
+which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
@@ -1237,6 +1252,42 @@ could omit private stores or cover only a retry.
 
 These are run-local keys. They assume fixed SDK and system headers within
 the step. No log authorizes reuse across runs. Full runs bypass the launcher.
+
+Objects of earlier runs (#5595) have a key of their own, in
+`packed/objects/reuse.rs`. On Linux `gate-core` and `gate-sdk` look for them
+in the directory that `HGL_SDK_KEPT_OBJECTS` names. `tests.toml` sets it to
+the tester's `HGL_AI_REUSE_DIR`, a private copy for each attempt of a step.
+The tester keeps what passing main and release runs add, for a limited time.
+Without the directory each unit is compiled.
+
+- A passing run adds one entry, with the objects that it had to compile, one
+  file for each key. The entry's `list` gives their digests, and the digest
+  of the list is the entry's name. The gate reads all lists at its start and
+  writes one sorted index, in which each compilation seeks its key.
+- The key covers the command, the generated text, the compiler with `cc1plus`
+  and the assembler, and the contents of every directory the compiler
+  searches. The step's folders have fixed names in it. The precompiled
+  header is covered by what it is made of, which `-fpch-deps` adds to the
+  unit's dependency file. The directories have the digest
+  of the kept runtime libraries (`crates/hgl_driver/src/digest.rs`).
+- Both gates give their sources by relative paths, as `#line` repeats them in
+  the generated text. Programs that a test writes to a scratch folder have
+  another path in each run, and are compiled.
+- An object with a piece of a step folder's path in it is not kept. The
+  dependency file is kept with the fixed names and gets the folders of the
+  step that takes it. A damaged file or list is a miss.
+- An object is kept only where every file that its dependency file names is in
+  a directory that the key covers, or is generated text (#5860). A header that
+  includes `"../config.h"` from outside them would change unseen. No path with a
+  `..` counts as covered: it can pass through a link that is in no key.
+- A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps. Nor does
+  a gate whose folders have a colon in their path, and its log says so.
+
+The line `SDK objects of earlier runs` at the start of the log gives the
+entries and bytes received. `SDK units compiled: N, restored: M` counts the
+hits of both kinds, and the line after it those of earlier runs and the
+objects that were not kept. `SDK objects for later runs` gives what the run
+adds.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
@@ -1390,6 +1441,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `buffer_pool.h` | `BufferPool`, a value whose copies are one pool: `take`, on any thread, gives an `open_buffer`, which `close` makes a `bytes` of with no copy; `used_bytes`, `kept_bytes`; `pool_settings`, its buffer size, its two marks and how much it takes from the system at once; `fn_make_buffer_pool`. The memory, in `src/buffer_pool.cpp`: up to the low mark kept, up to the high one kept once used, above it mapped in pieces of 1 MiB, each given back as its last buffer returns. A piece that the system does not take back is emptied, counted and used again (#2825) | TIME-13, TYPE-24, core's CAP-9 |
 | `run_pools.h` | `run_pools`, the pools of the run that a thread makes and evaluates: `own`, and `constant`, one for each constant that is a pool; `given_pool`, what an option of the type `BufferPool?` gives. `testing::run` opens it (#2825) | TIME-13 |
 | `values.h` | HGL's scalars as hgraph's types (`i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `zoned_datetime`, `tenor`); `list<T>`, a `std::vector<T>` with a hash, registered with hgraph as an atomic; `delta_t<T>`, a scalar's, a nullable's (`nullable_delta`), a tuple's and a list's delta (`list_delta`, of the list and a position's delta); an enum's names, `EnumNames`, which the enum gives through `hgl_enum` (found by argument-dependent lookup) and by which the library names it, prints its members (`Side.buy`) and registers it with hgraph as an atomic; `hash_of`, the single hash chain over every value and key form; `value_form<T>`, the name, text and hash of a type another header declares (collections.h's sets, dictionaries and structs, failure.h's errors and results, any.h's `any`) | TYPE-1, TYPE-2, TYPE-4, TYPE-7, TYPE-8, TYPE-16 |
+| `tolerance.h` | The `abs` and `rel` of a comparison of traces, and the first two numbers too far apart. `close_to` in `any.h` compares two values with it, at any depth | TST-4, NUM-4, NUM-5 |
 | `any.h` | Boxed `any` (`hglrt::any`) with exact contained HGL type, deep-copy ownership, empty vs populated box distinction, equality across contained types false, failing missing equality/hash capabilities, and `f64`-in-`any` detection (`key.unstable`) | TYPE-1, TYPE-8, TYPE-14 |
 | `failure.h` | `error` (the SDK error fields plus private source locations), `result<T>` (`std::expected`); `Failure`, hgraph's `ExecutionFailure` with the place it was raised at; `fail`, `fail_uncoded`, `raise`; the catalogued codes it raises; the name, hash and text of an `error` and of a `result` (`value_form`) | ERR-1, ERR-2, ERR-4, ERR-5, ERR-8 |
 | `calls.h` | Per-graph call lookup, boundary identities and fresh SDK wiring | FN-3, FN-9 |
@@ -1405,6 +1457,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `output.h` | `write` and `Stream`, with ordinary stream buffering and an explicit flush | OUT-1, OUT-2 |
 | `formatting.h` | Core's value formatter and native collection text. Only units that use them include the header. Emission reads the places, arguments and selected conversions from the lowered `Format` plan. Generated code supplies typed arguments, compiled fmt specifiers and checked chrono directives. | FMT-1 to FMT-5, FMT-7, FMT-9 |
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
+| `described.h` | `description`, the constant data that a generic native function of a provider is given for each type: its `kind`, its text, fields, parts and members | NATIVE-7, TYPE-4, TYPE-7, TYPE-9 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
 | `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds` | EXPR-35 |
@@ -1567,8 +1620,8 @@ marks `output_flush` too, a process for each stream that `write` flushes
 
 On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
 the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
-adds or edits, and `runtime-changed-test` (`macos-runtime-changed-test`) runs
-their cases. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
+adds or edits. `runtime-changed-test` (`macos-runtime-changed-test`) runs their
+cases, during the temporary pause only on a manual start. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
 test program has. Without a base to compare with, or where the change only
 removes such files, every test is built and run. A landing group builds and runs
 none. A change to the library or to a test header alone is first built and

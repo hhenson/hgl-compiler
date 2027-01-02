@@ -10,10 +10,11 @@ use crate::body::terms::{
     Predicate, Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
+pub(super) use crate::body::walk::cardinality;
 use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, TermId, TokenSite, Use, WrittenForm,
 };
-pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
+pub(super) use crate::constant_terms::{Form, generic_forms};
 use crate::declared::{names_one_of, same_type};
 use crate::program::{
     Binding, CHANNEL_RESET, Declaration, DeclarationKind, INTERFACE_PATH, InterfaceKind, LocalKind,
@@ -1693,6 +1694,7 @@ impl Reader<'_> {
             }
             let evidence = self.evidence[index].clone();
             let name = self.generics[index].name.clone();
+            let at = self.generics[index].at;
             // A second parameter of one name has been reported as a
             // duplicate (UNIT-12), and no use can name it.
             if self.generics[..index]
@@ -1723,16 +1725,23 @@ impl Reader<'_> {
                     );
                 }
                 (Some(_), None) => self.generics[index].kind = GenericKind::Type,
-                (None, Some(_)) => self.generics[index].kind = GenericKind::Value(Type::Unknown),
+                (None, Some(_)) => {
+                    self.generics[index].kind = GenericKind::Value(Type::Unknown);
+                    self.argument_typed.insert(at);
+                }
                 // Something may yet say what it is.
-                (None, None) if evidence.open => {}
+                (None, None) if evidence.open => {
+                    self.argument_typed.insert(at);
+                }
                 // A callable's parameter that its signature does not
                 // settle is not rejected where it is declared: a call
                 // that supplies no argument for it is (the owner's
                 // decision of 2026-11-15 on hgl_spec issue 21, reading
                 // 33). A struct is always given its arguments, so
                 // nothing later says what its parameter is.
-                (None, None) if !self.reading_struct => {}
+                (None, None) if !self.reading_struct => {
+                    self.argument_typed.insert(at);
+                }
                 (None, None) => {
                     self.diagnostics.emit(
                         error(

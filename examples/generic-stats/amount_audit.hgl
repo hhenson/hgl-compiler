@@ -57,6 +57,14 @@ export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
+
 /** The changed field names of an audit row, whatever cells follow them. */
 export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
     audit_names<...Ts>(row.cells)
@@ -121,6 +129,12 @@ test audit_rows_are_published_for_each_change {
         AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
         AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
     ]
+}
+
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
 }
 
 /** Publish a named field as soon as it becomes valid. */
@@ -225,4 +239,23 @@ test missing_currency_keeps_the_amount {
     })
     assert checked[0] == ["missing currency"]
     assert checked[1] == 250
+}
+
+# GEN-7b, GEN-16. Each side of a condition makes the use in the body known.
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
 }

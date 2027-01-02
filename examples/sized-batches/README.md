@@ -57,6 +57,8 @@ missing or of any length, and are totalled too.
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `corrected_batch` applies the same `const` correction to every reading
   in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
+- `raised_batch` maps an anonymous function that writes no input type. The
+  batch makes `reading` an `i64` ([FN-17][functions], [GEN-34][generics]).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `changes_from_pair` gives a live fixed-size pair to the growing `list<i64>`
@@ -84,6 +86,9 @@ missing or of any length, and are totalled too.
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
+- A report whose fields can be left out, a list with an entry for each reading, and a
+  layout asked for by its number, on both hgraph and hgl-rust ([TYPE-5][types],
+  [EXPR-17][expressions], [TYPE-7][types]).
 - Compile-time rejection of an unmet requirement (`requires.unmet`,
   [GEN-3][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
@@ -91,7 +96,7 @@ missing or of any length, and are totalled too.
 
 ## How it works
 
-Everything lives in `sized_batches.hgl`, the module
+All but the reports of a batch lives in `sized_batches.hgl`, the module
 `examples.sized_batches`.
 
 `mean` takes a fixed-size list `list<f64, N>` ([TYPE-10][types]) whose
@@ -624,6 +629,40 @@ test a_report_is_labelled_by_its_venue_count {
     assert report_pages<VENUES<2>() + 1 >(2)
     assert report_label<VENUES < 3>() == "one page"
     assert [report_label<VENUES < 2>(), "summary"] == ["page per venue", "summary"]
+}
+```
+
+`batch_reports.hgl` runs on both hgraph and hgl-rust. `Report()` leaves every
+field out: the scale and the layout have their defaults, and the title, which
+has none, is null ([TYPE-5][types]). `scaled` makes one entry for each reading
+([EXPR-17][expressions]). `Layout(number)` is the member with that number, and
+any other number fails with `enum.no_member` ([TYPE-7][types]).
+
+```hgl
+/** How a report shows its batch. */
+enum Layout { table = 1, chart = 2 }
+
+/** What a report says of a batch where nothing else is asked. */
+struct Report {
+    scale: f64 = 0.5
+    layout: Layout = Layout.table
+    title: str?
+}
+
+/** Each reading of a batch, on the scale of its report. */
+const fn scaled(readings: list<f64>, report: Report) -> list<f64> =>
+    [for reading in readings: reading * report.scale]
+
+/** The layout that a desk asks for by its number. */
+const fn layout_of(number: i64) -> Layout => Layout(number)
+```
+
+```hgl
+test a_report_has_its_defaults {
+    assert scaled([2.0, 5.0], Report()) == [1.0, 2.5]
+    assert scaled([2.0, 5.0], Report(scale: 2.0)) == [4.0, 10.0]
+    assert Report(title: "noon").layout == layout_of(1)
+    assert raises("enum.no_member") { layout_of(3) }
 }
 ```
 

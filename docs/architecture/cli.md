@@ -219,13 +219,16 @@ status are unchanged.
 A plain line ends with the phase's time; a line printed while the phase
 goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
-build was reused, then each phase's time and the whole.
+build was reused, then each phase's time and the whole. Only the line of a
+failed check that [names `hgl explain`](#explaining-a-rule-or-a-code) follows it.
 
 In every form, `off` too, `hgl` says on standard error that a first stop
 waits for the native tool under way, and that it waits for another command
 which uses the same workspace. Both lines are a best effort. That of the stop
 can be missing where the tool ends right after it. That of the workspace can
 come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+In the `live` form each takes the place of the line drawn, which is drawn again
+below it while the phase goes on.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
@@ -293,6 +296,26 @@ compile ends, and counts the links Ninja still runs, maybe none. Where
 Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
+
+## Limits of lowering
+
+How much lowering may write out for a program is the command's to say
+(FN-17, CTRL-5). The defaults are `hgl_lower::Limits::default()`. An instance
+here is the copy of a function made for the functions it is given.
+
+| Option | Default | Bounds |
+| --- | --- | --- |
+| `--instance-size-limit` | 200000 | The nodes one instance copies |
+| `--instance-total-limit` | 2000000 | The nodes all instances copy |
+| `--instance-depth-limit` | 512 | The nesting of an instance's body |
+| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
+
+`check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
+take them, and lower under them with a target and with none: a target's driver
+is given them in `LimitArgs::lowering`, or as an argument of
+`TargetDriver::emit`. No target has limits of its own. Raising the depth or the
+passes gives the command more stack.
 
 ## Build jobs
 
@@ -565,8 +588,26 @@ that adds a file to core fails it until the list has the file.
 `hgl format [PATH...]` rewrites source files in one layout. A path is a file, or
 a directory searched as [above](#finding-source-files). With none, the
 `source` and `tests` directories of the nearest `hgl.toml` are formatted, and
-none of its libraries. Each file is read on its own: no program or core is
-needed.
+none of its libraries. Each file is read on its own: no program, lock or core
+is needed.
+
+With no path, the directory of a `path` library and the library cache are not
+searched, also where one is inside `source` or a link leads to it, and no link
+in them is followed, also as a step of another link. That holds for what is
+found below a root. Each directory that `source` and `tests` name is resolved
+first, as for every command (LIB-6), so one that leads nowhere or out of the
+project is refused, also where a link in a library is the cause.
+
+To find the directories of the libraries, the manifests of the project's `path`
+libraries are read, and of those that they name, except for a library whose
+`rev` or `path` the project gives itself (LIB-9). A directory that is not there
+is passed over, and an `hgl.toml` that is no file is none. A manifest that is
+there and cannot be read stops the command before any file is changed, also for
+a library outside `source`: it may name one inside. One at the root of a tree
+that the cache has an inventory for (LIB-11), also a damaged tree, is not read,
+as a fetched library names no directory (LIB-7), unless the project is in that
+tree too. Any other library below the cache, including one nested inside a
+fetched checkout, is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
@@ -755,6 +796,52 @@ std 2026.12.1  https://github.com/hhenson/hgl_std
 What a missing library names cannot be told: it is in no `namedBy`, and
 standard error says so. The status is 0 also then. It is 2 with no
 `hgl.toml`, or with a lock or manifest that a build command would refuse.
+
+## Explaining a rule or a code
+
+`hgl explain NAME` prints what the specification says of a rule or of a code
+of the diagnostic catalogue. It needs no source, project or network: the
+chapters of the `spec/hgl_spec` and `spec/hgl_core` pins are built into `hgl`.
+No other command reads them.
+
+- A rule is named as a report names it, `hgl explain EXPR-5`, and so is a
+  lettered part of one. The output is its heading, the chapter's file, its
+  text, and each code whose row in the catalogue cites it or a part of it.
+- A code is named with or without its category: `hgl explain type.mismatch`
+  or `hgl explain type/type.mismatch`. The output is its row, once for each
+  table that has it, and the heading of each rule the row cites. With the
+  category it is the rows of that category alone: `type/key.unstable` leaves
+  out the execution code `key.unstable`. Where one rule is cited, that rule
+  follows whole.
+- Links show their text only, and bold text has no marks. Code blocks and
+  tables stay as they are written.
+- A code local to this compiler is in no catalogue, and is unknown here.
+
+The exit status is 2 for an unknown rule or code. The message names the
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
+
+`--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
+For a code it has these keys:
+
+| Key | Value |
+| --- | --- |
+| `version` | 1 |
+| `code` | The code, without its category |
+| `catalogue` | The chapter that has the rows: its `repository` and `path` |
+| `rows` | Each row: `kind`, which is `rejection`, `failure` of a running program or `warning`; `category`, `condition` and `status`, each `null` where the table has none; `rules`, the IDs it cites |
+| `rules` | The heading of each rule cited: `id`, `title`, which only a part has, `chapter`, `section`, `repository` and `path` |
+| `rule` | The rule whole where one is cited, otherwise `null` |
+
+A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
+`category` and `code`. `text`, `condition` and `status` are Markdown as the
+specification has it. A relative link in `text` is relative to the rule's
+`path`, and one in a row to the `path` of `catalogue`.
+
+A `hgl check` that fails with an error whose code is in the catalogue ends its
+standard error with one line that names this command, after the progress
+summary. A check that fails only with codes local to this compiler, or only by
+the list of `--open-calls`, does not have the line, and nor does `--json`.
 
 ## Native application debug launch
 

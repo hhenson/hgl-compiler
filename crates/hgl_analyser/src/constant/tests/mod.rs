@@ -248,6 +248,97 @@ fn a_repeat_read_late_is_not_folded_away() {
     );
 }
 
+/// ERR-9, EXPR-9: only the report of the same pair accounts for a repeat, and
+/// a repeat that is reported accounts for no other failure.
+#[test]
+fn a_reported_repeat_hides_no_other_fault() {
+    use ConstantValue::{Int, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let file = sources.add("m.hgl", "module m\n").unwrap();
+    let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
+    let constants = Constants::default();
+    let span = |start, end| Location::new(file, hgl_source::Span::new(start, end));
+    let at = |start| span(start, start + 1);
+    let argument = span(0, 50);
+    let set = |first, again| {
+        let origins = vec![at(first).into(), at(again).into()];
+        ConstantValue::Set(vec![Int(1), Int(1)], origins)
+    };
+    let fails = |value: &ConstantValue, reports: &[Diagnostic]| {
+        fails_beside_repeats(value, (&program, &constants), None, &|repeated| {
+            repeated.reported_in(reports, argument)
+        })
+    };
+    let one = Keyed::Member.report(at(10), at(12));
+    let two = Keyed::Member.report(at(20), at(22));
+
+    let pair = Tuple(vec![set(10, 12), set(20, 22)]);
+    assert!(fails(&pair, &[]));
+    assert!(fails(&pair, std::slice::from_ref(&one)));
+    assert!(fails(&pair, std::slice::from_ref(&two)));
+    assert!(!fails(&pair, &[one.clone(), two.clone()]));
+    let repeats = |value: &ConstantValue, reports: &[Diagnostic]| -> Vec<_> {
+        let reported = |repeated: &Repeated| repeated.reported_in(reports, argument);
+        (unreported_repeats(value, (&program, &constants), None, &reported).iter())
+            .map(|repeated| repeated.places)
+            .collect()
+    };
+    let (first, second) = ((at(10), at(12)), (at(20), at(22)));
+    assert_eq!(repeats(&pair, &[]), [first, second]);
+    assert_eq!(repeats(&pair, std::slice::from_ref(&one)), [second]);
+    // So can two members of one set each repeat another one.
+    let origins = [10, 12, 20, 22].map(|start| EntryOrigin::from(at(start)));
+    let twice = ConstantValue::Set(vec![Int(1), Int(1), Int(2), Int(2)], origins.to_vec());
+    assert_eq!(repeats(&twice, &[]), [first, second]);
+    assert_eq!(repeats(&twice, std::slice::from_ref(&one)), [second]);
+    assert!(fails(&twice, std::slice::from_ref(&one)));
+    assert!(!fails(&twice, &[one.clone(), two.clone()]));
+
+    let division = ConstantValue::Binary(
+        BinaryOperator::FloorDivide,
+        Box::new(Int(4)),
+        Box::new(Int(0)),
+    );
+    let mixed = Tuple(vec![set(10, 12), division]);
+    assert!(fails(&mixed, std::slice::from_ref(&one)));
+
+    // A report of a third entry shares only the first place with this pair.
+    let repeated = Repeated {
+        kind: Keyed::Member,
+        places: (at(10), at(12)),
+    };
+    let third = Keyed::Member.report(at(10), at(14));
+    assert!(!repeated.reported_in(&[third], argument));
+    // EXPR-1: the report can name the entry with its grouping.
+    let grouped = Keyed::Member.report(at(10), span(11, 14));
+    assert!(repeated.reported_in(&[grouped], argument));
+    // The form placed at the call names both as related places.
+    let (code, why) = Unvalued::Repeats(repeated).for_a_call();
+    let call = crate::error(Category::Type, code, span(0, 60), why, "GEN-8");
+    assert!(!repeated.reported_in(std::slice::from_ref(&call), argument));
+    assert!(repeated.reported_in(&[repeated.placed_in(call.clone())], argument));
+    // Of sets in a set, the report of the outer pair is not that of an inner
+    // one, whose members both stand in one outer entry, nor the reverse.
+    for entries in [(span(9, 14), span(20, 25)), (span(2, 7), span(9, 14))] {
+        let outer = Repeated {
+            kind: Keyed::Member,
+            places: entries,
+        };
+        for report in [
+            outer.placed_in(call.clone()),
+            Keyed::Member.report(entries.0, entries.1),
+        ] {
+            assert!(outer.reported_in(std::slice::from_ref(&report), argument));
+            assert!(!repeated.reported_in(&[report], argument));
+        }
+        for report in [repeated.placed_in(call.clone()), one.clone()] {
+            assert!(!outer.reported_in(&[report], argument));
+        }
+    }
+}
+
 /// TYPE-17, TEN-1, TEN-2: each count folds independently, including
 /// subtraction of the least count and either order of a scaling.
 #[test]

@@ -339,7 +339,7 @@ fn written_enum_number(
             // One of another type than `i64`, a `const A:
             // i64? = 0` among them (TYPE-14: "It does not
             // make null an admitted value of unqualified T").
-            (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
+            (value, Some(ty)) if *ty != integer && !ty.is_untold() => {
                 let what = crate::constant::kind_of(value, ty);
                 not_an_integer(at, &what, diagnostics);
                 None
@@ -697,7 +697,9 @@ fn outside_pack<'a>(
 
 /// True where `ty`, or a part of it, is not known.
 pub(crate) fn holds_unknown(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
 /// Where each type pack among `generics` is declared.
@@ -729,7 +731,7 @@ impl PackBinding {
     fn new(at: Location, types: Vec<Type>) -> Self {
         Self {
             at,
-            settled: !types.contains(&Type::Unknown),
+            settled: !types.iter().any(Type::is_untold),
             heaviest: types.iter().map(weight).max().unwrap_or(1),
             sequence: types.iter().map(weight).sum(),
             types,
@@ -3595,7 +3597,7 @@ pub(crate) fn instance_field_agreements(
 /// nothing: it has been reported, and what is known of the rest is
 /// still compared (ERR-9).
 fn differs(parent: &Introduced, ty: &Type) -> bool {
-    if matches!(parent.ty, Type::Unknown) || matches!(ty, Type::Unknown) {
+    if matches!(parent.ty, Type::Unknown | Type::Hole) || matches!(ty, Type::Unknown | Type::Hole) {
         return false;
     }
     // A constant whose value is not known differs from nothing here: a
@@ -4035,7 +4037,7 @@ pub(crate) fn types_meet_with(
 }
 
 /// TYPE-9: whether this payload can be its own atomic type.
-fn atomic_may_unwrap(payload: &Type) -> bool {
+pub(crate) fn atomic_may_unwrap(payload: &Type) -> bool {
     match payload {
         Type::Unknown
         | Type::Hole
@@ -4056,7 +4058,13 @@ fn atomic_may_unwrap(payload: &Type) -> bool {
     }
 }
 /// TYPE-16: whether substitution can change the outer delta shape.
-fn delta_may_normalize(of: &Type) -> bool {
+pub(crate) fn delta_may_normalize(of: &Type) -> bool {
+    delta_may_normalize_with(of, &|_| true)
+}
+
+/// TYPE-16: [`delta_may_normalize`] where `is_pack` distinguishes pack
+/// parameters from ordinary type parameters inside tuples.
+pub(crate) fn delta_may_normalize_with(of: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
     match of {
         Type::Unknown
         | Type::Hole
@@ -4075,9 +4083,11 @@ fn delta_may_normalize(of: &Type) -> bool {
         | Type::RollingWindow { .. } => true,
         // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
         // nothing but packs may come to (GEN-10).
-        Type::Tuple(elements) => elements
-            .iter()
-            .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
+        Type::Tuple(elements) => elements.iter().all(|element| match element {
+            Type::Parameter { at, .. } => is_pack(*at),
+            Type::Expansion { .. } => true,
+            _ => false,
+        }),
         Type::Atomic(inner) => match inner.as_ref() {
             // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
             // is composite, and normalizes via TYPE-9 when W is not.
@@ -4087,7 +4097,7 @@ fn delta_may_normalize(of: &Type) -> bool {
         Type::Nullable(inner) => match inner.as_ref() {
             // TYPE-16: a delta with its own identity is an ordinary
             // value. Its nullable's delta keeps that identity too.
-            Type::Delta(payload) => delta_may_normalize(payload),
+            Type::Delta(payload) => delta_may_normalize_with(payload, is_pack),
             Type::Unknown
             | Type::Hole
             | Type::Parameter { .. }
@@ -4115,9 +4125,11 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
             Type::Delta(of)
                 if !matches!(**of, Type::Atomic(_))
                     && delta_may_normalize(of)
-                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+                    && of.any_part(&|part| part.is_untold(), &|_| false) =>
             {
-                *ty = Type::Unknown;
+                // ERR-9: a part that was reported makes the whole so.
+                let reported = of.any_part(&|part| *part == Type::Unknown, &|_| false);
+                *ty = if reported { Type::Unknown } else { Type::Hole };
             }
             // A trace's cell names what its endpoint publishes (TST-5), and
             // a callback's slots are matched on their own (FN-17).
@@ -4153,7 +4165,7 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     match (expected, actual) {
         (Type::Delta(of), _) => {
             matches!(under_null(of), Type::Delta(_))
-                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && of.any_part(&|part| part.is_untold(), &|_| false)
                 && match under_null(actual) {
                     Type::Tuple(elements) => {
                         (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
@@ -4224,7 +4236,7 @@ fn open_result_form(ty: &Type, other: &Type) -> bool {
     may_change
         && ty.any_part(
             &|part| {
-                matches!(part, Type::Unknown | Type::Parameter { .. })
+                matches!(part, Type::Unknown | Type::Hole | Type::Parameter { .. })
                     || matches!(part, Type::Function(template) if template.named_pack.is_some())
             },
             &|constant| constant.value.key().is_none(),

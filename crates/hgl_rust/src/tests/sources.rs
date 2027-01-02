@@ -1,7 +1,7 @@
 //! Sources as text (`nodes::sources`). The driver's `generated::sources` compiles and runs
 //! programs of them.
 
-use crate::tests::module;
+use crate::tests::{module, refusals};
 
 /// SOURCE-2, SOURCE-4, ERR-17: the body is a machine with a stage after each `yield`, whose
 /// state is in the piece, and a `yield` has its own line.
@@ -135,16 +135,17 @@ fn plain() -> i64 { yield 1us: 1 }
     );
 }
 
-/// Each form that a source does not have yet is named where it stands.
+/// CAP-6, TIME-5: each form that a source does not have yet is named where it stands, with
+/// its name in the catalogue where it has one.
 #[test]
 fn the_other_sources_are_named() {
-    let (_, said) = module(
+    let said = refusals(
         "module m
 fn stored(const key: str) -> i64 {
     inject global_state
     { yield 1us: if has(global_state, key) { 1 } else { 0 } }
 }
-fn listed(const n: i64) -> list<i64> { yield 1us: [n] }
+fn listed(const n: i64) -> list<list<i64>> { yield 1us: [[n]] }
 fn replayed(const items: set<i64>) -> i64 { for item in items { yield 1us: item } }
 fn kept() -> i64 {
     state seen: any = 1
@@ -157,14 +158,21 @@ fn opened() -> datetime {
 }
 ",
     );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "3: a store key that the node's settings give",
-            "6: the type `list<i64>` of the result",
-            "7: the type `set<i64>` of the setting",
-            "9: the `state` cell `seen`",
-            "14: a capability in the first value of a cell",
+            (
+                Some("STORE_KEY"),
+                "3: a store key that the node's settings give"
+            ),
+            (None, "6: the type `list<list<i64>>` of the result"),
+            (None, "7: the type `set<i64>` of the setting"),
+            (None, "9: the `state` cell `seen`"),
+            (
+                Some("CELL_CAPABILITY"),
+                "14: a capability in the first value of a cell"
+            ),
         ]
     );
 }
@@ -194,7 +202,7 @@ fn cut(const name: str) -> Quote { yield 1us: delta<Quote>(removed: {name,}) }
         "(|| -> ::std::result::Result<<",
         "Ok(temp2) })() })",
         "\"value.no_field\"",
-        "temp0.publish(temp2.take()?, temp3)?;",
+        "temp0.publish(temp2.take(temp3)?, temp3)?;",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
@@ -204,4 +212,29 @@ fn first() -> list<i64, 2> { yield 1us: delta<list<i64, 2>>(updated: {0: 7}) }
 ",
     );
     assert!(!text.contains("::hgl_engine::Late"), "{text}");
+}
+
+/// ERR-17, TYPE-16f: a position that the type does not have fails the write at the line of the
+/// `yield`, also where the position stands on another line.
+#[test]
+fn a_late_write_fails_at_the_line_of_its_yield() {
+    let (text, said) = module(
+        "module m
+fn placed(const i: i64) -> list<i64, 2> {
+    yield 2us: delta<list<i64, 2>>(
+        updated: {i: 7})
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, made) = text.split_once("::hgl_engine::Yield::after(").unwrap();
+    // The yield carries its own line, and the look-up before it the other.
+    let (made, _) = made.split_once(", crate::at(3))));").unwrap();
+    assert!(made.contains("crate::at(4)"), "{text}");
+    assert!(!made.contains("crate::at(3)"), "{text}");
+    // `temp3` is the place of the yield, which the fault is given as the change is written.
+    assert!(
+        text.contains("temp0.publish(temp2.take(temp3)?, temp3)?;"),
+        "{text}"
+    );
 }
