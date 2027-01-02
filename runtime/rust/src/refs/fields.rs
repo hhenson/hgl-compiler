@@ -36,6 +36,16 @@ impl Selected for crate::types::Str {
     }
 }
 
+// Nullable text is a leaf of composite entries too (`Shape::Nullable(STR)`).
+impl Selected for Option<crate::types::Str> {
+    fn deliver(out: &mut Out<'_, Self>, source: Option<&Self>, _: bool) {
+        match source {
+            Some(value) => out.write(value.clone()),
+            None => out.invalidate(),
+        }
+    }
+}
+
 /// A small record of like-typed fields in a dictionary entry. For example,
 /// a quote with independently valid bid and ask is a `Fields<i64, 2>`.
 /// Moving mesh readers require cloneable leaves so that a partial edit

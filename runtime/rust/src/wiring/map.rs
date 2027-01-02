@@ -42,6 +42,8 @@ pub(crate) struct Outer {
     pub(super) leads: Leads,
     /// Where that wiring is itself inside another, its ports for designations.
     pub(super) names: Names,
+    /// Where that wiring is inside a `map`, its ports that stand for split entries.
+    pub(super) splits: HashSet<u32>,
     /// The ports. Those of the splits come first.
     pub(crate) ports: Vec<Port>,
     /// The node that holds the member's key, if a node asked for it.
@@ -374,8 +376,11 @@ pub struct Ports<'w> {
 
 impl Ports<'_> {
     fn split<K: Key, V: Stored>(&mut self, dict: Wire<Dict<K, V>>) -> Wire<V> {
-        self.inner
-            .port(dict.node, Through::Split, lead_split::<K, V>)
+        let port = self
+            .inner
+            .port(dict.node, Through::Split, lead_split::<K, V>);
+        self.inner.graph.refs.splits.insert(port.node.index);
+        port
     }
 }
 
@@ -529,6 +534,7 @@ impl Wiring {
                 around: self.layout.id(),
                 leads: std::mem::take(&mut self.graph.refs.leads),
                 names: std::mem::take(&mut self.graph.refs.names),
+                splits: std::mem::take(&mut self.graph.refs.splits),
                 ports: Vec::new(),
                 key: None,
             }),
@@ -543,6 +549,7 @@ impl Wiring {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
         self.graph.refs.names = std::mem::take(&mut outer.names);
+        self.graph.refs.splits = std::mem::take(&mut outer.splits);
         self.globals = std::mem::take(&mut child.globals);
         if let Some(fault) = &child.fault
             && child.late == 0
@@ -607,8 +614,11 @@ impl Wiring {
         &mut self,
         items: Wire<Dict<K, V>>,
     ) -> (Wire<V>, Wire<V>) {
-        let mut ports = Ports { inner: self };
-        (ports.split(items), ports.split(items))
+        // RED-2. Both sides of a step are always present; they are not `map` splits.
+        (
+            self.port(items.node, Through::Split, lead_split::<K, V>),
+            self.port(items.node, Through::Split, lead_split::<K, V>),
+        )
     }
 
     /// For the host of these steps: what is new at each port as a step sees it, and
@@ -697,9 +707,10 @@ impl Wiring {
         self.port(dict.node, Through::ByKey, lead_by_key::<Dict<K, T>>)
     }
 
-    /// TIME-10, FN-16. Where `wire` is what a reference around leads to, gives `port`,
-    /// which has its value here, a port for the designation beside it. That one is no
-    /// argument of the graph, and goes where no `ref` parameter reads it.
+    /// TIME-10, FN-16, MAP-8. Where `wire` is what a reference around leads to, or a
+    /// split entry of an enclosing `map`, gives `port`, which has its value here, a port
+    /// for the designation beside it. That one is no argument of the graph, and goes
+    /// where no `ref` parameter reads it.
     fn keep_name<T: Stored>(&mut self, wire: Wire<T>, port: Wire<T>) {
         if self.graph.refs.names.contains_key(&port.node.index) {
             return;
@@ -707,13 +718,20 @@ impl Wiring {
         let outer = self.outer.as_ref().expect(NO_OUTER);
         let around = wire.node.of(outer.around);
         let index = outer.names.get(&around).copied().unwrap_or(around);
-        if !outer.leads.contains_key(&index) {
-            return;
+        if outer.leads.contains_key(&index) {
+            let named = Wire::<T>::of_node(NodeId { index, ..wire.node });
+            let name = self.import_name(named, false);
+            let names = &mut self.graph.refs.names;
+            names.insert(port.node.index, name.node.index);
+        } else if outer.splits.contains(&index) {
+            let named = NodeId { index, ..wire.node };
+            let name = self.import::<T>(named, Through::Name, lead_whole::<T>, false);
+            self.graph.refs.splits.insert(name.node.index);
+            self.graph
+                .refs
+                .names
+                .insert(port.node.index, name.node.index);
         }
-        let named = Wire::<T>::of_node(NodeId { index, ..wire.node });
-        let name = self.import_name(named, false);
-        let names = &mut self.graph.refs.names;
-        names.insert(port.node.index, name.node.index);
     }
 
     /// A dictionary reached through a reference is an implicit input.

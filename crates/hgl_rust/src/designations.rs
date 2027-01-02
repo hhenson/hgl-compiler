@@ -7,11 +7,10 @@
 //!                                         of one connection that stays
 //! noticed(capture(pick, a, b).value)      the same: `.value` is a copy beside the part, also
 //!                                         where that copy goes on with `a` (ERR-8.5)
-//! noticed(book[k].bid)                    a node of the engine copies the field of whichever
-//!                                         entry `k` chooses, so a saved reference would move on
-//!                                         with `k` (END-10)
-//! map{keys: ks}(noticed, items)           a member whose key `items` has not has no reference
-//!                                         (MAP-8), and the engine gives it one all the same
+//! map{keys: ks}(saved_of, take, items)    a scalar split entry tracks presence, but saving it
+//!                                         into a `ref` result would not expire on removal (END-10)
+//! map{keys: ks}(bid_of, quotes)           a composite split entry goes through `OwnLeaf`, which
+//!                                         does not track entry presence apart from value (MAP-8)
 //! ```
 //!
 //! A connection crosses such a boundary where a branch, a member of a `map`, a step of a
@@ -20,9 +19,10 @@
 //!
 //! [`Designations::of`] reads the lowered graphs alone. It goes through each of them, and
 //! through the graphs that these call, until no answer grows. It takes all that a local is
-//! given for what it holds, in whatever order, and a part for the whole. So it can refuse a
-//! use that the engine has right, and passes none that it has not. Only a use by a node with
-//! a `ref` input or a `ref` result is ever refused.
+//! given for what it holds, in whatever order, while keeping the separate fields and fixed
+//! positions of a struct, tuple or fixed list apart up to [`MAX_DEPTH`] (TYPE-5, #6048). So it
+//! can refuse a use that the engine has right, and passes none that it has not. Only a use by a
+//! node with a `ref` input or a `ref` result is ever refused.
 //!
 //! An argument of a `capture` is asked of on the way in too. Where the part gives it to a
 //! `ref` input, a new part starts by its designation and not by its value (ERR-8.3), and the
@@ -33,22 +33,35 @@
 //! capture(passes, offer(on, a))           refused, as `capture(noticed, offer(on, a))` is
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_analyser::Type;
+use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::each::{Each, Over};
+use hgl_lower::references::follow::Path as FollowPath;
 use hgl_lower::selection::{Graph, Output, Step};
 use hgl_lower::services::BodyId;
+use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Inside, Statement};
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::types::{fields_of, fixed_list_size};
+use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{
     Call, FixedFold, FixedMap, FixedSource, Follow, Join, KeyedMap, MapSource, Membership, Operand,
-    Parts, ReadKind, Selector, StructOp, Unwritten, Wired,
+    Parts, Position, ReadKind, Replacement, Selector, StructOp, Unwritten, Wired,
 };
 
-use crate::collections::Keyed;
+use crate::collections::{Entries, Keyed};
+use crate::composites::Shape;
+
+/// How deep per-field tracking descends before folding deeper parts into their parent.
+const MAX_DEPTH: usize = 8;
+
+/// A path of field or fixed-list indices from a composite parameter or connection.
+type FieldPath = Vec<usize>;
+
+/// One parameter of a graph, or a specific field/position path within it.
+type ParamPath = (usize, FieldPath);
 
 /// Why the designation of a connection is lost.
 ///
@@ -66,10 +79,9 @@ enum Lost {
     Captured,
     /// A connection whose value a node of the engine gives on.
     Copied,
-    /// END-10. An entry with parts that a live key chooses. Each part is a node that copies
-    /// that part of whatever entry the key has.
+    /// END-10. An entry that a live key chooses, where the engine has no resolver for it.
     Chosen,
-    /// MAP-8. An entry of a split argument, in a `map` that can have a member without it.
+    /// MAP-8. A composite entry of a split argument, in a `map` that can have a member without it.
     Missing,
 }
 
@@ -101,19 +113,35 @@ const KEPT: &str =
     "a `capture` of what a `map` or a `reduce` makes of a reference, or of another form of one";
 /// A `capture` that gives an argument to a `ref` input, itself or through graph calls.
 pub(crate) const REFERRED: &str = "a `capture` that gives a connection to a `ref` parameter";
+/// A `ref` result that samples a split entry that a member of a `map` can lack: the engine
+/// tracks its presence (`NamedLink::Split`) but does not expire a saved `To::At` on removal
+/// (END-10, MAP-8).
+const SAMPLED_MISSING: &str =
+    "a `ref` result that samples an entry that a member of a `map` can lack";
 
 /// A use that is refused: where it is, and what it is.
 type Refused = (Location, &'static str);
 
-/// What is known of a connection.
-#[derive(Clone, Default, PartialEq)]
-struct Carried {
-    /// The parameters of the graph that it can be, or a part of which it can be.
-    parameters: BTreeSet<usize>,
+/// Extends `path` by one index, keeping paths within [`MAX_DEPTH`].
+fn extend_path(path: &[usize], index: usize) -> FieldPath {
+    let mut extended = path.to_vec();
+    if extended.len() < MAX_DEPTH {
+        extended.push(index);
+    }
+    extended
+}
+
+/// What is known of a single connection, or of every untracked part of a composite.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Info {
+    /// The parameters of the graph (and paths within them) that this can be.
+    parameters: BTreeSet<ParamPath>,
     /// Whether it can be the `ref` result of a node.
     made: bool,
     /// Whether it can be an entry of a dictionary, which leads elsewhere as the key changes.
     chosen: bool,
+    /// Whether it can be a scalar split entry of a `map` that a member can lack.
+    missing: bool,
     /// Whether it can be an argument of the `capture` whose part this is in.
     argument: bool,
     /// The boundary behind which its designation is lost, if it crossed one.
@@ -123,15 +151,29 @@ struct Carried {
     copied: bool,
 }
 
-impl Carried {
+impl Info {
     fn join(&mut self, other: &Self) {
-        self.parameters.extend(&other.parameters);
+        self.parameters.extend(other.parameters.iter().cloned());
         self.made |= other.made;
         self.chosen |= other.chosen;
+        self.missing |= other.missing;
         self.argument |= other.argument;
         // `None` is less than any reason.
         self.lost = self.lost.max(other.lost);
         self.copied |= other.copied;
+    }
+
+    /// Projects this information onto field or fixed-list position `index`.
+    fn project(&self, index: usize) -> Self {
+        let parameters = self
+            .parameters
+            .iter()
+            .map(|(param, path)| (*param, extend_path(path, index)))
+            .collect();
+        Self {
+            parameters,
+            ..self.clone()
+        }
     }
 
     /// The same where its designation is lost for the reason `why`.
@@ -142,7 +184,7 @@ impl Carried {
 
     /// The same behind `boundary`. A connection that is no reference has none to lose.
     fn behind(mut self, boundary: Lost) -> Self {
-        if self.made || self.chosen || !self.parameters.is_empty() {
+        if self.made || self.chosen || self.missing || !self.parameters.is_empty() {
             self = self.without(boundary);
             self.copied |= boundary != Lost::Captured;
         }
@@ -152,16 +194,202 @@ impl Carried {
     }
 }
 
+/// What is known of a connection, keeping separate fields and fixed positions apart where the
+/// writer keeps their wires separate (TYPE-5, #6048).
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Carried {
+    /// What is known of the whole connection, and of any part not tracked in `parts`.
+    whole: Info,
+    /// What is known of specific fields or fixed-list positions, by index.
+    parts: BTreeMap<usize, Carried>,
+}
+
+impl Carried {
+    fn from_info(whole: Info) -> Self {
+        Self {
+            whole,
+            parts: BTreeMap::new(),
+        }
+    }
+
+    fn parameter(local: usize) -> Self {
+        Self::from_info(Info {
+            parameters: BTreeSet::from([(local, Vec::new())]),
+            ..Info::default()
+        })
+    }
+
+    /// What `self.whole` alone says for field or position `index`.
+    fn project_whole(&self, index: usize) -> Self {
+        Self::from_info(self.whole.project(index))
+    }
+
+    /// What is known of field or position `index`.
+    fn project(&self, index: usize) -> Self {
+        if let Some(part) = self.parts.get(&index) {
+            part.clone()
+        } else {
+            self.project_whole(index)
+        }
+    }
+
+    /// What is known of the nested path `path`.
+    fn project_path(&self, path: &[usize]) -> Self {
+        let mut current = self.clone();
+        for &index in path {
+            current = current.project(index);
+        }
+        current
+    }
+
+    /// Collapses `self` and all tracked parts into a single [`Info`].
+    fn flatten(&self) -> Info {
+        let mut flat = self.whole.clone();
+        for part in self.parts.values() {
+            flat.join(&part.flatten());
+        }
+        flat
+    }
+
+    fn flatten_carried(&self) -> Self {
+        Self::from_info(self.flatten())
+    }
+
+    /// Caps tree depth so that `self` sits at `depth` within [`MAX_DEPTH`].
+    fn capped(self, depth: usize) -> Self {
+        if depth >= MAX_DEPTH {
+            return self.flatten_carried();
+        }
+        let parts = self
+            .parts
+            .into_iter()
+            .map(|(index, part)| (index, part.capped(depth + 1)))
+            .collect();
+        Self {
+            whole: self.whole,
+            parts,
+        }
+    }
+
+    fn join(&mut self, other: &Self) {
+        for (&index, part) in &mut self.parts {
+            if let Some(other_part) = other.parts.get(&index) {
+                part.join(other_part);
+            } else {
+                part.join(&other.project_whole(index));
+            }
+        }
+        for (&index, other_part) in &other.parts {
+            if !self.parts.contains_key(&index) {
+                let mut combined = self.project_whole(index);
+                combined.join(other_part);
+                self.parts.insert(index, combined);
+            }
+        }
+        self.whole.join(&other.whole);
+    }
+
+    /// Replaces the subtree at `path` with `value`, leaving sibling parts intact.
+    fn replace(&self, path: &[usize], value: Self, depth: usize) -> Self {
+        let Some((&first, rest)) = path.split_first() else {
+            return value.capped(depth);
+        };
+        if depth >= MAX_DEPTH {
+            let mut out = self.flatten_carried();
+            out.join(&value.flatten_carried());
+            return out;
+        }
+        let mut out = self.clone();
+        let updated = self.project(first).replace(rest, value, depth + 1);
+        out.parts.insert(first, updated);
+        out
+    }
+
+    fn map_info(self, f: &impl Fn(Info) -> Info) -> Self {
+        Self {
+            whole: f(self.whole),
+            parts: self
+                .parts
+                .into_iter()
+                .map(|(index, part)| (index, part.map_info(f)))
+                .collect(),
+        }
+    }
+
+    fn without(self, why: Lost) -> Self {
+        self.map_info(&|info| info.without(why))
+    }
+
+    fn behind(self, boundary: Lost) -> Self {
+        self.map_info(&|info| info.behind(boundary))
+    }
+
+    fn with_chosen(self) -> Self {
+        self.map_info(&|info| Info {
+            chosen: true,
+            ..info
+        })
+    }
+
+    fn with_missing(self) -> Self {
+        self.map_info(&|info| Info {
+            missing: true,
+            ..info
+        })
+    }
+
+    fn with_argument(self) -> Self {
+        self.map_info(&|info| Info {
+            argument: true,
+            ..info
+        })
+    }
+
+    fn with_copied(self) -> Self {
+        self.map_info(&|info| Info {
+            copied: true,
+            ..info
+        })
+    }
+
+    /// Substitutes callee parameter paths in `self` with the caller's `given` arguments.
+    fn substitute(&self, given: &[Carried], depth: usize) -> Self {
+        let mut base = Self {
+            whole: Info {
+                parameters: BTreeSet::new(),
+                ..self.whole.clone()
+            },
+            parts: BTreeMap::new(),
+        };
+        for (param, path) in &self.whole.parameters {
+            if let Some(arg) = given.get(*param) {
+                base.join(&arg.project_path(path).capped(depth));
+            }
+        }
+        for (&index, part) in &self.parts {
+            let substituted = part.substitute(given, depth + 1);
+            if depth < MAX_DEPTH {
+                base.parts.insert(index, substituted.capped(depth + 1));
+            } else {
+                base.whole.join(&substituted.flatten());
+            }
+        }
+        base
+    }
+}
+
 /// What the callers of a graph need of it.
 #[derive(Default)]
 struct Summary {
-    /// The parameters that a `ref` input can be given.
-    named: BTreeSet<usize>,
+    /// The parameters (or specific paths within them) that a `ref` input can be given.
+    named: BTreeSet<ParamPath>,
     /// Those of them that a `ref` parameter is given, and not an ordinary input that the
     /// result of its node can name.
-    referred: BTreeSet<usize>,
+    referred: BTreeSet<ParamPath>,
+    /// Those of them that a `ref` result samples from a `ref` parameter.
+    sampled: BTreeSet<ParamPath>,
     /// Those that a `capture` can give as its value from behind such a node: see [`KEPT`].
-    kept: BTreeSet<usize>,
+    kept: BTreeSet<ParamPath>,
     result: Carried,
     refused: Option<Refused>,
 }
@@ -172,17 +400,22 @@ impl Summary {
     fn differs(&self, had: &Self) -> bool {
         self.named != had.named
             || self.referred != had.referred
+            || self.sampled != had.sampled
             || self.kept != had.kept
             || self.result != had.result
             || self.refused.is_some() != had.refused.is_some()
     }
 
-    /// How often the summary of a graph with so many inputs can grow: by each input in each
-    /// of the four sets, by each mark and each reason of the result, and by a refusal.
-    fn growths(inputs: usize) -> usize {
+    /// How often the summary of a graph with so many input and output slots can grow: by each
+    /// input path in each of the four sets, by each node of the result (its input paths, marks
+    /// and lost reasons), and by a refusal.
+    fn growths(input_slots: usize, output_slots: usize) -> usize {
         const SETS: usize = 4;
-        const MARKS: usize = 4;
-        SETS * inputs + MARKS + Lost::COUNT + 1
+        const MARKS: usize = 5;
+        let result = output_slots.saturating_mul(input_slots.saturating_add(MARKS + Lost::COUNT));
+        SETS.saturating_mul(input_slots)
+            .saturating_add(result)
+            .saturating_add(1)
     }
 }
 
@@ -203,10 +436,14 @@ impl Designations {
         }
         let mut summaries: HashMap<BodyId, Summary> = HashMap::new();
         // What is known only grows, so each round but the last adds to some summary.
-        let graphs = lowered.graphs.bodies();
-        let graphs = graphs.filter_map(|(_, graph)| graph.as_ref().ok());
-        let inputs = graphs.map(|graph| graph.graph.captures.inputs.len());
-        let most = inputs.map(Summary::growths).sum::<usize>() + 1;
+        let max_struct = max_concrete_struct_slots(lowered.program);
+        let mut most: usize = 1;
+        for (id, graph) in lowered.graphs.bodies() {
+            let Ok(graph) = graph else { continue };
+            let (inputs, output) =
+                graph_slots(lowered, id, graph.graph.captures.inputs.len(), max_struct);
+            most = most.saturating_add(Summary::growths(inputs, output));
+        }
         let mut rounds = 0;
         loop {
             assert!(
@@ -240,6 +477,123 @@ impl Designations {
     }
 }
 
+/// Upper bound on structural slots in any concrete struct of `program`, for abstract struct
+/// parameters that can receive a wider subtype.
+fn max_concrete_struct_slots(program: &Program) -> usize {
+    let mut best = 16;
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            if let Detail::Struct(s) = detail {
+                if s.generics.is_empty() {
+                    let ty = Type::Named {
+                        widths: None,
+                        name: unit.declarations[declaration].name.clone(),
+                        module,
+                        declaration,
+                        arguments: Vec::new(),
+                        kind: NamedKind::Struct,
+                    };
+                    if !abstract_type(program, &ty) {
+                        best = best.max(type_slots(program, &ty, 1, 0, &mut HashSet::new()));
+                    }
+                } else {
+                    best = best.max(s.members.len().saturating_add(1));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Counts how many tracked tree slots a value of `ty` can have within [`MAX_DEPTH`].
+fn type_slots(
+    program: &Program,
+    ty: &Type,
+    max_struct: usize,
+    depth: usize,
+    seen: &mut HashSet<String>,
+) -> usize {
+    const CAP: usize = 4096;
+    if depth >= MAX_DEPTH {
+        return 1;
+    }
+    match ty {
+        Type::Nullable(inner) => type_slots(program, inner, max_struct, depth, seen),
+        Type::Tuple(positions) => positions.iter().fold(1_usize, |acc, part| {
+            acc.saturating_add(type_slots(program, part, max_struct, depth + 1, seen))
+                .min(CAP)
+        }),
+        Type::List { element, size } => {
+            if let Some(ConstantValue::Int(len)) = fixed_list_size(size.as_ref()).map(|c| &c.value)
+                && let Ok(len) = usize::try_from(*len)
+            {
+                let each = type_slots(program, element, max_struct, depth + 1, seen);
+                1_usize.saturating_add(len.saturating_mul(each)).min(CAP)
+            } else {
+                1
+            }
+        }
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            if abstract_type(program, ty) {
+                return max_struct;
+            }
+            let key = ty.to_string();
+            if !seen.insert(key.clone()) {
+                return 1;
+            }
+            let total = fields_of(program, ty).map_or(1, |fields| {
+                fields.iter().fold(1_usize, |acc, (_, field_ty)| {
+                    acc.saturating_add(type_slots(program, field_ty, max_struct, depth + 1, seen))
+                        .min(CAP)
+                })
+            });
+            seen.remove(&key);
+            total
+        }
+        Type::Any | Type::Parameter(_) => max_struct,
+        _ => 1,
+    }
+}
+
+/// Counts input and output slots for `id`, falling back to `fallback_inputs` where no
+/// signature is present.
+fn graph_slots(
+    lowered: &Lowered,
+    id: BodyId,
+    fallback_inputs: usize,
+    max_struct: usize,
+) -> (usize, usize) {
+    let signature: Option<&Signature> = match id {
+        BodyId::Declared((module, declaration)) => {
+            match lowered.program.modules[module].details.get(declaration) {
+                Some(Detail::Callable(signature)) => Some(signature),
+                _ => None,
+            }
+        }
+        BodyId::Instance(position) => lowered
+            .instances
+            .at(position)
+            .map(|instance| &instance.signature),
+    };
+    let Some(signature) = signature else {
+        return (fallback_inputs, 1);
+    };
+    let mut seen = HashSet::new();
+    let inputs: usize = signature
+        .parameters
+        .iter()
+        .map(|param| type_slots(lowered.program, &param.ty, max_struct, 0, &mut seen))
+        .fold(0_usize, usize::saturating_add)
+        .max(fallback_inputs);
+    let output = signature.result.as_ref().map_or(1, |ty| {
+        type_slots(lowered.program, ty, max_struct, 0, &mut seen)
+    });
+    (inputs, output)
+}
+
 /// What is known of `graph`, with what is known of the others so far.
 fn summary(lowered: &Lowered, known: &HashMap<BodyId, Summary>, graph: &Graph) -> Summary {
     let mut pass = Pass {
@@ -248,16 +602,7 @@ fn summary(lowered: &Lowered, known: &HashMap<BodyId, Summary>, graph: &Graph) -
         found: Summary::default(),
     };
     let inputs = graph.captures.inputs.iter();
-    let given = inputs.map(|&local| {
-        let parameters = BTreeSet::from([local]);
-        (
-            local,
-            Carried {
-                parameters,
-                ..Carried::default()
-            },
-        )
-    });
+    let given = inputs.map(|&local| (local, Carried::parameter(local)));
     pass.found.result = pass.graph(&graph.body, given.collect());
     pass.found
 }
@@ -310,27 +655,54 @@ impl Pass<'_> {
 
     /// A `ref` input takes `given`.
     fn name(&mut self, given: &Carried, at: Location) {
-        self.found.named.extend(&given.parameters);
-        if let Some(lost) = given.lost {
+        let flat = given.flatten();
+        self.found.named.extend(flat.parameters);
+        if let Some(lost) = flat.lost {
             self.refuse((at, lost.what()));
         }
     }
 
     /// A `ref` parameter takes `given`.
     fn refer(&mut self, given: &Carried, at: Location) {
-        self.found.referred.extend(&given.parameters);
-        if given.argument {
+        let flat = given.flatten();
+        self.found.referred.extend(flat.parameters);
+        if flat.argument {
             self.refuse((at, REFERRED));
+        }
+    }
+
+    /// A `ref` result samples a `ref` parameter given `given` (END-10, MAP-8).
+    fn sample(&mut self, given: &Carried, at: Location) {
+        let flat = given.flatten();
+        self.found.sampled.extend(flat.parameters);
+        if flat.missing {
+            self.refuse((at, SAMPLED_MISSING));
+        }
+    }
+
+    /// A `capture` gives `given` as its value: check each leaf that crossed a copying boundary
+    /// so an unrelated copied sibling does not taint a clean reference leaf.
+    fn check_kept(&mut self, given: &Carried, at: Location) {
+        if given.whole.copied {
+            self.keep_info(&given.whole, at);
+        }
+        for part in given.parts.values() {
+            self.check_kept(part, at);
+        }
+    }
+
+    fn keep_info(&mut self, given: &Info, at: Location) {
+        self.found.kept.extend(given.parameters.iter().cloned());
+        if given.made {
+            self.refuse((at, KEPT));
         }
     }
 
     /// A `capture` gives `given` as its value, from behind a node that does not say what it
     /// leads to.
     fn keep(&mut self, given: &Carried, at: Location) {
-        self.found.kept.extend(&given.parameters);
-        if given.made {
-            self.refuse((at, KEPT));
-        }
+        let flat = given.flatten();
+        self.keep_info(&flat, at);
     }
 
     fn refuse(&mut self, refused: Refused) {
@@ -344,7 +716,7 @@ impl Pass<'_> {
                 give(wire.gives.as_ref(), &made, temps, frame);
             }
             Step::KeyedMap(map) => {
-                let given = member_inputs(map, inputs, temps, frame);
+                let given = member_inputs(self.lowered.program, map, inputs, temps, frame);
                 let made = self.child(&map.child, &given).behind(Lost::Mapped);
                 give(map.gives.as_ref(), &made, temps, frame);
             }
@@ -417,7 +789,7 @@ impl Pass<'_> {
     fn each(&mut self, each: &Each, inputs: &[Carried], temps: &mut Temps, frame: &mut Frame) {
         match &each.over {
             Over::Positions { list, .. } | Over::Children { list, .. } => {
-                let items = taken(list, inputs, temps, frame);
+                let items = taken(list, inputs, temps, frame).flatten_carried();
                 for &name in &each.names {
                     frame.locals.entry(name).or_default().join(&items);
                 }
@@ -445,8 +817,7 @@ impl Pass<'_> {
     /// RED-2. What a `reduce` gives that combines `items`, its seed among them, by `child`.
     fn folded(&mut self, child: &Graph, items: Carried, captures: Vec<Carried>) -> Carried {
         // The sides of a step are other members as these come and go.
-        let mut items = items.without(Lost::Reduced);
-        items.copied = true;
+        let items = items.without(Lost::Reduced).with_copied();
         let mut given = vec![items.clone(), items.clone()];
         given.extend(captures);
         let mut made = self.child(child, &given);
@@ -483,7 +854,10 @@ impl Pass<'_> {
     ) -> Carried {
         let given = map.inputs.iter().map(|input| match &input.source {
             FixedSource::Key => Carried::default(),
-            FixedSource::Split(from) | FixedSource::Whole(from) | FixedSource::Configured(from) => {
+            FixedSource::Split(from) => {
+                argument(call, *from, inputs, temps, frame).flatten_carried()
+            }
+            FixedSource::Whole(from) | FixedSource::Configured(from) => {
                 argument(call, *from, inputs, temps, frame)
             }
             FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
@@ -521,24 +895,33 @@ impl Pass<'_> {
             Wired::Capture { capture, .. } => {
                 let given = capture.inputs.iter();
                 let given: Vec<_> = given
-                    .map(|input| Carried {
-                        argument: true,
-                        ..taken(&input.from, inputs, temps, frame)
-                    })
+                    .map(|input| taken(&input.from, inputs, temps, frame).with_argument())
                     .collect();
                 let made = self.child(&capture.child, &given);
-                if made.copied {
-                    self.keep(&made, at);
-                }
+                self.check_kept(&made, at);
                 made.behind(Lost::Captured)
             }
             Wired::Captured { error: true, .. } => Carried::default(),
             Wired::Captured { capture: of, .. } => operand(of, inputs, temps, frame),
             Wired::Alias { of, .. } => taken(of, inputs, temps, frame),
-            // TYPE-10, TYPE-14. Another type, which a node of the engine gives.
-            Wired::View { of, .. } | Wired::Unsized { of, .. } => {
-                taken(of, inputs, temps, frame).behind(Lost::Copied)
+            // TYPE-14. A struct viewed as its parent stays the same `StructWire`; any other
+            // view is given by a node of the engine.
+            Wired::View { of, ty, .. } => {
+                let of = taken(of, inputs, temps, frame);
+                if matches!(
+                    ty,
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+                ) {
+                    of
+                } else {
+                    of.behind(Lost::Copied)
+                }
             }
+            // TYPE-10. A fixed list taken as an unsized list is copied by a node.
+            Wired::Unsized { of, .. } => taken(of, inputs, temps, frame).behind(Lost::Copied),
             Wired::Struct { of, operation, .. } => match operation {
                 StructOp::Proved => taken(of, inputs, temps, frame),
                 StructOp::Cast | StructOp::LiftedCast => {
@@ -555,16 +938,35 @@ impl Pass<'_> {
             },
             Wired::Child { parent, of, by, .. } => {
                 let of = taken(of, inputs, temps, frame);
+                if matches!(parent, Type::Atomic(_)) {
+                    return of.behind(Lost::Copied);
+                }
                 match &**by {
-                    Selector::Member { .. } | Selector::At { .. } | Selector::Payload { .. } => of,
+                    Selector::Payload { .. } => of,
+                    Selector::Member { index, .. } => of.project(*index),
+                    Selector::At { index, .. } => {
+                        if let Some(Simple::Int(pos)) = index.simple()
+                            && let Type::List { size, .. } = parent
+                            && let Some(ConstantValue::Int(len)) =
+                                fixed_list_size(size.as_ref()).map(|c| &c.value)
+                            && let Ok(len) = usize::try_from(*len)
+                            && let Some(slot) = resolve_index(len, pos)
+                        {
+                            of.project(slot)
+                        } else {
+                            of.flatten_carried()
+                        }
+                    }
                     // EXPR-7, TIME-10. The dictionary can be any, also one of a node here.
                     Selector::Followed {
                         by: Follow::Key(_), ..
                     } => {
-                        let entry = Carried { chosen: true, ..of };
-                        // END-10. The engine names an entry that is a scalar. What has parts
-                        // it copies, part by part (`Wiring::select_parts`).
-                        if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) {
+                        let entry = of.with_chosen();
+                        // END-10. The engine names a scalar entry (`Wiring::select`) and each
+                        // scalar or nullable leaf of a composite entry (`Wiring::select_parts`).
+                        if matches!(Keyed::of(parent), Some(Keyed::Dict(..)))
+                            || Entries::held(self.lowered.program, parent).is_some()
+                        {
                             entry
                         } else {
                             entry.without(Lost::Chosen)
@@ -574,29 +976,69 @@ impl Pass<'_> {
                 }
             }
             Wired::Made { ty, parts, .. } => {
+                // TYPE-5. Structs, tuples and fixed lists keep separate wires per part.
+                let separate = matches!(ty, Type::Named { .. } | Type::Tuple(_))
+                    || matches!(ty, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some());
                 let mut made = Carried::default();
-                let mut part = |from: &Result<Operand, Unwritten>| {
-                    made.join(&taken(from, inputs, temps, frame));
-                };
-                match &**parts {
-                    Parts::Entries(entries) => entries.iter().for_each(&mut part),
-                    Parts::Members(members) => {
-                        members.iter().for_each(|member| part(&member.from));
-                    }
-                    Parts::Keyed(entries) => entries.iter().for_each(|(_, entry)| part(entry)),
-                    Parts::Compound { part: from, .. } => part(from),
-                    Parts::Replaced { place, part: from } => {
-                        part(from);
-                        if let Ok(place) = place {
-                            made.join(&operand(&place.root, inputs, temps, frame));
+                if separate {
+                    match &**parts {
+                        Parts::Entries(entries) => {
+                            for (index, entry) in entries.iter().enumerate() {
+                                made.parts
+                                    .insert(index, taken(entry, inputs, temps, frame).capped(1));
+                            }
+                        }
+                        Parts::Members(members) => {
+                            for member in members {
+                                made.parts.insert(
+                                    member.index,
+                                    taken(&member.from, inputs, temps, frame).capped(1),
+                                );
+                            }
+                        }
+                        Parts::Replaced { place, part: from } => {
+                            let value = taken(from, inputs, temps, frame);
+                            if let Ok(place) = place {
+                                let root = operand(&place.root, inputs, temps, frame);
+                                if let Some(path) = replacement_path(place, ty) {
+                                    made = root.replace(&path, value, 0);
+                                } else {
+                                    made = root.flatten_carried();
+                                    made.join(&value.flatten_carried());
+                                }
+                            } else {
+                                made = value.flatten_carried();
+                            }
+                        }
+                        Parts::Keyed(entries) => {
+                            for (_, entry) in entries {
+                                made.join(&taken(entry, inputs, temps, frame));
+                            }
+                        }
+                        Parts::Compound { part: from, .. } => {
+                            made.join(&taken(from, inputs, temps, frame));
                         }
                     }
-                }
-                // TYPE-5. The connection of any other type is one that a node gives.
-                match ty {
-                    Type::Named { .. } | Type::Tuple(_) => made,
-                    Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some() => made,
-                    _ => made.behind(Lost::Copied),
+                    made
+                } else {
+                    let mut part = |from: &Result<Operand, Unwritten>| {
+                        made.join(&taken(from, inputs, temps, frame));
+                    };
+                    match &**parts {
+                        Parts::Entries(entries) => entries.iter().for_each(&mut part),
+                        Parts::Members(members) => {
+                            members.iter().for_each(|member| part(&member.from));
+                        }
+                        Parts::Keyed(entries) => entries.iter().for_each(|(_, entry)| part(entry)),
+                        Parts::Compound { part: from, .. } => part(from),
+                        Parts::Replaced { place, part: from } => {
+                            part(from);
+                            if let Ok(place) = place {
+                                made.join(&operand(&place.root, inputs, temps, frame));
+                            }
+                        }
+                    }
+                    made.behind(Lost::Copied)
                 }
             }
             Wired::Lifted { .. }
@@ -623,39 +1065,57 @@ impl Pass<'_> {
         let suffix = suffix.map(|instance| instance.suffix.as_str());
         let nodes = self.lowered.nodes.declared((module, declaration), suffix);
         if let Some(node) = nodes.first() {
+            let returns_ref = node.output.as_ref().is_some_and(|output| output.reference);
+            let mut returns_missing = false;
             for input in &node.inputs {
-                let mut designates = node.designates.iter();
-                if (input.reference || designates.any(|made| made.local == input.local))
-                    && let Some(given) = given.get(input.local)
-                {
+                let Some(given) = given.get(input.local) else {
+                    continue;
+                };
+                if input.reference {
                     self.name(given, at);
-                    if input.reference {
-                        self.refer(given, at);
+                    self.refer(given, at);
+                    if returns_ref {
+                        self.sample(given, at);
                     }
                 }
+                for made in node.designates.iter().filter(|m| m.local == input.local) {
+                    let target = match &made.path {
+                        FollowPath::Field(members) => given.project_path(members),
+                        FollowPath::Sample => continue,
+                        _ => given.clone(),
+                    };
+                    self.name(&target, at);
+                    returns_missing |= target.flatten().missing;
+                }
             }
-            return Carried {
-                made: node.output.as_ref().is_some_and(|output| output.reference),
-                ..Carried::default()
-            };
+            return Carried::from_info(Info {
+                made: returns_ref,
+                missing: returns_ref && returns_missing,
+                ..Info::default()
+            });
         }
         let id = instance.map_or(BodyId::Declared((module, declaration)), BodyId::Instance);
         let Some(graph) = self.known.get(&id) else {
             return Carried::default();
         };
-        for parameter in &graph.named {
+        for (parameter, path) in &graph.named {
             if let Some(given) = given.get(*parameter) {
-                self.name(given, at);
+                self.name(&given.project_path(path), at);
             }
         }
-        for parameter in &graph.referred {
+        for (parameter, path) in &graph.referred {
             if let Some(given) = given.get(*parameter) {
-                self.refer(given, at);
+                self.refer(&given.project_path(path), at);
             }
         }
-        for parameter in &graph.kept {
+        for (parameter, path) in &graph.sampled {
             if let Some(given) = given.get(*parameter) {
-                self.keep(given, at);
+                self.sample(&given.project_path(path), at);
+            }
+        }
+        for (parameter, path) in &graph.kept {
+            if let Some(given) = given.get(*parameter) {
+                self.keep(&given.project_path(path), at);
             }
         }
         // MAP-7, RED-9. The caller writes what core's own graphs do.
@@ -664,17 +1124,50 @@ impl Pass<'_> {
         {
             self.refuse((at, what));
         }
-        let mut made = Carried {
-            parameters: BTreeSet::new(),
-            ..graph.result.clone()
-        };
-        for parameter in &graph.result.parameters {
-            if let Some(given) = given.get(*parameter) {
-                made.join(given);
-            }
-        }
-        made
+        graph.result.substitute(given, 0)
     }
+}
+
+/// EXPR-7. Resolves a constant index (possibly negative) within a fixed list of `len` elements.
+fn resolve_index(len: usize, index: i64) -> Option<usize> {
+    let slot = if index < 0 {
+        i128::from(len as i64) + i128::from(index)
+    } else {
+        i128::from(index)
+    };
+    usize::try_from(slot).ok().filter(|&slot| slot < len)
+}
+
+/// Extracts a static path of field/position indices from a [`Replacement`], if every step is
+/// statically known (struct field, tuple position, or constant fixed-list index).
+fn replacement_path(place: &Replacement, root_ty: &Type) -> Option<FieldPath> {
+    let mut path = Vec::new();
+    let mut parent = root_ty;
+    let mut levels = place.path.iter().map(|(_, ty)| ty);
+    for position in place.positions() {
+        match position {
+            Position::Payload => {}
+            Position::Member(index) => path.push(*index),
+            Position::At(index) => {
+                let Simple::Int(pos) = index.simple()? else {
+                    return None;
+                };
+                let Type::List { size, .. } = parent else {
+                    return None;
+                };
+                let ConstantValue::Int(len) = &fixed_list_size(size.as_ref())?.value else {
+                    return None;
+                };
+                let len = usize::try_from(*len).ok()?;
+                path.push(resolve_index(len, pos)?);
+            }
+            Position::Indexed { .. } => return None,
+        }
+        if let Some(next) = levels.next() {
+            parent = next;
+        }
+    }
+    Some(path)
 }
 
 /// What is known of `from`, in a run of steps with `temps` of a graph that has `inputs`.
@@ -703,7 +1196,13 @@ fn taken(
 }
 
 /// MAP-2. What each parameter of a member of `map` is given.
-fn member_inputs(map: &KeyedMap, inputs: &[Carried], temps: &Temps, frame: &Frame) -> Vec<Carried> {
+fn member_inputs(
+    program: &Program,
+    map: &KeyedMap,
+    inputs: &[Carried],
+    temps: &Temps,
+    frame: &Frame,
+) -> Vec<Carried> {
     let members = map.membership();
     let mut first = true;
     let given = map.inputs.iter().map(|input| match &input.source {
@@ -719,8 +1218,14 @@ fn member_inputs(map: &KeyedMap, inputs: &[Carried], temps: &Temps, frame: &Fram
             first = false;
             if held {
                 entry
-            } else {
+            } else if Shape::entry(program, &input.ty).is_some() {
+                // Composite split entries go through `OwnLeaf` (`Wiring::entry_parts`),
+                // which does not track entry presence apart from value yet.
                 entry.without(Lost::Missing)
+            } else {
+                // Scalar split entries track presence (`NamedLink::Split`); sampling one into
+                // a `ref` result still does not expire on removal (`To::At`).
+                entry.with_missing()
             }
         }
         MapSource::Whole(from) | MapSource::Configured(from) => {

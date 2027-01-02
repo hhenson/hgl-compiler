@@ -587,6 +587,7 @@ impl<'t> Around<'t> {
             splits: &[None; MOST_SPLITS],
             slots: &[],
             valid: 0,
+            arrived: 0,
             started,
             stops,
         }
@@ -940,11 +941,13 @@ impl<K: Key> Joined<K> {
             // MESH-2, CTRL-2. It sees each valid input now for the first time.
             let mut unseen = Vec::with_capacity(of.ports.len());
             for (port, hearers) in of.ports.iter().zip(&plan.ports) {
-                let (news, valid) = (port.inside)(&frame.read(), self.now, None);
+                let (news, valid, named) = (port.inside)(&frame.read(), self.now, None);
                 unseen.push((!valid).then_some(port.source));
-                for &node in hearers.hearing(news) {
-                    plan.levels.add(frame.due(), node);
-                }
+                hearers.wake(news, named, |nodes| {
+                    for &node in nodes {
+                        plan.levels.add(frame.due(), node);
+                    }
+                });
             }
             Ok(unseen)
         })
@@ -1418,7 +1421,7 @@ impl<K: Key> Joined<K> {
             None => graph::walk(plan, &mut frame, &mut cx),
         };
         let journal = state.in_books(Books::give_back::<Journal<K>>).expect(LENT);
-        let (news, _) = (of.news)(&frame.read(), self.now, cx.report());
+        let (news, _, _) = (of.news)(&frame.read(), self.now, cx.report());
         let (stamp, result) = (of.result)(plan, frame.read());
         let source = of.alias.map(|resolve| resolve(result));
         self.members[i].places = journal.places;
@@ -1493,7 +1496,7 @@ impl<K: Key> Joined<K> {
         for (nth, kind) in self.kinds.iter().enumerate() {
             let ports = kind.of.ports.iter().zip(&kind.of.plan.ports);
             for (at, (port, hearers)) in ports.enumerate() {
-                let (what, valid) = (port.outside)(host, now, around.report);
+                let (what, valid, named) = (port.outside)(host, now, around.report);
                 // Before a further walk no member started at this time. A loss
                 // proves that there was a value.
                 if around.report.is_some() && (valid || what == News::Value) {
@@ -1505,10 +1508,9 @@ impl<K: Key> Joined<K> {
                         }
                     }
                 }
-                let hearing = hearers.hearing(what);
-                if !hearing.is_empty() {
+                hearers.wake(what, named, |hearing| {
                     news.push((nth, hearing.to_vec()));
-                }
+                });
             }
         }
         if !news.is_empty() {

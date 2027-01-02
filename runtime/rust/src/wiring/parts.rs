@@ -6,8 +6,10 @@
 //! into the output of that node.
 //!
 //! The parts of an entry of a dictionary change apart, so each that is read is
-//! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone. The
-//! parts of what a branch gives do so too ([`PartLeaf`]).
+//! followed by a node of its own: a resolver ([`Wiring::select_leaf`]) for scalar
+//! and nullable leaves so references keep the entry's identity (FN-16, END-10),
+//! and [`EntryLeaf`] for window leaves. The parts of what a branch gives use
+//! [`PartLeaf`].
 
 use std::any::Any;
 use std::marker::PhantomData;

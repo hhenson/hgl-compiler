@@ -396,3 +396,306 @@ mod stamps {
         );
     }
 }
+
+/// FN-16, END-10. A scalar leaf of a composite entry selected by key is a resolver
+/// (`Wiring::select_leaf`), so a saved reference keeps the entry it sampled, stays quiet on
+/// sibling field edits, and expires when that entry leaves (#5989, #6050).
+mod select_parts_refs {
+    use crate::common::composites::{Quote, Split};
+    use crate::common::members::Act::{Remove, Set};
+    use crate::common::members::{MAP, desc};
+    use crate::common::refs::{CountWakes, Pick, Sample, keyed, row, shows};
+    use hgl_engine::composite::{Both, InPlace, Moved};
+    use hgl_engine::{Cx, Fault, Join, NodeDesc, Out, Piece, Wiring, stored};
+
+    node! {
+        /// Positive writes `bid`, negative writes `ask` as `-x` (leaving `bid` quiet).
+        EditQuote, 70, {},
+        (x: i64) -> InPlace<Quote>,
+        |_own, out, cx| {
+            let x = *x.value().expect("woke for a value");
+            let mut edit = out.edit_parts::<2>(cx);
+            let change = |bid, ask| Both {
+                first: bid,
+                rest: Both { first: ask, rest: () },
+            };
+            if x >= 0 {
+                edit.publish(change(Moved::Given(x), Moved::Kept), Self::DESC.at)?;
+            } else {
+                edit.publish(change(Moved::Kept, Moved::Given(-x)), Self::DESC.at)?;
+            }
+        }
+    }
+
+    #[test]
+    fn sampled_part_stays_with_its_entry_and_expires() {
+        // Step 0: key 1 -> bid 1, key 2 -> bid 99; take samples key 1's bid -> 1.
+        // Step 1: key switches 1 -> 2; saved ref stays with key 1's bid (silent).
+        // Step 2: key 1 updates -> bid 5; saved ref publishes 5.
+        // Step 3: key 2 updates -> bid 199; saved ref ignores key 2 (silent).
+        // Step 4: key 1 removed -> saved ref expires (-).
+        // Step 5: key 1 returns -> expired saved ref does not resurrect (silent).
+        shows("1 _ 5 _ - _", |wiring| {
+            let d = keyed(
+                wiring,
+                &[
+                    &[Set(1, 2), Set(2, 100)],
+                    &[],
+                    &[Set(1, 6)],
+                    &[Set(2, 200)],
+                    &[Remove(1)],
+                    &[Set(1, 50)],
+                ],
+            );
+            let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+                inner.node::<Split>((), (x,))
+            });
+            let key = row(wiring, "1 2 _ _ _ _");
+            let take = row(wiring, "1 _ _ _ _ _");
+            let parts = wiring.select_parts(book, key);
+            let saved = wiring.node::<Sample>((), (take, parts.first));
+            wiring.follow(saved)
+        });
+    }
+
+    #[test]
+    fn sampled_part_ignores_sibling_edit() {
+        shows("10 _ 30", |wiring| {
+            let d = keyed(wiring, &[&[Set(1, 10)], &[Set(1, -20)], &[Set(1, 30)]]);
+            let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+                inner.node::<EditQuote>((), (x,))
+            });
+            let key = row(wiring, "1 _ _");
+            let take = row(wiring, "1 _ _");
+            let parts = wiring.select_parts(book, key);
+            let saved = wiring.node::<Sample>((), (take, parts.first));
+            wiring.follow(saved)
+        });
+    }
+
+    #[test]
+    fn switching_between_parts_of_a_selected_entry() {
+        // Step 0: key 1 -> (1, 3), flag 0 picks bid -> 1.
+        // Step 1: flag 1 picks ask -> 3.
+        // Step 2: key switches to 2 -> (99, 101), Pick's ask candidate follows entry 2 -> 101.
+        shows("1 3 101", |wiring| {
+            let d = keyed(wiring, &[&[Set(1, 2), Set(2, 100)], &[], &[]]);
+            let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+                inner.node::<Split>((), (x,))
+            });
+            let key = row(wiring, "1 _ 2");
+            let flag = row(wiring, "0 1 _");
+            let parts = wiring.select_parts(book, key);
+            let picked = wiring.node::<Pick>((), (flag, parts.first, parts.rest.first));
+            wiring.follow(picked)
+        });
+    }
+
+    #[test]
+    fn ref_reader_of_selected_part_wakes_only_on_entry_change() {
+        // Step 0: key 1 present -> wake 1.
+        // Step 1: bid value edit -> silent.
+        // Step 2: ask value edit -> silent.
+        // Step 3: key switches to 2 -> wake 2.
+        shows("1 _ _ 2", |wiring| {
+            let d = keyed(
+                wiring,
+                &[
+                    &[Set(1, 10), Set(2, 20)],
+                    &[Set(1, 15)],
+                    &[Set(1, -99)],
+                    &[],
+                ],
+            );
+            let book = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+                inner.node::<EditQuote>((), (x,))
+            });
+            let key = row(wiring, "1 _ _ 2");
+            let parts = wiring.select_parts(book, key);
+            wiring.node::<CountWakes>((), (parts.first,))
+        });
+    }
+}
+
+/// MAP-8, MAP-10, TIME-10. A split entry of a `map` has a reference only while its
+/// dictionary holds the member's key (`NamedLink::Split`). Value ticks do not wake a `ref`
+/// reader, while arrival and departure do, also inside nested branches (#5989, #6050).
+mod split_refs {
+    use crate::common::members::Act::{Remove, Set};
+    use crate::common::members::{MAP, OUTER, Shown, desc, drive};
+    use crate::common::refs::{CountRef, keyed, row};
+    use hgl_engine::{Cx, Dict, Fault, In, Join, Named, NodeDesc, Out, Piece, Ref, Wiring, stored};
+
+    const IF: &NodeDesc = &desc("if", 71);
+
+    node! {
+        /// Counts `modified(data)` on a `ref` parameter (Program 2 of #5965).
+        Designations, 72, { count: i64 = 0 },
+        (data: Named<i64>) -> i64,
+        |own, out, _cx| {
+            if data.modified() {
+                own.count += 1;
+                out.write(own.count);
+            }
+        }
+    }
+
+    node! {
+        /// Follows an ordinary input `price` once `on` ticks, as `offers` does (FN-16).
+        FollowPrice, 73, { follows: bool = false },
+        (on: i64, _price: i64, target: Named<i64>) -> Ref<i64>,
+        |own, out, _cx| {
+            if own.follows && (target.modified() || !target.valid()) {
+                out.name(target.get());
+            }
+            if on.modified() {
+                own.follows = true;
+                out.name(target.get());
+            }
+        }
+        const PASSIVE: u64 = 0b010;
+    }
+
+    node! {
+        /// Publishes nothing, leaving the key present with no value (MAP-10).
+        Silent, 74, {},
+        (_x: i64) -> i64,
+        |_own, _out, _cx| {}
+    }
+
+    fn run_map(wiring: Wiring) -> Vec<String> {
+        let mut seen = Vec::new();
+        drive(
+            wiring,
+            |_| {},
+            |_, result: In<'_, Dict<i64, i64>>| {
+                seen.push(Dict::whole(result));
+            },
+        )
+        .unwrap();
+        seen
+    }
+
+    #[test]
+    fn explicit_keys_map_tracks_entry_presence() {
+        let mut graph = Wiring::new();
+        let keys = keyed(&mut graph, &[&[Set(1, 1), Set(2, 1)], &[], &[], &[], &[]]);
+        let items = keyed(
+            &mut graph,
+            &[
+                &[Set(2, 20)],
+                &[Set(2, 25)],
+                &[Set(1, 10)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+            ],
+        );
+        let made = graph.map(MAP, Join::Left, (keys, items), |inner, (_, data)| {
+            inner.node::<Designations>((), (data,))
+        });
+        graph.result(made);
+        assert_eq!(
+            run_map(graph),
+            [
+                "{1: -, 2: 1}",
+                "{1: -, 2: 1}",
+                "{1: 1, 2: 1}",
+                "{1: 1, 2: 1}",
+                "{1: 2, 2: 1}",
+            ]
+        );
+    }
+
+    #[test]
+    fn outer_and_left_joins_track_entry_presence() {
+        // Outer join: key 1 starts only in `b`, arrives in `a` at 2, leaves `a` at 3.
+        let mut graph = Wiring::new();
+        let a = keyed(
+            &mut graph,
+            &[&[], &[Set(2, 10)], &[Set(1, 5)], &[Remove(1)]],
+        );
+        let b = keyed(&mut graph, &[&[Set(1, 1)], &[Set(1, 2)], &[], &[]]);
+        let made = graph.map(OUTER, Join::Outer, (a, b), |inner, (left, _right)| {
+            inner.node::<CountRef>((), (left,))
+        });
+        graph.result(made);
+        assert_eq!(
+            run_map(graph),
+            [
+                "{1: -}",
+                "{1: -, 2: 11}",
+                "{1: 11, 2: 11}",
+                "{1: 20, 2: 11}",
+            ]
+        );
+
+        // Left join with `FollowPrice`: starts absent (empty designation), arrives with 10,
+        // updates to 15, leaves (empty), returns with 30.
+        let mut graph = Wiring::new();
+        let on = keyed(&mut graph, &[&[Set(1, 1)], &[], &[], &[], &[]]);
+        let price = keyed(
+            &mut graph,
+            &[
+                &[],
+                &[Set(1, 10)],
+                &[Set(1, 15)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+            ],
+        );
+        let made = graph.map(MAP, Join::Left, (on, price), |inner, (on, price)| {
+            let offered = inner.node::<FollowPrice>((), (on, price, price));
+            inner.follow(offered)
+        });
+        graph.result(made);
+        assert_eq!(
+            run_map(graph),
+            ["{1: -}", "{1: 10}", "{1: 15}", "{1: -}", "{1: 30}"]
+        );
+    }
+
+    #[test]
+    fn branch_inside_map_preserves_split_presence() {
+        let mut graph = Wiring::new();
+        let on = row(&mut graph, "1 _ _ _ _");
+        let keys = keyed(&mut graph, &[&[Set(1, 1)], &[], &[], &[], &[]]);
+        let items = keyed(
+            &mut graph,
+            &[
+                &[],
+                &[Set(1, 10)],
+                &[Set(1, 20)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+            ],
+        );
+        let made = graph.map(MAP, Join::Left, (keys, items), |inner, (_, data)| {
+            let on = inner.outer(on);
+            inner.if_then(IF, on, |branch| {
+                let data = branch.outer(data);
+                branch.node::<CountRef>((), (data,))
+            })
+        });
+        graph.result(made);
+        assert_eq!(
+            run_map(graph),
+            ["{1: -}", "{1: 11}", "{1: 11}", "{1: 20}", "{1: 31}"]
+        );
+    }
+
+    #[test]
+    fn valueless_entry_arrival_and_departure_wake_ref_reader() {
+        let mut graph = Wiring::new();
+        let keys = keyed(&mut graph, &[&[Set(1, 1)], &[], &[]]);
+        let raw = keyed(&mut graph, &[&[], &[Set(1, 10)], &[Remove(1)]]);
+        // Produces keys with no values (MAP-10).
+        let empty = graph.map(MAP, Join::Inner, (raw,), |inner, (x,)| {
+            inner.node::<Silent>((), (x,))
+        });
+        let made = graph.map(MAP, Join::Left, (keys, empty), |inner, (_, data)| {
+            inner.node::<CountRef>((), (data,))
+        });
+        graph.result(made);
+        assert_eq!(run_map(graph), ["{1: -}", "{1: 11}", "{1: 20}"]);
+    }
+}

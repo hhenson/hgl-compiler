@@ -66,6 +66,8 @@ pub(crate) struct Up<'c> {
     /// One bit per split at the last turn, then one per split before
     /// the first walk of this cycle (CTRL-13). Branches have no splits.
     pub(crate) valid: u8,
+    /// One bit per split whose entry arrived or was replaced in this cycle (MAP-8, TIME-10).
+    pub(crate) arrived: u8,
     /// When the member started, negated on further walks at its start time.
     pub(crate) started: Time,
     /// Whether it stops. Its host may not have seen yet what happened to the
@@ -163,6 +165,66 @@ impl<'c> Lower<'c> {
         up.splits[split]?.edited(slot)
     }
 
+    /// MAP-8, TIME-10. Whether a split entry is present, arrived (or was first seen) in this
+    /// cycle, or left in this cycle, independent of whether the entry holds a value.
+    pub(crate) fn split_presence<T: Stored>(&self, link: Link<T>, now: Time) -> (bool, bool, bool) {
+        let Some(split) = link.split() else {
+            unreachable!("only a split port has split presence");
+        };
+        const NO_HOST: &str = "there is no host so many levels up";
+        let mut up = self.up.expect(NO_HOST);
+        // A nested branch or map starts on its own cycle (CTRL-2). A value loss unseen
+        // at entry stays unseen on a later walk of the same cycle.
+        let reader_started = up.started;
+        let mut saw_unseen = false;
+        let mut source = Source::of(link);
+        loop {
+            if reader_started == -now
+                && up.started.abs() == now
+                && up.parent.is_some_and(|p| p.unseen.contains(&Some(source)))
+            {
+                saw_unseen = true;
+            }
+            if source.levels == 1 {
+                break;
+            }
+            source.levels -= 1;
+            up = up.host.up.expect(NO_HOST);
+        }
+        let split = usize::from(split);
+        let slot = up.slots[split];
+        let present =
+            is_slot(slot) && up.splits[split].is_some_and(|dict| !up.stops || dict.held(slot));
+        let arrived = up.arrived & (1 << split) != 0;
+        let first = reader_started.abs() == now;
+        if present {
+            (true, arrived || first, false)
+        } else {
+            let lost = ((slot == GONE && !saw_unseen) || slot == LEFT) && reader_started != now;
+            (false, false, lost)
+        }
+    }
+
+    /// MAP-8, TIME-10. Whether a split entry arrived or left on this walk of the cycle.
+    pub(crate) fn split_named<T: Stored>(&self, link: Link<T>, mut report: Report<'_>) -> bool {
+        let Some(split) = link.split() else {
+            return false;
+        };
+        let mut frame = *self;
+        for level in 1..=link.levels() {
+            if level == link.levels() {
+                return report.split_name(split);
+            }
+            let up = frame.up.expect("a port has an enclosing frame");
+            report = up
+                .parent
+                .and_then(|p| p.report)
+                .expect("the walk has a report");
+            frame = up.host;
+        }
+        false
+    }
+
     /// The view of an input outside the reader's graph.
     // Not in line: most readers have no such input, and their code stays short.
     #[inline(never)]
@@ -220,16 +282,28 @@ impl<'c> Lower<'c> {
     }
 }
 
-/// Tells what is new at an input whose type is not known here, and whether it is
-/// valid. The view is that of the graph that the [`Lower`] is of.
+/// Tells what is new at an input whose type is not known here, whether it is
+/// valid, and whether its split entry's designation changed (MAP-8, TIME-10).
+/// The view is that of the graph that the [`Lower`] is of.
 pub(crate) type Tell =
-    Box<dyn Fn(&Lower<'_>, Time, Option<Report<'_>>) -> (News, bool) + Send + Sync>;
+    Box<dyn Fn(&Lower<'_>, Time, Option<Report<'_>>) -> (News, bool, bool) + Send + Sync>;
 
 /// Makes the [`Tell`] of a link.
 pub(crate) fn tell<T: Stored>(link: Link<T>) -> Tell {
     Box::new(move |lower, now, report| {
         let input = lower.input(link, now);
         let news = report.map_or_else(|| input.news(), |report| lower.publication(link, report));
-        (news, input.valid())
+        let named = if link.split().is_some() {
+            report.map_or_else(
+                || {
+                    let (_, modified, lost) = lower.split_presence(link, now);
+                    modified || lost
+                },
+                |report| lower.split_named(link, report),
+            )
+        } else {
+            false
+        };
+        (news, input.valid(), named)
     })
 }

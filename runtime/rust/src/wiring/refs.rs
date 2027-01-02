@@ -8,12 +8,15 @@
 
 use std::any::{Any, TypeId};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use super::{Edge, Edges, Heard, Hooks, Kind, NodeId, Sources, Wire, Wiring};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
 use crate::refs::{
-    self, Entries, FindKey, Follower, KeyedLink, Name, NamedLink, Ref, Resolver, Selected, Source,
+    self, Entries, EntryPartDict, FindKey, Follower, KeyedLink, Name, NamedLink, Ref, Resolver,
+    Selected, Source,
 };
 use crate::table::endpoint::{Dict, Key};
 
@@ -23,6 +26,8 @@ pub(super) struct Candidate {
     pub(super) node: u32,
     /// For a dictionary, by its entries, what knows the type of its keys.
     pub(super) keyed: Option<KeyedBy>,
+    /// For a leaf of a composite entry, its leaf number in the entry (FN-16, END-10).
+    pub(super) leaf: Option<u32>,
     /// The type of the endpoints.
     of: TypeId,
 }
@@ -33,8 +38,8 @@ pub(super) struct KeyedBy {
     /// Takes it into a graph inside its own. Gives the node of the port.
     pub(super) port: fn(&mut Wiring, NodeId) -> u32,
     /// Finds it as the next input. Gives a `Box<dyn Entries<T>>`, for the type of
-    /// its entries.
-    next: fn(&mut Sources<'_>) -> Box<dyn Any>,
+    /// its entries (or of leaf `nth` of its composite entries).
+    next: fn(&mut Sources<'_>, Option<u32>) -> Box<dyn Any>,
 }
 
 impl Candidate {
@@ -42,14 +47,19 @@ impl Candidate {
     fn whole<T: Stored>(node: u32) -> Self {
         let of = TypeId::of::<T>();
         let keyed = None;
-        Candidate { node, keyed, of }
+        Candidate {
+            node,
+            keyed,
+            leaf: None,
+            of,
+        }
     }
 
     /// The entries of a dictionary.
     fn entries<K: Key, T: Stored>(node: u32) -> Self {
         let keyed = KeyedBy {
             port: Wiring::reference_dict::<K, T>,
-            next: |from| {
+            next: |from, _| {
                 let entries: Box<dyn Entries<T>> = Box::new(from.next::<Dict<K, T>>());
                 Box::new(entries)
             },
@@ -60,10 +70,28 @@ impl Candidate {
         }
     }
 
+    /// Leaf `nth` of each composite entry of a dictionary (FN-16, END-10).
+    fn entry_leaf<K: Key, P: EntryParts, T: Stored>(node: u32, nth: u32) -> Self {
+        let keyed = KeyedBy {
+            port: Wiring::reference_dict::<K, InPlace<P>>,
+            next: |from, nth| {
+                let dict = from.next::<Dict<K, InPlace<P>>>();
+                let nth = nth.expect("an entry leaf candidate has a leaf number");
+                let entries: Box<dyn Entries<T>> = Box::new(EntryPartDict { dict, nth });
+                Box::new(entries)
+            },
+        };
+        Candidate {
+            keyed: Some(keyed),
+            leaf: Some(nth),
+            ..Candidate::whole::<T>(node)
+        }
+    }
+
     /// What it is told apart by. The node has one output, so this says the type of
     /// its keys too.
-    fn identity(&self) -> (u32, bool, TypeId) {
-        (self.node, self.keyed.is_some(), self.of)
+    fn identity(&self) -> (u32, Option<u32>, bool, TypeId) {
+        (self.node, self.leaf, self.keyed.is_some(), self.of)
     }
 
     /// Whether a `Ref<T>` may name it.
@@ -109,6 +137,9 @@ pub(super) struct References {
     pub(super) leads: Leads,
     /// Of a port for what a reference around leads to, the port for its designation.
     pub(super) names: Names,
+    /// Ports that stand for a `map` member's split entry, or its designation in a child graph
+    /// (MAP-8, TIME-10).
+    pub(super) splits: HashSet<u32>,
     /// The resolver of each result that is followed.
     pub(super) follows: ByNode<u32>,
     /// The dictionaries around that are read by key, rising. The place in this
@@ -158,6 +189,11 @@ impl Edges<'_> {
         if let Some(leads) = self.graph.refs.leads.get(&node) {
             self.candidates.extend(leads);
             self.add_marked(node, Edge::NAMES);
+        } else if self.graph.refs.splits.contains(&node) {
+            // MAP-8, TIME-10. A split entry has a reference only while its dictionary
+            // holds the member's key, and wakes this input on entry arrival or loss.
+            self.candidates.push(Some(Candidate::whole::<T>(node)));
+            self.add_marked(node, Edge::NAMES);
         } else {
             // An ordinary connection. The reference to it is there from the
             // start, and its ticks do not wake the node (TIME-10). If the
@@ -184,15 +220,21 @@ impl Sources<'_> {
         let edge = self.next_edge();
         let node = edge.node();
         let refs = &self.graph.refs;
-        if edge.names() {
+        if let Some(leads) = refs.leads.get(&node) {
             // The input's numbers need not be consecutive in this node.
-            let indices = refs.leads[&node]
+            let indices = leads
                 .iter()
                 .map(|lead| refs.number(self.node, lead))
                 .collect();
             NamedLink::Forward {
                 cell: self.link(node),
                 indices,
+            }
+        } else if refs.splits.contains(&node) {
+            let at = refs.number(self.node, &Some(Candidate::whole::<T>(node)));
+            NamedLink::Split {
+                at,
+                link: self.link(node),
             }
         } else {
             let at = refs.number(self.node, &Some(Candidate::whole::<T>(node)));
@@ -232,7 +274,7 @@ impl Sources<'_> {
             let Some(dict) = candidate.keyed else {
                 return refs::Candidate::At(self.next());
             };
-            let entries = (dict.next)(self).downcast::<Box<dyn Entries<T>>>();
+            let entries = (dict.next)(self, candidate.leaf).downcast::<Box<dyn Entries<T>>>();
             let entries = entries.expect("a candidate has entries of its type");
             refs::Candidate::Dict(*entries, by_key)
         });
@@ -325,6 +367,22 @@ impl Wiring {
         let find: fn(&mut Sources<'_>) -> FindKey = |from| refs::find_key(from.next::<K>());
         let resolver = self.resolver(key.node, candidates, Some(find));
         // It designates something from the first cycle on, if only nothing.
+        self.begins.push(resolver.node.index);
+        resolver
+    }
+
+    /// Leaf `nth` of `d[key]` for a dictionary whose entries have parts, as a resolver
+    /// so a `ref` parameter can sample and keep that entry's leaf across key changes
+    /// (FN-16, END-10, TIME-10).
+    pub(crate) fn select_leaf<K: Key, P: EntryParts, T: Selected>(
+        &mut self,
+        (dict, key): (Wire<Dict<K, InPlace<P>>>, Wire<K>),
+        nth: u32,
+    ) -> Wire<T> {
+        let dict = dict.node.of(self.layout.id());
+        let candidates = vec![Some(Candidate::entry_leaf::<K, P, T>(dict, nth))];
+        let find: fn(&mut Sources<'_>) -> FindKey = |from| refs::find_key(from.next::<K>());
+        let resolver = self.resolver(key.node, candidates, Some(find));
         self.begins.push(resolver.node.index);
         resolver
     }

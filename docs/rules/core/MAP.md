@@ -152,8 +152,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps`, `map_forms` and `map_lists`.
-- Left: a `ref` parameter that is given such an entry, which is refused with its place (`hgl_rust::designations`, #5965).
+- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). A scalar split entry tracks presence for `ref` readers and followed ordinary inputs (`NamedLink::Split`, #6050). Tests: the goldens `maps`, `map_forms` and `map_lists`, `graph::refs::split_refs`, and `generated::references`.
+- Left: a composite split entry that a member can lack (goes through `OwnLeaf`), and a `ref` result that samples a missing-capable scalar split entry (would not expire on removal); each is refused with its place (`hgl_rust::designations`, #6050).
 
 ## MAP-9
 

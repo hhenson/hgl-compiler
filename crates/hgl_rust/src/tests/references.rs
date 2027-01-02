@@ -397,12 +397,19 @@ fn all(on: bool, d: dict<str, i64>) -> i64 => sees(a(on, d, 1))
     );
 }
 
-/// MAP-5, MAP-8, TIME-10. A member without an entry has no reference, and the engine would give
-/// it one. So an entry that a member can lack is no reference, and one that each has is.
+/// MAP-5, MAP-8, TIME-10, END-10. A scalar split entry tracks entry presence (`NamedLink::Split`)
+/// so a `ref` reader and an ordinary followed input work on explicit `keys`, outer joins and
+/// non-first left joins (#5989, #6050). A composite split entry goes through `OwnLeaf` and is
+/// still refused, and sampling a missing-capable scalar split into a `ref` result is refused so
+/// it cannot survive removal.
 #[test]
 fn an_entry_that_a_member_can_lack_is_no_reference() {
     let (_, said) = module(
         "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
 fn designations(ref data: i64) -> i64 {
     state count: i64 = 0
     when modified(data) && valid([]) {
@@ -413,6 +420,7 @@ fn designations(ref data: i64) -> i64 {
 fn both(ref left: i64, right: i64) -> i64 { when modified(left) { return 1 } }
 fn other(left: i64, ref right: i64) -> i64 { when modified(right) { return 1 } }
 fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
 fn by_keys(ks: set<i64>, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(designations, items)
 fn own(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
 fn inner(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .inner}(other, a, b)
@@ -420,18 +428,26 @@ fn outer(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .o
 fn first(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(both, a, b)
 fn second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(other, a, b)
 fn followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(offers, a, b)
+fn composite_missing(ks: set<i64>, quotes: dict<i64, Quote>) -> dict<i64, i64> => map{keys: ks}(fn(q: Quote) => designations(q.bid), quotes)
+fn sampled_missing(ks: set<i64>, take: bool, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(fn(x: i64) => saved(take, x), items)
+fn sampled_followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(fn(on: bool, price: i64) => saved(on, offers(on, price)), a, b)
 ",
     );
     let missing = "a `ref` input that is given an entry that a member of a `map` can lack";
+    let sampled = "a `ref` result that samples an entry that a member of a `map` can lack";
     assert_eq!(
         said,
-        [12, 15, 17, 18].map(|line| format!("{line}: {missing}"))
+        [
+            format!("24: {missing}"),
+            format!("25: {sampled}"),
+            format!("26: {sampled}"),
+        ]
     );
 }
 
-/// FN-16, END-10. The engine copies each part of an entry that a key selects, so a saved
-/// reference to one would move to the next entry. An entry that is a scalar is named itself, and
-/// an ordinary reader takes either.
+/// FN-16, END-10, TYPE-5. Each scalar or nullable leaf of a composite entry selected by key
+/// (`book[k].bid`) keeps its entry reference (`Wiring::select_leaf`), and independent fields of
+/// structs, tuples and fixed lists do not taint one another (#6048, #5989, #6050).
 #[test]
 fn a_part_of_a_selected_entry_is_no_reference() {
     let (_, said) = module(
@@ -443,14 +459,29 @@ struct Quote {
 fn follow(x: i64) -> i64 { when { return x } }
 fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
 fn offer(take: bool, x: i64) -> ref i64 { when modified(take) { return x } }
+fn field_offer(take: bool, quote: Quote) -> ref i64 { when modified(take) { return quote.bid } }
 fn first_bid(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(saved(take, book[k].bid))
 fn offered(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(offer(take, book[k].bid))
 fn bid(take: bool, quote: Quote) -> i64 => follow(saved(take, quote.bid))
 fn through(take: bool, k: str, book: dict<str, Quote>) -> i64 => bid(take, book[k])
 fn scalar(take: bool, k: str, book: dict<str, i64>) -> i64 => follow(saved(take, book[k]))
 fn ordinary(k: str, book: dict<str, Quote>) -> i64 => follow(book[k].bid)
+fn sibling_selected(take: bool, price: i64, k: str, book: dict<str, Quote>) -> i64 => bid(take, Quote(bid: price, ask: book[k].ask))
+fn sibling_branch(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => bid(take, Quote(bid: price, ask: if on { a } else { b }))
+fn sibling_reduce(take: bool, price: i64, d: dict<str, i64>) -> i64 => bid(take, Quote(bid: price, ask: reduce(add_, d)))
+fn sibling_node_field(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => follow(field_offer(take, Quote(bid: price, ask: if on { a } else { b })))
+fn bad_field_direct(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => bid(take, Quote(bid: if on { a } else { b }, ask: price))
+fn bad_node_field(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => follow(field_offer(take, Quote(bid: if on { a } else { b }, ask: price)))
+fn tuple_sibling(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {
+    let pair: tuple<i64, i64> = (price, if on { a } else { b })
+    return follow(saved(take, pair[0]))
+}
+fn list_sibling(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {
+    let xs: list<i64, 2> = [price, if on { a } else { b }]
+    return follow(saved(take, xs[0]))
+}
 ",
     );
-    let part = "a `ref` input that is given a part of an entry that a key selects";
-    assert_eq!(said, [9, 10, 12].map(|line| format!("{line}: {part}")));
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [20, 21].map(|line| format!("{line}: {selected}")));
 }

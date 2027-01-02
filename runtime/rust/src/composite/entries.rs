@@ -19,6 +19,7 @@ use super::{Both, InPlace, Row, Seen, Told};
 use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Link, Stamped, Stored};
 use crate::piece::Reader;
+use crate::refs::Selected;
 use crate::table::endpoint::{Dict, Key};
 use crate::tolerance::Tolerance;
 use crate::views::{In, NEVER, Stamp, Time};
@@ -399,7 +400,7 @@ impl<T> Stamped<T> {
     }
 }
 
-impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
+impl<T: Selected + Told + PartialEq> EntryParts for Stamped<T> {
     type Change = Moved<T>;
 
     fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
@@ -491,7 +492,7 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
         on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
         nth: &mut u32,
     ) {
-        wiring.entry_leaf::<K, W, T>(on, *nth);
+        wiring.select_leaf::<K, W, T>(on, *nth);
         *nth += 1;
     }
 

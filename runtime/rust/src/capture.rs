@@ -170,7 +170,10 @@ impl<V: BranchResult> Host<V> {
                 .ports
                 .iter()
                 .filter_map(|(_, _, tell)| tell.as_ref())
-                .any(|tell| tell(host, now, cx.report()) == (News::Value, true))
+                .any(|tell| {
+                    let (news, valid, _) = tell(host, now, cx.report());
+                    news == News::Value && valid
+                })
     }
 
     /// Walks the part that lives, if any, and copies what its result gave. Where that has

@@ -37,6 +37,7 @@ pub(crate) fn up<'a>(
         splits: &[None; MOST_SPLITS],
         slots: &[],
         valid: 0,
+        arrived: 0,
         started: if later { -started } else { started },
         stops,
     }
@@ -152,7 +153,7 @@ impl Whole<'_> {
         if !*walking {
             let mut frame = region.write().inside(&up);
             for (port, (source, tell)) in ports.enumerate() {
-                let (news, valid) = tell(&frame.read(), now, child.report());
+                let (news, valid, named) = tell(&frame.read(), now, child.report());
                 if first {
                     unseen[port] = (!valid).then_some(source);
                 } else if valid || news == News::Value {
@@ -160,9 +161,11 @@ impl Whole<'_> {
                     // A reported loss proves it held a value (END-5, TIME-3).
                     unseen[port] = None;
                 }
-                for &reader in plan.ports[port].hearing(news) {
-                    plan.levels.add(frame.due(), reader);
-                }
+                plan.ports[port].wake(news, named, |readers| {
+                    for &reader in readers {
+                        plan.levels.add(frame.due(), reader);
+                    }
+                });
             }
         }
         up.parent = Some(Parent {
