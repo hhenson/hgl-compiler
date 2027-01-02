@@ -61,7 +61,7 @@ Rules for every stage:
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. Its own tests use `hgl_driver` to read core's sources and supply the bundled core, and `hgl_test_paths` to find the pinned core |
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl format`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`, `hgl explain`. See [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, target interface, and the content digests that key native artefacts | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
-| `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands). Its test `every_target_has_the_same_limits` uses `hgl_lower` to compare each driver's limits with `Limits::default()` |
+| `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands). |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock`, and reads the width of `[format]` for `hgl format` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`, and `hold`, the file lock that `hgl_hgraph_driver` and `hgl_rust_driver` share. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
@@ -196,9 +196,7 @@ call `hgl_lower::limits::check` with the command's
 
 No target has limits of its own: a command for one lowers under the same
 options, so what `check` accepts under some limits a target lowers under the
-same ones. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares the defaults that each driver names
-with lowering's, and not what the commands report.
+same ones. The defaults are written once, in `hgl_lower::Limits::DEFAULT`.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -300,7 +298,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
-| `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
+| `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, where the constant reader follows what a `requires` gives an option, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`, `hgl_build_tool` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the code blocks that rustdoc tests (#5379); the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
@@ -348,10 +346,11 @@ the change is in the macro's row with its name (#5943).
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
-A test that reads a changed HGL program and needs no Cargo counts as edited.
-`test_pack/changed/embedded.rs` finds those that embed it with `include_str!` or
-`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open it
-when they run, also for a removed program (#5637).
+A test that reads a changed HGL program and needs no Cargo counts as edited, as does
+the audit of `unsafe` for a changed source of the engine or `hgl_io`.
+`test_pack/changed/embedded.rs` finds those that embed an HGL program with `include_str!` or
+`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open files
+when they run, also for a removed program (#5637, #5687).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`

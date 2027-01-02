@@ -140,7 +140,7 @@ const STATIC: &[Check] = &[
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
-            "list_checks::step_inputs::the_changed_tests_start_for_each_program_they_read",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
@@ -346,11 +346,6 @@ const STATIC: &[Check] = &[
             "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
             "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
-    },
-    Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
     },
     Check {
         krate: "hgl_analyser",
