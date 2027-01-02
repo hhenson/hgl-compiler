@@ -24,8 +24,8 @@ use super::parts::position;
 use crate::TestCandidateScope;
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{
-    Aggregate, Arm, Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy,
-    Predicate, Primitive, Role, TypeConstructor,
+    Aggregate, Arm, Binder, CoreName, Head, Input, Literal, Match, NameKey, Operand, Passing,
+    Policy, Predicate, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -36,13 +36,20 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{NamedKind, Scalar, Type};
+use crate::types::{ConstantValue, NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
 
 /// Reads the type written at a use of a body, in a file.
 type ReadType<'r> = dyn Fn((OwnerId, &OwnerBody, Use), FileId) -> Option<Type> + 'r;
+
+/// Whether the operand of a side, 0 or 1, can go to a parameter of a candidate
+/// whose type is written at a use of the candidate's body.
+type TakesOperand<'t> = dyn Fn(usize, (OwnerId, &OwnerBody), Use) -> bool + 't;
+
+/// Whether a candidate counts, by the operator it implements and its body.
+type Counts<'c> = dyn Fn(Id, &OwnerBody) -> bool + 'c;
 
 /// The value candidates of the operators followed so far that a reader of
 /// one view sees, each operator's listed once.
@@ -268,14 +275,30 @@ pub(super) fn may_compare_required_boxes(
     )
 }
 
-/// [`may_compare`] with the candidates that `counts` keeps, each given with the
-/// operator it implements.
+/// [`may_compare`] with the candidates that `counts` keeps.
 fn may_compare_by(
     program: &Program,
     equality: bool,
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
-    counts: &dyn Fn(Id, &OwnerBody) -> bool,
+    counts: &Counts<'_>,
+) -> bool {
+    candidate_takes(program, equality, candidates, counts, &|side, of, used| {
+        written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
+    })
+}
+
+/// Whether one of the `candidates` declared outside core that a plain `a <=> b`
+/// may call, or a plain `a == b` for an `equality`, takes the two operands. With
+/// no `candidates`, one of any view counts. `counts` keeps some of them, each
+/// given with the operator it implements. `takes` says it of one operand, by its
+/// side and the type written for it.
+fn candidate_takes(
+    program: &Program,
+    equality: bool,
+    candidates: Option<&Candidates>,
+    counts: &Counts<'_>,
+    takes: &TakesOperand<'_>,
 ) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
@@ -292,18 +315,89 @@ fn may_compare_by(
                 return true;
             };
             let body = program.body_tree.owner(of);
-            let parameters = &body.declaration.parameters;
-            let alone = takes_with(program, operator, (of, body), &[]);
-            alone
+            let parameters = body.declaration.parameters.iter().take(2);
+            takes_with(program, operator, (of, body), &[])
                 && counts(operator, body)
-                && parameters.iter().zip(operands).all(|(parameter, ty)| {
-                    let taken = parameter
-                        .annotation
-                        .and_then(|used| written_type(program, (of, body), used));
-                    taken.is_none_or(|taken| may_take(taken.shape, ty))
+                && parameters.enumerate().all(|(side, parameter)| {
+                    (parameter.annotation).is_none_or(|used| takes(side, (of, body), used))
                 })
         })
     })
+}
+
+/// OPS-12, TST-1: whether one of the `candidates` that a view sees may be the
+/// one selected for `==` of the collections `operands`, whose type a `null` or
+/// an empty list in them leaves open.
+pub(super) fn may_take_whole(
+    program: &Program,
+    operands: [&ConstantValue; 2],
+    candidates: &Candidates,
+) -> bool {
+    candidate_takes(
+        program,
+        true,
+        Some(candidates),
+        &|_, _| true,
+        &|side, of, used| may_hold(program, of, used, operands[side]),
+    )
+}
+
+/// Whether a parameter of the written type `used` may take the constant
+/// `value`, by what is known of its parts. A type not told apart here may.
+fn may_hold(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    used: Use,
+    value: &ConstantValue,
+) -> bool {
+    use ConstantValue as V;
+    use TypeConstructor as Of;
+    let (_, body) = of;
+    let used = walk::own(body, used);
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Type(constructor)),
+        inputs,
+    } = body.term(used.term)
+    else {
+        let Some(taken) = written_type(program, of, used) else {
+            return true;
+        };
+        // EXPR-5: an integer literal can be read as an `f64`.
+        return match (taken.shape, value) {
+            (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
+            (_, V::Null) => false,
+            (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
+                matches!(shape, Shape::Collection(_))
+            }
+            (shape, value) => {
+                super::given_type(program, value).is_none_or(|ty| may_take(shape, &ty))
+            }
+        };
+    };
+    let holds = |input: usize, value: &V| {
+        (inputs.get(input)).is_none_or(|input| may_hold(program, of, input.value, value))
+    };
+    // GEN-10: a pack stands for any number of types.
+    let pack = || inputs.iter().any(Input::is_expansion);
+    match (constructor, value) {
+        (Of::Nullable, V::Null) => true,
+        (Of::Nullable, value) => holds(0, value),
+        (Of::Tuple, V::Tuple(values)) => {
+            pack()
+                || inputs.len() == values.len()
+                    && values
+                        .iter()
+                        .enumerate()
+                        .all(|(at, value)| holds(at, value))
+        }
+        (Of::List, V::List(values)) => values.iter().all(|value| holds(0, value)),
+        (Of::Dict, V::Dict(..)) => {
+            (value.entries()).all(|(key, value)| holds(0, key) && holds(1, value))
+        }
+        (Of::Set, V::Set(..) | V::StringSet(_)) => true,
+        (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
 }
 
 /// GEN-6f: whether a call that gives the operands of `operator`, and beside them
@@ -598,11 +692,10 @@ impl Offers<'_> {
                     None => {}
                     Some([source]) if *source != used => needed.push(*source),
                     Some([_]) => needed.extend(term.uses()),
-                    Some(sources) => {
-                        if !sources.iter().any(|source| self.may_have_value(*source)) {
-                            return false;
-                        }
+                    Some(sources) if !sources.iter().any(|source| self.may_have_value(*source)) => {
+                        return false;
                     }
+                    Some(_) => {}
                 }
             } else {
                 needed.extend(term.uses());
@@ -1047,6 +1140,80 @@ fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
             .filter(|id| id.0 != module)
             .collect()
     })
+}
+
+/// OPS-12: whether a comparison declared outside core, in any view, may take
+/// the collection `value` whole, and so decide without its positions.
+fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Tuple(_) => collection_may_compare(program, TypeConstructor::Tuple),
+        ConstantValue::List(_) => collection_may_compare(program, TypeConstructor::List),
+        ConstantValue::Dict(..) => collection_may_compare(program, TypeConstructor::Dict),
+        ConstantValue::Set(..) | ConstantValue::StringSet(_) => {
+            collection_may_compare(program, TypeConstructor::Set)
+        }
+        _ => false,
+    }
+}
+
+/// [`may_compare_whole`] of the collections that `constructor` makes.
+fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
+    let compared = Some(Shape::Collection(constructor));
+    comparison_operators(program, BinaryOperator::NotEqual, true).any(|operator| {
+        (outside_core(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// OPS-2, OPS-14: whether two positions of the type `ty` may ask a comparison
+/// declared outside core: by their `==`, or by the `compare_` that core's own
+/// of the whole asks, also of two numbers.
+fn position_may_compare(program: &Program, ty: Option<&Type>) -> bool {
+    may_select(program, true, ty) || may_select(program, false, ty)
+}
+
+/// OPS-2, OPS-12: whether `==` of two lists or two tuples, one of which is
+/// `value`, may ask a comparison declared outside core: one of the two whole,
+/// or of a scalar or an enum member at a position, at any depth. A candidate of
+/// any view counts, as for [`may_select`].
+pub(super) fn positions_may_compare(program: &Program, value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Tuple(values) | ConstantValue::List(values) => {
+            may_compare_whole(program, value)
+                || (values.iter()).any(|value| positions_may_compare(program, value))
+        }
+        ConstantValue::Dict(..) => {
+            may_compare_whole(program, value)
+                || (value.entries()).any(|(_, value)| positions_may_compare(program, value))
+        }
+        ConstantValue::Set(..) | ConstantValue::StringSet(_) => may_compare_whole(program, value),
+        value => match super::ordinary_type(program, value) {
+            Some(ty) => position_may_compare(program, Some(&ty)),
+            // An instance gives this one.
+            None => super::needs_evaluation(value) && position_may_compare(program, None),
+        },
+    }
+}
+
+/// [`positions_may_compare`] of the type `ty`, for an operand that an
+/// instance gives: its positions are not known yet.
+pub(super) fn type_may_compare(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => type_may_compare(program, inner),
+        Type::Tuple(types) => {
+            collection_may_compare(program, TypeConstructor::Tuple)
+                || types.iter().any(|ty| type_may_compare(program, ty))
+        }
+        Type::List { element, .. } => {
+            collection_may_compare(program, TypeConstructor::List)
+                || type_may_compare(program, element)
+        }
+        Type::Dict { value, .. } => {
+            collection_may_compare(program, TypeConstructor::Dict)
+                || type_may_compare(program, value)
+        }
+        Type::Set(_) => collection_may_compare(program, TypeConstructor::Set),
+        ty => position_may_compare(program, Some(ty).filter(|ty| !super::unknown(ty))),
+    }
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of

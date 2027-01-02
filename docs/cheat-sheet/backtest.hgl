@@ -7,6 +7,8 @@ const fn bind<T>{limit: i64 = 1}(x: T) -> T => x
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "limit", 3)
+# TIME-12, UNIT-14: sheet.live keeps a string under this key.
+put(global_state, "opened", 1)
 
 # expect-error(phase, "application.statement")
 let limit = 3
