@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use hgl_analyser::hir::{NodeMut, Stmt, walk_statement_nodes_mut};
 
 use super::{analysed, emit_with};
-use hgl_hgraph::{CALLABLE_LIMITS, runtime::provides, transpile_for};
+use hgl_hgraph::{runtime::provides, transpile_for};
 
 /// The C++ of the module `m`, whose text is `source`.
 #[track_caller]
@@ -258,12 +258,7 @@ fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
             }
         });
     }
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     transpile_for(&lowered, &provides, None, &mut diagnostics);
     // A delta keeps the place that it was written at.
     let reported: Vec<String> = diagnostics

@@ -402,7 +402,14 @@ fn walk_instances(
     diagnostics: &mut Diagnostics,
 ) {
     let declared_reports = diagnostics.len();
-    let bodies = BodyCalls::collect(program, source, whole_program, &mut given, diagnostics);
+    let suppress_independent = whole_program || store_keys.is_some();
+    let bodies = BodyCalls::collect(
+        program,
+        source,
+        (whole_program, suppress_independent),
+        &mut given,
+        diagnostics,
+    );
     let reached = Reached::of(program, bodies);
     let roots = reached.group_roots(program, given, diagnostics);
     if roots.is_empty() {
@@ -500,6 +507,9 @@ struct CallSource {
     types_from: usize,
     /// What the declaration itself composes (CTRL-16).
     branches: InstanceBranches,
+    /// Whether settled calls of this declaration are already scheduled as
+    /// independent roots of this walk or of the whole-program pass before it.
+    suppress_independent: bool,
 }
 
 impl BodyCalls {
@@ -508,7 +518,7 @@ impl BodyCalls {
     fn collect(
         program: &Program,
         source: &IndependentSourceBodies,
-        whole_program: bool,
+        (whole_program, suppress_independent): (bool, bool),
         given: &mut Vec<Made>,
         diagnostics: &Diagnostics,
     ) -> Self {
@@ -516,7 +526,13 @@ impl BodyCalls {
         for (index, module) in program.modules.iter().enumerate() {
             for position in 0..module.declarations.len() {
                 let roots = whole_program.then_some(&mut *given);
-                found.read_declaration(program, source, (index, position), roots, diagnostics);
+                found.read_declaration(
+                    program,
+                    source,
+                    (index, position),
+                    (roots, suppress_independent),
+                    diagnostics,
+                );
             }
             if whole_program {
                 collect_module_roots(program, module, given);
@@ -532,7 +548,7 @@ impl BodyCalls {
         program: &Program,
         source: &IndependentSourceBodies,
         (index, position): (usize, usize),
-        given: Option<&mut Vec<Made>>,
+        (given, suppress_independent): (Option<&mut Vec<Made>>, bool),
         diagnostics: &Diagnostics,
     ) {
         let module = &program.modules[index];
@@ -595,6 +611,7 @@ impl BodyCalls {
             lines,
             types_from,
             branches,
+            suppress_independent,
         };
         self.sort_calls(program, (index, position), made, &from, given, diagnostics);
         if let Some(lines) = from.lines {
@@ -720,18 +737,14 @@ impl BodyCalls {
             if needs_instance || awaits_instance || call.depends_on_caller(declared) {
                 self.passed.entry((index, position)).or_default().push(call);
             } else {
-                let checks_const_inputs = call.constants.limit.is_some()
-                    || call.constants.outgrown
-                    || !call.constants.values.is_empty();
-                // A concrete reread checks the calls whose inputs changed.
-                // This call already has its own independent checking root.
-                // So has one with a settled pack, in a body that is read again.
-                // An instance reads its lines again wherever it is made.
-                let settled_pack = (indexed || forwards) && !call.type_packs.is_empty();
-                if of_line.is_some()
-                    || call_index < body_calls
-                        && (independent.is_some() || checks_const_inputs || settled_pack)
-                {
+                // GEN-7, ERR-9: when this walk (or the whole-program pass
+                // before `check_requests`) checks the call as an independent
+                // root, a concrete reread of the body or its `expect` lines
+                // only needs to follow calls whose inputs changed. A roots-only
+                // walk into a fresh sink (such as adaptor admission) does not
+                // queue `given`, so it still follows settled calls reached from
+                // its roots.
+                if from.suppress_independent && (of_line.is_some() || call_index < body_calls) {
                     self.independent_roots
                         .entry((index, position))
                         .or_default()
