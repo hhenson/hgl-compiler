@@ -28,7 +28,7 @@ stacker.workspace = true
 hgl_test_paths.workspace = true
 hgl_program = { workspace = true, features = ["test_hooks"] }
 # Use the same bundled input as compiler commands.
-hgl_driver.workspace = true
+hgl_inputs.workspace = true
 proc-macro2.workspace = true
 syn.workspace = true
 # Reads the lists of the corpus tests.
