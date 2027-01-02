@@ -3816,7 +3816,7 @@ fn operand_types(
 /// - `List(parts)`: literal list (may lift elements to `T?`, each with its shape).
 /// - `Tuple(parts)`: literal tuple (each position with its shape).
 /// - `Tuple([Int(0), List(entries)])`: literal dictionary (each entry as
-///   `Tuple([key_shape, value_shape])`, may lift entries to `T?`).
+///   `Tuple([key, key_shape, value_shape])`, may lift entries to `T?`).
 pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
     if read.open == Open::Integer {
         return ConstantValue::Bool(true);
@@ -3833,18 +3833,20 @@ pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
         }
         ConstantValue::Dict(..) => {
             let entries = read
-                .parts
-                .iter()
-                .map(|entry| {
-                    let key = entry
+                .value
+                .entries()
+                .map(|(key, _)| {
+                    let entry = read
                         .parts
-                        .first()
+                        .iter()
+                        .rfind(|part| part.parts.first().is_some_and(|k| k.value == *key));
+                    let key_shape = entry
+                        .and_then(|entry| entry.parts.first())
                         .map_or(ConstantValue::Bool(false), literal_shape);
-                    let value = entry
-                        .parts
-                        .get(1)
+                    let value_shape = entry
+                        .and_then(|entry| entry.parts.get(1))
                         .map_or(ConstantValue::Bool(false), literal_shape);
-                    ConstantValue::Tuple(vec![key, value])
+                    ConstantValue::Tuple(vec![key.clone(), key_shape, value_shape])
                 })
                 .collect();
             ConstantValue::Tuple(vec![ConstantValue::Int(0), ConstantValue::List(entries)])

@@ -1296,11 +1296,18 @@ fn equal_positions(
                 }
                 (V::Dict(..), V::Tuple(parts), None) => match parts.as_slice() {
                     [V::Int(0), V::List(entries)] => {
-                        let at = operands[side]
+                        let (at, (key, _)) = operands[side]
                             .entries()
-                            .position(|(_, value)| std::ptr::eq(value, child))?;
-                        match entries.get(at) {
-                            Some(V::Tuple(entry)) => entry.get(1).cloned(),
+                            .enumerate()
+                            .find(|(_, (_, value))| std::ptr::eq(*value, child))?;
+                        let entry = entries
+                            .iter()
+                            .find(|entry| {
+                                matches!(entry, V::Tuple(triple) if triple.first() == Some(key))
+                            })
+                            .or_else(|| entries.get(at));
+                        match entry {
+                            Some(V::Tuple(triple)) => triple.get(2).cloned(),
                             _ => None,
                         }
                     }

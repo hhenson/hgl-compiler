@@ -413,6 +413,10 @@ fn may_hold(
         SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
         SlotKind::Any => return true,
         SlotKind::Leaf(leaf) => {
+            // TYPE-14: a nullable value cannot fit a non-nullable slot.
+            if matches!(value_ty, Some(Type::Nullable(_))) {
+                return false;
+            }
             // EXPR-5: only an open integer expression (`Open::Integer`, or
             // absent shape in untyped mode) may widen to `f64`.
             return match (leaf, value) {
@@ -459,23 +463,31 @@ fn may_hold(
     };
     // GEN-10: a pack stands for any number of types.
     let pack = || inputs.iter().any(Input::is_expansion);
-    let value_ty_inner = value_ty.map(super::non_null);
-    match (constructor, value) {
-        (Of::Atomic, value) => holds(0, resolved, value, value_ty, shape),
-        (Of::Nullable, V::Null) => true,
-        (Of::Nullable, value) => {
-            let inner = match resolved {
-                Some(Type::Nullable(inner)) => Some(&**inner),
-                _ => None,
+    match constructor {
+        Of::Atomic => return holds(0, resolved, value, value_ty, shape),
+        Of::Nullable => {
+            return match value {
+                V::Null => true,
+                value => {
+                    let inner = match resolved {
+                        Some(Type::Nullable(inner)) => Some(&**inner),
+                        _ => None,
+                    };
+                    holds(0, inner, value, value_ty.map(super::non_null), shape)
+                }
             };
-            holds(0, inner, value, value_ty_inner, shape)
         }
+        // TYPE-14: a nullable value cannot fit a non-nullable constructor slot.
+        _ if matches!(value_ty, Some(Type::Nullable(_))) => return false,
+        _ => {}
+    }
+    match (constructor, value) {
         (Of::Tuple, V::Tuple(values)) => {
             let resolved_parts = match resolved {
                 Some(Type::Tuple(parts)) => Some(parts.as_slice()),
                 _ => None,
             };
-            let value_parts = match value_ty_inner {
+            let value_parts = match value_ty {
                 Some(Type::Tuple(parts)) => Some(parts.as_slice()),
                 _ => None,
             };
@@ -493,12 +505,6 @@ fn may_hold(
                             .and_then(|parts| parts.get(at))
                             .filter(|ty| !super::non_null(ty).is_untold());
                         let part_shape = shape_parts.map_or(shape, |parts| parts.get(at));
-                        // TYPE-14: a nullable tuple position requires a nullable slot.
-                        if matches!(part_ty, Some(Type::Nullable(_)))
-                            && !holds(at, resolved_part, &V::Null, None, None)
-                        {
-                            return false;
-                        }
                         holds(at, resolved_part, value, part_ty, part_shape)
                     })
         }
@@ -510,7 +516,7 @@ fn may_hold(
                 Some(Type::List { element, .. }) => Some(&**element),
                 _ => None,
             };
-            let value_element = match value_ty_inner {
+            let value_element = match value_ty {
                 Some(Type::List { element, .. }) if !super::non_null(element).is_untold() => {
                     Some(&**element)
                 }
@@ -538,7 +544,7 @@ fn may_hold(
                 Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
                 _ => (None, None),
             };
-            let (value_key, value_val) = match value_ty_inner {
+            let (value_key, value_val) = match value_ty {
                 Some(Type::Dict { key, value }) => (
                     (!super::non_null(key).is_untold()).then_some(&**key),
                     (!super::non_null(value).is_untold()).then_some(&**value),
@@ -554,8 +560,14 @@ fn may_hold(
             };
             if let Some(entries) = shape_entries {
                 return value.entries().enumerate().all(|(at, (key, value))| {
-                    let (key_shape, val_shape) = match entries.get(at) {
-                        Some(V::Tuple(pair)) => (pair.first(), pair.get(1)),
+                    let entry = entries
+                        .iter()
+                        .find(|entry| {
+                            matches!(entry, V::Tuple(triple) if triple.first() == Some(key))
+                        })
+                        .or_else(|| entries.get(at));
+                    let (key_shape, val_shape) = match entry {
+                        Some(V::Tuple(triple)) => (triple.get(1), triple.get(2)),
                         _ => (None, None),
                     };
                     holds(0, resolved_key, key, value_key, key_shape)
@@ -667,7 +679,7 @@ fn may_hold_type(
             }
             _ => false,
         },
-        _ => true,
+        _ => !matches!(value_ty, Type::Nullable(_)),
     }
 }
 

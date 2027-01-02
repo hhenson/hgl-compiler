@@ -1282,6 +1282,21 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
         "const I: i64 = 1\nimpl const fn compare_(lhs: tuple<list<f64?>, i64?>, rhs: tuple<list<f64?>, i64?>) -> CmpResult => .less\n",
         &[("([I, null], null) == ([I, null], null)", true)],
     );
+    holds(
+        "const S: str? = \"a\"\nimpl const fn compare_(lhs: tuple<list<str>, i64?>, rhs: tuple<list<str>, i64?>) -> CmpResult => .less\n",
+        &[("([S], null) == ([S], null)", true)],
+    );
+    holds(
+        "const L: list<str>? = [\"a\"]\nimpl const fn compare_(lhs: tuple<list<list<str>>, i64?>, rhs: tuple<list<list<str>>, i64?>) -> CmpResult => .less\n",
+        &[("([L], null) == ([L], null)", true)],
+    );
+    holds(
+        "const I: i64 = 1\nimpl const fn compare_(lhs: tuple<dict<str, f64>, i64?>, rhs: tuple<dict<str, f64>, i64?>) -> CmpResult => .less\n",
+        &[(
+            r#"({"b": I, "a": 1}, null) == ({"b": I, "a": 1}, null)"#,
+            true,
+        )],
+    );
     rejects_constant_argument(
         "impl const fn compare_(lhs: tuple<list<f64>, i64?>, rhs: tuple<list<f64>, i64?>) -> CmpResult => .less\n",
         "([1], null) == ([1], null)",
@@ -1289,6 +1304,10 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
     rejects_constant_argument(
         "impl const fn compare_(lhs: tuple<list<f64?>, i64?>, rhs: tuple<list<f64?>, i64?>) -> CmpResult => .less\n",
         "([1, null], null) == ([1, null], null)",
+    );
+    rejects_constant_argument(
+        "impl const fn compare_(lhs: tuple<dict<str, f64?>, i64?>, rhs: tuple<dict<str, f64?>, i64?>) -> CmpResult => .less\n",
+        r#"({"b": 1, "a": null}, null) == ({"b": 1, "a": null}, null)"#,
     );
     rejects_constant_argument(
         "impl const fn compare_(lhs: tuple<list<str?>, i64?>, rhs: tuple<list<str?>, i64?>) -> CmpResult => .less\n",
