@@ -1137,21 +1137,47 @@ const OWNER_BREAKS_EXAMPLE: &str = concat!(
     "impl const fn both(a: any, b: i64) -> str => 2\n",
 );
 
+/// Asserts that the tree at `root`, which has [`UNRELATED`] beside a module,
+/// is rejected with `code` by the commands that read examples, and by none of
+/// `emit`, `build` and `run` (TST-24, SDOC-6). Gives what each of the first
+/// printed.
+fn only_readers_of_examples_report(root: &std::path::Path, code: &str) -> Vec<String> {
+    let out = argument(&root.join("doc.json"));
+    let tree = argument(root);
+    let readers = [
+        vec!["check", &tree],
+        vec!["doc", &tree, "--format", "json", "--out", &out],
+        vec!["test", &tree, "--rejections-only"],
+    ];
+    let printed = readers.map(|arguments| {
+        let output = hgl(&arguments);
+        let printed = format!("{}{}", text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {printed}");
+        assert!(printed.contains(code), "{arguments:?}: {printed}");
+        printed
+    });
+    for (command, output, status) in [
+        ("emit", emit(root), 0),
+        ("build", build_without_sdk(root), 2),
+        ("run", run_without_sdk(root, "demo.unrelated"), 2),
+    ] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
+        assert!(!stderr.contains(code), "{command}: {stderr}");
+    }
+    printed.into()
+}
+
 /// TST-24, SDOC-6: an error that a rejection owner causes in an example of
-/// the surviving source is its case's for `check` and `doc`, and nobody's
-/// for `emit`, `build` and `run` (#5660).
+/// the surviving source is its case's for `check`, `doc` and `test`, and
+/// nobody's for `emit`, `build` and `run` (#5660).
 #[test]
-fn an_owner_that_breaks_an_example_rejects_check_and_doc_alone() {
+fn an_owner_that_breaks_an_example_rejects_only_readers_of_examples() {
     let root = scratch("owner_breaks_example");
     write(&root, "module.hgl", OWNER_BREAKS_EXAMPLE);
     write(&root, "unrelated.hgl", UNRELATED);
-    let out = argument(&root.join("doc.json"));
-    for output in [
-        hgl(&["check", &argument(&root)]),
-        hgl(&["doc", &argument(&root), "--format", "json", "--out", &out]),
-    ] {
-        let stderr = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let printed = only_readers_of_examples_report(&root, "operator.ambiguous");
+    for stderr in &printed[..2] {
         assert!(
             stderr.contains("error[operator/operator.ambiguous]"),
             "{stderr}"
@@ -1161,15 +1187,47 @@ fn an_owner_that_breaks_an_example_rejects_check_and_doc_alone() {
             "{stderr}"
         );
     }
-    for (command, output, status) in [
-        ("emit", emit(&root), 0),
-        ("build", build_without_sdk(&root), 2),
-        ("run", run_without_sdk(&root, "demo.unrelated"), 2),
-    ] {
-        let stderr = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
-        assert!(!stderr.contains("operator.ambiguous"), "{stderr}");
-    }
+}
+
+/// TST-24, SDOC-6: what the cheat sheet's row of `matched` says of its source.
+/// The example's call is accepted as written, and with two integers the
+/// rejected candidate makes it ambiguous (#5839).
+#[test]
+fn the_cheat_sheets_example_is_ambiguous_as_its_row_says() {
+    let sheet = include_str!("../../../docs/cheat-sheet/tests.hgl").replace("\r\n", "\n");
+    let last = "impl const fn matched<T>(a: T, b: i64) -> str => 2\n";
+    let end = sheet.find(last).expect("the row's candidate") + last.len();
+    let operator = sheet[..end]
+        .find("operator matched<")
+        .expect("its operator");
+    let start = sheet[..operator].rfind("/**\n").expect("its comment");
+    let shown = format!("module demo.sheet\n\n{}", &sheet[start..end]);
+    let root = scratch("cheat_sheet_example");
+    write(&root, "unrelated.hgl", UNRELATED);
+    write(&root, "module.hgl", &shown);
+    let checked = hgl(&["check", &argument(&root)]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+
+    let broken = shown.replace("matched(1, \"tea\")", "matched(1, 1)");
+    assert_ne!(broken, shown);
+    write(&root, "module.hgl", &broken);
+    only_readers_of_examples_report(&root, "operator.ambiguous");
+}
+
+/// GEN-6, TST-24, SDOC-6: a conflict that an example's candidate causes is the
+/// example's, though the other candidate is a named test's and the report
+/// stands there (#5839).
+#[test]
+fn an_examples_option_kind_against_a_named_test_rejects_only_readers_of_examples() {
+    let root = scratch("example_against_test");
+    let module = format!(
+        "{EXAMPLE_CANDIDATE}\ntest parameter_option {{\n    \
+         impl const fn taste{{mode: i64 = 4}}(value: str) -> i64 => mode\n    \
+         assert true\n}}\n"
+    );
+    write(&root, "module.hgl", &module);
+    write(&root, "unrelated.hgl", UNRELATED);
+    only_readers_of_examples_report(&root, "impl.option_kind");
 }
 
 /// TST-24, TST-13: an error that an owner causes in a named test that is no
