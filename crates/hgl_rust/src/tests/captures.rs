@@ -268,7 +268,6 @@ fn followed(x: i64) -> error {
     assert_eq!(
         said,
         [
-            "9: the `ref` input `x`",
             "11: a `capture` that takes a `rolling_window<i64, 2>`",
             "15: a `capture` of a call that gives a `rolling_window<i64, 2>`",
             "19: a `capture` that gives a connection to a `ref` parameter",

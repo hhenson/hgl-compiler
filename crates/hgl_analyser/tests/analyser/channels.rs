@@ -768,6 +768,7 @@ channel bad_second<const k: i64, ...Ts>(send: Both<k, i64, atomic<Pair>, ...tupl
 channel bad_first<const k: i64, ...Ts>(send: Both<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel good_both<const k: i64, ...Ts>(send: Both<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
 channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
+channel bad_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 "#,
     );
 }

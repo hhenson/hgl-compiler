@@ -144,6 +144,7 @@ const fn flag<const b: bool>() -> bool => b
 const fn alike<const a: Ranked, const b: Ranked>() -> bool requires a == b => true
 
 test constants_are_compared_when_compiled {
+    assert ONE == FIRST
     assert flag<(ONE == FIRST)>()
     assert !flag<(ONE != FIRST)>()
     assert alike<ONE, FIRST>()
