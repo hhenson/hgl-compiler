@@ -485,6 +485,39 @@ const fn calls() -> bool => either<true, Tone.dark>()
     assert_eq!(codes(&skipped), NONE, "{skipped}");
 }
 
+/// GEN-2d, items 7 and 8: a default that names a parameter and has no outcome
+/// is reported at each name of the struct that takes it, and one that names
+/// none where it is written, once.
+#[test]
+fn a_default_with_no_outcome_is_reported_where_the_struct_is_named() {
+    let native = "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult\n";
+    let places = |text: &str| -> Vec<String> {
+        let checked = case(&format!("{native}{text}"));
+        checked.summary()
+    };
+    assert_eq!(
+        places(
+            "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn first(x: Bare) -> i64 => 1
+const fn second(x: i64, y: Bare) -> i64 => 1
+"
+        ),
+        [
+            "m.hgl:7:19 type/generic.argument_constant GEN-8",
+            "m.hgl:8:28 type/generic.argument_constant GEN-8",
+        ]
+    );
+    assert_eq!(
+        places(
+            "struct Fixed<const B: bool = Tone.dark < Tone.light> { value: i64 }
+const fn first(x: Fixed) -> i64 => 1
+const fn second(x: Fixed) -> i64 => 1
+"
+        ),
+        ["m.hgl:6:30 type/generic.argument_constant GEN-8"]
+    );
+}
+
 /// EXPR-6, GEN-7l: where a parameter of the enclosing function decides whether
 /// the comparison is evaluated, each instance judges it.
 #[test]

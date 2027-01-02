@@ -116,7 +116,8 @@ pub(crate) use equality::{
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
 pub(crate) use given::{
-    default_failure, fails_beside_repeats, fails_when_given, given_to, unvalued_when_given,
+    default_failure, fails_beside_repeats, fails_when_given, given_to, unreported_repeats,
+    unvalued_when_given,
 };
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
@@ -124,7 +125,9 @@ use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
     ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
 };
-pub(crate) use refusals::{FAILURES, NoDefault, Refused, Repeated, Unvalued, unknown_reason};
+pub(crate) use refusals::{
+    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
+};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
 };
@@ -269,8 +272,8 @@ impl Constants {
 
     /// What reads a declaration that sees the candidates of `view`, for a
     /// reader that sees others: nothing worked out yet but what the ordinary
-    /// view has, and the same record of folded struct literals. `None` where
-    /// the reader sees those already.
+    /// view has, the same record of folded struct literals, and the types
+    /// checked so far. `None` where the reader sees those already.
     pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
         if self.left_out.borrow().view() == view {
             return None;
@@ -279,6 +282,7 @@ impl Constants {
         let apart = Self {
             defer_type_queries: self.defer_type_queries,
             folded_structs: self.folded_structs.clone(),
+            types: self.types.clone(),
             released: self.released.clone(),
             ..Self::default()
         };
@@ -287,6 +291,23 @@ impl Constants {
             None => *apart.worked.borrow_mut() = modules.worked(),
         }
         Some(apart)
+    }
+
+    /// GEN-2d.8, TST-1: what reads a default that the declaration at `owner`
+    /// writes for a generic parameter, where that is a struct which sees other
+    /// candidates than this reader does. `None` where this one reads it.
+    pub(crate) fn of_default(&self, program: &Program, owner: OwnerId) -> Option<Self> {
+        let module = program.module_of(owner)?;
+        // Code in the ordinary view names no declaration of a test.
+        if self.left_out.borrow().view().is_none() && !module.application {
+            return None;
+        }
+        let declaration = (module.declarations.iter()).find(|one| one.owner == Some(owner))?;
+        if declaration.kind != DeclarationKind::Struct {
+            return None;
+        }
+        let view = crate::TestCandidateScope::of(program, module, declaration.test_only);
+        self.apart_in(view)
     }
 
     /// UNIT-13, TST-1: what works out the constant `key` of a module for a
@@ -753,14 +774,23 @@ impl Keyed {
 
     /// The first of `parts` that repeats one before it, after that one.
     fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
+        self.repeats(parts, origins).next()
+    }
+
+    /// Each of `parts` that repeats one before it, after the first such one.
+    fn repeats(
+        self,
+        parts: &[ConstantValue],
+        origins: &[EntryOrigin],
+    ) -> impl Iterator<Item = (usize, usize)> {
         let mut written = Written::default();
         // EXPR-9: only written constants can conflict. A local entry
         // between two constants does not hide their duplicate.
-        let mut parts = parts
+        parts
             .iter()
             .enumerate()
-            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
-        parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
+            .filter(move |(i, _)| origins.get(*i).is_none_or(|origin| !origin.local))
+            .filter_map(move |(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
     /// Recheck after fitting or substitution, when more keys may be known.
@@ -4510,7 +4540,7 @@ pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
     contains_query(value, &|value| {
         matches!(
             value,
-            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery(_)
+            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery { .. }
         )
     })
 }
@@ -4564,7 +4594,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
     match value {
         ConstantValue::Unevaluated
         | ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_) => false,
+        | ConstantValue::DeferredDefaultQuery { .. } => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
         ConstantValue::Struct(ty, fields) => {
             !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))

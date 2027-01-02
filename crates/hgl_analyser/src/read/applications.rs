@@ -103,12 +103,21 @@ struct ValueEquality {
 /// The value of a default or an equality of a struct named bare that waits
 /// until the declarations are read, `used` of `owner` (TYPE-18, OPS-12): a
 /// `type(e)`, or a comparison that the program declares a candidate for.
-fn waiting_value(program: &Program, owner: OwnerId, used: Use) -> ConstantValue {
+/// `applied_at` is the struct's name where the failure of a default is that
+/// application's (GEN-2d, item 7).
+fn waiting_value(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+    applied_at: Option<Location>,
+) -> ConstantValue {
     program.keep_query_source(owner, used);
     let body = program.body_tree.owner(owner);
     let file = program.body_tree.files[body.key.file as usize].file;
     let span = body.origin(walk::own(body, used).at).span;
-    ConstantValue::DeferredDefaultQuery(Location::new(file, span))
+    ConstantValue::DeferredDefaultQuery {
+        at: Location::new(file, span),
+        applied_at,
+    }
 }
 
 /// Whether one of the arguments at `positions` still waits for the
@@ -149,7 +158,7 @@ impl BareEqualities {
                         return (names.iter().all(|&index| found[index].is_some())).then(|| {
                             Argument::Constant(Constant {
                                 text: offer.text.clone(),
-                                value: waiting_value(program, owner, *used),
+                                value: waiting_value(program, (owner, *used), None),
                             })
                         });
                     }
@@ -1445,12 +1454,19 @@ impl Reader<'_> {
             places,
             ..
         } = &parameters;
-        let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
         // The arguments that name a parameter whose kind is not settled.
         let mut plain: Vec<(usize, Location)> = Vec::new();
-        // The first expansion whose length is a range.
-        let mut ranged = None;
+        let entries = self.entries(list);
+        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
+        // arguments may fit for no number of types that an expansion holds.
+        // This is the first expansion whose length is a range.
+        let ranged = (entries.iter())
+            .find(|entry| given.after > 0 && entry.length.1 != Some(entry.length.0))
+            .map(|entry| entry.argument);
+        if ranged.is_some() {
+            self.set_reports_aside();
+        }
         let mut arguments = Vec::new();
         // Bound generic arguments indexed by target parameter position, so
         // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
@@ -1464,7 +1480,7 @@ impl Reader<'_> {
             .pack
             .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
-        for entry in self.entries(list) {
+        for entry in entries {
             let Entry {
                 argument,
                 source,
@@ -1771,9 +1787,6 @@ impl Reader<'_> {
                 plain.push((written.len(), *at));
             }
             written.push((own_kind, source, (at_least, at_most)));
-            if at_most != Some(at_least) {
-                ranged.get_or_insert(argument);
-            }
             // GEN-10d: an expansion of no types gives none to the pack.
             if at_most == Some(0) {
                 continue;
@@ -1797,11 +1810,9 @@ impl Reader<'_> {
                 bound[slot] = arguments.get(argument_index).cloned();
             }
         }
-        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
-        // arguments may fit for no number of types that an expansion holds.
-        if given.after > 0
-            && self.diagnostics.len() == reported
-            && let Some(argument) = ranged
+        // ERR-9: where an argument is rejected, the list is not judged too.
+        if let Some(argument) = ranged
+            && self.take_reports_back(&mut tries.misplaced)
         {
             let open = OpenList {
                 given: given.clone(),
@@ -1828,6 +1839,34 @@ impl Reader<'_> {
         let known = (places.as_slice(), omitted.as_slice());
         self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Gives the reader a sink of its own, which says whether what is read
+    /// next is rejected: the one before does not grow by a report that it has
+    /// already (ERR-9). [`Reader::take_reports_back`] ends it.
+    fn set_reports_aside(&mut self) {
+        // `mem::take` leaves an empty sink in the place of the one it gives.
+        let before = std::mem::take(self.diagnostics);
+        self.set_aside.push(before);
+    }
+
+    /// Puts back the sink that [`Reader::set_reports_aside`] took and adds what
+    /// was reported since. `misplaced` has places among those reports, and is
+    /// given those of the ones added. True where nothing was reported.
+    fn take_reports_back(&mut self, misplaced: &mut Vec<usize>) -> bool {
+        let before = self.set_aside.pop().expect("a sink was set aside");
+        let mut reports = std::mem::replace(self.diagnostics, before);
+        for warning in reports.take_warnings() {
+            self.diagnostics.defer_warning(warning);
+        }
+        let places = std::mem::take(misplaced);
+        for (place, report) in reports.as_slice().iter().enumerate() {
+            let at = self.diagnostics.len();
+            if self.diagnostics.emit(report.clone()) && places.contains(&place) {
+                misplaced.push(at);
+            }
+        }
+        reports.is_empty()
     }
 
     /// Reports an application for which no length of its packs gives each
@@ -2762,6 +2801,17 @@ impl Reader<'_> {
         let view = crate::TestCandidateScope::of(self.program, declaring, declaration.test_only);
         let apart = self.constants.apart_in(view);
         let constants = apart.as_ref().unwrap_or(&self.constants);
+        let at_name = self.at(name.span);
+        // GEN-2d, items 7 and 8: a default that another parameter decides is
+        // judged at the application, and any other where it is declared
+        // (`signatures`).
+        let by_application = |default: Use| {
+            crate::constant_terms::names_generic_parameter(self.program, (owner, default))
+        };
+        let waiting = |default: Use| {
+            let applied_at = by_application(default).then_some(at_name);
+            waiting_value(self.program, (owner, default), applied_at)
+        };
         let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
@@ -2798,9 +2848,7 @@ impl Reader<'_> {
             // What is wrong with a default is reported where it is
             // written (`signatures`), and says nothing more (ERR-9).
             let value = match read {
-                Ok(value) if crate::constant::has_deferred_type_query(&value) => {
-                    waiting_value(self.program, owner, default)
-                }
+                Ok(value) if crate::constant::has_deferred_type_query(&value) => waiting(default),
                 Ok(value) => value,
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(_) => ConstantValue::Unknown,
@@ -2827,7 +2875,7 @@ impl Reader<'_> {
         let offers = self.bare_equalities((module, index), &own, &types);
         let source = (self.program, owner);
         offers.bind(source, &mut arguments);
-        let at_name = self.at(name.span);
+        let mut taken = vec![false; forms.len()];
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
@@ -2837,7 +2885,7 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             // GEN-2d, OPS-12: what names one that waits is read after it.
             if names_waiting(dependencies, arguments) {
-                let value = waiting_value(self.program, owner, *default);
+                let value = waiting(*default);
                 return Some(Argument::Constant(Constant { text, value }));
             }
             let rejected =
@@ -2850,29 +2898,19 @@ impl Reader<'_> {
                 } else {
                     value.substituted(&given)
                 };
-            // LEX-12, GEN-2d item 7: a default that another parameter decides
-            // is judged at the application, and any other where it is
-            // declared (`signatures`).
+            // LEX-12, GEN-2d, item 7.
             let value = if !crate::constant::worked_out(&value)
                 && !crate::constant::has_deferred_type_query(&value)
                 && constants.reads_left_out(self.program, (owner, *default))
             {
-                let by_application = walk::references(body, *default).any(|used| {
-                    matches!(
-                        self.program.binding_of(owner, used),
-                        Some(Binding::Local {
-                            kind: LocalKind::GenericParameter,
-                            ..
-                        })
-                    )
-                });
-                if by_application {
+                if by_application(*default) {
                     self.diagnostics.emit(rejected(NoDefault::LeftOut));
                 }
                 ConstantValue::Unknown
             } else {
                 value
             };
+            taken[position] = true;
             Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, |found| {
@@ -2888,6 +2926,27 @@ impl Reader<'_> {
             ));
             // ERR-9: the arity is correct. Recover as for missing arguments.
             return Some(Vec::new());
+        }
+        // GEN-2d.8, TST-1: two struct constants are compared once the fields
+        // are read, and with the candidates that the declaration sees. Where the
+        // reader sees others, such a default waits with the arguments in it.
+        if apart.is_some() {
+            for ((argument, at), _) in
+                (arguments.iter_mut().zip(&own).zip(taken)).filter(|(_, taken)| *taken)
+            {
+                if let Some(Argument::Constant(constant)) = argument
+                    && crate::constant::holds_comparison(&constant.value)
+                    && !crate::constant::has_deferred_type_query(&constant.value)
+                {
+                    // Its comparison reports nothing, so no place is kept.
+                    let waiting = ConstantValue::DeferredDefaultQuery {
+                        at: *at,
+                        applied_at: None,
+                    };
+                    let value = std::mem::replace(&mut constant.value, waiting);
+                    self.program.keep_bare_default(*at, owner, value);
+                }
+            }
         }
         arguments.into_iter().collect()
     }

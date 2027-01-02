@@ -6,6 +6,7 @@
 #include <hglrt/collection_operations.h>
 #include <hglrt/key_parts.h>
 #include <hglrt/keyed.h>
+#include <hglrt/nullable_collections.h>
 #include <hglrt/part_writes.h>
 #include <hglrt/sources.h>
 
@@ -369,6 +370,35 @@ TEST_CASE("a change inside a trace's change names the value held of a key (TYPE-
     REQUIRE(shelves.size() == 2);
     const auto& inner = std::get<1>(shelves[1]).updated.find(str{"x"})->second.updated.at(0);
     CHECK(removed_strike(*std::get<1>(inner.updated)) == 1.0);
+}
+
+TEST_CASE("a change of a nullable collection names the value held of a key (TYPE-14, TYPE-25.4, TST-9)") {
+    namespace testing = hglrt::testing;
+    using Members = hglrt::set<Key>;
+    using Maybe = std::optional<Members>;
+    const auto start = hglrt::datetime{};
+    const hglrt::delta_t<Maybe> without{hglrt::set_delta<Key>{{}, {high}}};
+    const auto items = testing::replay_items(
+        testing::Dense<Maybe>{testing::Cell<Maybe>{testing::Whole<Maybe>{Members{low}}},
+                              testing::Cell<Maybe>{without}},
+        start);
+    REQUIRE(items.size() == 2);
+    const auto& change = std::get<1>(items[1]);
+    REQUIRE(change.value.has_value());
+    CHECK(removed_strike(*change.value) == 1.0);
+
+    // So does one in an entry of a dictionary.
+    using Book = hglrt::dict<str, Maybe>;
+    hglrt::delta_t<Book> entry;
+    entry.updated.emplace(str{"x"}, without);
+    const auto book = testing::replay_items(
+        testing::Dense<Book>{testing::Cell<Book>{testing::Whole<Book>{Book{{"x", Maybe{Members{low}}}}}},
+                             testing::Cell<Book>{entry}},
+        start);
+    REQUIRE(book.size() == 2);
+    const auto& inner = std::get<1>(book[1]).updated.find(str{"x"})->second;
+    REQUIRE(inner.value.has_value());
+    CHECK(removed_strike(*inner.value) == 1.0);
 }
 
 // ---- A dictionary written straight to hgraph, more than once in an evaluation ----

@@ -1404,6 +1404,61 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     dict<K, Writer<V, DV>> entries_{};
     bool given_ = false;
 };
+
+/// What each cell of a trace of a nullable composite publishes (TYPE-14,
+/// TST-9): a null clears what was held, and a present value or delta
+/// delegates to the payload's own `Writer<V, DV>`. Shared by nullable
+/// collections and abstract structs (`nullable_collections.h`) and nullable
+/// applied structs whose HGL delta `DV` is not `delta_t<V>` (TYPE-3, TYPE-16).
+template <class V, class DV = delta_t<V>>
+class NullableWriter {
+  public:
+    using D = nullable_delta<V, DV>;
+
+    D operator()(const Cell<std::optional<V>, D>& cell) {
+        if (cell.index() == 0) {
+            return changed(std::get<0>(cell));
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const std::optional<V>& value) {
+        if (!value.has_value()) {
+            return null();
+        }
+        null_ = false;
+        return D{held_.whole(*value)};
+    }
+
+    /// `change`, each key in it named by the value that the input holds of it
+    /// (TYPE-25.4).
+    D changed(const D& change) {
+        if (!change.value.has_value()) {
+            return null();
+        }
+        D made{held_.changed(*change.value)};
+        null_ = null_ && !held_.valid();
+        return made;
+    }
+
+    [[nodiscard]] bool valid() const { return null_ || held_.valid(); }
+    [[nodiscard]] bool holds() const { return null_ || holds_entry(held_); }
+
+  private:
+    D null() {
+        held_ = Writer<V, DV>{};
+        null_ = true;
+        return {};
+    }
+
+    Writer<V, DV> held_{};
+    bool null_ = false;
+};
+
+template <class V, class DV>
+    requires(!publishes_whole<std::optional<V>> &&
+             !std::is_same_v<nullable_delta<V, DV>, delta_t<std::optional<V>>>)
+class Writer<std::optional<V>, nullable_delta<V, DV>> : public NullableWriter<V, DV> {};
 } // namespace detail
 
 /// The items core's `replay` is given for the dense trace `trace` of a run

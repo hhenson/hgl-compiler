@@ -641,3 +641,34 @@ fn an_assignment_to_a_window_that_may_be_left_out_takes_an_arrival() {
         ]
     );
 }
+
+/// TYPE-11, GEN-7, ERR-9 (#5719): a live window size in a branch that only an
+/// instance selects is held to one kind at the call, both for mixed duration
+/// and tick-count sizes and for a live `str` size. The same annotation outside
+/// a branch is reported once at the declaration.
+#[test]
+fn live_window_sizes_in_a_selected_branch_are_rejected_at_the_call() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+fn held<T>(x: T, width: i64) -> i64 {
+    if T is i64 { var w: rolling_window<f64, 3us, width> }
+    return width
+}
+fn use_mixed(x: i64, width: i64) -> i64 => held(x, width) #! type/rolling_window.size_kind TYPE-11
+fn unselected(x: f64, width: i64) -> i64 => held(x, width)
+
+fn held_str<T>(x: T, width: str) -> i64 {
+    if T is i64 { var w: rolling_window<f64, width> }
+    return 0
+}
+fn use_str(x: i64, width: str) -> i64 => held_str(x, width) #! type/rolling_window.size_kind TYPE-11
+
+fn outside<T>(x: T, width: i64) -> i64 {
+    var w: rolling_window<f64, 3us, width> #! type/rolling_window.size_kind TYPE-11
+    return width
+}
+fn use_outside(x: i64, width: i64) -> i64 => outside(x, width)
+"#,
+    )]);
+}

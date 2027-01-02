@@ -16,8 +16,8 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 use hgl_lower::runs::Compared;
 
-use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
+use crate::composites::{self, Shape, nullable_shape, port_type};
+use crate::graphs::{self, Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -34,6 +34,7 @@ mod functions;
 mod keyed;
 mod lists;
 mod moves;
+mod nullables;
 mod ordinary;
 mod outcomes;
 mod parts;
@@ -246,6 +247,14 @@ pub(crate) fn write(
             let places = format!("{}::InPlace<{}>", composites::PATH, shape.places());
             (places, format!(" -> {wire}"), "", None)
         }
+        // TYPE-9. A nullable struct has a leaf for the null before its parts.
+        Some(output) if let Some(shape) = nullable_shape(lowered.program, &output.ty) => {
+            let made = graphs::put_together(lowered, names, module, ("temp0", &output.ty, node.at));
+            joined = Some(writer.piece.expression(made));
+            let places = composites::or_null(&shape.places());
+            let places = format!("{}::InPlace<{places}>", composites::PATH);
+            (places, format!(" -> {}", graphs::STRUCT_WIRE), "", None)
+        }
         Some(output) => {
             let wire = writer.port(&output.ty, node.at, "result");
             // END-9. The arrivals of a window of a duration are the output of
@@ -279,7 +288,13 @@ pub(crate) fn write(
     writer.refuse_capabilities(node, instance);
     writer.clears = writer.clears_output();
     let body = writer.handlers();
-    let edited = writer.edited();
+    // How many leaves the one evaluation of a result with parts has.
+    let edited = match writer.edited() {
+        Some(shape) => Some(shape.leaves().len()),
+        None => writer
+            .gives_null_shape()
+            .map(|shape| 1 + shape.leaves().len()),
+    };
     // FMT-9. Only a text that asks for it reads the time.
     let timed = writer.cycle == Cycle::Read;
     let context = if edited.is_some() || timed || !node.injected.is_empty() {
@@ -413,8 +428,7 @@ pub(crate) fn write(
             "            let {CLEARED} = ::std::cell::Cell::new(false);"
         );
     }
-    if let Some(shape) = edited {
-        let leaves = shape.leaves().len();
+    if let Some(leaves) = edited {
         let _ = writeln!(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
@@ -741,7 +755,9 @@ impl Writer<'_> {
         let whole = !matches!(output.ty, Type::RollingWindow { .. })
             && self.publishes_keyed().is_none()
             && self.publishes_entries().is_none()
-            && self.edited().is_none();
+            && self.edited().is_none()
+            && self.gives_null_keyed().is_none()
+            && self.gives_null_shape().is_none();
         let mut bodies = handlers.iter().map(|handler| &handler.body.code);
         whole && bodies.any(statements::clears_whole)
     }
@@ -801,7 +817,9 @@ impl Writer<'_> {
             .map(|&local| {
                 let view = self.view(local);
                 // TIME-9. An input with parts is asked through each of them.
-                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                if let Some(test) = self.null_test(local, method) {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
                     format!("{}::{method}(&{view}.parts())", composites::PATH)
                 } else if self.composite(local).is_some() {
                     format!("{}::{method}(&{view})", composites::PATH)

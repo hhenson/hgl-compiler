@@ -161,7 +161,7 @@ fn delta_type(
         // In a generic struct's delta layout, `atomic<T>`'s template only
         // instantiates for a T whose value is no nullable
         // (`template_keeps`), whose delta is that value whole.
-        Type::Atomic(inner) if within.is_some() && template_argument(inner).is_some() => {
+        Type::Atomic(inner) if within.is_some() && template_argument(program, inner).is_some() => {
             cpp_type_in_with(program, inner, within, keeps)?
         }
         Type::Named {
@@ -174,17 +174,19 @@ fn delta_type(
         Type::Parameter { .. } | Type::PackMember { .. } if within.is_some() => format!(
             "::{}::delta_t<{}>",
             runtime::NAMESPACE,
-            template_argument(of)?
+            template_argument(program, of)?
         ),
         // TYPE-16a: once T is known, delta<T> is most often T itself or a
         // delta that publishes itself, and its own delta is no other type. A
         // window's is the arrival (TYPE-11), and a set that arrives has a
         // delta of its own. `delta_t` of a delta is that delta.
-        Type::Delta(inner) if within.is_some() && template_argument(inner).is_some() => format!(
-            "::{}::delta_t<{}>",
-            runtime::NAMESPACE,
-            cpp_type_in_with(program, of, within, keeps)?
-        ),
+        Type::Delta(inner) if within.is_some() && template_argument(program, inner).is_some() => {
+            format!(
+                "::{}::delta_t<{}>",
+                runtime::NAMESPACE,
+                cpp_type_in_with(program, of, within, keeps)?
+            )
+        }
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
             cpp_type_in_with(program, &Type::delta(other.clone()), within, keeps)?

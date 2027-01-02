@@ -3452,9 +3452,9 @@ class Publisher<dict<K, V>> {
             }
             for (const auto& given : written.updated) {
                 publish_entry(entries_, given.first, delta.updated, [&given](Publisher<V>& entry) -> delta_t<V> {
-                    // A nullable's delta (`nullable_delta`) holds the optional it
-                    // published (TYPE-16), the entry's own cell.
-                    if constexpr (hglrt::detail::is_optional<V>::value) {
+                    // The delta of a nullable that publishes whole (`nullable_delta`)
+                    // holds the optional it published (TYPE-16), the entry's own cell.
+                    if constexpr (hglrt::detail::is_optional<V>::value && publishes_whole<V>) {
                         static_cast<void>(entry(given.second.value));
                         return given.second;
                     } else {

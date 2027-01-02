@@ -59,11 +59,12 @@ pub(super) struct Declaring<'a> {
     pub(super) held: bool,
 }
 
-/// A generic struct's type parameter `T`, or one member `Ts[0]` of its type
-/// pack (GEN-17), as its C++ template names the argument it is given: `T_`, or
-/// `hglrt::member_t<0, Ts_...>`. `None` for any other type, and for a member
-/// whose key is no known position.
-pub(super) fn template_argument(ty: &Type) -> Option<String> {
+/// A generic struct's type parameter `T`, or one member `Ts[0]` or `Ts[k]` of
+/// its type pack (GEN-17), as its C++ template names the argument it is given:
+/// `T_`, or `hglrt::member_t<0, Ts_...>` / `hglrt::member_t<k_, Ts_...>`.
+/// `None` for any other type, and for a member whose key is no integer
+/// constant expression of the struct's parameters.
+pub(super) fn template_argument(program: &Program, ty: &Type) -> Option<String> {
     match ty {
         Type::Parameter { name, .. } => Some(names::template_parameter(name)),
         Type::PackMember {
@@ -71,14 +72,17 @@ pub(super) fn template_argument(ty: &Type) -> Option<String> {
             key,
             sequence: None,
             ..
-        } => match key.value {
-            ConstantValue::Int(position) => Some(format!(
-                "::{}::member_t<{position}, {}...>",
+        } => {
+            let index = match &key.value {
+                ConstantValue::Int(position) => position.to_string(),
+                value => composites::integer_expression(program, value)?,
+            };
+            Some(format!(
+                "::{}::member_t<{index}, {}...>",
                 runtime::NAMESPACE,
                 names::template_parameter(name)
-            )),
-            _ => None,
-        },
+            ))
+        }
         _ => None,
     }
 }
@@ -222,7 +226,7 @@ pub(super) fn cpp_type_in_with(
         }
         Type::Parameter { .. } | Type::PackMember { .. } => {
             let held = within?.held;
-            let parameter = template_argument(ty)?;
+            let parameter = template_argument(program, ty)?;
             if held {
                 format!("::{}::held_t<{parameter}>", runtime::NAMESPACE)
             } else {

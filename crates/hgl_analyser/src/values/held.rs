@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::signals::is_signal;
 // EXPR-34.8: only a bare struct connection carries a build-time shape.
@@ -483,8 +484,10 @@ struct StructKey<'a> {
     widths: &'a Option<StructWidths>,
 }
 
-/// GEN-13: the two field walks share the bound on a struct's identity.
-fn struct_key(ty: &Type) -> Option<StructKey<'_>> {
+/// GEN-13: the two field walks share the bound on a struct's identity. One that
+/// reports it takes the program's `limits`. One that passes the struct over
+/// takes the default, so that no limit of a program hides what a field holds.
+fn struct_key<'a>(limits: &Limits, ty: &'a Type) -> Option<StructKey<'a>> {
     let Type::Named {
         module,
         declaration,
@@ -496,7 +499,7 @@ fn struct_key(ty: &Type) -> Option<StructKey<'_>> {
         return None;
     };
     let id = (*module, *declaration);
-    let key = bounded_instance_key(id, arguments, &[], &[])?;
+    let key = bounded_instance_key(limits, id, arguments, &[], &[])?;
     Some(StructKey {
         id,
         key,
@@ -511,11 +514,12 @@ type AppliedKey = (String, Option<StructWidths>);
 struct ListedInstances(HashMap<Id, HashSet<AppliedKey>>);
 
 impl ListedInstances {
-    /// GEN-13d: only distinct applications of one declaration count together.
-    fn enter(&mut self, id: Id, key: AppliedKey) -> Result<bool, TypeStorageLimit> {
+    /// GEN-13d: only distinct applications of one declaration count together,
+    /// and `most` of them are followed.
+    fn enter(&mut self, id: Id, key: AppliedKey, most: usize) -> Result<bool, TypeStorageLimit> {
         let instances = self.0.entry(id).or_default();
         let fresh = instances.insert(key);
-        if instances.len() > crate::INSTANCES {
+        if instances.len() > most {
             return Err(TypeStorageLimit);
         }
         Ok(fresh)
@@ -551,8 +555,8 @@ fn invalid_listed_part(
             key,
             arguments,
             widths,
-        } = struct_key(&application).ok_or(TypeStorageLimit)?;
-        if !seen.enter(id, (key, widths.clone()))? {
+        } = struct_key(&program.limits, &application).ok_or(TypeStorageLimit)?;
+        if !seen.enter(id, (key, widths.clone()), program.most_instances())? {
             continue;
         }
         if let Some(read) = structure(program, id) {
@@ -667,8 +671,17 @@ pub(super) fn has_abstract_child(program: &Program, ty: &Type) -> bool {
                 if program.body_tree.owner(owner).declaration.abstract_struct {
                     return true;
                 }
+                // GEN-13: this only ends the walk, and no instance is made. A
+                // limit of the program would hide the child.
                 if !visited.contains(&ty)
-                    && bounded_instance_key((module, declaration), arguments, &[], &[]).is_some()
+                    && bounded_instance_key(
+                        &Limits::DEFAULT,
+                        (module, declaration),
+                        arguments,
+                        &[],
+                        &[],
+                    )
+                    .is_some()
                 {
                     pending.extend(program.field_types(&ty).unwrap_or_default());
                     visited.push(ty);
@@ -907,12 +920,12 @@ fn window_in_fields(
             arguments,
             widths,
             key,
-        }) = struct_key(&application)
+        }) = struct_key(&Limits::DEFAULT, &application)
         else {
             skipped();
             continue;
         };
-        if !seen.enter(owner, (key, widths.clone()))? {
+        if !seen.enter(owner, (key, widths.clone()), crate::INSTANCES)? {
             continue;
         }
         let Some(read) = structure(program, owner) else {
@@ -1206,17 +1219,16 @@ pub(super) fn trace_pack_type(trace: &Type) -> Option<&Type> {
 /// do not exhaust the budget of a later declaration.
 #[test]
 fn listed_fields_count_instances_per_declaration() {
+    let most = 3;
     let mut seen = ListedInstances::default();
-    for index in 0..=crate::INSTANCES {
-        assert_eq!(seen.enter((0, index), (String::new(), None)), Ok(true));
+    let mut enter = |id, key: &str| seen.enter(id, (key.to_owned(), None), most);
+    for index in 0..=most {
+        assert_eq!(enter((0, index), ""), Ok(true));
     }
     let id = (1, 0);
-    for index in 0..crate::INSTANCES {
-        assert_eq!(seen.enter(id, (index.to_string(), None)), Ok(true));
+    for index in 0..most {
+        assert_eq!(enter(id, &index.to_string()), Ok(true));
     }
-    assert_eq!(seen.enter(id, ("0".to_owned(), None)), Ok(false));
-    assert_eq!(
-        seen.enter(id, ("extra".to_owned(), None)),
-        Err(TypeStorageLimit)
-    );
+    assert_eq!(enter(id, "0"), Ok(false));
+    assert_eq!(enter(id, "extra"), Err(TypeStorageLimit));
 }
