@@ -1163,7 +1163,10 @@ impl<'a> Typer<'a> {
                     .iter()
                     .any(|ty| {
                         !matches!(
-                            held_type(self.env.program, ty.omission_removed()),
+                            held_type(
+                                self.env.program,
+                                super::omission_removed(self.env.program, ty),
+                            ),
                             Type::Nullable(_) | Type::Unknown | Type::Hole
                         )
                     })
