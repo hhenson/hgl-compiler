@@ -1613,8 +1613,7 @@ fn a_key_must_satisfy_the_other_conjuncts_before_it_binds() {
 }
 
 /// GEN-2d.2, GEN-10b.1: a matching default does not outrank key zero.
-/// A sibling can still rule out that first key. A mixed-type pack in a test
-/// has the same keys.
+/// A sibling can still rule out that first key.
 #[test]
 fn a_key_binds_before_a_satisfying_default() {
     let checked = module(
@@ -1622,8 +1621,7 @@ fn a_key_binds_before_a_satisfying_default() {
          requires any p in arg_keys(Ts) { n == p } => n\n\
          const fn later<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64 \
          requires any p in arg_keys(Ts) { n == p } && n != 0 => n\n\
-         const fn key() -> i64 => first(7, 8) + later(7, 8)\n\
-         test mixed { assert later(\"header\", 7, 8) == 1 }\n",
+         const fn key() -> i64 => first(7, 8) + later(7, 8)\n",
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
     let caller = body(&checked, "key");

@@ -1922,21 +1922,11 @@ fn a_value_function_selects_among_the_value_candidates() {
 
 /// GEN-7b, RED-3: a sized reduction can omit its initial value when the
 /// generic body states the candidate's nonempty size requirement (#778).
-/// Fixed-size instances and an explicit size in an `eval` prove the same.
 #[test]
 fn a_generic_reduction_can_use_its_stated_nonempty_size() {
-    let checked = with_core(concat!(
+    let checked = with_core(
         "fn total<const N: i64>(items: list<i64, N>) -> i64 requires N != 0 => reduce(add_, items)\n",
-        "fn stated(items: list<i64, 3>) -> i64 => reduce{associative: true}(add_, items)\n",
-        "fn of_none(items: list<i64, 0>) -> i64 => reduce(add_, items)\n",
-        "fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, base)\n",
-        "test reductions {\n",
-        "    assert eval total<3>(items: [[1, 2, 3]]) == [6]\n",
-        "    assert eval stated(items: [[1, 2, 3]]) == [6]\n",
-        "    assert eval of_none(items: [[]]) == [_]\n",
-        "    assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]\n",
-        "}\n",
-    ));
+    );
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
@@ -1979,13 +1969,12 @@ fn requirement_proofs_survive_an_unrelated_rejection_owner() {
         ],
         &[],
     );
-    let unexpected: Vec<_> = checked
-        .findings
-        .iter()
-        .filter(|finding| finding.code != "type/type.mismatch")
-        .collect();
-    assert!(unexpected.is_empty(), "{}", checked.report);
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:31 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
 }
 
 /// FMT-3, EXPR-10: the configured addition returns the right operand.

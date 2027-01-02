@@ -195,7 +195,6 @@ pub(crate) fn compare_constants(
         .iter()
         .find(|(of, op, _)| of == ty && *op == operator)
         .map(|(_, _, selected)| selected.clone());
-    let was_cached = cached.is_some();
     let selected = cached.unwrap_or_else(|| {
         let key = TypeKey::of(program, ty);
         let kept = program.comparisons.selected(scope, operator, (&key, ty));
@@ -220,9 +219,6 @@ pub(crate) fn compare_constants(
             .push((ty.clone(), operator, selected.clone()));
         selected
     });
-    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
-        eprintln!("COMPARISON_DEBUG scope={scope:?}, cached={was_cached}, selected={selected:#?}");
-    }
     match selected.as_deref() {
         Some(ComparisonSelection::Structural) => Comparison::Structural,
         Some(ComparisonSelection::Ordered) => Comparison::Ordered,
@@ -259,13 +255,10 @@ fn select_comparison(
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // OPS-14: core compares two values typed as an abstract struct by the
     // order of their fields, which a program can declare.
-    let core = equality
+    if equality
         && super::requirements::abstract_struct(program, ty) != Some(true)
-        && core_equality(program, ty, scope, operator);
-    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
-        eprintln!("SELECT_DEBUG scope={scope:?}, core={core}");
-    }
-    if core {
+        && core_equality(program, ty, scope, operator)
+    {
         return Some(ComparisonSelection::Structural);
     }
     let name = if operator == BinaryOperator::Compare {
@@ -287,19 +280,27 @@ fn select_comparison(
             || typer.selects_comparison(ty, asking, name);
         admitted.then(|| typer.equality_answer(asking, ty))
     })?;
-    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
-        eprintln!("SELECT_DEBUG scope={scope:?}, answer={answer:#?}");
-    }
     let compare = if equality {
         if matches!(&answer, Answer::Candidate { module, declaration, .. }
             if structural_equality(program) == Some((*module, *declaration)))
         {
             return Some(ComparisonSelection::Structural);
         }
-        // OPS-12: only core's own `eq_` is the outcome of the `compare_` it
-        // requires. One that a program declares can require a `compare_` and
-        // answer otherwise, so it has no value here (GEN-8c).
+        // OPS-12: core's concrete scalar `eq_` is read directly. Only core's
+        // own generic `eq_` is the outcome of the `compare_` it requires. One
+        // that a program declares can require a `compare_` and answer
+        // otherwise, so it has no value here (GEN-8c).
         match &answer {
+            Answer::Candidate {
+                module,
+                requirements,
+                ..
+            } if Some(*module) == program.core()
+                && requirements.is_empty()
+                && matches!(ty, Type::Scalar(_)) =>
+            {
+                return Some(ComparisonSelection::Structural);
+            }
             Answer::Candidate {
                 module,
                 requirements,
