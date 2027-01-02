@@ -757,7 +757,11 @@ mod tests {
             let dir = source.join("crates").join(name);
             Package {
                 name: name.into(),
-                manifest_path: dir.join("Cargo.toml"),
+                manifest_path: match name {
+                    "hgl_analyser" => source.join("crates/hgl_analyser/Cargo.toml"),
+                    "hgl_driver" => source.join("crates/hgl_driver/Cargo.toml"),
+                    _ => unreachable!("a shared-module test package"),
+                },
                 dependencies: Vec::new(),
                 targets: paths
                     .iter()
