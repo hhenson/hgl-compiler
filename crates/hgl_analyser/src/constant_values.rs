@@ -8,8 +8,9 @@
 //! `substitution` share them.
 
 use easy_ext::ext;
+use std::cell::RefCell;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 use hgl_value_rules as rules;
@@ -55,6 +56,12 @@ pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> Co
     ConstantValue::Boxed(ty, Box::new(value), lifted)
 }
 
+/// What a `zoned_datetime` literal written without its offset is, for a
+/// message that needs a constant (LEX-12).
+pub(crate) const LEFT_OUT: &str = "it reads a `zoned_datetime` written without its offset, which \
+     is found only when the program runs: write the offset, as in \
+     `@2026-09-03T09:30+01:00[Europe/London]`";
+
 /// What EXPR-9 lets no two entries of a written collection share.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Keyed {
@@ -62,6 +69,41 @@ pub(crate) enum Keyed {
     Member,
     /// A key of a dictionary.
     Key,
+}
+
+/// Why a constant has no value for its place.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Fault {
+    /// It is no compile-time constant (GEN-8: "Any other rejects"): it
+    /// reads a local, a parameter, a field, or calls a function.
+    NotConstant,
+    /// It is a value of another type than its place expects (EXPR-5):
+    /// this one, or `null` where the type has no `?` (TYPE-14).
+    Mismatch(Option<Box<Type>>),
+    /// It names a member its enum does not have (TYPE-7): what it names,
+    /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
+    /// And the name alone, where it is one.
+    NoMember(String, Option<String>),
+    /// It is `.member` where no enum is expected (TYPE-7: "With no enum
+    /// type expected, `.member` rejects").
+    NoEnum,
+    /// NUM-12: an integer division has a floating-only zero policy.
+    /// The location is the operator symbol (GEN-5).
+    IntegerZeroPolicy(Location),
+    /// A member of a written set, or a key of a written dictionary, is
+    /// the same constant as one before it (EXPR-9).
+    Duplicate {
+        kind: Keyed,
+        first: Location,
+        again: Location,
+    },
+    /// Something in it has been reported already: a name nothing binds,
+    /// a literal the lexer rejected, a constant in a cycle (ERR-9).
+    Reported,
+    /// It is a module's constant whose evaluation fails, which is reported
+    /// where it is declared (`constant.failure`) and says nothing more
+    /// where it is read (ERR-9).
+    Failed,
 }
 
 impl Keyed {
@@ -1347,38 +1389,7 @@ impl ConstantValue {
                 value
             }
             ConstantValue::Binary(operator, left, right) => {
-                // TYPE-8, OPS-2: reading an operand drops its mark, so a
-                // comparison still deferred is marked again.
-                let required = self.required_boxes().is_some();
-                let marked = |value: ConstantValue| match required {
-                    true => value.with_required_boxes(),
-                    false => value,
-                };
-                let left = part(left);
-                let mut waits = held;
-                let mut left_out = false;
-                // One not worked out may be of no type, and is not skipped.
-                if let Some(skips) = skipping(*operator)
-                    && worked_out_or_left_out(right)
-                {
-                    match left {
-                        ConstantValue::Bool(value) if value == skips => return left,
-                        ConstantValue::Bool(_) => {}
-                        _ => {
-                            waits = true;
-                            left_out = !worked_out(right);
-                        }
-                    }
-                }
-                let right = right.placed(given, descriptor, waits);
-                let value = combined(*operator, &left, &right);
-                if unevaluated(&value)
-                    && (held && fails(*operator, &left, &right) || left_out && awaits_left(&left))
-                {
-                    let kept = ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
-                    return marked(kept);
-                }
-                marked(value)
+                placed_binary(self, (*operator, left, right), given, descriptor, held)
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
@@ -1436,5 +1447,202 @@ impl ConstantValue {
             }
             _ => self.clone(),
         }
+    }
+}
+
+/// The operation `whole`, which is `left operator right`, with the values of
+/// `given` and `descriptor` in place, as [`ConstantSubstitution::placed`] has them.
+fn placed_binary(
+    whole: &ConstantValue,
+    (operator, left, right): (BinaryOperator, &ConstantValue, &ConstantValue),
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
+    held: bool,
+) -> ConstantValue {
+    // TYPE-8, OPS-2: reading an operand drops its mark, so a
+    // comparison still deferred is marked again.
+    let required = whole.required_boxes().is_some();
+    let marked = |value: ConstantValue| match required {
+        true => value.with_required_boxes(),
+        false => value,
+    };
+    let left = left.placed(given, descriptor, held);
+    let mut waits = held;
+    let mut left_out = false;
+    // One not worked out may be of no type, and is not skipped.
+    if let Some(skips) = skipping(operator)
+        && worked_out_or_left_out(right)
+    {
+        match left {
+            ConstantValue::Bool(value) if value == skips => return left,
+            ConstantValue::Bool(_) => {}
+            _ => {
+                waits = true;
+                left_out = !worked_out(right);
+            }
+        }
+    }
+    let right = right.placed(given, descriptor, waits);
+    let value = combined(operator, &left, &right);
+    if matches!(value, ConstantValue::Unevaluated)
+        && (held && fails(operator, &left, &right) || left_out && awaits_left(&left))
+    {
+        let kept = ConstantValue::Binary(operator, Box::new(left), Box::new(right));
+        return marked(kept);
+    }
+    marked(value)
+}
+
+/// Parameters in a deferred integer key, using the ordinary constant walker
+/// so short-circuited operands and unselected `Choice` arms are skipped
+/// (EXPR-6, GEN-13).
+pub(crate) fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
+    let found = RefCell::new(HashSet::new());
+    key.substituted(&|at| {
+        found.borrow_mut().insert(at);
+        None
+    });
+    found.into_inner()
+}
+
+/// The entry list of a literal dictionary's shape, or `None` when `shape` is
+/// not a literal dictionary.
+pub(crate) fn dict_shape_entries(shape: Option<&ConstantValue>) -> Option<&[ConstantValue]> {
+    match shape {
+        Some(ConstantValue::Tuple(parts)) => match parts.as_slice() {
+            [ConstantValue::Int(0), ConstantValue::List(entries)] => Some(entries.as_slice()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The key and value shapes stored in a literal dictionary's shape for the
+/// entry at `at` with key `key`.
+pub(crate) fn dict_entry_shapes<'a>(
+    entries: &'a [ConstantValue],
+    at: usize,
+    key: &ConstantValue,
+) -> (Option<&'a ConstantValue>, Option<&'a ConstantValue>) {
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry,
+                ConstantValue::Tuple(triple)
+                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
+            )
+        })
+        .or_else(|| entries.get(at));
+    match entry {
+        Some(ConstantValue::Tuple(triple)) => (triple.get(1), triple.get(2)),
+        _ => (None, None),
+    }
+}
+
+/// Whether `value` is a collection or a tuple, which is compared by its parts
+/// (OPS-2).
+pub(crate) fn is_collection(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(..)
+            | ConstantValue::Dict(..)
+    )
+}
+
+/// What `==` or `!=`, the `operator`, gives where the `==` of its operands gives
+/// `equal`. One that fails does so for both (ERR-9).
+pub(crate) fn comparison_answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
+    match equal {
+        ConstantValue::Bool(equal) => {
+            ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
+        }
+        failure => failure,
+    }
+}
+
+/// OPS-2: what the parts of two values come to, in their order. As when the
+/// program runs, the first that differs decides, and none after it is
+/// compared. `None` where all are equal.
+pub(crate) fn decided_equality(part: ConstantValue) -> Option<ConstantValue> {
+    (!matches!(part, ConstantValue::Bool(true))).then_some(part)
+}
+
+/// OPS-2, TYPE-10: preserves each position's known declared type when present
+/// so a `null` or `[]` elsewhere cannot replace it with a value-inferred one.
+/// A bare `[]` beside a typed list takes only its element type, not its fixed size.
+pub(crate) fn position_types(
+    pair: [&ConstantValue; 2],
+    pair_types: [Option<&Type>; 2],
+) -> Option<[Type; 2]> {
+    let bare_list =
+        |ty: &Type| matches!(ty, Type::List { element, size: None } if element.is_untold());
+    let inferred_list = |other: &Type| match non_null(other) {
+        Type::List { element, .. } => Type::List {
+            element: element.clone(),
+            size: None,
+        },
+        _ => other.clone(),
+    };
+    match pair_types {
+        [Some(left_ty), Some(right_ty)]
+            if bare_list(right_ty)
+                && matches!(non_null(left_ty), Type::List { .. })
+                && !left_ty.any_part(&Type::is_untold, &|_| false) =>
+        {
+            Some([left_ty.clone(), inferred_list(left_ty)])
+        }
+        [Some(left_ty), Some(right_ty)]
+            if bare_list(left_ty)
+                && matches!(non_null(right_ty), Type::List { .. })
+                && !right_ty.any_part(&Type::is_untold, &|_| false) =>
+        {
+            Some([inferred_list(right_ty), right_ty.clone()])
+        }
+        [Some(left_ty), Some(right_ty)] => Some([left_ty.clone(), right_ty.clone()]),
+        [Some(ty), None] | [None, Some(ty)]
+            if !ty.any_part(&Type::is_untold, &|_| false)
+                && !matches!(pair[0], ConstantValue::Null)
+                && !matches!(pair[1], ConstantValue::Null) =>
+        {
+            Some([ty.clone(), ty.clone()])
+        }
+        _ => None,
+    }
+}
+
+/// Extracts the nested collection shape for one position of `operand`, when
+/// `shape` records it.
+pub(crate) fn position_child_shape(
+    operand: &ConstantValue,
+    shape: Option<&ConstantValue>,
+    child: &ConstantValue,
+    index: Option<usize>,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let shape = shape?;
+    match (operand, shape, index) {
+        (V::List(_), V::List(parts), Some(index)) => parts.get(index).cloned(),
+        (V::Tuple(_), V::Tuple(parts), Some(index))
+            if !matches!(parts.first(), Some(V::Int(_))) =>
+        {
+            parts.get(index).cloned()
+        }
+        (V::Dict(..), _, None) => {
+            if let Some(entries) = dict_shape_entries(Some(shape)) {
+                let (at, (key, _)) = operand
+                    .entries()
+                    .enumerate()
+                    .find(|(_, (_, value))| std::ptr::eq(*value, child))?;
+                dict_entry_shapes(entries, at, key).1.cloned()
+            } else {
+                matches!(shape, V::Bool(false)).then_some(V::Bool(false))
+            }
+        }
+        (_, V::Bool(false), _) => Some(V::Bool(false)),
+        _ => None,
     }
 }

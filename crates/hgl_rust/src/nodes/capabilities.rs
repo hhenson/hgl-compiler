@@ -179,7 +179,7 @@ impl Writer<'_> {
         // TIME-5. `stop` has the output as an input has its own.
         if let (Some(stop), Some(output)) = (&node.stop, &node.output)
             && node.locals.iter().any(|local| local.role == Role::Out)
-            && scalar_type(&output.ty).is_none()
+            && scalar_type(program, &output.ty).is_none()
         {
             let ty = output.ty.to_string();
             self.decline_for(stop.source.at, &reasons::STOP_OUTPUT, Some(&ty));
@@ -651,7 +651,9 @@ impl Writer<'_> {
             self.decline_for(call.site, &reasons::STORED_TYPE, Some(&ty.to_string()));
             return None;
         };
-        let name = scalar_type(inner).is_none().then(|| name.to_owned());
+        let name = scalar_type(program, inner)
+            .is_none()
+            .then(|| name.to_owned());
         Some((repr.text(), name))
     }
 

@@ -377,7 +377,7 @@ impl<'a> BoundCandidate<'_, 'a> {
             stated: &[],
             value_of: &|_| None,
             constant: &|_, _| None,
-            equal: &|_, _, _| None,
+            compares: &|_, _, _| None,
             type_of: &|written| (written == generic.name).then(|| ty.clone()),
             declared: &|_| None,
             annotation: &|node| {

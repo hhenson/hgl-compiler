@@ -1087,35 +1087,57 @@ impl<'a> Defaults<'a> {
         self.tell(&reports, &omission(false), diagnostics);
         self.tell(&faults, &omission(true), diagnostics);
         if !reports.has_errors() && !faults.has_errors() {
-            // ERR-10, FN-7: a callback in an arm this call selects is typed
-            // only here, not where the default is declared (CTRL-16).
-            with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
-                let locals = &specialized.locals;
-                typer.results.record_warning_reads(locals, |visit| {
-                    specialized.value.walk(visit);
-                });
-            });
-            // GEN-16: the specialized expression can call a candidate
-            // that was not known when its source declaration was read.
-            let dependent_calls = if carry_path {
-                dependent_default_call_sites(program, &own, &default.value)
-            } else {
-                Vec::new()
-            };
-            let path = path();
-            for made in &mut applied {
-                let (generics, packs) = (&made.generics, &made.type_packs);
-                let call = MakingCall::new(program, made.callee, generics, packs, made.at);
-                made.via = Some(MakingPath::new(call, Some(Rc::clone(&path))));
-            }
-            self.pending.push(PendingDefault {
-                value: specialized.value,
-                used,
-                path,
-                dependent_calls,
-                applied,
-            });
+            self.enqueue_specialized_default(
+                program,
+                (owner, tests),
+                (default, &own, carry_path),
+                (specialized, used, path(), applied),
+            );
         }
+    }
+
+    /// Records warning reads and queues a cleanly specialized default for
+    /// downstream call checking (ERR-10, FN-7, GEN-16).
+    fn enqueue_specialized_default(
+        &mut self,
+        program: &'a Program,
+        (owner, tests): ((usize, usize), Option<crate::TestCandidateScope>),
+        (default, own, carry_path): (&'a hir::DefaultExpr, &[Location], bool),
+        (specialized, used, path, mut applied): (
+            hir::DefaultExpr,
+            usize,
+            Rc<MakingPath>,
+            Vec<Made>,
+        ),
+    ) {
+        let mut reports = Diagnostics::new();
+        // ERR-10, FN-7: a callback in an arm this call selects is typed
+        // only here, not where the default is declared (CTRL-16).
+        with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
+            let locals = &specialized.locals;
+            typer.results.record_warning_reads(locals, |visit| {
+                specialized.value.walk(visit);
+            });
+        });
+        // GEN-16: the specialized expression can call a candidate
+        // that was not known when its source declaration was read.
+        let dependent_calls = if carry_path {
+            dependent_default_call_sites(program, own, &default.value)
+        } else {
+            Vec::new()
+        };
+        for made in &mut applied {
+            let (generics, packs) = (&made.generics, &made.type_packs);
+            let call = MakingCall::new(program, made.callee, generics, packs, made.at);
+            made.via = Some(MakingPath::new(call, Some(Rc::clone(&path))));
+        }
+        self.pending.push(PendingDefault {
+            value: specialized.value,
+            used,
+            path,
+            dependent_calls,
+            applied,
+        });
     }
 }
 

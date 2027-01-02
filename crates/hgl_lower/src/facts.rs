@@ -93,7 +93,9 @@ impl<'a> Facts<'a> {
 
     /// The signature of a callable, as it is declared (FN-1). That of an
     /// instance is [`Instance::signature`](crate::instances::Instance).
-    /// `None` for a declaration that is no callable.
+    /// `None` for a declaration that has no signature. An adaptor has one, for
+    /// its options, though no call names it: only a `bind` does (SVC-10,
+    /// SVC-11). [`Facts::kind`] tells it from what can be called.
     pub fn signature(self, id: DeclarationId) -> Option<&'a Signature> {
         match self.detail(id) {
             Detail::Callable(signature) => Some(signature),

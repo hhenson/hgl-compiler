@@ -147,6 +147,20 @@ struct OperatorSpread<'a> {
     supposed: Option<&'a [(SourceUse, Expr)]>,
 }
 
+/// Whether the operator's own signature `public`, or that of one of its
+/// `candidates`, says something of a callback before a call gives arguments.
+fn has_callback_evidence(
+    program: &Program,
+    (operator, public): (OperatorRef, &Signature),
+    candidates: &[Candidate<'_>],
+) -> bool {
+    std::iter::once((operator.module, operator.declaration, public))
+        .chain(candidates.iter().copied())
+        .any(|candidate| {
+            !CallbackEvidence::from_callables(program, [(candidate, &[][..], &[][..])]).is_empty()
+        })
+}
+
 /// What a named call asks of an operator before its arguments are read.
 struct PublicRequest<'c, 'a> {
     /// The whole named pack recognized with this operator's options.
@@ -641,13 +655,8 @@ impl<'a> Typer<'a> {
         };
         let dependent_pack =
             dependent.map(|index| &unit.dependent_packs[&public.parameters[index].at]);
-        let candidate_evidence = dependent.is_some()
-            && std::iter::once((operator.module, operator.declaration, public))
-                .chain(candidates.iter().copied())
-                .any(|candidate| {
-                    !CallbackEvidence::from_callables(program, [(candidate, &[][..], &[][..])])
-                        .is_empty()
-                });
+        let candidate_evidence =
+            dependent.is_some() && has_callback_evidence(program, (operator, public), &candidates);
         let lambda_kinds = lambda_kinds(public, &candidates);
         let mut written = self.operator_arguments(
             name,

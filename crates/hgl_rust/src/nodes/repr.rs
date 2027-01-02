@@ -104,14 +104,16 @@ impl Repr {
                 Box::new(key_part(program, of, left)?),
                 Box::new(Self::read(program, value, left)?),
             ),
-            Type::Delta(of) => match Keyed::of(of) {
+            Type::Delta(of) => match Keyed::of(program, of) {
                 Some(keyed) => Self::Delta(keyed),
                 // TYPE-16g. What was published, a null among them. A place that can be
                 // without a change has a nullable around it.
-                None if nullable_scalar(of).is_some() => match Self::read(program, of, left)? {
-                    Self::Optional(payload) => Self::Published(payload),
-                    _ => return None,
-                },
+                None if nullable_scalar(program, of).is_some() => {
+                    match Self::read(program, of, left)? {
+                        Self::Optional(payload) => Self::Published(payload),
+                        _ => return None,
+                    }
+                }
                 None => Self::moved(program, of, left)?,
             },
             Type::Tuple(positions) => Self::Parts(
@@ -132,7 +134,7 @@ impl Repr {
                 }
                 Self::Parts(parts)
             }
-            ty => Self::Scalar(scalar(ty)?),
+            ty => Self::Scalar(scalar(program, ty)?),
         })
     }
 
@@ -290,16 +292,16 @@ fn key_part(program: &Program, ty: &Type, left: &mut usize) -> Option<Repr> {
                 .map(|(_, field)| key_part(program, &program.equality_field_type(&field), left));
             Repr::Parts(parts.collect::<Option<_>>()?)
         }
-        ty => Repr::Scalar(scalar(ty)?),
+        ty => Repr::Scalar(scalar(program, ty)?),
     })
 }
 
 /// The Rust type of a scalar, a `bytes`, a `tenor` or a member of an enum. No connection
 /// carries a `bytes` or a `tenor`: `graphs::scalar_type` has neither.
-fn scalar(ty: &Type) -> Option<&'static str> {
+fn scalar(program: &Program, ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
         Type::Scalar(Scalar::Tenor) => Some("::hgl_value_rules::tenors::Tenor"),
-        _ => single_type(ty),
+        _ => single_type(program, ty),
     }
 }

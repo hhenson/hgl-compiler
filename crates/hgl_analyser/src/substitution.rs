@@ -2337,29 +2337,40 @@ fn with_simplest_parts(
             placed_type(ty, rules, room)?.map(|ty| ConstantValue::Type(Box::new(ty)))
         }
         ConstantValue::InstanceTypeQuery { at, bindings } => {
-            let mut bindings = bindings.clone();
-            let mut changed = false;
-            for (_, argument) in &mut bindings {
-                match argument {
-                    Argument::Type(ty) => {
-                        if let Some(placed) = placed_type(ty, rules, room)? {
-                            *ty = placed;
-                            changed = true;
-                        }
-                    }
-                    Argument::Constant(constant) => {
-                        if let Some(placed) = simplest_within(&constant.value, rules, room)? {
-                            constant.value = placed;
-                            changed = true;
-                        }
-                    }
-                    Argument::NoResult => charge(room, 1)?,
-                }
-            }
-            changed.then_some(ConstantValue::InstanceTypeQuery { at: *at, bindings })
+            simplest_bindings(bindings, rules, room)?
+                .map(|bindings| ConstantValue::InstanceTypeQuery { at: *at, bindings })
         }
         _ => None,
     })
+}
+
+/// TYPE-18: the `bindings` of a type query, each with its constants the
+/// [`simplest`]. `None` where no rule applies to any.
+fn simplest_bindings(
+    bindings: &[(Location, Argument)],
+    rules: Rules<'_>,
+    room: &mut usize,
+) -> Result<Option<Vec<(Location, Argument)>>, TooHeavy> {
+    let mut bindings = bindings.to_owned();
+    let mut changed = false;
+    for (_, argument) in &mut bindings {
+        match argument {
+            Argument::Type(ty) => {
+                if let Some(placed) = placed_type(ty, rules, room)? {
+                    *ty = placed;
+                    changed = true;
+                }
+            }
+            Argument::Constant(constant) => {
+                if let Some(placed) = simplest_within(&constant.value, rules, room)? {
+                    constant.value = placed;
+                    changed = true;
+                }
+            }
+            Argument::NoResult => charge(room, 1)?,
+        }
+    }
+    Ok(changed.then_some(bindings))
 }
 
 /// `left operator right` worked out, or [`ConstantValue::Unevaluated`] where

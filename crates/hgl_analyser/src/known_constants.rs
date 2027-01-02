@@ -664,54 +664,7 @@ impl<'a> Reader<'a> {
                 form: Form::Named,
                 ..
             } if self.read_string_helpers && expression.ty == Type::Scalar(Scalar::Str) => {
-                // UNIT-13: extend only a module constant's helper, retaining
-                // the established zero-argument sole-return read first.
-                let module_helper = self.reading.iter().any(|&((module, declaration), field)| {
-                    field.is_none()
-                        && self.program.modules[module].declarations[declaration].kind
-                            == crate::DeclarationKind::Constant
-                });
-                if !arguments.is_empty() {
-                    return if module_helper {
-                        self.string_helper((callee, expression.at), arguments, next, generics)
-                    } else {
-                        Err(unread())
-                    };
-                }
-                // Match the existing format reader's single-return string
-                // helpers. A general compile-time call is tracked separately.
-                let (module, declaration) = callee.declaration().ok_or_else(unread)?;
-                let owner = &self.program.modules[module];
-                if owner.declarations[declaration].kind
-                    != crate::DeclarationKind::Function(Role::Value)
-                {
-                    return Err(unread());
-                }
-                let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-                    return Err(unread());
-                };
-                if !signature.generics.is_empty() || !signature.parameters.is_empty() {
-                    return Err(unread());
-                }
-                let body = owner
-                    .bodies
-                    .get(declaration)
-                    .and_then(Option::as_ref)
-                    .ok_or_else(unread)?;
-                let [
-                    Stmt::Return {
-                        value: Some(returned),
-                        ..
-                    },
-                ] = body.statements.as_slice()
-                else {
-                    return if module_helper {
-                        self.string_helper((callee, expression.at), arguments, next, generics)
-                    } else {
-                        Err(unread())
-                    };
-                };
-                return self.read_declaration((module, declaration), None, returned, next, &[]);
+                return self.string_call((callee, expression.at), arguments, next, generics);
             }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
                 if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
@@ -1217,6 +1170,64 @@ impl<'a> Reader<'a> {
             locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
         }
         Ok(locals)
+    }
+
+    /// Read a named call that gives a `str`, for the format reader. Apart
+    /// from [`Self::read`], whose stack frame each nested read repeats.
+    fn string_call(
+        &mut self,
+        (callee, at): (&Callee, Location),
+        arguments: &[Argument],
+        next: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(at);
+        // UNIT-13: extend only a module constant's helper, retaining
+        // the established zero-argument sole-return read first.
+        let module_helper = self.reading.iter().any(|&((module, declaration), field)| {
+            field.is_none()
+                && self.program.modules[module].declarations[declaration].kind
+                    == crate::DeclarationKind::Constant
+        });
+        if !arguments.is_empty() {
+            return if module_helper {
+                self.string_helper((callee, at), arguments, next, generics)
+            } else {
+                Err(unread())
+            };
+        }
+        // Match the existing format reader's single-return string
+        // helpers. A general compile-time call is tracked separately.
+        let (module, declaration) = callee.declaration().ok_or_else(unread)?;
+        let owner = &self.program.modules[module];
+        if owner.declarations[declaration].kind != crate::DeclarationKind::Function(Role::Value) {
+            return Err(unread());
+        }
+        let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
+            return Err(unread());
+        };
+        if !signature.generics.is_empty() || !signature.parameters.is_empty() {
+            return Err(unread());
+        }
+        let body = owner
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)
+            .ok_or_else(unread)?;
+        let [
+            Stmt::Return {
+                value: Some(returned),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            return if module_helper {
+                self.string_helper((callee, at), arguments, next, generics)
+            } else {
+                Err(unread())
+            };
+        };
+        self.read_declaration((module, declaration), None, returned, next, &[])
     }
 
     /// Read the straight-line string helper of a module constant (UNIT-13).
