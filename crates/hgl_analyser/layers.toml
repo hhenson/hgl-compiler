@@ -119,7 +119,7 @@ results_writers = 1
 [constant_reader]
 "constant.rs" = 4449
 "constant/comparisons.rs" = 477
-"constant/computed.rs" = 2549
+"constant/computed.rs" = 2547
 "constant/configuration.rs" = 212
 "constant/equality.rs" = 436
 "constant/given.rs" = 281

@@ -1798,21 +1798,10 @@ impl<'a> Typer<'a> {
                 let Some(written) = node.operand(slot) else {
                     return false;
                 };
-                if !self.names_constants(written.view()) {
-                    return false;
-                }
-                if self.bound_value(node, slot, bound).is_some() {
-                    return true;
-                }
-                // CTRL-16: a range bound that reads an enclosing constant
-                // range's name (whose own loop was not unrolled) is still a
-                // constant in each pass unless it reads an omitted offset.
-                crate::body::walk::references(written.body(), written.used).any(|name| {
-                    self.local_use(written.view().to(name))
-                        .is_some_and(|local| self.flow.unrolled_range_bindings().contains(&local))
-                }) && !self
-                    .constants_at(written.view())
-                    .reads_left_out(self.env.program, (written.owner, written.used))
+                self.names_constants(written.view())
+                    && (self.bound_value(node, slot, bound).is_some()
+                        || (self.answered_by_core(bound)
+                            && self.constant_range_bound(written.view())))
             })
     }
 

@@ -894,3 +894,35 @@ fn a_size_the_name_gives_in_a_test_is_refused_as_a_size() {
         assert_eq!(found, [("type/list.size", "i")], "{head}: {}", wrong.report);
     }
 }
+
+/// EXPR-16, GEN-8c, CTRL-16, ERR-9: a nested range bound that mixes an
+/// enclosing range name with a non-constant call or an unknown name is no
+/// constant range, so it emits no cascading `type/list.size` and does not
+/// mark the inner loop's binding as a constant pass name.
+#[test]
+fn a_range_bound_mixing_a_range_name_with_non_constants_is_not_constant() {
+    let live = module(concat!(
+        "fn live() -> i64 => 1\n",
+        "fn nested(x: i64) -> i64 {\n",
+        "    for i in 0..<3 {\n",
+        "        let _a = [for j in 0..<(i + live()): x]\n",
+        "        for j in 0..<(i + live()) {\n",
+        "            let _b = [for k in 0..<j: x]\n",
+        "        }\n",
+        "    }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert!(live.findings.is_empty(), "{}", live.report);
+
+    let unknown = module(concat!(
+        "fn nested(x: i64) -> i64 {\n",
+        "    for i in 0..<3 {\n",
+        "        let _a = [for j in 0..<(i + unknown): x]\n",
+        "    }\n",
+        "    return x\n",
+        "}\n",
+    ));
+    let codes: Vec<_> = unknown.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(codes, ["name/name.unknown"], "{}", unknown.report);
+}

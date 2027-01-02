@@ -12,6 +12,7 @@ use crate::near_names::among_members;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
+use super::endpoints::EndpointShapes;
 use super::fit::whole;
 use super::forms::{index_collection, read_source};
 use super::held::held_type;
@@ -434,8 +435,17 @@ impl<'a> Typer<'a> {
         };
         // GEN-21a, IDX-6: index_of has already folded proven positions.
         // A possibly overflowing negation still runs first (NUM-2).
+        // TIME-9a.3: a hook loop over a collection with no whole value binds
+        // its child directly, so keep a list path intact for structural views
+        // (ordinary list indexing still evaluates `index_first`, EXPR-2).
+        let shown_list = matches!(base.ty, Type::List { .. })
+            && base.ty.has_abstract_endpoint(self.env.program)
+            && base
+                .place_root()
+                .local_read()
+                .is_some_and(|local| self.flow.locals()[local].kind == LocalKind::Iteration);
         if matches!(index.kind, ExprKind::Literal(_) | ExprKind::Constant { .. })
-            || self.reads_children() && self.input_of(base).is_some()
+            || self.reads_children() && (self.input_of(base).is_some() || shown_list)
         {
             return (kind, ty);
         }

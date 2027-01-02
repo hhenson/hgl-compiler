@@ -503,7 +503,7 @@ fn counting(const n: i64) -> list<i64> {
     yield 1us: delta<list<i64>>(updated: {1: n + 1})
 }
 fn counted() -> list<i64> => counting(4)
-fn halves(xs: list<i64>, by: i64) -> list<i64> { when { return [for_each(xs[0], by)] } }
+fn halves(xs: list<i64>, by: i64) -> list<i64> { when valid(xs[0]) && valid(by) { return [for_each(xs[0], by)] } }
 const fn for_each(x: i64, by: i64) -> i64 => x // by
 fn held_back(xs: list<i64>, by: i64) -> list<i64> => capture(halves, xs, by).value
 test positions {
