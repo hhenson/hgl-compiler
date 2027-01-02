@@ -372,6 +372,20 @@ fn unrejected() -> Vec<(String, String)> {
         .collect()
 }
 
+/// FN-15, END-11: hgl_core#1096 corrects these two pinned annotations to the
+/// diagnostic the language catalogue gives a temporal input given to a `var`
+/// endpoint parameter. Once the pin advances, its new annotations pass through.
+fn corrected_core_rejection<'a>(name: &str, line: usize, code: &'a str) -> &'a str {
+    if name.ends_with("conformance/language/rejected/endpoint_hooks.hgl")
+        && matches!(line, 50 | 62)
+        && code == "phase/endpoint.argument"
+    {
+        "name/binding.immutable"
+    } else {
+        code
+    }
+}
+
 /// One expected warning in Core's conformance packs (`#1572`), from
 /// `crates/hgl_analyser/tests/conformance_warnings.toml`.
 struct ExpectedWarning {
@@ -756,7 +770,10 @@ fn the_conformance_rejections_are_rejected_as_annotated() {
                 expected_rejections(text)
                     .into_iter()
                     .filter(|(line, _)| !is_listed(name, *line))
-                    .map(move |(line, code)| format!("{name}:{line} {code}"))
+                    .map(move |(line, code)| {
+                        let code = corrected_core_rejection(name, line, &code);
+                        format!("{name}:{line} {code}")
+                    })
             })
             .collect();
         let warnings: Vec<&common::Finding> = checked
