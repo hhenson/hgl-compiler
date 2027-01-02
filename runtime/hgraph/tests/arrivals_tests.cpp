@@ -408,6 +408,20 @@ TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that an offer set is a s
     check_batch<MaybePairTS>(null, {one, removal}, conflated<MaybePairTS>({one, removal}), "(_ _)");
 }
 
+TEST_CASE("CSVC-11: a field set and removed over and over holds one delta more, which adds the key (#5955)") {
+    using D = Change<Pairs>;
+    const auto given = [](const PairD& pair) { return D{{{1, pair}}, {}}; };
+    const D cleared = given({.removed_ = {str{"a"}}});
+    std::vector<D> offers;
+    for (i64 value = 0; value < 1'000; ++value) {
+        offers.push_back(given({.a = value}));
+        offers.push_back(cleared);
+    }
+    CHECK(conflated<Pairs>(offers) == std::vector<D>{given({.a = 999}), cleared});
+    offers.push_back(given({.b = 1}));
+    CHECK(conflated<Pairs>(offers) == std::vector<D>{given({.b = 1, .removed_ = {str{"a"}}})});
+}
+
 TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publication to report") {
     const PairD bad_field{.removed_ = {str{"missing"}}};
     const PairD given{.a = 1};

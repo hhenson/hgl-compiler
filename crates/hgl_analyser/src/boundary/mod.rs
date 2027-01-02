@@ -57,7 +57,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // written unary and binary chains when typing a conditional arm.
     // UNIT-13, TYPE-10, TYPE-14: check the written list lengths of
     // named constants, including present children of a nullable list.
-    ("constant.rs", 53),
+    ("constant.rs", 50),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
@@ -66,6 +66,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // TYPE-9, TYPE-14: a part is found through the written type of its place.
     // EXPR-7, GEN-3: a `requires` reads an entry of a literal written there.
     ("constant/parts.rs", 25),
+    // TYPE-7: a construction of a member is a call with one argument.
+    // FN-8, EXPR-9: brackets with a pair in them are no set of names.
+    ("constant/written_out.rs", 3),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -116,9 +119,9 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("hgl_program/src/declare.rs", 3),
     ("hgl_program/src/error_codes.rs", 1),
     ("hgl_program/src/resolve.rs", 6),
-    ("src/constant.rs", 4),
+    ("src/constant.rs", 3),
     ("src/constant/parts.rs", 1),
-    ("src/constant_terms.rs", 2),
+    ("src/constant/written_out.rs", 1),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),
     ("src/phases.rs", 2),
@@ -273,7 +276,7 @@ const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 /// Any field read or struct pattern (#1615) can give a reference to a table.
 /// The check therefore allows only the operations used to publish and roll
 /// back records (`len` and `truncate` on `written` and `calls` only). An
-/// `insert` is one only where its result is dropped ([`discards_insert`]).
+/// `insert` is one only where its result is dropped ([`discarded_inserts`]).
 /// A local named `written` can also be a walk of the written origins.
 const FORBIDDEN_TABLES: &[&str] = &[
     "bindings",
@@ -377,6 +380,7 @@ const STACK: &[&str] = &[
 struct Token {
     text: String,
     line: usize,
+    column: usize,
 }
 
 impl Token {
@@ -407,7 +411,7 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
     fn flatten(stream: TokenStream, found: &mut Vec<Token>) {
         let mut trees = stream.into_iter().peekable();
         while let Some(tree) = trees.next() {
-            let line = tree.span().start().line;
+            let proc_macro2::LineColumn { line, column } = tree.span().start();
             match tree {
                 TokenTree::Group(group) => {
                     let (open, close) = match group.delimiter() {
@@ -416,21 +420,23 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
                         Delimiter::Bracket => ("[", "]"),
                         Delimiter::None => ("", ""),
                     };
-                    let push = |found: &mut Vec<Token>, text: &str, line| {
+                    let push = |found: &mut Vec<Token>, text: &str, at: proc_macro2::LineColumn| {
                         if !text.is_empty() {
                             found.push(Token {
                                 text: text.to_owned(),
-                                line,
+                                line: at.line,
+                                column: at.column,
                             });
                         }
                     };
-                    push(found, open, line);
+                    push(found, open, group.span_open().start());
                     flatten(group.stream(), found);
-                    push(found, close, group.span_close().start().line);
+                    push(found, close, group.span_close().start());
                 }
                 TokenTree::Ident(ident) => found.push(Token {
                     text: ident.to_string(),
                     line,
+                    column,
                 }),
                 TokenTree::Punct(punct) => {
                     let joined = |next: &Option<&TokenTree>, c| matches!(next, Some(TokenTree::Punct(p)) if p.as_char() == c);
@@ -444,11 +450,13 @@ fn stream_tokens(stream: proc_macro2::TokenStream) -> Vec<Token> {
                             found.push(Token {
                                 text: "::".to_owned(),
                                 line,
+                                column,
                             });
                         }
                         c => found.push(Token {
                             text: c.to_string(),
                             line,
+                            column,
                         }),
                     }
                 }
@@ -752,6 +760,8 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         })
     };
     let mut found = Vec::new();
+    // Read once, and only for a file that inserts into a table.
+    let mut discarded = None;
     for (index, token) in stream.iter().enumerate() {
         let word = name(index);
         let previous = index.checked_sub(1).map_or("", name);
@@ -829,7 +839,9 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let direct = match name(index + 1) {
             "(" => false, // A method such as `module.decided(owner, used)`.
             "=" if !matches!(name(index + 2), "=" | ">") => false,
-            "." if field && name(index + 2) == "insert" => !discards_insert(&stream, index),
+            "." if field && name(index + 2) == "insert" => !discarded
+                .get_or_insert_with(|| discarded_inserts(text))
+                .contains(&(token.line, token.column)),
             "." if name(index + 3) == "("
                 && (matches!(name(index + 2), "push" | "insert")
                     || matches!(word, "written" | "calls")
@@ -858,58 +870,41 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     found
 }
 
-/// Whether the `insert` on the table field at `index` of `stream` is a whole
-/// statement, `self.bindings.insert(key, value);`. What it returns, the entry
-/// it replaces, is then dropped. Anywhere else the call reads the table.
-fn discards_insert(stream: &[Token], index: usize) -> bool {
-    let text = |index: usize| stream.get(index).map_or("", |token| token.text.as_str());
-    // The receiver, back to the start of the statement: names joined by `.`, each
-    // called or indexed or not, which can begin with a group, `(p).bindings`.
-    let mut start = index;
-    while start >= 2 && text(start - 1) == "." {
-        start -= 2;
-        while start > 0 && matches!(text(start), ")" | "]") {
-            start = opening(stream, start);
-            // What is called or indexed. No keyword is: `return (p)` has a group.
-            let before = start.checked_sub(1).map_or("", text);
-            if !matches!(before, ")" | "]") && syn::parse_str::<syn::Ident>(before).is_err() {
-                break;
-            }
-            start -= 1;
-        }
-    }
-    if start > 0 && !matches!(text(start - 1), ";" | "{" | "}") {
-        return false;
-    }
-    // `index` is followed by `.`, `insert` and the arguments' `(`.
-    let mut depth = 0_usize;
-    for at in index + 3..stream.len() {
-        match text(at) {
-            "(" => depth += 1,
-            ")" => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return text(at) == ")" && text(at + 1) == ";";
-        }
-    }
-    false
-}
+/// The line and column of each field of `text` whose `insert` is a whole statement,
+/// `self.bindings.insert(key, value);`. What it returns, the entry it replaces, is then
+/// dropped. Anywhere else the call reads the table. `syn` says what a statement is: the
+/// `}` before `[at]` ends one in `{ stop(); } [at]`, and none in `let p = { ps }[at]`.
+/// A macro's arguments are tokens to `syn`, so an `insert` there counts as a read.
+fn discarded_inserts(text: &str) -> Vec<(usize, usize)> {
+    use syn::visit::{self, Visit};
 
-/// The place in `stream` of the delimiter that the one at `close` ends.
-fn opening(stream: &[Token], close: usize) -> usize {
-    let mut depth = 0_usize;
-    for at in (0..=close).rev() {
-        match stream[at].text.as_str() {
-            ")" | "]" | "}" => depth += 1,
-            "(" | "[" | "{" => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return at;
+    struct Inserts(Vec<(usize, usize)>);
+
+    impl<'ast> Visit<'ast> for Inserts {
+        fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
+            if let syn::Stmt::Expr(syn::Expr::MethodCall(call), Some(_)) = statement
+                && call.method == "insert"
+                && let syn::Expr::Field(field) = &*call.receiver
+                && let syn::Member::Named(name) = &field.member
+            {
+                let at = name.span().start();
+                self.0.push((at.line, at.column));
+            }
+            visit::visit_stmt(self, statement);
         }
     }
-    unreachable!("a lexed stream has its delimiters in pairs")
+
+    let mut inserts = Inserts(Vec::new());
+    // A snippet of a unit test can be bare statements. Read without a wrapper, they
+    // keep their columns.
+    if let Ok(file) = syn::parse_file(text) {
+        inserts.visit_file(&file);
+    } else if let Ok(statements) = syn::parse::Parser::parse_str(syn::Block::parse_within, text) {
+        for statement in &statements {
+            inserts.visit_stmt(statement);
+        }
+    }
+    inserts.0
 }
 
 /// The exact-span lookups of #1645 in `stream`: any use of a retired name,
@@ -1908,6 +1903,10 @@ mod tests {
                 "let old = (p).TABLE.insert((0, 0), Vec::new());",
                 "return (p).TABLE.insert((0, 0), Vec::new());",
                 "drop((p).TABLE.insert((0, 0), Vec::new()));",
+                // A `}` before the receiver's group or index ends no statement here.
+                "let old = { programs }[at].TABLE.insert((0, 0), Vec::new());",
+                "let old = { part }(p).TABLE.insert((0, 0), Vec::new());",
+                "let old = if on { a } else { b }[at].TABLE.insert((0, 0), Vec::new());",
             ] {
                 let text = read.replace("TABLE", table);
                 assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
@@ -1918,6 +1917,8 @@ mod tests {
                 "let k = (0, 0); (*p).TABLE.insert(k, made(k));",
                 "if on { stop(); } ((p).inner).TABLE.insert((0, 0), Vec::new());",
                 "p.part(0)[at].TABLE.insert((0, 0), Vec::new());",
+                "if on { stop(); } [p][0].TABLE.insert((0, 0), Vec::new());",
+                "let k = (0, 0);\n    p\n        .TABLE\n        .insert(k, made(k));",
             ] {
                 let write = write.replace("TABLE", table);
                 assert!(reported_in(apart, &write).is_empty(), "{write}");

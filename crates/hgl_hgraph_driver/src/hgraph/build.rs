@@ -1030,6 +1030,8 @@ impl Workspace {
                 last_lines(&printed, 20)
             ));
         }
+        // Where Ninja ran in `progress::FORMAT`, `Steps::line` has put each
+        // status line that is in `printed` back in the default form.
         let form = std::env::var_os(progress::STATUS).map_or_else(
             || progress::DEFAULT.to_string(),
             |form| form.to_string_lossy().into_owned(),
@@ -1045,30 +1047,53 @@ impl Workspace {
 /// failed first: its name, the lines with the compiler's errors, and then the
 /// start of the rest, without the command `ninja` prints after the name. An
 /// error can stand far below the notes of the templates that led to it, so
-/// its line comes before them. `form` is that of Ninja's status lines, which
-/// can have `FAILED:` in it too.
+/// its line comes before them. `form` is that of Ninja's status lines.
+///
+/// Ninja names a failed step right after the step's status line. A tool can
+/// print such lines too, as a command to try again, also in a step that passed.
+/// So the place counts, except in a form whose lines are not known here.
 fn first_failure(printed: &str, form: &str) -> String {
-    let mut lines = printed.lines();
-    let head = lines.find_map(|line| {
-        let at = line.find("FAILED:")?;
-        (!progress::is_status(line, form)).then(|| line[at..].trim_end())
-    });
-    let Some(head) = head else {
+    let lines: Vec<&str> = printed.lines().collect();
+    let is_status = |at: usize| progress::is_status(lines[at], form);
+    let form_known = (0..lines.len()).any(is_status);
+    let names_step = |at: usize| {
+        if form_known && at > 0 && !is_status(at - 1) {
+            return false;
+        }
+        let command = lines.get(at + 1);
+        command.is_some_and(|command| is_failed_step(lines[at], command))
+    };
+    let Some(head) = (0..lines.len()).find(|&at| names_step(at)) else {
         return last_lines(printed, 20);
     };
     // The step's output ends where `ninja` names another step or stops.
-    let (errors, rest): (Vec<&str>, Vec<&str>) = lines
-        .skip(1)
-        .take_while(|line| {
-            !["FAILED:", "ninja: "]
-                .iter()
-                .any(|next| line.starts_with(next))
-                && !progress::is_status(line, form)
-        })
+    let (errors, rest): (Vec<&str>, Vec<&str>) = (head + 2..lines.len())
+        .take_while(|&at| !lines[at].starts_with("ninja: ") && !is_status(at) && !names_step(at))
+        .map(|at| lines[at])
         .partition(|line| line.contains("error:"));
     let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
+    let head = lines[head].trim_end();
     let said: Vec<&str> = std::iter::once(head).chain(said).collect();
     said.join("\n")
+}
+
+/// Whether `line` is the one with which Ninja names a failed step: `FAILED: `,
+/// from version 1.13 on the exit code as `[code=1] `, and the step's output. The
+/// step's command is on the line after it, and each rule of [`ninja_file`] gives
+/// it that output with `-o`. A tool can begin a line with `FAILED:` too, also
+/// right after the status line of a step that passed, but seldom with a command.
+fn is_failed_step(line: &str, command: &str) -> bool {
+    let Some(named) = line.strip_prefix("FAILED: ") else {
+        return false;
+    };
+    let coded = named.strip_prefix("[code=");
+    let output = coded
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(named, |(_, output)| output)
+        .trim_end();
+    // Ninja quotes a path in the command, and not in the line that names the step.
+    let command = command.replace('\'', "") + " ";
+    !output.is_empty() && command.contains(&format!(" -o {output} "))
 }
 
 /// Use the SDK's include and link paths for every native build tool.
@@ -1435,9 +1460,9 @@ mod tests {
     fn a_failed_build_shows_its_errors_first() {
         let notes = "forwards.h:70:5: required from here\n".repeat(40);
         let printed = format!(
-            "[1/3] compile a.cpp\nFAILED: [code=1] obj/a.o\ng++ -c a.cpp\n\
+            "[1/3] compile a.cpp\nFAILED: [code=1] obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
              {notes}forwards.h:70:9: error: use of deleted function\n   70 | start(node);\n\
-             [2/3] compile b.cpp\nFAILED: [code=1] obj/b.o\ng++ -c b.cpp\n\
+             [2/3] compile b.cpp\nFAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\n\
              b.cpp:1:1: error: another\nninja: build stopped: subcommand failed.\n"
         );
         let said = first_failure(&printed, progress::DEFAULT);
@@ -1467,7 +1492,7 @@ mod tests {
             ("%p %es> ", " 66% 1.250s> compile b.cpp"),
         ] {
             let printed = format!(
-                "FAILED: [code=1] obj/a.o\ng++ -c a.cpp\n[compiler] note: first\n\
+                "FAILED: [code=1] obj/a.o\ng++ -c a.cpp -o obj/a.o\n[compiler] note: first\n\
                  [compiler] error: oops\na.cpp:2:1: error: later\n{next}\n\
                  b.cpp:1:1: warning: of another step\n"
             );
@@ -1484,12 +1509,73 @@ mod tests {
     #[test]
     fn a_status_line_is_no_failed_step() {
         let printed = "FAILED: [1/2] compile a.cpp\nFAILED: [2/2] compile b.cpp\n\
-                       FAILED: [code=1] obj/b.o\ng++ -c b.cpp\nb.cpp:1:1: error: oops\n\
+                       FAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
                        ninja: build stopped: subcommand failed.\n";
         assert_eq!(
             first_failure(printed, "FAILED: [%f/%t] "),
             "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
         );
+    }
+
+    /// #5943: a step can print the word, within a line or at its start, and right
+    /// after the status line too. No failed step is then named by it.
+    #[test]
+    fn a_warning_is_no_failed_step() {
+        let failed = "FAILED: [code=1] obj/b.o\ng++ -c b.cpp -o obj/b.o\n";
+        for warning in [
+            "a.cpp:1: warning: FAILED: optional check",
+            "a.cpp:1: warning: of several lines\nFAILED: optional check",
+            "FAILED: optional check",
+            "FAILED: optional check\na.cpp:1: note: of the check",
+            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
+        ] {
+            let passed = format!("[1/2] compile a.cpp\n{warning}\n");
+            let printed = format!(
+                "{passed}[2/2] compile b.cpp\n{failed}FAILED: a note\nb.cpp:1:1: error: oops\n\
+                 ninja: build stopped: subcommand failed.\n"
+            );
+            assert_eq!(
+                first_failure(&printed, progress::DEFAULT),
+                "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops\nFAILED: a note",
+                "{warning}"
+            );
+            // Where Ninja names no step, the last lines are shown as they are.
+            let stopped = format!("{passed}ninja: error: no input");
+            assert_eq!(first_failure(&stopped, progress::DEFAULT), stopped);
+        }
+    }
+
+    /// #5943: the caller's form can have several lines, so that none is known as
+    /// a status line. The step is then named by its output alone.
+    #[test]
+    fn a_failed_step_is_found_after_an_unknown_status_line() {
+        let printed = "step 1\nof 1: compile a.cpp\nFAILED: [code=1] obj/a.o\n\
+                       g++ -c a.cpp -o obj/a.o\na.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        assert_eq!(
+            first_failure(printed, "step %f\nof %t: "),
+            "FAILED: [code=1] obj/a.o\na.cpp:1:1: error: oops"
+        );
+    }
+
+    /// Ninja before version 1.13 prints no exit code. It quotes a path in the
+    /// command alone.
+    #[test]
+    fn a_failed_step_is_named_by_its_output() {
+        for (line, command, named) in [
+            ("FAILED: obj/a.o ", "g++ -c a.cpp -o obj/a.o", true),
+            ("FAILED: [code=1] bin/a ", "g++ -o bin/a obj/a.o -lm", true),
+            (
+                "FAILED: obj/a b.o ",
+                "g++ -c 'a b.cpp' -o 'obj/a b.o'",
+                true,
+            ),
+            ("FAILED: obj/a", "g++ -c a.cpp -o obj/a.o", false),
+            ("FAILED: ", "g++ -c a.cpp -o obj/a.o", false),
+            ("note: FAILED: obj/a.o", "g++ -c a.cpp -o obj/a.o", false),
+        ] {
+            assert_eq!(super::is_failed_step(line, command), named, "{line}");
+        }
     }
 
     /// A lock that is free is taken with nothing said. One that is held is refused

@@ -1,7 +1,7 @@
 //! Signal the native test command while scripted test executables run.
 //! The tool stubs let this integration test run without the C++ SDK.
 
-#![cfg(all(feature = "nightly", any(target_os = "linux", target_os = "macos")))]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 #[path = "common/stub_tools.rs"]
