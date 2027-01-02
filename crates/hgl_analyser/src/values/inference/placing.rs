@@ -528,12 +528,22 @@ impl<'a> Typer<'a> {
             }
             (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
             (Some(ty), _) => (ty.clone(), false),
-            // TST-5 and GEN-17: form the publication type after a
-            // pack input or a reflected member type is substituted.
-            (None, Type::Trace { cell, .. })
-                if reflected_trace || pack.is_some() && names_parameter(cell) =>
-            {
-                (resolved_type(cell), true)
+            // TST-5 and GEN-17: form the publication type after a generic
+            // input, a pack input or a reflected member type is substituted.
+            // Keep open non-pack types unformed so inference can read cells.
+            (None, Type::Trace { cell, .. }) if reflected_trace || names_parameter(cell) => {
+                let resolved = resolved_type(cell);
+                if reflected_trace || pack.is_some() || whole(&resolved) {
+                    (resolved, true)
+                } else {
+                    (
+                        Type::Trace {
+                            cell: Box::new(resolved),
+                            style: None,
+                        },
+                        false,
+                    )
+                }
             }
             (None, _) => (resolved_type(pattern), false),
         };
