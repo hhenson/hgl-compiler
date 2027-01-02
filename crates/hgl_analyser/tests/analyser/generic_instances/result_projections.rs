@@ -136,7 +136,7 @@ fn wrapper<T>(const input: T) -> str {{
     let outcome = boxed(failure)
     return getattr_<{types}>(outcome, "message")
 }}
-fn admitted() -> str => wrapper(1) {finding}
+fn admitted() -> str => wrapper("s") {finding}
 "#
         );
         common::marked(&[("m.hgl", &source)]);

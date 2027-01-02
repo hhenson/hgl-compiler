@@ -342,7 +342,7 @@ fn graph_instances_read_members_of_settled_results() {
                 "    let outcome = boxed(chosen)\n",
                 "    return READ\n",
                 "}\n",
-                "fn admitted() -> str => wrapper(1)\n",
+                "fn admitted() -> str => wrapper(\"s\")\n",
             )
             .replace("READ", read),
         );

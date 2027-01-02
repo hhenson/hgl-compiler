@@ -537,7 +537,7 @@ fn read<T>(const input: T, const rows: {rows}) -> i64 {{
     let chosen = if predicate(input) {{ rows }}
     return getitem_<{types}>({operands})
 }}
-fn used(const rows: {rows}) -> i64 => read(1, rows) {finding}
+fn used(const rows: {rows}) -> i64 => read("s", rows) {finding}
 "#
         );
         marked(&[("m.hgl", &source)]);
