@@ -257,6 +257,13 @@ const fn open_ladders(lots: i64, trading: bool) -> list<list<i64>?> {
     return ladders
 }
 
+# EXPR-9: as an entry of a dictionary, such an `if` gives no type.
+const fn unnamed_ladders(lots: i64, trading: bool) -> i64 {
+    # expect-error(type, "generic.unresolved")
+    let ladders = {"a": no_rungs(), "b": if trading { [lots] } else { null }}
+    return lots
+}
+
 test a_null_arm_gives_a_call_its_type {
     assert open_ladders(3, true) == [[], [3]]
     assert open_ladders(3, false) == [[], null]
@@ -1096,6 +1103,13 @@ test value_code {
     # ERR-2, ERR-3
     let r: result<i64, error> = ok(3)
     assert r == ok(3)
+    # ERR-2, TYPE-14: the tag takes the type of `r`, and a null makes it a `?`.
+    let tagged = [r, ok(1)]
+    let sure: list<result<i64, error>> = tagged
+    assert len(sure) == 2 && sure[1] == ok(1)
+    let gapped = [r, null]
+    let maybe: list<result<i64, error>?> = gapped
+    assert maybe[1] == null
     assert counted(r, true, 7) == 3
     assert counted(lots(250), true, 7) == 0
     assert counted(lots(250), false, 7) == 7
@@ -1247,6 +1261,29 @@ fn area_or_zero(shape: atomic<Shape?>) -> f64 {
     when { return if shape != null { shape.area } else { 0.0 } }
 }
 fn round_or_zero(circle: atomic<Round?>) -> f64 => area_or_zero(circle)
+
+# TIME-9a, TYPE-9: a plain abstract input is no whole value, an atomic one is.
+struct HeldShape { shape: atomic<Shape> }
+fn hold_plain(shape: Shape) -> HeldShape {
+    inject out
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        out.shape = shape
+    }
+}
+fn recent_plain(shape: Shape) -> rolling_window<Shape, 2> {
+    when all_valid(shape) {
+        # expect-error(type, "type.mismatch")
+        return shape
+    }
+}
+fn hold_whole(shape: atomic<Shape>) -> HeldShape {
+    inject out
+    when { out.shape = shape }
+}
+fn recent_whole(shape: atomic<Shape>) -> rolling_window<Shape, 2> {
+    when { return shape }
+}
 
 # TYPE-3, EXPR-9, FN-12
 const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
@@ -1839,6 +1876,25 @@ fn recent_count(price: i64) -> i64 => len(recent(price))
 
 test a_window_sized_by_a_constant_that_a_call_gives {
     assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
+}
+
+# TYPE-25.4: two bonds of one key retain the first rate.
+struct Bond {
+    id: str
+    rate: f64
+}
+
+const fn held_rate(held: set<Bond with key {type, .id}>) -> f64 {
+    for bond in held { return bond.rate }
+    return 0.0
+}
+
+test the_first_rate_stays {
+    let low = Bond(id: "A", rate: 1.0)
+    let high = Bond(id: "A", rate: 2.0)
+    assert low != high
+    let held: set<Bond with key {type, .id}> = {low, high}
+    assert held_rate(held) == 1.0
 }
 
 # OPS-2, UNIT-13: two structs are compared field by field, the collections in them too.

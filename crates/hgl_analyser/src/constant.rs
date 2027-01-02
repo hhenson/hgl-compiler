@@ -111,8 +111,8 @@ pub(crate) use computed::{
     fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
-    closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
-    value_offer_eligible,
+    closed_requirement, compared_as, compared_operands, equal, generic_reads,
+    requirement_connective, value_offer_eligible,
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
 use given::repeats_in;
@@ -1145,6 +1145,14 @@ pub(crate) fn fit(
     // null."
     if let Type::Nullable(inner) = expected {
         if matches!(read.value, ConstantValue::Null) {
+            // TYPE-14, EXPR-5: a typed nullable holding null must still fit
+            // the expected nullable type (e.g., `str?` does not fit `i64?`).
+            if let Some(ty) = &read.ty
+                && !fits(ty, expected)
+                && !parts::inherits(non_null(ty), non_null(inner), program)
+            {
+                return Err(Fault::Mismatch(Some(Box::new(ty.clone()))));
+            }
             return Ok(ConstantValue::Null);
         }
         if **inner == Type::Scalar(Scalar::Any) && matches!(read.ty, Some(Type::Nullable(_))) {
