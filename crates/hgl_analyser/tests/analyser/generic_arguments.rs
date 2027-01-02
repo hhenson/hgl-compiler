@@ -1151,10 +1151,24 @@ const fn open_parts<T, U, N>() -> tuple<Held<tuple<T, str>, N>, Held<tuple<i64, 
 instantiate open_parts<_, _, (1, "a")>
 instantiate open_parts<_, _, ("a", "a")> #! type/type.mismatch EXPR-5
 const fn boxed_and_optional<N>() -> tuple<Held<any, N>, Held<i64?, N>>? => null
+const NONE: i64? = null
+const BAD_NONE: str? = null
 instantiate boxed_and_optional<1>
+instantiate boxed_and_optional<NONE>
 instantiate boxed_and_optional<null> #! type/type.mismatch EXPR-5
+instantiate boxed_and_optional<BAD_NONE> #! type/type.mismatch EXPR-5
+const fn optional_and_boxed<N>() -> tuple<Held<i64?, N>, Held<any, N>>? => null
+instantiate optional_and_boxed<1>, optional_and_boxed<NONE>
+instantiate optional_and_boxed<null> #! type/type.mismatch EXPR-5
 const fn boxed_optional<N>() -> tuple<Held<any?, N>, Held<i64?, N>>? => null
-instantiate boxed_optional<1>, boxed_optional<null>
+instantiate boxed_optional<1>, boxed_optional<null>, boxed_optional<NONE>
+const fn dict_open_first<M, N>() -> tuple<Held<dict<str, list<i64, M>>, N>, Held<dict<str, list<i64, 2>>, N>>? => null
+const fn dict_fixed_first<M, N>() -> tuple<Held<dict<str, list<i64, 2>>, N>, Held<dict<str, list<i64, M>>, N>>? => null
+instantiate dict_open_first<_, {"a": [1, 2]}>, dict_fixed_first<_, {"a": [1, 2]}>
+instantiate dict_open_first<_, {"a": [1]}> #! type/type.mismatch EXPR-5
+instantiate dict_fixed_first<_, {"a": [1]}> #! type/type.mismatch EXPR-5
+const fn dict_growing_and_fixed<N>() -> tuple<Held<dict<str, list<i64>>, N>, Held<dict<str, list<i64, 2>>, N>>? => null
+instantiate dict_growing_and_fixed<{"a": [1, 2]}> #! type/type.mismatch EXPR-5
 "#,
     );
 }
@@ -1200,6 +1214,32 @@ instantiate first<("a", 1, 7), _, bool> #! type/type.mismatch EXPR-5
 instantiate first<("a", 1), str> #! type/type.mismatch EXPR-5
 instantiate first<("a", 1), i64, i64> #! type/type.mismatch EXPR-5
 instantiate first<1> #! type/type.mismatch EXPR-5
+instantiate first<null> #! type/type.mismatch EXPR-5
+const fn first_opt<N, ...Ts>() -> Held<tuple<str, ...Ts>?, N>? => null
+instantiate first_opt<null>, first_opt<("a", 1)>
+const fn paired_pack<N, ...Ts>() -> Held<tuple<tuple<...Ts>, tuple<...Ts>>, N>? => null
+instantiate paired_pack<((1,), (2,))>
+instantiate paired_pack<((1,), (1, 2))> #! type/type.mismatch EXPR-5
+const fn bounded_pack<N, ...Ts{0:1}>() -> Held<tuple<str, ...Ts>, N>? => null
+instantiate bounded_pack<("a",)>, bounded_pack<("a", 1)>
+instantiate bounded_pack<("a", 1, 2)> #! type/type.mismatch EXPR-5
+struct Many<...Ts> { items: tuple<...Ts> }
+struct TaggedMany<A, ...Ts> { tag: A, items: tuple<...Ts> }
+const MANY_ONE: Many<i64> = Many(items: (1,))
+const MANY_TWO: Many<i64, str> = Many(items: (1, "a"))
+const TAGGED_GOOD: TaggedMany<str, i64> = TaggedMany(tag: "a", items: (1,))
+const TAGGED_BAD: TaggedMany<i64, str> = TaggedMany(tag: 1, items: ("a",))
+const fn many_held<N, ...Ts>() -> Held<Many<...Ts>, N>? => null
+instantiate many_held<MANY_ONE>, many_held<MANY_TWO>
+instantiate many_held<1> #! type/type.mismatch EXPR-5
+instantiate many_held<null> #! type/type.mismatch EXPR-5
+const fn many_bounded<N, ...Ts{0:1}>() -> Held<Many<...Ts>, N>? => null
+instantiate many_bounded<MANY_ONE>
+instantiate many_bounded<MANY_TWO> #! type/type.mismatch EXPR-5
+const fn tagged_held<N, ...Ts>() -> Held<TaggedMany<str, ...Ts>, N>? => null
+instantiate tagged_held<TAGGED_GOOD>
+instantiate tagged_held<TAGGED_BAD> #! type/type.mismatch EXPR-5
+instantiate tagged_held<1> #! type/type.mismatch EXPR-5
 const fn last<N, ...Ts>() -> Held<tuple<...Ts, str>, N>? => null
 instantiate last<(1, 7)> #! type/type.mismatch EXPR-5
 instantiate last<(1, 7, "a")>, last<("a",)>

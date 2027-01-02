@@ -54,6 +54,23 @@ pub fn with_core(
     parsed
 }
 
+/// Parses `text`, which starts `module m`, once and analyses it twice into one
+/// sink (ERR-9). After each reading the report with `code` is the only one,
+/// and `check` is given module `m` and the number of the reading.
+pub fn read_twice(text: &str, code: &str, mut check: impl FnMut(&hgl_analyser::Module, usize)) {
+    let mut diagnostics = Diagnostics::new();
+    let parsed = with_core(&mut SourceMap::new(), text, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for read in 1..=2 {
+        let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+        let codes: Vec<&str> = (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "read {read}: {text}");
+        check(program.module("m").expect("the module exists"), read);
+    }
+}
+
 /// [`with_core`] for a program of several files, each a name and its text,
 /// which parses. Core's files are marked as the compiler's own.
 pub fn files_with_core(

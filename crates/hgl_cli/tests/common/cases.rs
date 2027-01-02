@@ -1,6 +1,6 @@
 //! Compare CLI and SDK result rows against the cases in fixture sources.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -17,7 +17,8 @@ pub enum Suite {
     Native { integration: bool },
 }
 
-/// TST-12 to TST-15, TST-17: account for each selected case exactly once.
+/// TST-12 to TST-15, TST-17: account for each selected case exactly once, under the
+/// module and the name that the source gives it (SDOC-9).
 /// `only` names the selected files, or is empty for the entire root.
 pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -> Vec<CaseResult> {
     // UNIT-1: don't let the CLI's directory walk determine what we expect.
@@ -31,27 +32,27 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -
     let parsed = parse_program_as_written(&files, Default::default(), true).unwrap();
     let integration = matches!(suite, Suite::Native { integration: true });
     let cases: Vec<CaseResult> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    let mut expected: HashSet<_> = hgl_runner::inventory(
+    let mut expected: HashMap<_, _> = hgl_runner::inventory(
         &parsed.sources,
         &parsed.files,
         &parsed.diagnostics,
         integration,
     )
     .into_iter()
-    .map(|(kind, site)| (kind, site.place))
+    .map(|(kind, site)| ((kind, site.place.clone()), site))
     .collect();
     if !only.is_empty() {
         let selected: HashSet<_> = only.iter().map(|path| path.to_string_lossy()).collect();
-        expected.retain(|(_, place)| selected.contains(place.file.as_str()));
+        expected.retain(|(_, place), _| selected.contains(place.file.as_str()));
         for file in selected {
             assert!(
-                expected.iter().any(|(_, place)| place.file == file),
+                expected.keys().any(|(_, place)| place.file == file),
                 "no cases in {file}"
             );
         }
     }
     if matches!(suite, Suite::Rejections) {
-        expected.retain(|(kind, _)| *kind == hgl_runner::CaseKind::Rejection);
+        expected.retain(|(kind, _), _| *kind == hgl_runner::CaseKind::Rejection);
         // Count these five fixtures independently of the runner's owner
         // selection, including any case it wrongly marks as integration.
         let annotations = parsed
@@ -67,9 +68,11 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -
     for case in &cases {
         let site = &case.site;
         assert_eq!(case.outcome, Status::Passed, "{site:?}: {:?}", case.reason);
-        assert!(
-            expected.remove(&(case.kind, site.place.clone())),
-            "unexpected or duplicate case: {site:?}"
+        let written = expected.remove(&(case.kind, site.place.clone()));
+        assert_eq!(
+            written.as_ref(),
+            Some(site),
+            "unexpected, duplicate or misnamed case"
         );
     }
     assert!(expected.is_empty(), "missing cases: {expected:?}");

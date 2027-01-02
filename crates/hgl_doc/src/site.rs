@@ -232,23 +232,16 @@ fn finish_page(mut page: String) -> String {
 }
 
 fn collect_declarations<'d, 'm>(
-    program: &Program,
     declaration: &'d Declaration<'m>,
     public: bool,
     output: &mut Vec<(&'d Declaration<'m>, bool)>,
 ) {
     output.push((declaration, public));
     for candidate in &declaration.candidates {
-        // UNIT-3, UNIT-14: an application's candidate must not move a
-        // public candidate's anchor when private articles are included.
-        let visible = public
-            && program
-                .module(candidate.source.module)
-                .is_some_and(|m| !m.application);
-        collect_declarations(program, candidate, visible, output);
+        collect_declarations(candidate, public, output);
     }
     for member in &declaration.members {
-        collect_declarations(program, member, public, output);
+        collect_declarations(member, public, output);
     }
 }
 
@@ -256,12 +249,7 @@ impl<'a> Site<'a> {
     fn add_module_targets(&mut self, module: &Module<'_>, page: &'a str) {
         let mut declarations = Vec::new();
         for declaration in &module.declarations {
-            collect_declarations(
-                self.program,
-                declaration,
-                declaration.exported,
-                &mut declarations,
-            );
+            collect_declarations(declaration, declaration.exported, &mut declarations);
         }
         let mut occurrences = HashMap::<_, usize>::new();
         // Reserve public destinations first so private duplicates cannot move them.

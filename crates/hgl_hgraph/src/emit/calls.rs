@@ -158,7 +158,10 @@ impl Emitter<'_> {
         let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
-        let written = self.value_call(scope, call, &called, at);
+        let Some(described) = self.given_descriptions(call, at) else {
+            return "0".to_string();
+        };
+        let written = self.value_call(scope, call, (&called, described), at);
         self.lent(call, written)
     }
 
@@ -254,11 +257,13 @@ impl Emitter<'_> {
                 )?;
                 // OPS-14: core's comparison of two values of an abstract
                 // struct is given what the program declares for their parts.
-                match generics {
-                    [GenericArgument::Type(parent)] => {
-                        self.parent_order(name, parent, call.tests, at)
-                    }
-                    _ => Some(name),
+                if Some(module) == program.core()
+                    && declared.name == "compare_"
+                    && let [GenericArgument::Type(parent)] = generics
+                {
+                    self.parent_order(name, parent, call.tests, at)
+                } else {
+                    Some(name)
                 }
             }
             // NATIVE-7: a native of the program's own is called in its
@@ -311,14 +316,19 @@ impl Emitter<'_> {
 
     /// COLL-2, TIME-9a.3: only core's dictionary membership operation
     /// can use a checked dictionary view in place of its first argument.
-    fn structural_book(&mut self, scope: &mut Scope, call: &Call) -> Option<String> {
-        let (module, index) = call.declaration?;
-        let book = &call.arguments.get(*call.order.first()?)?.value;
-        if !matches!(book.ty, Type::Dict { .. })
-            || Some(module) != self.program.core()
-            || names::provider(self.program, self.operations, module, index)?.0
-                != "has_dict_K__V__K"
-        {
+    fn is_structural_book_call(&self, call: &Call) -> bool {
+        let Some((module, index)) = call.declaration else {
+            return false;
+        };
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "has_dict_K__V__K")
+    }
+
+    /// COLL-2, TIME-9a.3, EXPR-2: checked dictionary view for the `store`
+    /// argument of core's `has`, evaluated at its turn in argument order.
+    fn structural_book(&mut self, scope: &mut Scope, book: &Code) -> Option<String> {
+        if !matches!(book.ty, Type::Dict { .. }) {
             return None;
         }
         if let Some(local) = book.local() {
@@ -403,19 +413,23 @@ impl Emitter<'_> {
     }
 
     /// The call of `called` with the arguments of `call`, in the order that
-    /// lowering gives (EXPR-2). FN-15: the lambda completes any
-    /// writebacks before the surrounding expression receives the result.
-    fn value_call(&mut self, scope: &mut Scope, call: &Call, called: &str, at: Location) -> String {
+    /// lowering gives (EXPR-2), after the descriptions of types that a
+    /// generic native function takes (`described`). FN-15: the lambda completes
+    /// any writebacks before the surrounding expression receives the result.
+    fn value_call(
+        &mut self,
+        scope: &mut Scope,
+        call: &Call,
+        (called, described): (&str, Vec<String>),
+        at: Location,
+    ) -> String {
         let mut borrowed = self.borrowed_arguments(scope, call);
-        let called = if let Some(view) = self.structural_book(scope, call) {
-            borrowed.insert(0, view);
-            "::hglrt::structural_has"
-        } else if let Some((parameter, input, asked)) = self.input_question(scope, call) {
+        let mut called = called;
+        if let Some((parameter, input, asked)) = self.input_question(scope, call) {
             borrowed.insert(parameter, input);
-            asked
-        } else {
-            called
-        };
+            called = asked;
+        }
+        let structural_book = call.stop.is_none() && self.is_structural_book_call(call);
         let mut copied = vec![false; call.arguments.len()];
         let mut written = Vec::new();
         let bound = call
@@ -426,6 +440,15 @@ impl Emitter<'_> {
             if let Some(view) = borrowed.remove(&argument.parameter) {
                 scope.read = true;
                 scope.acted = true;
+                written.push(Held::new(view, "auto"));
+                continue;
+            }
+            if structural_book
+                && argument.parameter == 0
+                && matches!(argument.source, Source::Written)
+                && let Some(view) = self.structural_book(scope, &argument.value)
+            {
+                called = "::hglrt::structural_has";
                 written.push(Held::new(view, "auto"));
                 continue;
             }
@@ -453,10 +476,15 @@ impl Emitter<'_> {
         scope.acted = true;
         // ERR-17.3: finish even a single fallible argument before entering
         // the callee's location. Preserve lowering's copy and ordering rules.
+        let placed = self.position.is_some() && call.arguments.iter().any(|arg| arg.fails());
+        // FN-15: the view of a part is a temporary, which the `E&` of a native
+        // that writes it does not take. The whole output is a variable.
+        let lends_part = call.arguments.iter().any(|argument| {
+            matches!(argument.pass, Pass::Endpoint(lent)
+                if lent.native && lent.writes && !matches!(lent.of, Endpoint::Whole(_)))
+        });
         let hold = match call.hold(copied.contains(&true)) {
-            Hold::No if self.position.is_some() && call.arguments.iter().any(|arg| arg.fails()) => {
-                Hold::InTurn
-            }
+            Hold::No if placed || lends_part => Hold::InTurn,
             hold => hold,
         };
         // FN-18: each argument stands in its parameter's slot, those of the
@@ -471,7 +499,9 @@ impl Emitter<'_> {
                     given[index].clone()
                 }
             });
-            given.collect::<Vec<_>>().join(", ")
+            (described.iter().cloned().chain(given))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();

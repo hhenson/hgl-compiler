@@ -2,7 +2,7 @@
 //! (GEN-18b, GEN-7b).
 
 use super::{
-    Argument, Body, Callee, Checked, ConstantValue, Expr, ExprKind, body, called,
+    Argument, Body, Callee, Checked, ConstantValue, Expr, ExprKind, body, called, common,
     instance_called_by, module, walk_statements,
 };
 
@@ -835,6 +835,123 @@ fn a_body_is_checked_where_its_reference_is_not_rejected() {
          const fn e() -> i64 => via(called<2>)\n"
     ));
     assert_eq!(codes, ["type/tuple.index"], "{report}");
+}
+
+/// EXPR-7, GEN-8a.3, GEN-15, ERR-9: an `instantiate` request of a function
+/// gives the errors that a call of the same instance gives, once each, also
+/// for an index in an operand that evaluation skips, and one of an operator
+/// reports the same for the operator's `requires` (calls of an operator await
+/// #5949). Only a request without one makes an instance (#5928, #6003).
+#[test]
+fn a_request_reports_an_index_outside_a_written_tuple_as_a_call_does() {
+    let index = "type/tuple.index";
+    let unmet = "constraint/requires.unmet";
+    let none = "operator/operator.no_candidate";
+    let skipped = "m == 2 || (4, 5)[m] == 5";
+    let refuted = "m != 2 && (4, 5)[m] == 5";
+    let untold = "(4, 5)[m] == 5";
+    // This index names no parameter: its error is in the declaration.
+    let written = "m != 2 && (4, 5)[2] == 5";
+    let check_request = |declared: &str, given: &str, expected: &[&str], made: usize| {
+        let request = format!("{declared}instantiate f<{given}>\n");
+        let checked = module(&request);
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, expected, "{request}: {}", checked.report);
+        let requests = checked.modules()[0].instantiation_requests.len();
+        let made = if expected.is_empty() { made } else { 0 };
+        assert_eq!(requests, made, "{request}");
+    };
+    for (condition, given, expected) in [
+        (skipped, "2", vec![index]),
+        (skipped, "1", vec![]),
+        (skipped, "0", vec![unmet]),
+        (refuted, "2", vec![index]),
+        (refuted, "1", vec![]),
+        (untold, "2", vec![index]),
+        (written, "2", vec![index]),
+    ] {
+        let declared = format!("const fn f<const m: i64>() -> i64 requires {condition} => 1\n");
+        let call = format!("{declared}const fn e() -> i64 => f<{given}>()\n");
+        let (codes, report) = reported(&call);
+        assert_eq!(codes, expected, "{call}: {report}");
+        check_request(&declared, given, &expected, 1);
+
+        let operator_expected: Vec<_> = expected
+            .iter()
+            .map(|&code| if code == unmet { none } else { code })
+            .collect();
+        for (generics, made) in [("", 0), ("<const m: i64>", 1)] {
+            let declared = format!(
+                "operator f<const m: i64>() -> i64 requires {condition}\n\
+                 impl const fn f{generics}() -> i64 => 1\n"
+            );
+            check_request(&declared, given, &operator_expected, made);
+        }
+    }
+    for (given, expected) in [("2, str", vec![index]), ("1, str", vec![])] {
+        let declared =
+            format!("const fn f<const m: i64, ...Ps>() -> i64 requires {skipped} => 1\n");
+        let call = format!("{declared}const fn e() -> i64 => f<{given}>()\n");
+        let (codes, report) = reported(&call);
+        assert_eq!(codes, expected, "{call}: {report}");
+        check_request(&declared, given, &expected, 1);
+    }
+}
+
+/// GEN-8a.3, EXPR-7: a request that leaves a generic argument out—whether
+/// filled by a default or inferred from `requires`—is not judged, and makes
+/// no instance where that argument gives an index outside the tuple (#5928,
+/// #6003).
+#[test]
+fn a_request_with_a_default_index_outside_a_tuple_makes_no_instance() {
+    for (value, made) in [(2, 0), (1, 1)] {
+        for source in [
+            format!(
+                "const fn f<const k: i64, const m: i64 = {value}>() -> i64 \
+                 requires m == 2 || (4, 5)[m] == 5 => 1\n\
+                 instantiate f<0>\n"
+            ),
+            format!(
+                "operator f<const k: i64, const m: i64 = {value}>() -> i64 \
+                 requires m == 2 || (4, 5)[m] == 5\n\
+                 impl const fn f<const k: i64, const m: i64>() -> i64 => 1\n\
+                 instantiate f<0>\n"
+            ),
+            format!(
+                "operator f<const k: i64, const m: i64>() -> i64 \
+                 requires m == k && (m == 2 || (4, 5)[m] == 5)\n\
+                 impl const fn f<const k: i64, const m: i64>() -> i64 => 1\n\
+                 instantiate f<{value}>\n"
+            ),
+        ] {
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            let requests = &checked.modules()[0].instantiation_requests;
+            assert_eq!(requests.len(), made, "{source}: {}", checked.report);
+        }
+    }
+}
+
+/// EXPR-7, GEN-8a.3, UNIT-1: a request in an imported module is reported once,
+/// in that module (#5928).
+#[test]
+fn an_imported_request_reports_its_index_once() {
+    for (given, expected) in [(2, 1), (1, 0)] {
+        let bound = format!(
+            "module bound\n\
+             export const fn f<const m: i64>() -> i64 requires m == 2 || (4, 5)[m] == 5 => 1\n\
+             instantiate f<{given}>\n"
+        );
+        let user = "module user\nuse bound as b\nconst fn e() -> i64 => b::f<1>()\n";
+        let checked = common::check(&[("bound.hgl", &bound), ("user.hgl", user)]);
+        assert_eq!(checked.findings.len(), expected, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "type/tuple.index", "{}", checked.report);
+            assert!(finding.at.starts_with("bound.hgl:3:"), "{}", finding.at);
+        }
+    }
 }
 
 /// ERR-9: an index whose evaluation fails is no position outside the tuple.

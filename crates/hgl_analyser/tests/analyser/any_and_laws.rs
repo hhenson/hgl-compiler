@@ -4215,7 +4215,8 @@ fn a_mismatch_of_types_that_print_the_same_says_what_differs() {
 }
 
 /// EXPR-5: the same for a size that has no known value. TST-1: the size in the
-/// module's type is 2, and the call is to be accepted, which is left (#5706).
+/// module's type is 2, and the call is to be accepted, which is left: no size
+/// that a program's `getitem_` gives is worked out, in a test or outside (#5758).
 #[test]
 fn a_mismatch_over_a_size_of_no_known_value_says_so() {
     let checked = common::module(concat!(

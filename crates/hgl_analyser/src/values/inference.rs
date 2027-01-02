@@ -8,6 +8,7 @@ mod generic_values;
 mod packs;
 mod placing;
 
+pub(super) use self::generic_values::spreads;
 use self::packs::pack_bindings;
 use super::unification::{
     MayBind, bare_parameter, expanded_pack, infer, infer_allowed, infer_callback_parts,
@@ -19,7 +20,7 @@ pub(super) use super::unification::{
     settle_tuple_inputs, tuple_pack_bindings,
 };
 use crate::body::terms::{Aggregate, CoreName, Head, Operand};
-use crate::body::{Term, TokenSite};
+use crate::body::{OwnerId, Term, TokenSite};
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -49,7 +50,7 @@ use super::shared_packs::{
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::typer::LiteralCalls;
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, NoDefault, Repeated};
+use crate::constant::{Fault, NoDefault, Refused, Repeated, Unvalued};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, BinaryOperator, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -547,11 +548,11 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self, constant, index, &own, found)
+                            defaulted_argument(self, (constant, default.owner), index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
-                            if self.has_no_value(&constant.value)
+                            if self.has_no_value(&constant.value, default.owner)
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
@@ -598,10 +599,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time
     /// constant: it is not worked out, or holds a comparison whose candidate
-    /// this compiler does not evaluate.
-    fn has_no_value(&self, value: &ConstantValue) -> bool {
+    /// this compiler does not evaluate. `writer` is what writes the default.
+    fn has_no_value(&self, value: &ConstantValue, writer: OwnerId) -> bool {
+        let program = self.env.program;
+        let constants = self.constants.of_writer(program, writer);
         !crate::constant::worked_out(value)
-            || crate::constant::unsettled_comparison(value, self.env.program, &self.constants)
+            || crate::constant::unsettled_comparison(value, program, constants)
     }
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`
@@ -625,7 +628,13 @@ impl<'a> Typer<'a> {
             return Some(NoDefault::Fails);
         }
         let given = crate::constant::given_to(&own, found);
-        let known = (self.env.program, &self.constants);
+        let apart = self.constants.of_default(self.env.program, default.owner);
+        let known = (
+            self.env.program,
+            apart
+                .as_ref()
+                .unwrap_or_else(|| self.constants_at(default.view())),
+        );
         crate::constant::default_failure(
             &constant.value,
             &given,
@@ -1325,6 +1334,14 @@ impl<'a> Typer<'a> {
                         } else {
                             format!("the generic parameter `{}`", generic.name)
                         };
+                        // FN-7, GEN-8c: an argument that waited for the
+                        // declarations and holds no `type(e)`, whose operand
+                        // is checked by itself.
+                        let awaited = sources[position].filter(|node| {
+                            !loop_argument
+                                && matches!(constant.value, ConstantValue::DeferredTypeQuery(_))
+                                && !super::type_queries::holds_type_query(&node.retain())
+                        });
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
@@ -1335,7 +1352,7 @@ impl<'a> Typer<'a> {
                                 *at,
                                 sources[position],
                                 expected.as_ref(),
-                                Some(&place),
+                                awaited.is_none().then_some(place.as_str()),
                             )
                         } else {
                             self.resolve_deferred_value(
@@ -1345,10 +1362,21 @@ impl<'a> Typer<'a> {
                                 Some(&place),
                             )
                         };
-                        found[position] = Some(Argument::Constant(Constant {
+                        let resolved = Constant {
                             text: constant.text.clone(),
                             value,
-                        }));
+                        };
+                        // It is typed as any computed one is. ERR-9: what is
+                        // wrong in it is reported before that it has no value.
+                        if let Some(node) = awaited {
+                            faulty |= if matches!(resolved.value, ConstantValue::Unknown) {
+                                self.refuse_awaited(node, *at, expected.as_ref(), &place)
+                            } else {
+                                let slot = (signature, slots[position]);
+                                !self.computed_argument_fits(node, &resolved, slot)
+                            };
+                        }
+                        found[position] = Some(Argument::Constant(resolved));
                     } else {
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]
@@ -1369,31 +1397,32 @@ impl<'a> Typer<'a> {
                                 Argument::Type(self.membership_type(ty))
                             }
                             Argument::Constant(constant) => {
+                                // TST-26: by the candidates of what writes it.
+                                let constants = match sources[position] {
+                                    Some(node) => self.constants_at(node),
+                                    None => self.own_constants(),
+                                };
                                 let read = crate::constant::compared_read(
                                     crate::constant::Typed::of(constant.value.clone(), None),
                                     self.env.program,
-                                    &self.constants,
+                                    constants,
                                     super::part_equalities::compare_constants,
                                 );
-                                if read.evaluation_failed() {
-                                    faulty = true;
-                                    if self.fails_unreported(&constant.value, *at) {
-                                        let place = format!("`{}`", generic.name);
-                                        let why = crate::constant::Refused::Fails;
-                                        self.results.diagnostics.emit(why.report(*at, &place));
-                                    }
-                                }
                                 // GEN-8c, OPS-12: core's answer would be a guess.
                                 // Every `compare_` that can be evaluated here is
                                 // typed by now (`comparison_helpers`).
                                 let unsettled = crate::constant::unsettled_comparison(
                                     &read.value,
                                     self.env.program,
-                                    &self.constants,
+                                    constants,
                                 );
+                                if read.evaluation_failed() {
+                                    faulty = true;
+                                    self.report_failures(constant, &generic.name, *at);
+                                }
                                 if unsettled {
                                     faulty = true;
-                                    let why = crate::constant::Refused::NoConstant(
+                                    let why = Refused::NoConstant(
                                         "this compiler does not work out its value",
                                     );
                                     let place = format!("`{}`", generic.name);
@@ -1429,6 +1458,38 @@ impl<'a> Typer<'a> {
         }
         self.give_struct_fields(generics, &mut found);
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-8, ERR-9: reports why evaluating `constant`, which a call gives its
+    /// generic value parameter `name` at `at`, fails. Each member or key that
+    /// it repeats is reported as that (EXPR-9), and then any other failure. In
+    /// an instance, the call that makes it can find the same repeat
+    /// (`argument_fails`): what puts both at that call tells it once
+    /// ([`repeat_told`](crate::constant::repeat_told)).
+    fn report_failures(&mut self, constant: &Constant, name: &str, at: Location) {
+        let place = format!("`{name}`");
+        let reports = self.results.diagnostics.as_slice();
+        let repeats = crate::constant::unreported_repeats(
+            &constant.value,
+            (self.env.program, &self.constants),
+            Some(super::part_equalities::compare_constants),
+            &|repeated| repeated.reported_in(reports, at),
+        );
+        for repeated in repeats {
+            let repeats = Unvalued::Repeats(repeated);
+            let (code, why) = repeats.for_a_call();
+            let message = format!(
+                "{place} is a generic value parameter, and what it is given, `{}`, {why}",
+                constant.text
+            );
+            let report = error(Category::Type, code, at, message, "GEN-8");
+            self.results.diagnostics.emit(repeats.placed_in(report));
+        }
+        if self.fails_unreported(&constant.value, at) {
+            self.results
+                .diagnostics
+                .emit(Refused::Fails.report(at, &place));
+        }
     }
 
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
@@ -1469,7 +1530,7 @@ impl<'a> Typer<'a> {
         let reports = self.results.diagnostics.as_slice();
         crate::constant::fails_beside_repeats(
             value,
-            (self.env.program, &self.constants),
+            (self.env.program, self.own_constants()),
             Some(super::part_equalities::compare_constants),
             &|repeated| repeated.reported_in(reports, at),
         )
@@ -1495,10 +1556,27 @@ impl<'a> Typer<'a> {
         }
         let node = node.retain();
         let read = self.computed_constant(&node, None);
-        if let Some(why) = self.not_constant(&read, node.view(), None) {
-            let name = format!("`{}`", signature.generics[slot].name);
-            self.results.diagnostics.emit(why.report(at, &name));
+        let Some(why) = self.not_constant(&read, node.view(), None) else {
+            return;
+        };
+        let name = &signature.generics[slot].name;
+        if matches!(why, Refused::Fails) {
+            // A repeat is told from the operations, before they are reduced.
+            let read = self.uncompared_value(node.view());
+            let value = read.map_or(ConstantValue::Unevaluated, |read| read.value);
+            let unvalued = crate::constant::unvalued_when_given(
+                &value,
+                &|_| None,
+                (self.env.program, &self.constants),
+                Some(super::part_equalities::compare_constants),
+            );
+            if matches!(unvalued, Some(Unvalued::Repeats(_))) {
+                let text = constant.text.clone();
+                return self.report_failures(&Constant { text, value }, name, at);
+            }
         }
+        let report = why.report(at, &format!("`{name}`"));
+        self.results.diagnostics.emit(report);
     }
 
     /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
@@ -4818,10 +4896,12 @@ pub(super) fn unsaid() -> Constant {
 /// parameter before its own, `<const N: i64 = 1, const M: i64 = N>`, is
 /// of what the call gives that one. `None` for one that names its own,
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
-/// call rejects when it leaves a generic parameter unresolved".
+/// call rejects when it leaves a generic parameter unresolved". A comparison
+/// in it is worked out by the candidates that `writer`, the declaration that
+/// writes the default, sees (GEN-2d.8, TST-1, TST-26).
 pub(super) fn defaulted_argument(
     typer: &Typer<'_>,
-    mut constant: Constant,
+    (mut constant, writer): (Constant, OwnerId),
     index: usize,
     own: &[Location],
     found: &[Option<Argument>],
@@ -4843,9 +4923,14 @@ pub(super) fn defaulted_argument(
         .zip(found)
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
-    constant.value = typer.env.program.specialize_constant(
+    let program = typer.env.program;
+    let apart = typer.constants.of_default(program, writer);
+    let constants = apart
+        .as_ref()
+        .unwrap_or_else(|| typer.constants.of_writer(program, writer));
+    constant.value = program.specialize_constant(
         Some(crate::values::part_equalities::compare_constants),
-        &typer.constants,
+        constants,
         &constant.value,
         &map,
     );

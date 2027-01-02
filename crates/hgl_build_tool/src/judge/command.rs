@@ -13,7 +13,7 @@ use super::{
     Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases, pending_of, recorded,
 };
 use crate::Result;
-use crate::core_gate::{Sources, exit_code, inventory_problems, run_tests, sources};
+use crate::core_gate::{Sources, checked_sources, exit_code, problems_in, run_tests, sources};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -58,6 +58,10 @@ impl Options {
             .selected(self.folder.as_deref())
             .map_err(Unreadable)?;
         self.check_places(&layout)?;
+        // Asked before anything runs, and of each folder again after its run.
+        for folder in &folders {
+            self.sources_inside(folder)?;
+        }
         if self.write_expected {
             // Another target would be held to what it gave itself.
             if self.target != REFERENCE.word() {
@@ -116,6 +120,33 @@ impl Options {
             }
         }
         Ok(())
+    }
+
+    /// The sources of `folder`. Refuses a root, or a link below it, that leads
+    /// outside the workspace: a source there is not part of the commit, so a
+    /// result that rests on it says nothing about the commit. `hgl` follows such
+    /// a link.
+    fn sources_inside(&self, folder: &Folder) -> Result<Sources> {
+        let wrong = |error: String| Unreadable(format!("{}: {error}", folder.name));
+        let canonical = |path: &Path| {
+            path.canonicalize()
+                .map_err(|error| wrong(format!("{}: {error}", path.display())))
+        };
+        let workspace = canonical(&self.root)?;
+        let root = self.root.join(&folder.root);
+        // The walk follows its root without a check, so each walk needs this one.
+        inside(&self.root, &root).map_err(wrong)?;
+        let found = checked_sources(&root, |link| {
+            if canonical(link)?.starts_with(&workspace) {
+                return Ok(());
+            }
+            let link = link.display();
+            Err(wrong(format!("the link {link} leads outside the workspace")).into())
+        });
+        found.map_err(|error| match error.is::<Unreadable>() {
+            true => error,
+            false => wrong(error.to_string()).into(),
+        })
     }
 
     /// Writes the expected records, and none unless every folder gives one and
@@ -241,7 +272,10 @@ impl Options {
         // A record that is none is no fault of a case, whatever is done with it.
         recorded(&ran.record).map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
         // TST-14: a case that the run does not report is no pass.
-        let mut problems = inventory_problems(&directory, &ran.results)?;
+        // A link may have changed while the compiler ran, so each is checked as
+        // it is now, and the cases are those of the files found by that walk.
+        let found = self.sources_inside(folder)?;
+        let mut problems = problems_in(&found.files, &ran.results)?;
         if ran.results.is_empty() {
             problems.push(format!("{}: has no case", folder.name));
         }

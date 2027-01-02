@@ -112,19 +112,163 @@ const fn total() -> i64 => TOTAL + STEP
     assert!(!text.contains("fn STEP("), "{text}");
 }
 
-/// What is left is named where it stands: a field that takes its default.
+/// What is left is named where it stands: a property of a value with a zone.
 #[test]
 fn every_other_form_of_an_ordinary_value_is_named() {
     let (_, said) = module(
         "module m
-struct Point {
-    x: i64
-    y: i64 = 2
-}
-const fn point() -> Point => Point(x: 1)
+const fn year() -> i64 => (@2026-09-03T00:30+01:00[Europe/London]).year
 ",
     );
-    assert_eq!(said, ["6: a `Typed` expression"]);
+    assert_eq!(said, ["2: a part of a value of the type `zoned_datetime`"]);
+}
+
+/// TYPE-5, EXPR-2, UNIT-7: the written fields are evaluated first, in the order written, and
+/// then the default or the null of each other field, in the order of the fields.
+#[test]
+fn a_construction_takes_its_defaults() {
+    let (text, said) = module(
+        "module m
+const fn note() -> i64 => 7
+struct Quote {
+    a: i64 = note()
+    b: str?
+    c: f64
+    d: f64 = 2
+}
+struct Box<T> {
+    value: T
+    more: list<T> = []
+}
+const fn quote(x: f64) -> Quote => Quote(d: x, c: x + 1.0)
+const fn short(x: f64) -> Quote => Quote(c: x)
+const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let temp6: f64 = x; let temp5: f64 = ",
+            "let temp3: i64 = { crate::note()? }; \
+             let temp4: ::std::option::Option<::hgl_engine::types::Str> = None::<",
+            "let temp6: f64 = (2_i64 as f64); ",
+            "let temp4: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::new(); ",
+        ],
+    );
+}
+
+/// TYPE-5, CTRL-10, FN-14: a default can be a block. One that makes other structs is written out
+/// with their defaults, up to a count, also where a function written in place makes them. A
+/// field that is null because it has no default is none of them.
+#[test]
+fn a_default_is_written_out_up_to_a_count() {
+    for (before, after) in [("", ""), ("(fn(v: i64) => ", ")(1)")] {
+        let mut source = String::from(
+            "module m
+struct A0 {
+    x: i64 = {
+        let half = 2
+        half + 1
+    }
+    note: str?
+}
+",
+        );
+        for step in 1..=14 {
+            let of = step - 1;
+            source +=
+                &format!("struct A{step} {{ x: i64 = {before}A{of}().x + A{of}().x{after} }}\n");
+        }
+        let (text, said) = module(&format!("{source}const fn short() -> i64 => A2().x\n"));
+        assert_eq!(said, [""; 0]);
+        assert_eq!(text.matches("let half: i64 = 2_i64;").count(), 4, "{text}");
+        // 1023 defaults, and 512 fields that are null.
+        let (_, said) = module(&format!("{source}const fn most() -> i64 => A9().x\n"));
+        assert_eq!(said, [""; 0]);
+        let (_, said) = module(&format!("{source}const fn long() -> i64 => A14().x\n"));
+        let reason = crate::reasons::NESTED_DEFAULTS.text;
+        assert!(
+            matches!(said.as_slice(), [one] if one.ends_with(reason)),
+            "{said:?}"
+        );
+    }
+}
+
+/// ERR-5: as for a default of a parameter, it is not settled who gets the failure of a
+/// default where the function around it gives a `result`.
+#[test]
+fn a_field_default_that_raises_is_named_in_a_function_of_a_result() {
+    let (_, said) = module(
+        "module m
+const fn got() -> result<i64, error> => ok(1)
+struct Read { value: i64 = got() }
+const fn plain() -> i64 => Read().value
+const fn checked() -> result<i64, error> => ok(Read().value)
+",
+    );
+    let reason = crate::reasons::RAISING_DEFAULT.text;
+    assert_eq!(said, [format!("3: {reason}")]);
+}
+
+/// EXPR-17, CTRL-12, CTRL-17, TYPE-10: a list made by a loop walks as a `for` does, and has
+/// room for the passes that a type says.
+#[test]
+fn a_list_is_made_by_a_loop() {
+    let (text, said) = module(
+        "module m
+const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
+const fn three(by: f64) -> list<f64, 3> => [for i in 0..<3: by]
+const fn four() -> list<i64> => [for i in 0..<4: i]
+const fn held(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
+const fn rows(s: set<i64>) -> list<list<i64>> => [for x in s: [for i in 0..<x: i]]
+fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let mut temp101: ::std::vec::Vec<i64> = ::std::vec::Vec::new();\n",
+            "for i in (0_i64)..(n) {\n",
+            "::std::vec::Vec<f64> = ::std::vec::Vec::with_capacity(3);\n",
+            "let temp3: f64 = by;\n",
+            "::std::vec::Vec<i64> = ::std::vec::Vec::with_capacity(4);\n",
+            "for (k, v) in (d.clone()) {\n",
+            "let temp3: ::std::vec::Vec<i64> = {\n",
+            "temp101.push(temp3);\n",
+            "::hgl_engine::composite::row::<i64, 2>(&{\n",
+        ],
+    );
+}
+
+/// IDX-8, TYPE-7, TYPE-24: a property of a scalar, and a member by its number or its name.
+#[test]
+fn a_property_and_a_member_from_a_value_are_written() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell = 7 }
+const fn year(d: date) -> i64 => d.year
+const fn hour(d: datetime) -> i64 => d.hour
+const fn whole(b: bytes) -> bool => b.is_contiguous
+const fn numbered(n: i64) -> Side => Side(n)
+const fn named(n: str) -> Side => Side(n)
+fn day(d: date) -> i64 { when { return d.day } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "{ let temp3 = &d; i64::from(temp3.parts().0) }",
+            "temp3.time().micros().div_euclid(3_600_000_000).rem_euclid(24)",
+            "{ let _ = &b; true }",
+            "4_i64 => Some(",
+            "match temp3.as_str() { \"buy\" => Some(",
+            "no member of the enum is numbered {temp3}",
+            "\"enum.no_member\"",
+        ],
+    );
 }
 
 /// UNIT-13, CTRL-10: the statements of a block in an initializer are written.
@@ -247,13 +391,9 @@ fn a_function_that_is_left_out_makes_no_circle() {
         let head = "module grades\nuse lower::{same}\n";
         GRADES.replacen("module grades\n", head, 1) + more
     };
-    // A field that takes its default is not written.
-    let unwritten = "struct Point {
-    x: i64
-    y: i64 = 2
-}
-const fn point() -> Point => Point(x: 1)
-const fn helper() -> bool => same(1, 1) && point().x == 1
+    // A function that takes a value with a zone is not written.
+    let unwritten = "const fn year(at: zoned_datetime) -> i64 => at.year
+const fn helper(at: zoned_datetime) -> bool => same(1, 1) && year(at) == 2026
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
     for (more, used) in [(unwritten, true), (helper, false)] {

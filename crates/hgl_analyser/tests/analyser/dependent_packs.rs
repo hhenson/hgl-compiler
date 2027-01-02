@@ -1206,7 +1206,7 @@ const fn called() -> f64 => shared(sub, {arguments})"
 
 /// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
 /// knows is checked at the input it stands at, in whatever order the call
-/// writes the names. The pack has the callback's order too.
+/// writes the names.
 #[test]
 fn a_forwarded_tail_is_checked_at_its_own_input() {
     let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
@@ -1234,21 +1234,191 @@ fn a_forwarded_tail_is_checked_at_its_own_input() {
             );
         }
     }
-    let ordered = "const fn rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>> => []
-const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true";
-    for arguments in ["a: 1.0, tail: xs[0]", "tail: xs[0], a: 1.0"] {
-        let checked = module(&format!(
-            "{ordered}
-export const fn probe{parameters} -> bool {{
+}
+
+/// FN-8b, GEN-17 (#5544, #5830): the pack has the order of the callback's
+/// inputs in the result, for a function and for an operator, in whatever order
+/// the call writes the names.
+#[test]
+fn a_forwarded_pack_has_the_callbacks_order_in_the_result() {
+    let signature =
+        "rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>>";
+    for declarations in [
+        format!("const fn {signature} => []"),
+        format!("operator {signature}\nimpl const fn {signature} => []"),
+    ] {
+        for (width, arguments) in [
+            (1, "a: 1.0, tail: xs[0]"),
+            (1, "tail: xs[0], a: 1.0"),
+            (1, "tail: xs[0], a: 1"),
+            (2, "a: 1.0, next: xs[0], last: xs[1]"),
+            (2, "next: xs[0], a: 1.0, last: xs[1]"),
+            (2, "next: xs[0], last: xs[1], a: 1.0"),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true
+export const fn probe<...Us{{{width}}}>(g: const fn(a: f64, ...{{Us}}) -> bool, xs: tuple<...Us>) -> bool {{
     let rows = rows_of(g, {arguments})
     return starts_with_a(rows)
 }}"
-        ));
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, GEN-17a (#5994): the first callback alone names the inputs of a pack,
+/// so the names of a second one change no argument's place. Its types still hold.
+#[test]
+fn a_second_callback_does_not_name_the_inputs() {
+    let signature = "rows_of<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>>";
+    for declarations in [
+        format!("const fn {signature} => []"),
+        format!("operator {signature}\nimpl const fn {signature} => []"),
+    ] {
+        for (second, arguments, admitted) in [
+            ("x: str", "label: \"opening\", amount: rest[0]", true),
+            ("x: str", "amount: rest[0], label: \"opening\"", true),
+            // The second names its first input as the call names the tail.
+            ("amount: str", "label: \"opening\", amount: rest[0]", true),
+            ("amount: str", "amount: rest[0], label: \"opening\"", true),
+            ("x: str", "amount: \"opening\", label: rest[0]", false),
+            ("x: i64", "amount: rest[0], label: \"opening\"", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+const fn starts_with_text<...Vs>(rows: list<tuple<str, ...Vs>>) -> bool => true
+export const fn probe<...Us{{1}}>(
+    check: const fn(label: str, ...{{Us}}) -> bool,
+    other: const fn({second}, ...{{Us}}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {{
+    let rows = rows_of(check, other, {arguments})
+    return starts_with_text(rows)
+}}"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{second}; {arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, EXPR-5, GEN-10b.5 (#5830): an `any` binds from the first match in the
+/// order of the callback's inputs, so `.buy` is a `Side` in whatever order the
+/// call writes the names.
+#[test]
+fn a_requirement_binds_from_a_pack_in_the_callbacks_order() {
+    let signature = "check_it<U, ...Ps>(f: const fn(...{Ps}) -> bool, tag: U, xs: ...{Ps}) -> bool";
+    let condition = "requires any T in types(Ps) { T == U }";
+    for declarations in [
+        format!("const fn {signature} {condition} => true"),
+        format!("operator {signature}\nimpl const fn {signature} {condition} => true"),
+    ] {
+        for (arguments, admitted) in [
+            (".buy, a: Side.sell, b: 1", true),
+            (".buy, b: 1, a: Side.sell", true),
+            (".other, a: Side.sell, b: 1", false),
+            (".other, b: 1, a: Side.sell", false),
+        ] {
+            let checked = module(&format!(
+                "enum Side {{ buy, sell }}
+const fn cb(a: Side, b: i64) -> bool => true
+{declarations}
+const fn probe() -> bool => check_it(cb, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, GEN-17 (#5830, #6023): a call gives each fixed input of a callback
+/// that forwards the caller's pack, by its name — both directly and after a
+/// spread expands in an instance. One it leaves out is reported alone, whatever
+/// the count and the types of the others are.
+#[test]
+fn a_call_gives_each_fixed_input_of_a_forwarding_callback() {
+    let check_missing = |source: &str, code: Option<&str>| {
+        let checked = module(source);
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, Vec::from_iter(code), "{source}\n{}", checked.report);
         assert!(
-            checked.findings.is_empty(),
-            "{arguments}: {}",
+            code.is_none() || checked.report.contains("given no `a`"),
+            "{}",
             checked.report
         );
+    };
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (stated, arguments, code) in [
+            (true, "a: 1, tail: 2", None),
+            (true, "tail: 2, a: 1", None),
+            (true, "tail: 2", Some("type/argument.missing")),
+            (true, "c: 1, tail: 2", Some("type/argument.missing")),
+            (true, "c: 1.5, tail: 2", Some("type/argument.missing")),
+            (true, "tail: 2, c: 1.5", Some("type/argument.missing")),
+            (false, "c: 1.5, tail: 2", Some("type/argument.missing")),
+        ] {
+            let condition = if stated {
+                " requires tuple<...Us> == tuple<i64>"
+            } else {
+                ""
+            };
+            check_missing(
+                &format!(
+                    "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool{condition} => sample(g, {arguments})"
+                ),
+                code,
+            );
+        }
+        // `a` is given, and `c` stands in the tail, which takes an `i64`.
+        let checked = module(&format!(
+            "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, c: 1.5, a: 1)"
+        ));
+        assert!(!checked.findings.is_empty(), "{declarations}");
+        assert!(
+            !checked.report.contains("argument.missing"),
+            "{}",
+            checked.report
+        );
+        // Once a spread expands in an instance, functions and operators check
+        // missing fixed callback inputs alike.
+        let forwarded = format!(
+            "const fn cb(a: f64, b: i64) -> bool => a > 0.0\n\
+             {declarations}\n\
+             const fn forward<...Vs, ...Ks>(g: const fn(a: f64, ...{{Vs}}) -> bool, args: ...{{Ks}}) -> bool => sample(g, ...args)\n"
+        );
+        for (arguments, code) in [
+            ("c: 1.5, b: 2", Some("type/argument.missing")),
+            ("a: 1.5, b: 2", None),
+        ] {
+            check_missing(
+                &format!(
+                    "{forwarded}const fn probe_spread() -> bool => forward(cb, {arguments})\n"
+                ),
+                code,
+            );
+        }
     }
 }
 
