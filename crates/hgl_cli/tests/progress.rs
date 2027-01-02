@@ -391,7 +391,7 @@ fn the_no_application_assertion_allows_only_updates_inside_their_phase() {
 fn a_first_stop_takes_the_place_of_the_live_line() {
     use common::heard::wait_until;
     use std::fs::{self, File};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     const REDRAW: &str = "\r\x1b[2K";
     const STOPPING: &str = "hgl: stopping when the native tool has ended";
@@ -400,11 +400,12 @@ fn a_first_stop_takes_the_place_of_the_live_line() {
     stub_tools::tools(&root);
     write(&root, "src/a.hgl", "module a\ntest holds { assert true }\n");
     let (held, stderr) = (root.join("ninja"), root.join("stderr"));
+    let stdout = root.join("stdout");
     let mut hgl = stub_tools::command(&root)
         .env(PROGRESS, "live")
         .env("NINJA_HELD", &held)
         .env_remove("NINJA_STATUS")
-        .stdout(Stdio::null())
+        .stdout(File::create(&stdout).unwrap())
         .stderr(File::create(&stderr).unwrap())
         .spawn()
         .unwrap();
@@ -431,7 +432,12 @@ fn a_first_stop_takes_the_place_of_the_live_line() {
     }
     let status = hgl.wait().unwrap();
     let said = said();
-    assert!(live, "a live line is drawn while Ninja runs: {said:?}");
+    // Why a build did not get as far as Ninja is in the results.
+    let results = fs::read_to_string(&stdout).unwrap();
+    assert!(
+        live,
+        "a live line is drawn while Ninja runs: {said:?}\n{results}"
+    );
     assert!(counted, "hgl counted the stop: {said:?}");
     assert!(ended && !status.success(), "{status}: {said:?}");
     let (before, _) = said.split_once(STOPPING).unwrap();

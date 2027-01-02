@@ -31,6 +31,8 @@ pub fn tools(root: &Path) {
         "cmake",
         r#"#!/bin/sh
 set -e
+# The driver takes a digest of the installed runtime library: here it is empty.
+if [ "$1" = --install ]; then mkdir "${2%-build}"; fi
 case "$4" in
     */probe-build)
         cd "$4/.cmake/api/v1"

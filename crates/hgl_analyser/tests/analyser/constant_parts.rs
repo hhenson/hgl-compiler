@@ -2085,6 +2085,25 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .replace("{chosen(X): 1, -1: 2}", "{chosen(X), -1}");
     assert_eq!(found(&members), ["30 type/set.duplicate_member"]);
     assert_eq!(found(&members.replace("x == x", "x != x")), [""; 0]);
+    // ERR-9, EXPR-9: each pair of one set or dictionary has its report.
+    let other = "const fn other(x: Settings) -> i64 => if x == x { -2 } else { 2 }";
+    for (text, one, two, code) in [
+        (
+            &members,
+            "{chosen(X), -1}",
+            "{chosen(X), -1, other(X), -2}",
+            "30 type/set.duplicate_member",
+        ),
+        (
+            &keys,
+            "{chosen(X): 1, -1: 2}",
+            "{chosen(X): 1, -1: 2, other(X): 3, -2: 4}",
+            "30 type/dict.duplicate_key",
+        ),
+    ] {
+        let pairs = format!("{}{other}\n", text.replace(one, two));
+        assert_eq!(found(&pairs), [code, code], "{}", case(&pairs).report);
+    }
     // ERR-9, CTRL-10: another fault in the argument, the type of the value
     // that the `if` does not take, hides no failure of the instance. The key
     // that waits for `X` has the body read again there.
