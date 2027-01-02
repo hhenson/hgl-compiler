@@ -22,11 +22,13 @@ use hgl_diagnostics::Location;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::unification::{bare_parameter, infer};
-use crate::declared::{names_parameter, same_type, substitute_with_members};
+use crate::declared::{
+    MemberTypes, names_parameter, same_type, substitute_with_members, types_may_meet,
+};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
-use crate::program::{Binding, Declaration, Program, WitnessAllowance};
+use crate::program::{Binding, Declaration, Program, WitnessAllowance, WitnessPaths};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type,
 };
@@ -559,7 +561,7 @@ impl Witnesses<'_, '_> {
             .get()
             .is_none()
             .then(|| WitnessAllowance::enter(self.program));
-        if self.program.witness_paths.get() == Some(0) {
+        if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
             return false;
         }
         let mut chosen = found.to_vec();
@@ -604,7 +606,7 @@ impl Witnesses<'_, '_> {
             );
             // Never publish a prefix winner or turn exhaustion into
             // proof that the requirement is false.
-            if self.program.witness_paths.get() == Some(0) {
+            if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
                 return false;
             }
             offered |= progress;
@@ -1658,6 +1660,44 @@ fn first_possible_alternative(
     }
 }
 
+/// GEN-3, GEN-8d: the alternatives of the membership `relation` that admit
+/// its subject, or still may, with the arguments in `found` of the operator's
+/// or function's `generics` in place. `None` where the subject is open. With
+/// `T in {i64, U}` and a `T` that is `i64`, both are left while `U` is open.
+pub(super) fn admitting_alternatives(
+    program: &Program,
+    relation: &SourceUse,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Option<Vec<SourceUse>> {
+    let (subject, set) = relation.predicate_pair()?;
+    if relation.predicate() != Some(Predicate::Membership) || !set.constraint_set() {
+        return None;
+    }
+    let sequences = trial_packs(generics, &[], found);
+    let packs = PackTypes::new(generics, &sequences);
+    let read = type_reader(program, generics, &packs, &[], found);
+    let subject = read(&subject)?;
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    if !known_type(&subject) || super::inference::mentions(&subject, &own) {
+        return None;
+    }
+    let mut admitting = Vec::new();
+    for part in set.parts() {
+        let ty = read(&part)?;
+        // TYPE-9, TYPE-16: a type that is still open can take another form.
+        let apart = if names_parameter(&subject) || names_parameter(&ty) {
+            !types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
+        } else {
+            same_type(&subject, &ty) == Some(false)
+        };
+        if !apart {
+            admitting.push(part);
+        }
+    }
+    Some(admitting)
+}
+
 /// GEN-10b.2: a set of types can offer a binding only for a
 /// parameter named by every alternative, in the written condition.
 pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Location) -> bool {
@@ -1901,7 +1941,7 @@ fn only_one_complete_joint_witness_is_tested() {
             );
             assert!(!rejected);
             assert_eq!(built.get(), 2);
-            assert_eq!(program.witness_paths.get(), Some(0));
+            assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
             assert!(limited.iter().all(Option::is_none));
             drop(call);
             continue;
@@ -2319,7 +2359,7 @@ fn last_slot_filters_spend_the_witness_allowance() {
     assert_eq!(inputs.into_inner(), [Scalar::I64, Scalar::Str]);
     assert!(!rejected);
     assert!(found.iter().all(Option::is_none));
-    assert_eq!(program.witness_paths.get(), Some(0));
+    assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
 }
 
 /// GEN-10b, ERR-9: even a valid third offer is beyond the limit.

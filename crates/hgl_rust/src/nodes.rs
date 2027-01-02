@@ -3,18 +3,21 @@
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
 
+use std::cell::Cell;
 use std::fmt::{Display, Write as _};
+use std::rc::Rc;
 
-use hgl_analyser::hir::{LocalId, Stmt};
+use hgl_analyser::hir::{Expr, LocalId, Stmt};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
-use hgl_lower::code::Propagation;
+use hgl_lower::code::{MOST_DEFAULTS, Propagation};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
+use hgl_lower::runs::Compared;
 
-use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
+use crate::composites::{self, Shape, nullable_shape, port_type};
+use crate::graphs::{self, Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -31,9 +34,11 @@ mod functions;
 mod keyed;
 mod lists;
 mod moves;
+mod nullables;
 mod ordinary;
 mod outcomes;
 mod parts;
+mod references;
 mod repr;
 mod settings;
 mod sources;
@@ -44,10 +49,11 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
-    test_code,
+    Code, boolean_equality, comparing, constant, expression, fitted, function, in_graph,
+    statements_in_graph, test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
+use references::FOLLOWS;
 pub(crate) use settings::{Setting, setting};
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
@@ -130,12 +136,14 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        defaults: Default::default(),
         within: capabilities::Within::Handler,
         wiring: false,
         cycle: Cycle::None,
         leaves: "Ok(())",
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
+        followed: Vec::new(),
     };
     let mut parameters = vec![String::new(); signature.parameters.len()];
     let mut settings = Vec::new();
@@ -161,9 +169,6 @@ pub(crate) fn write(
     for (slot, input) in node.inputs.iter().enumerate() {
         let parameter = &signature.parameters[input.local];
         let name = &parameter.name;
-        if input.reference {
-            writer.decline(parameter.at, format_args!("the `ref` input `{name}`"));
-        }
         if !input.reads.is_empty() {
             writer.decline(
                 parameter.at,
@@ -175,7 +180,11 @@ pub(crate) fn write(
         } else if !input.active {
             passive |= 1 << slot;
         }
-        let port = writer.input(input, parameter.at, &format!("input `{name}`"));
+        let port = if input.reference {
+            writer.reference_input(input, parameter.at)
+        } else {
+            writer.input(input, parameter.at, &format!("input `{name}`"))
+        };
         let name = &writer.locals[input.local];
         parameters[input.local] = format!("{name}: {}", port.parameter);
         if let Some(wires) = port.apart {
@@ -183,6 +192,20 @@ pub(crate) fn write(
         }
         endpoints.extend(port.endpoints);
         inputs.push(port.ty);
+    }
+    // FN-16. They read the connections of the inputs, so they are no endpoints of their own.
+    writer.followed = writer.follow(node);
+    for followed in std::mem::take(&mut writer.followed) {
+        if inputs.len() == MOST_INPUTS {
+            let what =
+                "a node with more than twelve inputs, those that it designates counted again";
+            writer.decline(followed.at, what);
+        }
+        if followed.keyed && inputs.len() < MOST_INPUTS {
+            passive |= 1 << inputs.len();
+        }
+        inputs.push(followed.ty.clone());
+        writer.followed.push(followed);
     }
     // FN-20, ERR-17.3. The place of the call, for a check that is false.
     let placed = takes_its_call(node);
@@ -206,13 +229,31 @@ pub(crate) fn write(
             || matches!(node.output.as_ref().map(|out| &out.ty), Some(Type::RollingWindow {value, ..}) if scalar_type(value).is_none()));
     // What gives the connection of a result that has parts, from its output.
     let mut joined = None;
-    let (output, result, sink, end) = match &node.output {
-        Some(output) if output.reference => return Piece::left_out(node.at, "a `ref` result"),
+    let (output, result, sink, follow) = match &node.output {
+        // FN-16. To whoever reads it, it is a connection of what it designates.
+        Some(output) if output.reference => {
+            let to = writer.reference_result(&output.ty, node.at);
+            let follow = "wiring.follow(temp0)".to_owned();
+            (
+                format!("::hgl_engine::Ref<{to}>"),
+                format!(" -> Wire<{to}>"),
+                "",
+                Some(follow),
+            )
+        }
         Some(output) if let Some(shape) = Shape::of(lowered.program, &output.ty) => {
             let [wire, made] = writer.result_parts(&output.ty, &shape, node.at);
             joined = Some(made);
             let places = format!("{}::InPlace<{}>", composites::PATH, shape.places());
-            (places, format!(" -> {wire}"), "", "")
+            (places, format!(" -> {wire}"), "", None)
+        }
+        // TYPE-9. A nullable struct has a leaf for the null before its parts.
+        Some(output) if let Some(shape) = nullable_shape(lowered.program, &output.ty) => {
+            let made = graphs::put_together(lowered, names, module, ("temp0", &output.ty, node.at));
+            joined = Some(writer.piece.expression(made));
+            let places = composites::or_null(&shape.places());
+            let places = format!("{}::InPlace<{places}>", composites::PATH);
+            (places, format!(" -> {}", graphs::STRUCT_WIRE), "", None)
         }
         Some(output) => {
             let wire = writer.port(&output.ty, node.at, "result");
@@ -222,15 +263,16 @@ pub(crate) fn write(
                 Some(window) if window.timed() && !inline_time => window.element.to_owned(),
                 _ => wire.clone(),
             };
-            (output, format!(" -> Wire<{wire}>"), "", "")
+            (output, format!(" -> Wire<{wire}>"), "", None)
         }
         None => (
             "()".to_owned(),
             String::new(),
             "        const SINK: bool = true;\n",
-            ";",
+            None,
         ),
     };
+    let end = if node.output.is_none() { ";" } else { "" };
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
@@ -246,7 +288,13 @@ pub(crate) fn write(
     writer.refuse_capabilities(node, instance);
     writer.clears = writer.clears_output();
     let body = writer.handlers();
-    let edited = writer.edited();
+    // How many leaves the one evaluation of a result with parts has.
+    let edited = match writer.edited() {
+        Some(shape) => Some(shape.leaves().len()),
+        None => writer
+            .gives_null_shape()
+            .map(|shape| 1 + shape.leaves().len()),
+    };
     // FMT-9. Only a text that asks for it reads the time.
     let timed = writer.cycle == Cycle::Read;
     let context = if edited.is_some() || timed || !node.injected.is_empty() {
@@ -256,6 +304,10 @@ pub(crate) fn write(
     };
     let mut cells = writer.cells();
     writer.run_fields(node, &mut cells);
+    if writer.keeps_path() {
+        let _ = write!(cells.fields, " {FOLLOWS}: i64,");
+        let _ = write!(cells.names, " {FOLLOWS}: 0,");
+    }
     let marks = writer.run_marks(node);
     let entry = writer.run_entry(node, "temp2", edited.is_some());
     let mut wakes = String::new();
@@ -310,7 +362,10 @@ pub(crate) fn write(
     );
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let input_types = tuple(inputs.into_iter());
-    let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
+    let declared_names = || node.inputs.iter().map(|input| &writer.locals[input.local]);
+    let followed = || writer.followed.iter();
+    let input_names = tuple(declared_names().chain(followed().map(|followed| &followed.name)));
+    let input_wires = tuple(declared_names().chain(followed().map(|followed| &followed.wire)));
     let desc = place(lowered, home, node.at);
     let name = &declared.name;
     let mut given = String::new();
@@ -373,19 +428,19 @@ pub(crate) fn write(
             "            let {CLEARED} = ::std::cell::Cell::new(false);"
         );
     }
-    if let Some(shape) = edited {
-        let leaves = shape.leaves().len();
+    if let Some(leaves) = edited {
         let _ = writeln!(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
         text.push_str(&expire);
     }
+    text.push_str(&writer.refresh(node));
     text.push_str(&body);
     let mut wired = if let Some(key) = key {
         // The function is told apart by its name, of which a crate has one.
         format!(
-            "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
+            "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_wires}, [{endpoints}], settings_key) }}"
         )
     } else {
         let bits = settings
@@ -393,11 +448,14 @@ pub(crate) fn write(
             .map(|(local, setting)| setting.key(&writer.locals[*local]));
         let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
-            "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
+            "wiring.written::<{piece_type}, _, _>({const_values}, {input_wires}, [{endpoints}], [{bits}])"
         )
     };
     if let Some(window) = window.filter(|w| w.timed() && !inline_time) {
         wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
+    }
+    if let Some(follow) = follow {
+        wired = format!("let temp0 = {wired};\n    {follow}");
     }
     if let Some(joined) = joined {
         wired = format!("let temp0 = {wired};\n    let temp0 = wiring.parts(temp0);\n    {joined}");
@@ -435,9 +493,18 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
-/// Writes a statement of a test that stands inside an ordinary one, an `eval` or an
-/// `assert` in a loop say, at a depth.
-type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
+/// What is a test's own inside its ordinary code (TST-3).
+#[derive(Clone, Copy)]
+pub(crate) enum Inside<'a> {
+    /// A statement, an `eval` or an `assert` in a loop say.
+    Statement(&'a Stmt),
+    /// TST-4. A comparison of two traces that is a value, as it is written and as lowering
+    /// has it. Its Rust is an expression.
+    Compared(&'a Expr, &'a Compared),
+}
+
+/// Writes what is a test's own, at a depth.
+type Nested<'a> = dyn FnMut(Inside<'_>, usize) -> String + 'a;
 
 /// EXPR-18. The part that a compound assignment updates (`changes`).
 struct Updated {
@@ -445,6 +512,37 @@ struct Updated {
     at: Location,
     /// The Rust that reads it. Its indices and keys are held in temporaries.
     read: String,
+}
+
+/// TYPE-5. The defaults of fields that are being written. Each is written out inside the
+/// construction that takes it, so what stands in one can double at each step
+/// ([`MOST_DEFAULTS`]). All the writers of one text count together, also that of a function
+/// written in place, which lowering gives apart.
+#[derive(Default)]
+struct Defaults {
+    /// How many enclose what is written now.
+    open: Cell<usize>,
+    /// How many were written inside the outermost of them, with that one.
+    count: Cell<usize>,
+}
+
+impl Defaults {
+    /// Begins one. `false` where it is one too many, and then it has not begun.
+    fn enter(&self) -> bool {
+        let open = self.open.get();
+        let count = if open == 0 { 1 } else { self.count.get() + 1 };
+        self.count.set(count);
+        let fits = count <= MOST_DEFAULTS;
+        if fits {
+            self.open.set(open + 1);
+        }
+        fits
+    }
+
+    /// Ends the one that began last.
+    fn leave(&self) {
+        self.open.set(self.open.get() - 1);
+    }
 }
 
 struct Writer<'a> {
@@ -472,6 +570,8 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// The count that it shares with the writers inside it and around it.
+    defaults: Rc<Defaults>,
     /// The hook that is being written.
     within: capabilities::Within,
     /// FN-9. The text stands in a graph, whose store is that of the wiring.
@@ -486,6 +586,8 @@ struct Writer<'a> {
     locals: Vec<String>,
     /// Mutable text locals held as growable strings until read.
     buffers: std::collections::HashSet<LocalId>,
+    /// FN-16. The inputs that the node is given once more, as its result can name them.
+    followed: Vec<references::Followed>,
     piece: Piece,
 }
 
@@ -541,7 +643,7 @@ impl Writer<'_> {
             return false;
         }
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
-        name.starts_with("_format_on_")
+        name == "format" || name.starts_with("_format_on_")
     }
 
     /// FN-3. The fields of the key that two equal calls share, where a setting is a text
@@ -653,7 +755,9 @@ impl Writer<'_> {
         let whole = !matches!(output.ty, Type::RollingWindow { .. })
             && self.publishes_keyed().is_none()
             && self.publishes_entries().is_none()
-            && self.edited().is_none();
+            && self.edited().is_none()
+            && self.gives_null_keyed().is_none()
+            && self.gives_null_shape().is_none();
         let mut bodies = handlers.iter().map(|handler| &handler.body.code);
         whole && bodies.any(statements::clears_whole)
     }
@@ -713,7 +817,9 @@ impl Writer<'_> {
             .map(|&local| {
                 let view = self.view(local);
                 // TIME-9. An input with parts is asked through each of them.
-                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                if let Some(test) = self.null_test(local, method) {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
                     format!("{}::{method}(&{view}.parts())", composites::PATH)
                 } else if self.composite(local).is_some() {
                     format!("{}::{method}(&{view})", composites::PATH)

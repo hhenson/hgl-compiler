@@ -316,7 +316,13 @@ impl Step<'_> {
             .env_remove("HGL_PACKED_OBJECTS")
             .env_remove("HGL_PACKED_OBJECT_SURVEY");
         #[cfg(unix)]
-        objects::reuse::offer(&mut command, files.earlier.as_ref(), root, work.path())?;
+        objects::reuse::offer(
+            &mut command,
+            files.earlier.as_ref(),
+            root,
+            work.path(),
+            io::stdout().lock(),
+        )?;
         if let Some(survey) = &files.survey {
             command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
         }
@@ -718,12 +724,8 @@ fn documentation_reports_must_include_every_example() -> Result<()> {
     let cases: Vec<_> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
-            .map(|(kind, place)| CaseResult {
-                site: hgl_runner::CaseSite {
-                    module: "demo".into(),
-                    name: format!("example-{}", place.line),
-                    place,
-                },
+            .map(|(kind, site)| CaseResult {
+                site,
                 kind,
                 outcome: Status::Passed,
                 reason: None,

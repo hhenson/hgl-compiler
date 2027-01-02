@@ -5,6 +5,7 @@ use std::io::Write;
 use std::time::SystemTime;
 
 use crate::Fault;
+use crate::once::once;
 use crate::temporal::{DateTime, utc_micros};
 
 /// The stream that `write` writes to: core's enum `Stream`.
@@ -23,17 +24,20 @@ pub enum Stream {
 ///
 /// `write` gives no result in the language and OUT-1 names no failure, so a
 /// stream that takes no more, such as a closed pipe, is no failure here.
+///
+/// A statement that wiring wires again writes it [`once`] (FN-3, CTRL-5).
 pub fn write(text: &str, stream: Stream, flush: bool) {
-    match stream {
+    once(|| match stream {
         Stream::Out => put(&mut std::io::stdout().lock(), text, flush),
         Stream::Err => put(&mut std::io::stderr().lock(), text, flush),
-    }
+    });
 }
 
 /// The time on the clock of the process, for the place `{wall_time}` of a text (FMT-9):
 /// down to the microsecond. One outside the years 1 to 9999 is no datetime (TYPE-2).
+/// A statement that wiring wires again reads it [`once`] (FN-3, CTRL-5).
 pub fn wall_time() -> Result<DateTime, Fault> {
-    time_of(SystemTime::now())
+    once(|| time_of(SystemTime::now()))
 }
 
 /// The datetime of `clock`.

@@ -165,18 +165,6 @@ pub struct TestArgs {
 /// The target operations used by the CLI. Each driver reports its command's
 /// result and returns the exit status.
 pub trait TargetDriver {
-    /// The default limits for instancing static function arguments (FN-17). No
-    /// target has others, and no command reads them here: each gives its own.
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        hgl_lower::Limits::default().callable
-    }
-
-    /// The default number of passes of a graph's loops that return (CTRL-5),
-    /// which no command reads here either.
-    fn returning_passes(&self) -> usize {
-        hgl_lower::Limits::default().returning_passes
-    }
-
     /// Transpiles the checked program, lowered under the command's `limits`
     /// (FN-17, CTRL-5), and writes the emitted files.
     /// `trees` gives the tree of each file of `sources`.

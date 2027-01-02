@@ -40,10 +40,15 @@ mod common;
 mod debug_tests;
 #[path = "hgraph/debugger.rs"]
 mod debugger;
+#[path = "hgraph/described.rs"]
+mod described;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
 #[path = "hgraph/direct_calls.rs"]
 mod direct_calls;
+#[cfg(unix)]
+#[path = "hgraph/document_results.rs"]
+mod document_results;
 #[path = "hgraph/documents.rs"]
 mod documents;
 #[path = "hgraph/elements.rs"]

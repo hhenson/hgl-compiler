@@ -191,7 +191,9 @@ impl<'a> Typer<'a> {
         if !call.arguments.is_empty() {
             self.retain_read(Read::Generics, written.at(), written);
         }
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
+        // TYPE-10, TYPE-11: check explicit generic type arguments in instances
+        // too so a live window size in a selected branch is judged there (#5719).
+        if !self.modes.lexical_default_dependencies() {
             // GEN-8, ERR-9: the entries pair with the arguments in order.
             let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
             for (_, argument) in &call.arguments {
@@ -496,7 +498,7 @@ impl<'a> Typer<'a> {
         }
         match window_kind(size.at(), resolved.ty()) {
             Err(report) => PassSize::Refused(report),
-            Ok(kind) if live => PassSize::Live(kind),
+            Ok(_) if live => PassSize::Live,
             Ok(_) => PassSize::Constant,
         }
     }
@@ -1241,7 +1243,9 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
+        // OPS-12: a guard in it may compare by a candidate of the program.
+        let select = program.comparisons.compare;
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, select);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,
@@ -1538,8 +1542,8 @@ fn mixed_kinds(maximum: WindowSizeKind, minimum: WindowSizeKind) -> Option<Strin
 pub(super) enum PassSize {
     /// To be read as a constant, which can still find that it is none.
     Constant,
-    /// A window's size that stays a live connection, of this kind (TYPE-11).
-    Live(WindowSizeKind),
+    /// A window's size that stays a live connection (TYPE-11).
+    Live,
     /// No size of a list or a window, for this reason.
     Refused(Box<Diagnostic>),
 }

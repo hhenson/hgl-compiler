@@ -143,6 +143,11 @@ pub trait Sink: Send {
     fn update(&mut self, status: &Status);
     /// The command ended; `summary` is what it did.
     fn summary(&mut self, summary: &Summary);
+    /// What goes before a line that is not the sink's own, to clear one that
+    /// the sink draws in place. It is asked once, by [`install`].
+    fn line_start(&self) -> &'static str {
+        ""
+    }
 }
 
 /// The phase that is open.
@@ -163,10 +168,23 @@ struct State {
 /// lets the threads of a build share it.
 static REPORTER: OnceLock<Mutex<State>> = OnceLock::new();
 
+/// The installed sink's [`Sink::line_start`]. It is apart from [`REPORTER`],
+/// whose lock a sink holds while it writes, perhaps to a stalled reader.
+static LINE_START: OnceLock<&'static str> = OnceLock::new();
+
 /// Installs `sink` as the process's progress reporter. Only the first
 /// call has an effect.
 pub fn install(sink: Box<dyn Sink>) {
-    let _ = REPORTER.set(Mutex::new(State::new(sink)));
+    let line_start = sink.line_start();
+    if REPORTER.set(Mutex::new(State::new(sink))).is_ok() {
+        let _ = LINE_START.set(line_start);
+    }
+}
+
+/// What [`crate::notice`] writes before its line, with no lock taken: empty
+/// where no sink is installed, or the sink draws nothing in place.
+pub(crate) fn line_start() -> &'static str {
+    LINE_START.get().copied().unwrap_or_default()
 }
 
 /// Whether a reporter is installed: work done only to report progress
@@ -268,7 +286,7 @@ pub fn build_reused() {
 }
 
 /// Ends the open phase and gives the sink the summary, where any phase
-/// ran. Called once, when the command has finished.
+/// ran. Called when the command has finished; a second call does nothing.
 pub fn finish() {
     with(State::finish);
 }

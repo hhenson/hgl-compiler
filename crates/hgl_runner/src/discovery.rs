@@ -15,44 +15,144 @@
 //! and shared. The cases are checked on several threads.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hgl_analyser::{Kept, ParsedFile, Program, RejectionChecks, analyse_with, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap, Span};
+use hgl_parser::ast::{AstNode, TestDecl};
+use hgl_parser::{HasSpan, SyntaxNode};
+use hgl_source::{FileId, SourceFile, SourceMap, Span};
+use serde::{Deserialize, Serialize};
 
 use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
-use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
+use crate::{
+    CaseKind, CaseSelection, CaseSite, Expectation, Outcome, Place, Problem, errors, meets,
+};
 
-/// TST-12 to TST-15, TST-17: collect source positions before analysis or
-/// execution, including integration cases only when requested. Read owners
-/// from annotations independently of the list of cases sent for checking.
+/// A case as the sources write it, found before analysis or execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenCase {
+    /// Executable or rejection (TST-15).
+    pub kind: CaseKind,
+    /// How a run selects it (TST-14, TST-17).
+    pub selection: CaseSelection,
+    /// Where a run's results place it.
+    pub place: Place,
+    /// The lines that are the case's own, counted from 1: those of a test, of
+    /// an example's fence, or of a rejection's owner with its annotations,
+    /// their target lines, and the tail of a file that cut the final item short
+    /// (TST-12). A whole file is one case's where its header is annotated
+    /// (TST-18).
+    pub lines: RangeInclusive<usize>,
+}
+
+/// The lines, counted from 1, from the first token of `node` to its last.
+/// Blank lines and comments before an item can be part of its node.
+fn code_lines(source: &SourceFile, node: &SyntaxNode) -> Option<RangeInclusive<usize>> {
+    let mut tokens = node
+        .descendants_with_tokens()
+        .filter_map(|part| part.into_token())
+        .filter(|token| !token.kind().is_trivia());
+    let first = tokens.next()?;
+    let last = tokens.last().unwrap_or_else(|| first.clone());
+    Some(source.line_number(first.span().start)..=source.line_number(last.span().start))
+}
+
+/// TST-12 to TST-15, TST-17: collect the name and position of each case as
+/// [`written_cases`] does, including integration cases only when requested.
+/// An example that no module declares has an empty name.
 pub fn inventory(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
     integration: bool,
-) -> Vec<(crate::CaseKind, crate::Place)> {
-    use crate::{CaseKind, Place};
-    use hgl_parser::HasSpan;
-    use hgl_parser::ast::{AstNode, TestDecl};
+) -> Vec<(CaseKind, CaseSite)> {
+    named_cases(sources, files, diagnostics)
+        .into_iter()
+        .filter(|(case, _)| {
+            integration || case.selection != CaseSelection::Named { integration: true }
+        })
+        .map(|(case, site)| (case.kind, site))
+        .collect()
+}
 
+/// TST-12 to TST-15, TST-17: every case of the sources before analysis or
+/// execution, integration cases among them. Read owners from annotations
+/// independently of the list of cases sent for checking. They have no names:
+/// that of an example counts those of its whole module (SDOC-9), and `files`
+/// can be a part of one.
+pub fn written_cases(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<WrittenCase> {
+    named_cases(sources, files, diagnostics)
+        .into_iter()
+        .map(|(case, _)| case)
+        .collect()
+}
+
+/// Each written case, and its site with the name that `files` give it.
+fn named_cases(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<(WrittenCase, CaseSite)> {
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
-    let mut omitted = HashMap::<_, std::collections::HashSet<_>>::new();
-    for (index, _) in &parsed.owned {
+    let mut omitted = HashMap::<_, HashSet<_>>::new();
+    let line_of = |expectation: &Expectation| {
+        let at = expectation.at;
+        sources.file(at.file).line_number(at.span.start)
+    };
+    // An annotation applies to `expectation.line` (counted from 0), which
+    // follows the annotation itself (TST-12).
+    let mut last_annotated: HashMap<usize, usize> = HashMap::new();
+    for (index, expectation) in &parsed.owned {
+        let end = line_of(expectation).max(expectation.line + 1);
+        last_annotated
+            .entry(*index)
+            .and_modify(|last| *last = (*last).max(end))
+            .or_insert(end);
+    }
+    for (index, expectation) in &parsed.owned {
         let owner = &parsed.candidates[*index];
-        if omitted.entry(owner.file).or_default().insert(owner.span)
-            && (integration || !owner.integration)
-        {
-            cases.push((
-                CaseKind::Rejection,
-                Place::new(sources, owner.file, owner.start),
-            ));
+        // The annotations are in source order, so an owner's first comes first.
+        if omitted.entry(owner.file).or_default().insert(owner.span) {
+            let site = parsed.site(sources, *index);
+            // An owner's lines are counted from 0. A final item cut short by
+            // the end of the file owns every line after it to EOF (TST-12).
+            let mut end = last_annotated[index].max(owner.lines.end() + 1);
+            if owner.ends_file && parsed.cut_short.contains(&owner.file) {
+                end = end.max(sources.file(owner.file).line_count() as usize);
+            }
+            let case = WrittenCase {
+                kind: CaseKind::Rejection,
+                selection: parsed.selection(*index),
+                place: site.place.clone(),
+                lines: line_of(expectation).min(owner.lines.start() + 1)..=end,
+            };
+            cases.push((case, site));
         }
     }
+    // SDOC-9: an example is named after what its comment documents, and is
+    // numbered where its module has several of one name.
+    let has_examples = files
+        .iter()
+        .any(|file| !file.compiler_supplied && !file.examples.is_empty());
+    let named: HashMap<Location, String> = if has_examples {
+        let mut surviving = parsed.without(files, None);
+        surviving.retain(|file| !file.compiler_supplied);
+        hgl_analyser::declared_tests(&surviving)
+            .into_iter()
+            .map(|(_, name, at)| (at, name))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for file in files.iter().filter(|file| !file.compiler_supplied) {
         // SDOC-9: a member's example belongs to the omitted outer item too.
         let left_out = omitted.get(&file.file);
@@ -69,22 +169,41 @@ pub fn inventory(
             .root
             .descendants()
             .filter_map(TestDecl::cast)
-            .filter(|test| {
-                (integration || !test.is_integration()) && survives(test.syntax().span())
-            })
-            .filter_map(|test| Some(test.name()?.span()));
+            .filter(|test| survives(test.syntax().span()))
+            .filter_map(|test| {
+                let name = test.name()?;
+                let text = name.text().to_string();
+                let integration = test.is_integration();
+                Some((name.span(), text, integration, test.syntax().clone()))
+            });
         // SDOC-9: an opening fence identifies its example even when two
-        // declarations share a name.
+        // declarations share a name. The example's syntax runs from that
+        // fence to the closing one.
         let examples = file
             .examples
             .iter()
             .filter(|example| survives(example.owner.span()))
-            .map(|example| example.at);
-        for at in tests.chain(examples) {
-            cases.push((
-                CaseKind::Executable,
-                Place::new(sources, file.file, at.start),
-            ));
+            .map(|example| {
+                let name = named.get(&Location::new(file.file, example.at));
+                let name = name.cloned().unwrap_or_default();
+                (example.at, name, false, example.test.clone())
+            });
+        let source = sources.file(file.file);
+        let module = crate::unit_path(&file.root);
+        for (at, name, integration, node) in tests.chain(examples) {
+            let line = source.line_number(at.start);
+            let site = CaseSite {
+                module: module.clone(),
+                name,
+                place: Place::new(sources, file.file, at.start),
+            };
+            let case = WrittenCase {
+                kind: CaseKind::Executable,
+                selection: CaseSelection::Named { integration },
+                place: site.place.clone(),
+                lines: code_lines(source, &node).unwrap_or(line..=line),
+            };
+            cases.push((case, site));
         }
     }
     cases
@@ -152,6 +271,9 @@ pub(crate) struct Discovery {
     owned: Vec<(usize, Expectation)>,
     /// The candidates that own a case, in source order.
     pub owning: Vec<usize>,
+    /// Files where an error at the end of the file cut the final item short
+    /// (TST-12, TST-13).
+    cut_short: HashSet<FileId>,
     /// Each file's text blocks and comments, for the line an error inside
     /// one is matched at (TST-13).
     match_regions: HashMap<FileId, Vec<MatchRegion>>,
@@ -204,7 +326,7 @@ impl Discovery {
         let end_of = |file: FileId| sources.file(file).text().len() as u32;
         // The files the end of the file cut something short in: those
         // with an error at their end (TST-12, TST-13).
-        let cut_short: Vec<FileId> = errors(front_end)
+        let cut_short: HashSet<FileId> = errors(front_end)
             .map(|diagnostic| diagnostic.primary)
             .filter(|primary| primary.span.start >= end_of(primary.file))
             .map(|primary| primary.file)
@@ -277,6 +399,7 @@ impl Discovery {
             candidates,
             owned,
             owning,
+            cut_short,
             match_regions,
             front_end_of,
             surviving_front_end,
@@ -827,7 +950,8 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Discovery, on_threads, surviving_examples};
+    use super::{Discovery, on_threads, surviving_examples, written_cases};
+    use crate::CaseKind;
     use crate::test_support::Parsed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -872,6 +996,61 @@ mod tests {
             let places = surviving_examples(&surviving);
             assert_eq!(places.by_file.len(), indexed, "{text}");
         }
+    }
+
+    /// TST-12: a rejection case's lines cover its annotations' target lines
+    /// and, when EOF cut the final item short, every trailing line to EOF; a
+    /// non-cut-short final item ends at its own last line.
+    #[test]
+    fn written_case_lines_cover_targets_and_cut_short_tail() {
+        let lines_of = |text: &str| {
+            let parsed = Parsed::of(text);
+            let cases = written_cases(&parsed.sources, &parsed.files, &parsed.front_end);
+            let case = cases
+                .into_iter()
+                .find(|case| case.kind == CaseKind::Rejection)
+                .expect("a rejection case");
+            case.lines
+        };
+
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "test survives { assert true }\n",
+                "fn open() {\n",
+                "    # expect-error(parse, \"syntax.expected_token\")\n",
+                "# trailing\n",
+            )),
+            3..=6
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "test survives { assert true }\n",
+                "fn open() {\n",
+                "    # expect-error(parse, \"syntax.expected_token\")\n",
+                "    # expect-error(parse, \"comment.unclosed\")\n",
+                "    /* never closed\n",
+            )),
+            3..=7
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "# expect-error(type, \"type.mismatch\")\n",
+                "const fn wrong() -> i64 => true\n",
+                "# trailing\n",
+            )),
+            2..=3
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "fn ok() {}\n",
+                "# expect-error(parse, \"syntax.expected_token\")\n",
+            )),
+            2..=4
+        );
     }
 
     #[test]

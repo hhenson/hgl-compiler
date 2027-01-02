@@ -207,6 +207,15 @@ test t {{ assert judge({callback}, 0) == 70 }}",
 /// `caller` returns the call, or first declares a local with it, which
 /// expects no result type of the call.
 fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a FunctionType) {
+    callback_at(checked, caller, 0)
+}
+
+/// [`callback`] where the call has it as its argument `position`.
+fn callback_at<'a>(
+    checked: &'a Checked,
+    caller: &str,
+    position: usize,
+) -> (&'a Callee, &'a FunctionType) {
     let module = checked.program.module("m").unwrap();
     let index = module
         .declarations
@@ -234,7 +243,7 @@ fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a Function
     let ExprKind::Call { arguments, .. } = &call.kind else {
         panic!("expected a call: {}", checked.report);
     };
-    let value = &arguments[0].value;
+    let value = &arguments[position].value;
     let (ExprKind::StaticCallable(target), Type::Function(actual)) = (&value.kind, &value.ty)
     else {
         panic!("expected a typed static callback: {}", checked.report);
@@ -1066,7 +1075,7 @@ fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
              impl const fn pick(v: str) -> str => v\n\
              const fn ap<{generics}, ...Ps, ...As>(f: const fn(...{{Ps}}) -> {result}, args: ...{{As for f}}) -> i64\n    \
              requires {condition} => 1\n\
-             const fn g(x: dict<str, str>, y: dict<str, i64>, z: dict<str, f64>) -> i64 => {call}\n"
+             const fn g(x: dict<str, str>, y: dict<str, i64>, z: dict<str, f64>, w: set<str>) -> i64 => {call}\n"
         ))
     };
     // GEN-10b.2: an `any` with an alternative that does not name K binds no K.
@@ -1090,6 +1099,8 @@ fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
     let equal = format!("K == str && {EACH}");
     // GEN-3c.1: an equality gives no alternatives, and states K for `v`.
     let stated = format!("As[left] == dict<K, Ps[left]> && {EACH}");
+    // GEN-3c: another conjunct reads K from the arguments alone.
+    let sibling_set = format!("{EACH} && any T in types(As) {{ T == set<K> }}");
     for (generics, result, condition, call, expected) in [
         ("K", "K", &*any, "ap(same, x)", &["str"][..]),
         ("K", "K", &*equal, "ap(same, x)", &["str"]),
@@ -1099,6 +1110,13 @@ fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
         // The declared type of `u` leaves K alone to resolve there.
         ("K, R", "R", EACH, "ap(last, y, z)", &["i64", "f64"]),
         ("K, R", "R", &*stated, "ap(both, y, z)", &["i64", "f64"]),
+        (
+            "K, R",
+            "R",
+            &*sibling_set,
+            "ap(both, z, w)",
+            &["f64", "set<str>"],
+        ),
     ] {
         let checked = program(generics, result, condition, call);
         assert!(
@@ -1138,6 +1156,188 @@ fn a_wide_map_does_not_try_every_split() {
         "{}",
         refused.report
     );
+}
+
+/// A call of `pick` with `count` lists of three pairs and then one of four,
+/// so that N has two values, whichever way each list is split. `callback` has
+/// the inputs `x0` to the last, and `declared` stands before the caller.
+fn pick_of_two_sizes(count: usize, callback: &str, declared: &str) -> Checked {
+    module(&format!(
+        "const fn pick<R, const N: i64, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ As[a] in {{list<Ps[a], N>, list<list<Ps[a], 2>, N>}} }} => 1
+{declared}const fn g(a: list<list<i64, 2>, 3>, b: list<list<i64, 2>, 4>) -> i64 => pick({callback}, {}b)
+",
+        "a, ".repeat(count)
+    ))
+}
+
+/// The names `x0, x1, ..` of `count` inputs, each followed by what `ty` gives.
+fn numbered(count: usize, ty: impl Fn(usize) -> String) -> String {
+    let inputs: Vec<_> = (0..count).map(|i| format!("x{i}{}", ty(i))).collect();
+    inputs.join(", ")
+}
+
+/// EXPR-5, GEN-34.3 (#5902): each trial fails at the last argument, so each
+/// argument before it doubles them. The steps after the first failure spend
+/// the statement's allowance, and the search ends with it.
+fn an_untyped_callback_of_two_sizes_ends(count: usize) {
+    let inputs = numbered(count + 1, |_| String::new());
+    let checked = pick_of_two_sizes(count, &format!("fn({inputs}) => 1"), "");
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/reading.limit"], "{count}: {}", checked.report);
+}
+
+#[test]
+fn a_callback_search_over_20_arguments_ends() {
+    an_untyped_callback_of_two_sizes_ends(19);
+}
+
+#[test]
+fn a_wide_callback_search_over_40_arguments_ends() {
+    an_untyped_callback_of_two_sizes_ends(39);
+}
+
+/// EXPR-5, GEN-3 (#5902): the same for a named function whose inputs are open.
+#[test]
+fn a_named_callback_search_over_20_arguments_ends() {
+    let generics: Vec<_> = (0..20).map(|i| format!("T{i}")).collect();
+    let declared = format!(
+        "const fn open<{}>({}) -> i64 => 1\n",
+        generics.join(", "),
+        numbered(20, |i| format!(": T{i}"))
+    );
+    let checked = pick_of_two_sizes(19, "open", &declared);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/reading.limit"], "{}", checked.report);
+}
+
+/// EXPR-5, GEN-34.3 (#6020): joining many independent size alternatives on one
+/// argument spends the construct's allowance instead of building every
+/// combination before the cross-argument search starts.
+#[test]
+fn a_single_callback_argument_with_many_size_choices_ends() {
+    let sizes: Vec<_> = (0..20).map(|i| format!("const N{i}: i64")).collect();
+    let conditions: Vec<_> = (0..20)
+        .map(|i| format!("As[a] in {{list<list<Ps[a], N{i}>, 3>, list<list<Ps[a], 2>, N{i}>}}"))
+        .collect();
+    for (declared, callback) in [
+        ("", "fn(x) => 1"),
+        ("const fn open<T>(x: T) -> i64 => 1\n", "open"),
+    ] {
+        let checked = module(&format!(
+            "const fn pick<R, {}, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ {} }} => 1
+{declared}const fn g(a: list<list<i64, 2>, 3>) -> i64 => pick({callback}, a)
+",
+            sizes.join(", "),
+            conditions.join(" && "),
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/reading.limit"],
+            "{callback}: {}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-5, FN-17 (#6020): an operator callback search whose allowance runs out
+/// stops with `reading.limit` and does not retry using types alone to emit a
+/// false `operator.no_candidate`.
+#[test]
+fn an_exhausted_operator_callback_search_reports_only_the_limit() {
+    let generics: Vec<_> = (0..20).map(|i| format!("T{i}")).collect();
+    let pairs = vec!["pair"; 20].join(", ");
+    let checked = module(&format!(
+        "const fn pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ As[a] in {{Ps[a], list<Ps[a], 2>}} }} => 1
+operator whole<{}>({}) -> i64
+impl const fn whole({}) -> i64 => 1
+const fn g(pair: list<i64, 2>) -> i64 => pick(whole, {pairs})
+",
+        generics.join(", "),
+        numbered(20, |i| format!(": T{i}")),
+        numbered(20, |_| ": list<i64, 2>".to_string()),
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/reading.limit"], "{}", checked.report);
+}
+
+/// GEN-34.3 (#5902): a short search that fails reports only the open types.
+#[test]
+fn a_short_callback_search_that_fails_has_one_report() {
+    let checked = pick_of_two_sizes(2, "fn(x0, x1, x2) => 1", "");
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", checked.report);
+}
+
+/// GEN-34.3 (#5902): what the operator itself requires takes part in the
+/// choice as the candidate's `requires` does. A wide call does not try each
+/// split to find what each argument shows by itself.
+#[test]
+fn an_operators_own_requires_takes_part_in_the_choice() {
+    for count in [1, 20] {
+        let names = numbered(count, |_| String::new());
+        let pairs = vec!["pair"; count].join(", ");
+        let checked = module(&format!(
+            "operator pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each T in types(Ps) {{ T == list<i64, 2> }}
+impl const fn pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ As[a] in {{Ps[a], list<Ps[a], 2>}} }} => 1
+const fn g(pair: list<i64, 2>) -> i64 => pick(fn({names}) => 1, {pairs})
+"
+        ));
+        assert!(checked.findings.is_empty(), "{count}: {}", checked.report);
+        assert_eq!(inputs(&checked, "g"), vec!["list<i64, 2>"; count]);
+    }
+}
+
+/// GEN-10, GEN-34.3 (#5902): a condition that expands the pack within an
+/// `each` is tried with the whole pack.
+#[test]
+fn a_condition_over_the_whole_pack_sees_each_entry() {
+    let checked = module(
+        "const fn pick<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each a in arg_keys(As) { As[a] in {Ps[a], list<Ps[a], 2>} && tuple<...Ps> == tuple<list<i64, 2>, i64> } => 1
+const fn g(pair: list<i64, 2>, n: i64) -> i64 => pick(fn(x, y) => 1, pair, n)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["list<i64, 2>", "i64"]);
+}
+
+/// GEN-18, GEN-34.3 (#5902): the trial knows the laws of the call's other
+/// functions, so a split that only a commutative one allows is refused for
+/// `plain`, in a function and in a candidate.
+#[test]
+fn the_laws_of_another_callback_take_part_in_the_choice() {
+    let parameters = "<R, ...Ps, ...As>(other: const fn(i64, i64) -> i64, f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64";
+    let condition = "requires each a in arg_keys(As) { As[a] in {Ps[a], list<Ps[a], 2>} }
+          && (commutative(other) || each T in types(Ps) { T == list<i64, 2> }) => 1";
+    for receiver in [
+        format!("const fn pick{parameters}\n    {condition}\n"),
+        format!("operator pick{parameters}\nimpl const fn pick{parameters}\n    {condition}\n"),
+    ] {
+        for (other, expected) in [("plain", "list<i64, 2>"), ("add_", "i64")] {
+            let checked = module(&format!(
+                "const fn plain(a: i64, b: i64) -> i64 => a
+{receiver}const fn g(pair: list<i64, 2>) -> i64 => pick({other}, fn(x) => 1, pair)
+"
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{receiver}{other}: {}",
+                checked.report
+            );
+            let (_, actual) = callback_at(&checked, "g", 1);
+            assert_eq!(
+                actual.parameters[0].ty().to_string(),
+                expected,
+                "{receiver}{other}"
+            );
+        }
+    }
 }
 
 /// FN-17, GEN-34: what the arguments leave open, or no candidate takes, is

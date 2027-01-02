@@ -147,9 +147,14 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let name = named(of, property);
-        let make = if name == "updated" { "dict" } else { "set" };
+        // TYPE-16e. The size is an `i64?`, and each other property a collection.
+        let made = |from: String| match property {
+            Changes::Size => from,
+            _ if name == "updated" => format!("{PATH}::dict({from})"),
+            _ => format!("{PATH}::set({from})"),
+        };
         if let Some(local) = self.change_in_local(of) {
-            return format!("{PATH}::{make}({local}.{name}.clone())");
+            return made(format!("{local}.{name}.clone()"));
         }
         let repr = self.repr(&of.ty);
         if let Some(Repr::Moved(shape)) = &repr {
@@ -168,7 +173,7 @@ impl Writer<'_> {
             let what = format!("the property `{name}` of a change of the type `{}`", of.ty);
             return self.missing(at, what);
         }
-        format!("{PATH}::{make}(({}).{name})", self.value(of, depth))
+        made(format!("({}).{name}", self.value(of, depth)))
     }
 
     /// The Rust place of `value`, where that is a property of a change in a local. Whoever
@@ -310,12 +315,14 @@ impl Writer<'_> {
     }
 }
 
-/// The engine's name of the property `property` of `of`, a change of a set or a dictionary.
+/// The engine's name of the property `property` of `of`, a change of a set, a dictionary or
+/// a list.
 fn named(of: &Value, property: Changes) -> &'static str {
     let set = matches!(&of.ty, Type::Delta(whole) if matches!(**whole, Type::Set(_)));
     match property {
         Changes::Removed => "removed",
         Changes::Given if set => "added",
         Changes::Given => "updated",
+        Changes::Size => "size_modified",
     }
 }

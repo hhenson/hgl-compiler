@@ -37,10 +37,10 @@
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
-use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_analyser::{Detail, NamedKind, Program, Scalar, StructType, Type};
 use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
-use hgl_lower::types::fields_of;
+use hgl_lower::types::{ancestors, fields_of, has_key_parts, key_by};
 
 use super::Emitter;
 use super::configuration::holds_result;
@@ -64,6 +64,7 @@ pub(super) struct Keyed;
 /// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
 /// such, the id of a client or of a request of a service (CSVC-6), and a set
 /// of any of these, which is one value as an `atomic<set<K>>` is.
+/// A key with parts is held as one opaque value, whatever is in it (TYPE-25).
 fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let program = emitter.program;
     let mut member = ty;
@@ -91,6 +92,7 @@ pub(super) fn keyed_by_set(ty: &Type) -> bool {
 /// that holds a result at any depth is no key here (TYPE-1).
 pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) -> bool) -> bool {
     match ty {
+        ty if has_key_parts(ty) => key_by(program, ty).is_some(),
         Type::Scalar(scalar) => {
             !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
         }
@@ -128,30 +130,125 @@ pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
 /// The atomic of `key`, a dictionary's key, where its own temporal form has
 /// parts or members: a struct's, a tuple's, a list's or a set's (TYPE-9).
 pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
-    (matches!(key, Type::Tuple(_) | Type::List { .. } | Type::Set(_))
-        || bundled(program, key).is_some())
+    (!has_key_parts(key)
+        && (matches!(key, Type::Tuple(_) | Type::List { .. } | Type::Set(_))
+            || bundled(program, key).is_some()))
     .then(|| Type::Atomic(Box::new(key.clone())))
+}
+
+/// True where `ty` is or has in it, at any depth, a type that is `wanted`. The
+/// parts are those of a connection, a struct's fields, a tuple's positions and a
+/// list's elements, and with them those that `more` gives.
+fn has_part(
+    program: &Program,
+    ty: &Type,
+    wanted: fn(&Type) -> bool,
+    more: fn(&Type) -> Vec<&Type>,
+    seen: &mut Vec<Type>,
+) -> bool {
+    let ty = ty.omission_removed();
+    let mut within = |part: &Type| has_part(program, part, wanted, more, seen);
+    match ty {
+        ty if wanted(ty) => true,
+        Type::List { element, .. } => within(element),
+        Type::Tuple(positions) => positions.iter().any(within),
+        ty @ Type::Named { .. } => {
+            if seen.contains(ty) {
+                return false;
+            }
+            seen.push(ty.clone());
+            fields_of(program, ty).is_some_and(|fields| {
+                (fields.iter()).any(|(_, part)| has_part(program, part, wanted, more, seen))
+            })
+        }
+        ty => more(ty).into_iter().any(within),
+    }
 }
 
 /// True where a connection of `ty` has a dictionary in it, at any depth, whose
 /// keys can change with no tick (SET-1, MAP-10). The library's `KeyTicks` asks
 /// it of the form.
 pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
-    fn within(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-        match ty.omission_removed() {
-            Type::Dict { .. } => true,
-            Type::List { element, .. } => within(program, element, seen),
-            Type::Tuple(positions) => positions.iter().any(|part| within(program, part, seen)),
-            ty @ Type::Named { .. } if !seen.contains(ty) => {
-                seen.push(ty.clone());
-                fields_of(program, ty).is_some_and(|fields| {
-                    fields.iter().any(|(_, part)| within(program, part, seen))
-                })
-            }
-            _ => false,
+    let wanted = |ty: &Type| matches!(ty, Type::Dict { .. });
+    has_part(program, ty, wanted, |_| Vec::new(), &mut Vec::new())
+}
+
+/// True where `ty` has a key in it, at any depth, that goes by its parts
+/// (TYPE-25.9), also inside another key, a `result` or a nullable, or in a struct
+/// that an abstract one can be (TYPE-3). An `any` and a field of a generic
+/// descendant's own parameter count: either can hold such a struct. Which of these
+/// a connection holds apart, and so has to take after a switch, the library's
+/// `HeldKeys` asks of the form.
+pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
+    fn wanted(ty: &Type) -> bool {
+        has_key_parts(ty)
+            || matches!(
+                ty,
+                Type::Scalar(Scalar::Any) | Type::Parameter { .. } | Type::PackMember { .. }
+            )
+    }
+    fn more(ty: &Type) -> Vec<&Type> {
+        match ty {
+            Type::Dict { key, value } => vec![&**key, &**value],
+            Type::Result { value, error } => vec![&**value, &**error],
+            Type::Set(part)
+            | Type::Nullable(part)
+            | Type::Atomic(part)
+            | Type::RollingWindow { value: part, .. } => vec![&**part],
+            _ => Vec::new(),
         }
     }
-    within(program, ty, &mut Vec::new())
+    let mut seen = Vec::new();
+    if has_part(program, ty, wanted, more, &mut seen) {
+        return true;
+    }
+    // `seen` has each struct in `ty`. One that inherits from it is asked too, as
+    // it is declared, and so are the structs that this one has in it.
+    let mut at = 0;
+    while at < seen.len() {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = seen[at]
+        else {
+            unreachable!("only structs are noted");
+        };
+        at += 1;
+        for detail in descendants(program, (module, declaration)) {
+            for member in &detail.members {
+                if has_part(program, &member.ty, wanted, more, &mut seen) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The structs of the program that inherit from `parent`, at any depth (TYPE-3).
+fn descendants(program: &Program, parent: (usize, usize)) -> Vec<&StructType> {
+    let is_parent = |above: &Type| match above {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => (*module, *declaration) == parent,
+        _ => false,
+    };
+    let mut found = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            if let Detail::Struct(read) = detail
+                && ancestors(program, (module, declaration))
+                    .iter()
+                    .any(is_parent)
+            {
+                found.push(read);
+            }
+        }
+    }
+    found
 }
 
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
@@ -223,6 +320,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
             Some(format!("::hgraph::TSS<{}>", emitter.named_type(element)?))
         }
         Type::Set(element) => Some(format!("::hgraph::TSS<{}>", key(emitter, element)?)),
+        // TIME-9a.1: what each entry of such a dictionary was given is found by
+        // the plain value of its key, which a key with parts is not.
+        Type::Dict { key, value } if has_key_parts(key) && emitter.keeps_given(value) => None,
         Type::Dict { key: keys, value } if entry_form(value) => {
             let keys = key(emitter, keys)?;
             let value = emitter.temporal_schema_of(value)?;

@@ -238,6 +238,10 @@ fn summary_line(summary: &Summary) -> String {
     )
 }
 
+/// Goes back to the start of the terminal's line (`\r`) and clears it
+/// (`ESC [2K`), so that new text replaces the old.
+const REDRAW: &str = "\r\x1b[2K";
+
 /// Lines drawn in place on a terminal.
 #[derive(Default)]
 struct Live {
@@ -248,9 +252,6 @@ struct Live {
 impl Live {
     /// What to write to the terminal for `status`, if anything.
     fn text(&mut self, status: &Status) -> Option<String> {
-        // `\r` goes back to the start of the line and `ESC [2K` clears
-        // it, so the new text replaces the old.
-        const REDRAW: &str = "\r\x1b[2K";
         // An application writes to the same terminal while it runs, so
         // its phase has a line of its own and is not drawn in place.
         let in_place = status.phase != Phase::Running;
@@ -281,6 +282,12 @@ impl Live {
 }
 
 impl Sink for Live {
+    /// A notice takes the place of the live line, which has no line end. The
+    /// next tick draws that again below it.
+    fn line_start(&self) -> &'static str {
+        REDRAW
+    }
+
     fn update(&mut self, status: &Status) {
         if let Some(text) = self.text(status) {
             say(&text);

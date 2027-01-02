@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a growing list, a window or a reference.
+- Left: a branch that takes a window or a reference.
 
 ## CTRL-3
 
@@ -256,6 +256,14 @@ hgl-rust: partial
   failed continuation when they reach it, even inside another selection.
   Tested in `a_failed_continuation_is_not_wired_twice` and
   `a_nested_branch_stops_at_the_failed_continuation`.
+- Of the calls in what follows that show, those of `write`, the store and the wall clock, the
+  first copy makes each and every later copy takes what it gave, through the graphs that it
+  calls too (FN-3, DBG-2, `hgl_value_rules::once`). Tested in
+  `what_follows_a_selection_acts_once` and `what_follows_a_return_prints_once`.
+- Where a later branch has such calls or can fail, each branch is first wired up to what
+  follows, so the work comes in the order written (`Wiring::switch_in_order`, ERR-17, #5796).
+  Tested in `every_branch_comes_before_what_follows` and, on generated code,
+  `a_generated_graph_prints_once_and_in_order`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
@@ -273,11 +281,11 @@ analyser: partial
   its default even for an empty enum (#4814).
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - A configured symbol with a readable single return can supply a label directly, through a builtin operator, a module constant (UNIT-13) or a fixed struct field default (TYPE-5). Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
-- An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
+- An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the call outside every generic body, once for all the routes from it that reach the label (but for those that GEN-7p leaves, #5866), with each earlier label that it repeats in one of the instances (`switch.duplicate_label`, GEN-7p, ERR-9)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
-- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error elsewhere. A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
+- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error, there or elsewhere, nor whether the program uses what holds it, such as a second run statement (UNIT-14). A rejection case does not build the warning again (TST-13). A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -314,7 +322,9 @@ hgraph: partial
 hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
-- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed.
+  Wiring indexes the labels in construction order and keeps the default separately (#4825).
+  An unmatched value without a default fails at the `switch`.
 - A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
 - Left: a graph `switch` over an ordinary value.
 
@@ -385,6 +395,7 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
+- The plan of a block that stands as a statement of a hook or a value function says whether a path in it returns from the owner, as that of a value block does (#5305, #5860). Tests: `a_block_of_a_value_function_has_a_plan`.
 - In a graph, a block with no statements gives its tail as a connection. A block
   with a temporal exit follows CTRL-5 above. Other blocks with statements are
   `Block` steps.
@@ -586,17 +597,24 @@ hgl-rust: partial
   `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
   is one part of a node's output, that part alone is kept
   (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
+- A moving mesh reader that leaves a member with a `reduce` by a graph as its result compares with the result from
+  before the cycle (RED-2, `moving_from_a_reduction_by_a_graph_uses_its_old_result`, #5903). Left: a run fails where a
+  later walk of a cycle evaluates such a `reduce`, also for the first time in that cycle.
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
-  (`results.hgl`, #5200).
-- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
-  change of branch each part and key of the new result ticks, and one that it lacks is removed
+  (`results.hgl`, #5200). On repeated walks a continuing branch copies only the fields
+  its map members published or lost in that walk. A gathered field also needs a current stamp
+  (`selected_member_price_hears_only_its_own_writes`, `a_switch_skips_an_older_ask_in_a_gathered_quote`, #4825).
+- A branch gives a struct, a tuple, a fixed list, or a set, a dictionary or a growing list of
+  scalars (`lists.hgl`, #5215). At a change of branch each part and key of the new result ticks,
+  and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
+- A branch gives the nullable of a struct or of a collection of scalars (`nullables.hgl`, #5215).
 - Selecting a map with neither keys nor a value leaves the result invalid.
   A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
-- Left: a result that is a nullable composite, a growing list, a window or a reference.
+- Left: a result that is the nullable of a tuple or a fixed list, a window or a reference.
 
 ## CTRL-14
 
@@ -635,7 +653,7 @@ hgl-rust: partial
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a set or a dictionary among several results.
+- Left: a set, a dictionary or a growing list among several results.
 
 ## CTRL-15
 
@@ -738,6 +756,11 @@ analyser: partial
   checks both arms (#3166).
 - The instance walk checks a nested type-test arm only in passes that reach
   it through the enclosing guards (#3356).
+- A report deferred to a CTRL-16 arm carries and amends a deferred
+  singleton-set comma hint (GEN-8, EXPR-9) when the arm is selected, both in
+  an ordinary body and in an instance, while a skipped arm reports nothing
+  (#5904). Tests: `dependent_packs`
+  (`a_block_inside_a_selected_type_test_arm_is_told_how_to_be_a_set`).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
@@ -807,7 +830,7 @@ hgraph: done
 hgl-rust: partial
 
 - A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`. Its body and its hooks can use `clock`, `logger` and `global_state`.
-- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, and a result that is a window of a duration over lists, sets or dictionaries.
+- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, no enum and no list of these, a result that is a nullable composite, and one that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 

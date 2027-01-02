@@ -67,6 +67,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- A struct that selects one column from a type pack by a generic value,
+  `AuditColumn<const at: i64, ...Ts>`, published as a temporal struct
+  ([GEN-10][generics], [GEN-17][generics], [TYPE-9][types]).
 - A carried fill count written before a pack of later counts that is given
   on, `total_fills(carried, ...counts)`, which adds up however many there
   are. An `each` over the caller's own pack states what the called function
@@ -74,6 +77,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- An operator, `checked_rows`, whose rows have the order of the inputs of the
+  first check it is given, in whatever order the call names the cells
+  ([FN-8][functions], [GEN-17][generics]).
 - A function written in place, `fn(minor) => minor + fee`, that captures a
   fee and is given to a value function ([FN-14][functions],
   [FN-17][functions]).
@@ -102,13 +108,16 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
-- A test that tries another desk for the argument a call leaves out, by
-  declaring its own `booking_desk` candidate ([TST-1][tests],
-  [UNIT-8][units]).
+- A test that tries another desk by declaring its own `booking_desk`
+  candidate, while the argument a call leaves out keeps the module's desk
+  ([TST-1][tests], [TST-26][tests], [UNIT-8][units]).
 - A struct with its own `compare_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A struct, `ClosingPrice`, whose first generic argument has a default that
+  compares the second by the program's own `compare_`
+  ([GEN-2d][generics], [OPS-12][core-scalar]).
 - A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
   with `requires eq_(U, U) -> bool`: tagged lots are compared without their
   tags ([GEN-10][generics], [GEN-16][generics]).
@@ -129,7 +138,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
 
-`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`. `Feed` tells a venue's primary line from its backup. Its `compare_` makes the two equal, so a source written as a tuple matches on either feed ([OPS-2][core-scalar]).
 
 ### The running summary
 
@@ -226,6 +235,46 @@ impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
 const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
     let rows = opening_rows(amount)
     return rows
+}
+```
+
+A batch can also take its cells from a check of its rows, given as a function.
+`checked_rows` names each cell as its first check names the input, and its rows
+have the order of those inputs ([FN-8][functions], [GEN-17][generics]). The
+other check takes the same cells, and its own names for them do not count.
+`starts_empty` knows only that the first takes a `label` first. It writes the
+amount before the label, and `no_rows_yet` still takes the rows, whose first
+cell has to be a `str`.
+
+```hgl
+operator checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>>
+
+impl const fn checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>> => []
+
+const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => len(labelled) == 0
+
+const fn starts_empty<...Us{1}>(
+    check: const fn(label: str, ...{Us}) -> bool,
+    other: const fn(x: str, ...{Us}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {
+    let rows = checked_rows(check, other, amount: rest[0], label: "opening")
+    return no_rows_yet(rows)
+}
+
+const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+const fn has_text(x: str, minor: i64) -> bool => x != ""
+
+test a_checked_batch_keeps_the_label_first {
+    assert starts_empty(has_amount, has_text, (150,))
 }
 ```
 
@@ -664,6 +713,29 @@ use writes, `AuditRow<str, i64>`, so `row.cells` is a
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 ```
 
+`AuditColumn` combines a generic value with a type pack and indexes the
+pack by that value, `Ts[at]` ([GEN-10][generics], [GEN-17][generics]).
+`audit_minor_column` publishes `AuditColumn<1, str, i64>` as a temporal
+struct ([TYPE-9][types]):
+
+```hgl
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
+```
+
+```hgl
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
+}
+```
+
 `audit_row_names` takes a row of any cells. Its parameter
 `AuditRow<...Ts>` binds the pack from the row it is given, and the call
 `audit_names<...Ts>` hands that pack on whole ([GEN-10][generics],
@@ -1065,6 +1137,38 @@ test the_type_of_a_trade_fixes_its_quote_and_its_fee {
 }
 ```
 
+The desk accepts the close of either session, so `Session` has a `compare_`
+that finds any two sessions equivalent. The default of `Official` uses that
+comparison on `Taken`, which is declared after it. The bare type
+`ClosingPrice` is therefore `ClosingPrice<true, Session.night>`
+([GEN-2d][generics], [OPS-12][core-scalar]):
+
+```hgl
+/** The session in which a closing price is taken. */
+enum Session { day, night }
+
+/** The desk accepts the close of either session for the other's. */
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+/** A closing price, and whether it counts as the day's. */
+struct ClosingPrice<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> {
+    price: Money
+}
+
+/** The price to report, in minor units: none for a close that does not count. */
+const fn reported_minor<const Official: bool, const Taken: Session>(close: ClosingPrice<Official, Taken>) -> i64? =>
+    if Official { close.price.minor } else { null }
+
+/** The bare type is `ClosingPrice<true, Session.night>`. */
+const fn nightly_minor(close: ClosingPrice) -> i64? => reported_minor<true, Session.night>(close)
+
+test a_night_close_counts_as_the_days {
+    let price = Money(currency: "GBP", minor: 150)
+    assert nightly_minor(ClosingPrice<true, Session.night>(price: price)) == 150
+    assert reported_minor(ClosingPrice<false, Session.night>(price: price)) == null
+}
+```
+
 `from_prices` gives each named price to the input of the calculation with
 that name ([FN-8][functions]). The gap between bid and ask keeps its sign
 when the call writes the ask first.
@@ -1260,18 +1364,19 @@ test the_larger_trade_keeps_its_own_type {
 ```
 
 `book_and_desk` asks `booking_desk` for the desk when the call gives none.
-That default is part of the function, so a test's own candidate decides it
-too ([TST-1][tests], [UNIT-8][units]). Outside this module's tests, the
-desk is still `"general"`:
+A test's own candidate does not change that default, which stays
+`"general"` ([TST-26][tests], [UNIT-8][units]). The test tries another desk
+by giving the answer of its candidate ([TST-1][tests]):
 
 ```hgl
 /** A book and its desk: the one that takes its first trade, unless another is given. */
 const fn book_and_desk(book: str, desk: str = booking_desk(FIRST_TRADE)) -> tuple<str, str> => (book, desk)
 
-# TST-1: the omitted `desk` is chosen among this test's candidates too.
+# TST-26: the omitted `desk` keeps the module's choice. TST-1: the test's own call has its candidate.
 test a_new_book_can_try_another_desk {
     impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
-    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("rates") == ("rates", "general")
+    assert book_and_desk("rates", booking_desk(FIRST_TRADE)) == ("rates", "spot")
     assert book_and_desk("metals", "forwards") == ("metals", "forwards")
 }
 ```

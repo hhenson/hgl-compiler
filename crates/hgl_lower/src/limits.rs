@@ -23,17 +23,22 @@ pub struct Limits {
     pub returning_passes: usize,
 }
 
+impl Limits {
+    /// The values of a command that is given none. They are written here alone.
+    pub const DEFAULT: Self = Self {
+        callable: CallableLimits {
+            size: 200_000,
+            total: 2_000_000,
+            depth: 512,
+            growth: 64,
+        },
+        returning_passes: 128,
+    };
+}
+
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            callable: CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            returning_passes: 128,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -41,11 +46,5 @@ impl Default for Limits {
 /// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
 /// program and writes none.
 pub fn check(program: &Program, limits: &Limits, diagnostics: &mut Diagnostics) {
-    if program.application_views.is_empty() {
-        crate::graph_plans(program, limits, diagnostics);
-    } else {
-        for view in &program.application_views {
-            crate::in_view(diagnostics, |local| check(view, limits, local));
-        }
-    }
+    crate::graph_plans(program, limits, diagnostics);
 }

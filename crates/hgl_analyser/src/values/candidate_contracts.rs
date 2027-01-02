@@ -4,14 +4,14 @@
 //! before bodies are typed.
 
 use super::candidates::{
-    Input, InputScope, ParameterTypes, Unpaired, compared_inputs, missing_type_parameter,
-    operator_types, parameter_types, payload_fits,
+    Input, InputScope, ParameterTypes, StatedValue, Unpaired, compared_inputs, in_instance,
+    missing_type_parameter, operator_types, parameter_types, payload_fits,
 };
-use super::equal_types::{EqualTypes, Slots};
+use super::equal_types::{EqualTypes, Slots, combinations};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::requirements::{RequirementSource, conjoined_terms};
 use crate::body::Slot;
@@ -104,88 +104,202 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             }
             let payloads = output_payloads(public, signature);
             let signature = payloads.as_ref().unwrap_or(signature);
-            let stated = stated_signature(choice, program, readers(index), (candidate, signature));
-            let signature = stated.as_ref().unwrap_or(signature);
-            let bound = bound_parameters(
-                choice,
-                (candidate, signature),
-                (declared, public),
-                role,
-                parents.as_ref(),
-            );
-            let (mut parameters, inputs) = match bound {
-                Ok(bound) => bound,
-                Err(problem) => {
-                    if let Some(problem) = problem {
-                        diagnostics.emit(*problem);
+            // GEN-13b: a candidate for several types is judged for each reading of
+            // its `requires`: the inputs, the result and the operator's `requires`.
+            let judge = |signature: &Signature,
+                         stated: &[StatedValue],
+                         trials: Option<&[Trial]>|
+             -> Vec<Diagnostic> {
+                let bound = bound_parameters(
+                    choice,
+                    (candidate, signature, stated),
+                    (declared, public),
+                    role,
+                    parents.as_ref(),
+                );
+                let (mut parameters, inputs) = match bound {
+                    Ok(bound) => bound,
+                    Err(problem) => {
+                        return problem.map(|problem| *problem).into_iter().collect();
                     }
-                    continue;
+                };
+                settle_absent_result(public, signature, &mut parameters.arguments);
+                settle_output(program, public, signature, &mut parameters);
+                let bindings = parameters.bindings(public);
+                if let Some(choice) = choice
+                    && let Some(problem) = dispatch::bound_inputs(
+                        choice,
+                        program,
+                        (index, candidate, signature),
+                        operator,
+                        public,
+                        &bindings,
+                        &parameters,
+                    )
+                {
+                    return vec![problem.with_related(declared.at, "the public declaration")];
                 }
-            };
-            settle_absent_result(public, signature, &mut parameters.arguments);
-            settle_output(program, public, signature, &mut parameters);
-            let bindings = parameters.bindings(public);
-            if let Some(choice) = choice
-                && let Some(problem) = dispatch::bound_inputs(
-                    choice,
+                let constraints = |parameters: &ParameterTypes<'_>| {
+                    result_constraints(
+                        program,
+                        (readers(index), candidate, signature, stated),
+                        (readers(operator.module), declared, public),
+                        (&parameters.bindings(public), &parameters.known_packs()),
+                    )
+                };
+                let compared = compared_constraints(
+                    (declared, public),
+                    signature,
+                    &inputs,
+                    &mut parameters,
+                    &constraints,
+                );
+                let constraints = match compared {
+                    Ok(constraints) => constraints,
+                    Err(problem) => return vec![*problem],
+                };
+                let mut problems = Vec::new();
+                let expected = parameters.projected_result(public, signature);
+                if let Some(message) = result_error(&expected, &signature.result, &constraints) {
+                    problems.push(other_result(program, candidate, declared, message));
+                } else if let Some(choice) = choice
+                    && let Some(problem) = dispatch::replaces_block(
+                        choice,
+                        program,
+                        (index, candidate, signature),
+                        operator,
+                        public,
+                        &parameters,
+                        &constants,
+                    )
+                {
+                    problems.push(problem.with_related(declared.at, "the mesh with its block"));
+                }
+                if violates_requirement(
                     program,
-                    (index, candidate, signature),
                     operator,
                     public,
-                    &bindings,
-                    &parameters,
-                )
-            {
-                diagnostics.emit(problem.with_related(declared.at, "the public declaration"));
-                continue;
-            }
-            let constraints = |parameters: &ParameterTypes<'_>| {
-                result_constraints(
-                    program,
                     (readers(index), candidate, signature),
-                    (readers(operator.module), declared, public),
-                    (&parameters.bindings(public), &parameters.known_packs()),
-                )
-            };
-            let Ok(constraints) = compared_constraints(
-                (declared, public),
-                signature,
-                &inputs,
-                &mut parameters,
-                &constraints,
-            )
-            .map_err(|problem| diagnostics.emit(*problem)) else {
-                continue;
-            };
-            let expected = parameters.projected_result(public, signature);
-            if let Some(message) = result_error(&expected, &signature.result, &constraints) {
-                diagnostics.emit(other_result(program, candidate, declared, message));
-            } else if let Some(choice) = choice
-                && let Some(problem) = dispatch::replaces_block(
-                    choice,
-                    program,
-                    (index, candidate, signature),
-                    operator,
-                    public,
-                    &parameters,
+                    (&parameters, trials),
+                    (&inputs, stated),
                     &constants,
-                )
-            {
-                diagnostics.emit(problem.with_related(declared.at, "the mesh with its block"));
-            }
-            if violates_requirement(
+                ) {
+                    problems.push(unmet_requirement(candidate, declared));
+                }
+                problems
+            };
+            let read = stated_readings(
+                choice,
                 program,
-                operator,
-                public,
-                (readers(index), candidate, signature),
-                &parameters,
-                &constants,
-            ) {
-                diagnostics.emit(unmet_requirement(candidate, declared));
+                readers(index),
+                (candidate, signature),
+                (public, role),
+            );
+            // GEN-6b.5: with no arguments for the operator's parameters, only
+            // the equalities of the candidate's own `requires` are left.
+            let trials = |reading: &Reading| {
+                let own = result_constraints(
+                    program,
+                    (
+                        readers(index),
+                        candidate,
+                        &reading.signature,
+                        &reading.stated,
+                    ),
+                    (readers(operator.module), declared, public),
+                    (&[], &[]),
+                );
+                reading_trials(
+                    program,
+                    readers(index),
+                    (candidate, signature),
+                    reading,
+                    &own.equal.result_bindings,
+                )
+            };
+            let excluded = |reading: &Reading| trials(reading).is_some_and(|left| left.is_empty());
+            // GEN-3c: a reading that the rest of the `requires` rules out is none.
+            // GEN-6d: another is judged for each choice that is left of the
+            // candidate's own parameters.
+            let room = std::cell::Cell::new(READINGS);
+            let possible = |readings: &[Reading]| {
+                let each = readings.iter().flat_map(|reading| {
+                    let trials = trials(reading);
+                    if trials.as_ref().is_some_and(Vec::is_empty) {
+                        return Vec::new();
+                    }
+                    let trials = trials.unwrap_or_default();
+                    match reading.placed_trials(&trials, room.get()) {
+                        Some(placed) => {
+                            room.set(room.get() - placed.len());
+                            placed
+                                .iter()
+                                .map(|(reading, trial)| {
+                                    let trials = std::slice::from_ref(*trial);
+                                    judge(&reading.signature, &reading.stated, Some(trials))
+                                })
+                                .collect()
+                        }
+                        None => vec![judge(&reading.signature, &reading.stated, Some(&trials))],
+                    }
+                });
+                admitted_problems(each)
+            };
+            let as_written = |reading: &Reading| judge(&reading.signature, &reading.stated, None);
+            let problems = if let Some(read) = read {
+                let readings = read.readings(program);
+                // Where the rest rules out each choice that can be the
+                // operator's, one that cannot is left to report. A `requires`
+                // that nothing meets is judged for what its terms say one by one.
+                possible(&readings)
+                    .or_else(|| {
+                        read.other_reading(program, &excluded)
+                            .map(|other| as_written(&other))
+                    })
+                    .or_else(|| admitted_problems(readings.iter().map(as_written)))
+                    .unwrap_or_default()
+            } else {
+                judge(signature, &[], None)
+            };
+            for problem in problems {
+                diagnostics.emit(problem);
             }
         }
     }
     key_structs.warn(program, diagnostics);
+}
+
+/// GEN-6b, GEN-6d: the problems of a candidate that has several readings. Its
+/// operator admits a reading whose parameters have the operator's types and
+/// meet its `requires`. Each of those has to give the operator's result, and
+/// the first that does not has the problems. Where the operator admits none,
+/// they are those of the reading that comes nearest to it. `None` is for no
+/// reading.
+fn admitted_problems(readings: impl Iterator<Item = Vec<Diagnostic>>) -> Option<Vec<Diagnostic>> {
+    let mut admitted = false;
+    let mut nearest: Option<(bool, Vec<Diagnostic>)> = None;
+    for problems in readings {
+        let has = |code| {
+            problems
+                .iter()
+                .any(|problem| problem.code == Code::Catalogued(code))
+        };
+        let parameters_agree = !has(codes::IMPL_PARAMETER);
+        if problems.is_empty() {
+            admitted = true;
+        } else if parameters_agree && !has(codes::IMPL_REQUIRES) {
+            return Some(problems);
+        } else if nearest
+            .as_ref()
+            .is_none_or(|(agreed, _)| parameters_agree && !agreed)
+        {
+            nearest = Some((parameters_agree, problems));
+        }
+    }
+    if admitted {
+        return Some(Vec::new());
+    }
+    nearest.map(|(_, problems)| problems)
 }
 
 /// GEN-6: the problem of a candidate with another result than its operator's,
@@ -370,13 +484,16 @@ fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnos
 }
 
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever
-/// its declared parameters already decide the answer.
+/// its declared parameters already decide the answer. `trials` are those of the
+/// reading that is judged ([`reading_trials`]), where it has been given them,
+/// with its `inputs` and the values whose types it has `stated`.
 fn violates_requirement(
     program: &Program,
     operator: OperatorRef,
     public: &Signature,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
-    parameters: &ParameterTypes,
+    (parameters, trials): (&ParameterTypes, Option<&[Trial]>),
+    values: (&[Input<'_>], &[StatedValue]),
     constants: &Constants,
 ) -> bool {
     let arguments = &parameters.arguments;
@@ -396,19 +513,25 @@ fn violates_requirement(
             }
             packs
         };
-        let packs = placed(&keyed);
-        let given = (arguments, packs.as_slice());
-        in_scope(program, owner, public, given, constants, |scope| {
-            declared_condition(scope, owner, given, &condition) == Some(false)
-                || excluded_shape(program, &condition, scope.arguments)
-        }) || !terms.is_empty() && {
-            let packs = placed(&known);
-            let given = (arguments, packs.as_slice());
+        let keyed = placed(&keyed);
+        let known = placed(&known);
+        let violated = |types: &Vec<(usize, Type)>| {
+            let given = (arguments, keyed.as_slice());
             in_scope(program, owner, public, given, constants, |scope| {
-                let fails = |term| declared_condition(scope, owner, given, term) == Some(false);
-                terms.iter().any(fails)
-            })
-        }
+                declared_condition(scope, owner, given, &condition, types) == Some(false)
+                    || excluded_shape(program, &condition, scope.arguments)
+            }) || !terms.is_empty() && {
+                let given = (arguments, known.as_slice());
+                in_scope(program, owner, public, given, constants, |scope| {
+                    let fails =
+                        |term| declared_condition(scope, owner, given, term, types) == Some(false);
+                    terms.iter().any(fails)
+                })
+            }
+        };
+        public_value_types(program, public, signature, parameters, values, map)
+            .iter()
+            .all(violated)
     };
     if violates(arguments, &[]) {
         return true;
@@ -418,33 +541,215 @@ fn violates_requirement(
     }
     // GEN-3c: a finite candidate domain rules out the candidate only if
     // every assignment contradicts the public requirement.
-    let mut diagnostics = Diagnostics::default();
-    let typer = module.signature_reader(candidate, signature, &mut diagnostics);
-    let bounds = typer.bindings();
-    let domains = typer.finite_domains();
-    let choices = domains.memberships();
-    if bounds.is_empty() && choices.is_empty() {
-        return false;
-    }
-    let trials = if choices.is_empty() {
-        vec![Vec::new()]
+    let own;
+    let trials = if let Some(trials) = trials {
+        trials
     } else {
-        typer.admitted_trials(&domains, &choices)
+        own = own_trials(module, candidate, signature).unwrap_or_default();
+        &own
     };
     !trials.is_empty()
-        && trials.len() <= crate::INSTANCES
         && trials.iter().all(|trial| {
-            let map: Vec<_> = trial
-                .iter()
-                .chain(&bounds)
-                .map(|(at, arg)| (*at, arg))
-                .collect();
+            let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
             let placed: Vec<_> = arguments
                 .iter()
                 .map(|arg| crate::substitution::placed(arg, &map))
                 .collect();
             violates(&placed, &map)
         })
+}
+
+/// GEN-6b.5, GEN-13b: what `type(N)` can be in the operator's `requires` for
+/// each generic value that both declare, by the operator's slot, in each
+/// combination. It is the type that the operator gives the value, or else one
+/// of those that the candidate states or writes, with `map` in place. A value
+/// whose type is not known in full is left out, and each value stays open.
+fn public_value_types(
+    program: &Program,
+    public: &Signature,
+    signature: &Signature,
+    parameters: &ParameterTypes,
+    (inputs, stated): (&[Input<'_>], &[StatedValue]),
+    map: &[(Location, &Argument)],
+) -> Vec<Vec<(usize, Type)>> {
+    let known = |ty: &Type| {
+        super::fit::whole(ty)
+            && !crate::declared::names_parameter(ty)
+            && !ty.any_part(&|part| *part == Type::Scalar(Scalar::Any), &|_| false)
+    };
+    let choices: Vec<_> = inputs
+        .iter()
+        .filter_map(|input| {
+            let mut generics = public.generics.iter();
+            let slot = generics.position(|generic| generic.at == input.parameter.at)?;
+            let place = |ty: &Type| substitute_within(ty, map);
+            let types = if *input.parameter.ty != Type::Unknown {
+                vec![place(&parameters.operator_input(
+                    public,
+                    signature,
+                    input,
+                    &[],
+                ))]
+            } else if stated.iter().any(|(at, _)| *at == input.given.at) {
+                vec![place(input.given.ty)]
+            } else {
+                // `const M: U` takes what its `U` takes in this trial.
+                written_value_types(program, &place(input.given.ty))
+            };
+            (!types.is_empty() && types.iter().all(known)).then_some((slot, types))
+        })
+        .collect();
+    let combined = combinations(&choices);
+    if combined.is_empty() || combined.len() > READINGS {
+        return vec![Vec::new()];
+    }
+    combined
+}
+
+/// GEN-13b, EXPR-5: the types of the constants that a generic value written as
+/// `ty` takes. The operator reads the type of the constant that a call gives,
+/// where it declares none: an `f64` takes the `i64` of `1` too, and an `i64?`
+/// that of its payload. None where a part of `ty` makes that hard to tell, or
+/// where a struct that inherits from an abstract one in it fits (TYPE-3): any
+/// module can declare another.
+fn written_value_types(program: &Program, ty: &Type) -> Vec<Type> {
+    match ty {
+        Type::Scalar(Scalar::F64) => vec![ty.clone(), Type::Scalar(Scalar::I64)],
+        Type::Nullable(payload) => {
+            let mut types = written_value_types(program, payload);
+            if !types.is_empty() {
+                types.push(ty.clone());
+            }
+            types
+        }
+        _ => {
+            let converts = |part: &Type| {
+                matches!(
+                    part,
+                    Type::Scalar(Scalar::F64)
+                        | Type::Nullable(_)
+                        | Type::List { size: Some(_), .. }
+                )
+            };
+            // A literal's parts are fitted one by one, `[C]` to a `list<Base>`.
+            // The type arguments of a struct are its own and do not widen.
+            let inherited = ty.any_part_within(
+                &|part| super::fit::abstract_struct(program, part) == Some(true),
+                &|_| false,
+                &|part| !matches!(part, Type::Named { .. }),
+            );
+            if inherited || ty.any_part(&converts, &|_| false) {
+                Vec::new()
+            } else {
+                vec![ty.clone()]
+            }
+        }
+    }
+}
+
+/// What one choice from the finite domains of a candidate makes of its generic
+/// parameters. The first entry for a parameter counts.
+type Trial = Vec<(Location, Argument)>;
+
+/// GEN-3c: the choices that the `requires` of `candidate` leaves for its generic
+/// parameters, each with what it says they equal. One without entries stands
+/// for a `requires` that lists none. `None` where there are too many.
+fn own_trials(
+    module: &BareReaders,
+    candidate: &Declaration,
+    signature: &Signature,
+) -> Option<Vec<Trial>> {
+    let mut diagnostics = Diagnostics::default();
+    let typer = module.signature_reader(candidate, signature, &mut diagnostics);
+    let bounds = typer.bindings();
+    let domains = typer.finite_domains();
+    let choices = domains.memberships();
+    let mut trials = if choices.is_empty() {
+        vec![Vec::new()]
+    } else {
+        typer.admitted_trials(&domains, &choices)
+    };
+    if trials.len() > crate::INSTANCES {
+        return None;
+    }
+    for trial in &mut trials {
+        trial.extend(bounds.iter().cloned());
+    }
+    Some(trials)
+}
+
+/// GEN-3c, GEN-13b: the [`own_trials`] that agree with the types that `reading`
+/// gives the generic values of `candidate`, which is written with `signature`.
+/// `own` is what its `requires` makes equal to something in this reading. None
+/// are left where the rest of the `requires` rules the reading out, as
+/// `!(type(N) == str)` does that of `str`.
+fn reading_trials(
+    program: &Program,
+    module: &BareReaders,
+    (candidate, signature): (&Declaration, &Signature),
+    reading: &Reading,
+    own: &[(Location, Argument)],
+) -> Option<Vec<Trial>> {
+    let mut trials = own_trials(module, candidate, &reading.signature)?;
+    if reading.stated.is_empty() {
+        return Some(trials);
+    }
+    let differ = |one: &Type, other: &Type| crate::declared::same_type(one, other) == Some(false);
+    let value_type = |argument: &Argument| match argument {
+        Argument::Constant(constant) => crate::constant::given_type(program, &constant.value),
+        _ => None,
+    };
+    let mut diagnostics = Diagnostics::default();
+    let typer = module.signature_reader(candidate, signature, &mut diagnostics);
+    let untyped = typer.bindings();
+    let known = |argument: &Argument| match argument {
+        Argument::Type(ty) => !ty.any_part(&|part| *part == Type::Unknown, &|_| false),
+        _ => true,
+    };
+    trials.retain_mut(|trial| {
+        let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
+        let equal: Trial = own
+            .iter()
+            .filter(|(_, argument)| known(argument))
+            .map(|(at, argument)| (*at, crate::substitution::placed(argument, &map)))
+            .collect();
+        let chosen = |at: Location| trial.iter().find(|(own, _)| *own == at);
+        let contradicted = equal.iter().any(|(at, argument)| {
+            matches!((argument, chosen(*at)), (Argument::Type(one), Some((_, Argument::Type(other))))
+                if differ(one, other))
+        });
+        if contradicted {
+            return false;
+        }
+        trial.extend(equal);
+        let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
+        let mut judged = Trial::new();
+        for (at, types) in &reading.stated {
+            let types: Vec<_> = types.iter().map(|ty| substitute_within(ty, &map)).collect();
+            let Some((first, others)) = types.split_first() else {
+                continue;
+            };
+            if others.iter().any(|other| differ(first, other)) {
+                return false;
+            }
+            let value = trial.iter().find(|(own, _)| own == at);
+            if let Some((_, argument)) = value {
+                // The value itself says more than its type does.
+                if value_type(argument).is_some_and(|ty| ty == *first) {
+                    continue;
+                }
+            } else if let Some((_, argument)) = untyped.iter().find(|(own, _)| own == at)
+                && value_type(argument).is_some_and(|ty| differ(&ty, first))
+            {
+                // `N == 1` can be read for no `str`.
+                return false;
+            }
+            judged.push((*at, Argument::Type(first.clone())));
+        }
+        judged.extend(trial.iter().cloned());
+        typer.admits_trial(&judged)
+    });
+    Some(trials)
 }
 
 /// GEN-6b.5, GEN-17b: the conjuncts of an operator's condition that ask for no
@@ -644,7 +949,9 @@ fn language_members(ty: &Type) -> bool {
 /// and a `var` (FN-15), and may state one that its operator does not. An
 /// endpoint stands only for a parameter that the operator marks `var`, as a
 /// `var` `endpoint<L>` (condition 5). For another, marked or plain, it would
-/// bind a generic parameter of the operator to the endpoint.
+/// bind a generic parameter of the operator to the endpoint. An option of the
+/// candidate alone (GEN-6a.4) stands for no parameter of the operator, and
+/// takes an endpoint as any parameter of a native value function (TYPE-12).
 fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
@@ -742,7 +1049,7 @@ fn output_payloads(public: &Signature, candidate: &Signature) -> Option<Signatur
 /// in `bound_inputs`. An error without a diagnostic has been reported.
 fn bound_parameters<'a>(
     choice: Option<dispatch::Choice>,
-    (candidate, signature): (&Declaration, &'a Signature),
+    (candidate, signature, stated): (&Declaration, &'a Signature, &'a [StatedValue]),
     (declared, public): (&Declaration, &'a Signature),
     role: Role,
     parents: Option<&(Location, Vec<Type>)>,
@@ -755,7 +1062,7 @@ fn bound_parameters<'a>(
                 Some(Box::new(choice.parameter_error(at, message)))
             });
     }
-    operator_types(public, signature, role).map_err(|unpaired| {
+    operator_types(public, signature, stated, role).map_err(|unpaired| {
         let (at, message, parameter) = match unpaired {
             // FN-18: `impl.configuration` reports a configuration left out.
             Unpaired::Missing(parameter) if !parameter.configuration => (
@@ -786,19 +1093,411 @@ fn bound_parameters<'a>(
     })
 }
 
+/// GEN-13b: the generic value of which `term` states the type, with the types
+/// that it lists: `str` for the `N` of `type(N) == str`, and both for
+/// `type(N) in {i64, str}`. `None` for another term, and for one that lists
+/// what is not read as a type, which stays open.
+fn queried_term(program: &Program, term: &super::SourceUse) -> Option<StatedValue> {
+    let (left, right) = term.predicate_pair()?;
+    let listed: Vec<_> = match term.predicate()? {
+        Predicate::Equal => vec![right],
+        Predicate::Membership if right.constraint_set() => right.parts().collect(),
+        _ => return None,
+    };
+    // `str == type(N)` and `str in {type(N)}` say what `type(N) == str` does.
+    let (name, members) = if let Some(name) = left.queried_name() {
+        (name, listed)
+    } else if let [one] = listed.as_slice() {
+        (one.queried_name()?, vec![left])
+    } else {
+        return None;
+    };
+    let crate::program::Binding::Local { at, .. } = program.binding_of(name.owner, name.used)?
+    else {
+        return None;
+    };
+    let types: Vec<Type> = members
+        .iter()
+        .map(|member| {
+            let member = member.ungrouped();
+            let written = program.written_of(member.owner, member.used)?;
+            let ty = written.ty.clone();
+            Some(crate::substitution::strip_null_where_resolved(ty))
+        })
+        .collect::<Option<_>>()?;
+    (!types.is_empty()).then_some((*at, types))
+}
+
+/// The most readings of a `requires` that are compared one by one (GEN-13).
+/// It is below the bound of [`combinations`], which so leaves none out.
+const READINGS: usize = 1 << 10;
+
+/// GEN-13b: the ways to take one type from each term that speaks of one value,
+/// `terms`, without two that are known to differ. Every term has to hold, so
+/// each of them keeps its type, also where that still names a parameter.
+///
+/// `fits` tells a type that can be the operator's. A term that lists none gives
+/// one way alone, which the comparison rejects. So do terms that no one type
+/// meets, with two types that differ. A term that would give more than
+/// [`READINGS`] ways is left out.
+fn value_types(terms: &[Vec<Type>], fits: &dyn Fn(&Type) -> bool) -> Vec<Vec<Type>> {
+    let mut ways: Vec<Vec<Type>> = vec![Vec::new()];
+    'terms: for listed in terms {
+        let fitting: Vec<&Type> = listed.iter().filter(|ty| fits(ty)).collect();
+        let Some(first) = fitting.first() else {
+            return vec![listed.iter().take(1).cloned().collect()];
+        };
+        let mut next = Vec::new();
+        for way in &ways {
+            for ty in &fitting {
+                let differs = |own: &Type| crate::declared::same_type(own, ty) == Some(false);
+                if way.iter().any(differs) {
+                    continue;
+                }
+                if next.len() == READINGS {
+                    continue 'terms;
+                }
+                let mut way = way.clone();
+                if !way.contains(ty) {
+                    way.push((*ty).clone());
+                }
+                next.push(way);
+            }
+        }
+        if next.is_empty() {
+            ways.truncate(1);
+            ways[0].push((*first).clone());
+            break;
+        }
+        ways = next;
+    }
+    // A type that names no parameter says most of what the value is.
+    for way in &mut ways {
+        way.sort_by_key(crate::declared::names_parameter);
+    }
+    ways
+}
+
+/// GEN-13b: the generic values that the candidate writes without a type and its
+/// operator declares too, each with the types that every term of the
+/// `condition` lists for it. Only one that a term speaks of is among them.
+fn queried_values(
+    program: &Program,
+    condition: &super::SourceUse,
+    signature: &Signature,
+    public: &Signature,
+) -> Vec<(Location, Vec<Vec<Type>>)> {
+    let mut terms = Vec::new();
+    conjoined_terms(condition, &|term| term.relation(), &mut terms);
+    let stated: Vec<StatedValue> = terms
+        .iter()
+        .filter_map(|term| queried_term(program, term))
+        .collect();
+    let untyped = signature.generics.iter().filter(|generic| {
+        let shared = |other: &GenericParameter| {
+            other.name == generic.name && matches!(other.kind, GenericKind::Value(_))
+        };
+        generic.kind == GenericKind::Value(Type::Unknown) && public.generics.iter().any(shared)
+    });
+    untyped
+        .map(|generic| {
+            let of_value = stated.iter().filter(|(at, _)| *at == generic.at);
+            (
+                generic.at,
+                of_value.map(|(_, types)| types.clone()).collect(),
+            )
+        })
+        .filter(|(_, terms): &(_, Vec<_>)| !terms.is_empty())
+        .collect()
+}
+
+/// GEN-6b.1: the type that the operator gives each generic value of the
+/// candidate, as far as the other inputs decide it. They decide no `T` where
+/// the operator writes a `T?`, an `atomic<T>` or a `delta<T>`, which can be the
+/// type of a `T` too, or where an input is an `any` (`operator_bindings`). The
+/// type is then the one that the operator writes.
+fn expected_values(public: &Signature, signature: &Signature, role: Role) -> Vec<(Location, Type)> {
+    let Ok((parameters, inputs)) = operator_types(public, signature, &[], role) else {
+        return Vec::new();
+    };
+    let wraps = |ty: &Type, at: Location| {
+        ty.any_part(
+            &|part| {
+                matches!(
+                    part,
+                    Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_) | Type::StripNull(_)
+                ) && mentions(part, &[at])
+            },
+            &|_| false,
+        )
+    };
+    let boxed = |ty: &Type| {
+        ty.any_part(&|part| matches!(part, Type::Scalar(Scalar::Any)), &|_| {
+            false
+        })
+    };
+    // A wrapper leaves open only the parameters that stand in it.
+    let generics = public.generics.iter().map(|generic| generic.at);
+    let wrapped: Vec<_> = generics
+        .filter(|at| inputs.iter().any(|input| wraps(input.parameter.ty, *at)))
+        .collect();
+    inputs
+        .iter()
+        .map(|input| {
+            let declared = input.parameter.ty;
+            let decided =
+                crate::declared::names_parameter(declared) && !mentions(declared, &wrapped);
+            let bound = decided
+                .then(|| parameters.operator_input(public, signature, input, &[]))
+                .filter(|ty| !boxed(ty));
+            (input.given.at, bound.unwrap_or_else(|| declared.clone()))
+        })
+        .collect()
+}
+
+/// A candidate's signature as one reading of its `requires` has it.
+struct Reading {
+    signature: Signature,
+    /// The values whose types the `requires` states, with this reading's.
+    stated: Vec<StatedValue>,
+}
+
+impl Reading {
+    /// GEN-3c, GEN-6d: this reading with each of `trials` in place, and one
+    /// trial of those that say the same of its types. `None` where there are
+    /// more than `most`, and where it states no type, so that it is read with
+    /// the parameters' names.
+    fn placed_trials<'t>(
+        &self,
+        trials: &'t [Trial],
+        most: usize,
+    ) -> Option<Vec<(Self, &'t Trial)>> {
+        if self.stated.is_empty() || trials.is_empty() {
+            return None;
+        }
+        let values = self.signature.generics.iter();
+        let values = values.filter_map(|generic| match &generic.kind {
+            GenericKind::Value(ty) => Some(ty),
+            _ => None,
+        });
+        let types: Vec<&Type> = self
+            .signature
+            .parameters
+            .iter()
+            .map(|input| &input.ty)
+            .chain(&self.signature.result)
+            .chain(values)
+            .chain(self.stated.iter().flat_map(|(_, types)| types))
+            .collect();
+        let named: Vec<Location> = self
+            .signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        let mut seen: Vec<Vec<Option<&Argument>>> = Vec::new();
+        let mut placed = Vec::new();
+        for trial in trials {
+            let chosen = |at: &Location| trial.iter().find(|(own, _)| own == at);
+            let choice: Vec<_> = named
+                .iter()
+                .map(|at| chosen(at).map(|(_, argument)| argument))
+                .collect();
+            if seen.contains(&choice) {
+                continue;
+            }
+            if placed.len() == most {
+                return None;
+            }
+            placed.push((self.placed(trial), trial));
+            seen.push(choice);
+        }
+        Some(placed)
+    }
+
+    /// This reading with what `trial` gives the candidate's parameters.
+    fn placed(&self, trial: &[(Location, Argument)]) -> Self {
+        let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
+        let mut stated = self.stated.clone();
+        for ty in stated.iter_mut().flat_map(|(_, types)| types) {
+            *ty = substitute_within(ty, &map);
+        }
+        Self {
+            signature: in_instance(&self.signature, &map),
+            stated,
+        }
+    }
+}
+
+/// What [`stated_readings`] reads of a candidate.
+struct StatedReadings {
+    /// The signature with the entries of its type packs in place.
+    signature: Signature,
+    /// See [`queried_values`].
+    values: Vec<(Location, Vec<Vec<Type>>)>,
+    /// See [`expected_values`].
+    expected: Vec<(Location, Type)>,
+}
+
+/// The ways to read one value, each with whether it can be the operator's.
+type ValueWays = (Location, Vec<(Vec<Type>, bool)>);
+
+impl StatedReadings {
+    /// GEN-6b.1: whether the value at `at` can have the type `given` for the
+    /// operator.
+    fn may_take(&self, program: &Program, at: Location, given: &Type) -> bool {
+        let Some((_, expected)) = self.expected.iter().find(|(value, _)| *value == at) else {
+            return true;
+        };
+        let meet = |expected: &Type| {
+            super::requirements::types_may_meet(expected, given, &|at| program.is_type_pack(at))
+        };
+        // GEN-6b.4: a nullable may be taken as required, and any type as `any`.
+        matches!(given, Type::Scalar(Scalar::Any))
+            || meet(expected)
+            || matches!(expected, Type::Nullable(inner) if meet(inner))
+    }
+
+    /// The signature with the types that `stated` gives its generic values.
+    fn reading(&self, stated: Vec<StatedValue>) -> Reading {
+        let mut signature = self.signature.clone();
+        for (at, types) in &stated {
+            if let Some(first) = types.first()
+                && let Some(generic) = signature.generics.iter_mut().find(|own| own.at == *at)
+            {
+                generic.kind = GenericKind::Value(first.clone());
+            }
+        }
+        Reading { signature, stated }
+    }
+
+    /// GEN-6b.1, GEN-13b: each choice of types for the values, one reading for
+    /// each. A value with a type that cannot be the operator's loses it first,
+    /// so only the types that can be are combined. A value that would make more
+    /// than [`READINGS`] is left open.
+    fn readings(&self, program: &Program) -> Vec<Reading> {
+        let mut count = 1_usize;
+        let mut domains = Vec::new();
+        for (at, terms) in &self.values {
+            let ways = value_types(terms, &|ty| self.may_take(program, *at, ty));
+            let more = count.saturating_mul(ways.len());
+            if more <= READINGS {
+                count = more;
+                domains.push((*at, ways));
+            }
+        }
+        if domains.is_empty() {
+            return vec![self.reading(Vec::new())];
+        }
+        combinations(&domains)
+            .into_iter()
+            .map(|stated| self.reading(stated))
+            .collect()
+    }
+
+    /// GEN-3c, GEN-6b.1: where all of [`Self::readings`] are `excluded`, a
+    /// reading that is not, in which as few values as possible have a type that
+    /// cannot be the operator's. Where [`READINGS`] steps find none, the first
+    /// value that lists such a type has it, as no other choice is left. `None`
+    /// where nothing meets the `requires`.
+    fn other_reading(
+        &self,
+        program: &Program,
+        excluded: &dyn Fn(&Reading) -> bool,
+    ) -> Option<Reading> {
+        let values: Vec<ValueWays> = self
+            .values
+            .iter()
+            .map(|(at, terms)| {
+                let fits = |ty: &Type| self.may_take(program, *at, ty);
+                let mut ways = value_types(terms, &fits);
+                for way in value_types(terms, &|_| true) {
+                    if !ways.contains(&way) {
+                        ways.push(way);
+                    }
+                }
+                let ways = ways.into_iter().map(|way| {
+                    let fits = way.iter().all(fits);
+                    (way, fits)
+                });
+                (*at, ways.collect())
+            })
+            .collect();
+        let mut steps = READINGS;
+        for others in 1..=values.len() {
+            let mut chosen = Vec::new();
+            if self.complete(&values, &mut chosen, others, excluded, &mut steps) {
+                return Some(self.reading(chosen));
+            }
+        }
+        if steps > 0 {
+            return None;
+        }
+        let other = |(_, ways): &ValueWays| ways.iter().position(|(_, fits)| !fits);
+        let wrong = values.iter().position(|value| other(value).is_some())?;
+        let stated = values.iter().enumerate().filter_map(|(index, value)| {
+            let way = if index == wrong { other(value)? } else { 0 };
+            Some((value.0, value.1.get(way)?.0.clone()))
+        });
+        Some(self.reading(stated.collect()))
+    }
+
+    /// Adds a way for each of `values` to `chosen`, with at most `others` that
+    /// cannot be the operator's. A choice that is `excluded` already is not
+    /// completed. Whether there is one within `steps`.
+    fn complete(
+        &self,
+        values: &[ValueWays],
+        chosen: &mut Vec<StatedValue>,
+        others: usize,
+        excluded: &dyn Fn(&Reading) -> bool,
+        steps: &mut usize,
+    ) -> bool {
+        let Some(((at, ways), rest)) = values.split_first() else {
+            return true;
+        };
+        for (way, fits) in ways {
+            let Some(others) = others.checked_sub(usize::from(!fits)) else {
+                continue;
+            };
+            if *steps == 0 {
+                return false;
+            }
+            *steps -= 1;
+            chosen.push((*at, way.clone()));
+            if !excluded(&self.reading(chosen.clone()))
+                && self.complete(rest, chosen, others, excluded, steps)
+            {
+                return true;
+            }
+            chosen.pop();
+        }
+        false
+    }
+}
+
 /// GEN-3c, GEN-7a.1: the signature of an operator's candidate with the entries
 /// that its own `requires` states for its type packs in place of them, as
-/// `tuple<...Qs> == tuple<str>` does. A member that counts from the end of a
-/// pack of one width counts from its start (GEN-10c, GEN-17a). `None` where
-/// there is neither.
-fn stated_signature(
+/// `tuple<...Qs> == tuple<str>` does, in its inputs, its generic values and its
+/// result. A generic value written without a type has the one that the
+/// `requires` states, in a reading for each choice of them (GEN-13b,
+/// [`StatedReadings::readings`]). A member that counts from the end of a pack of one
+/// width counts from its start (GEN-10c, GEN-17a). `None` where there is none
+/// of these, and the signature is read as it is written.
+fn stated_readings(
     choice: Option<dispatch::Choice>,
     program: &Program,
     module: &BareReaders,
     (candidate, signature): (&Declaration, &Signature),
-) -> Option<Signature> {
+    (public, role): (&Signature, Role),
+) -> Option<StatedReadings> {
     let mut stated: Vec<(Location, Vec<Type>)> = Vec::new();
-    if choice.is_none() && candidate.written_condition(program).is_some() {
+    let mut queried = Vec::new();
+    if choice.is_none()
+        && let Some(condition) = candidate.written_condition(program)
+    {
+        queried = queried_values(program, &condition, signature, public);
         let mut diagnostics = Diagnostics::default();
         let typer = module.signature_reader(candidate, signature, &mut diagnostics);
         let packs = signature
@@ -818,9 +1517,16 @@ fn stated_signature(
             &|_| false,
         )
     };
-    let mut types = signature.parameters.iter().map(|input| &input.ty);
-    if stated.is_empty() && !types.any(from_end) && !signature.result.as_ref().is_some_and(from_end)
-    {
+    let values = signature
+        .generics
+        .iter()
+        .filter_map(|generic| match &generic.kind {
+            GenericKind::Value(ty) => Some(ty),
+            _ => None,
+        });
+    let inputs = signature.parameters.iter().map(|input| &input.ty);
+    let mut types = inputs.chain(values).chain(&signature.result);
+    if stated.is_empty() && queried.is_empty() && !types.any(from_end) {
         return None;
     }
     let entries = |at: Location| {
@@ -871,8 +1577,27 @@ fn stated_signature(
     {
         parameter.ty = place(&parameter.ty);
     }
+    // GEN-6b.1: a generic value is compared as an input is.
+    for generic in &mut signature.generics {
+        let GenericKind::Value(ty) = &mut generic.kind else {
+            continue;
+        };
+        *ty = place(ty);
+    }
     signature.result = signature.result.as_ref().map(place);
-    Some(signature)
+    for ty in queried.iter_mut().flat_map(|(_, terms)| terms).flatten() {
+        *ty = place(ty);
+    }
+    let expected = if queried.is_empty() {
+        Vec::new()
+    } else {
+        expected_values(public, &signature, role)
+    };
+    Some(StatedReadings {
+        signature,
+        values: queried,
+        expected,
+    })
 }
 
 /// GEN-6b, GEN-23: the first parameter that a candidate of an operator takes
@@ -1047,9 +1772,15 @@ impl EqualForms {
 
 /// GEN-3c, GEN-6b, GEN-6d: apply singleton choices and equalities before
 /// comparing inputs and results. Two equated parameters retain a common symbolic identity.
+/// The types of one value in `stated` are equal too (GEN-13b).
 fn result_constraints(
     program: &Program,
-    (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
+    (module, candidate, signature, stated): (
+        &BareReaders,
+        &Declaration,
+        &Signature,
+        &[StatedValue],
+    ),
     (owner, operator, contract): (&BareReaders, &Declaration, &Signature),
     (bindings, captured): (&[(Location, &Argument)], &[TypePackArgument]),
 ) -> Constraints {
@@ -1110,6 +1841,13 @@ fn result_constraints(
                 }
             }
             for term in terms {
+                // The signature of this reading has the type that the term states.
+                if !public
+                    && queried_term(program, &term)
+                        .is_some_and(|(at, _)| stated.iter().any(|(value, _)| *value == at))
+                {
+                    continue;
+                }
                 match term.predicate() {
                     Some(Predicate::Membership)
                         if term.predicate_pair().is_some_and(|(_, set)| {
@@ -1204,10 +1942,25 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
+    let one_type: Vec<_> = stated
+        .iter()
+        .filter_map(|(_, types)| types.split_first())
+        .flat_map(|(first, others)| others.iter().map(move |other| (first, other)))
+        .filter(|(_, other)| crate::declared::names_parameter(other))
+        .map(|(first, other)| (Argument::Type(first.clone()), Argument::Type(other.clone())))
+        .collect();
+    // Types that cannot be one are for the comparison of the value to report,
+    // with what the rest of the `requires` says.
+    let equal = if one_type.is_empty() {
+        None
+    } else {
+        EqualTypes::of(pairs.iter().cloned().chain(one_type).collect(), &slots)
+    };
+    let equal = equal.or_else(|| EqualTypes::of(pairs, &slots));
     Constraints {
         fixed,
         open: own,
-        equal: EqualForms::of(&EqualTypes::of(pairs, &slots).unwrap_or_default()),
+        equal: EqualForms::of(&equal.unwrap_or_default()),
     }
 }
 

@@ -33,7 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, ReportId};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::Binder;
@@ -45,9 +45,9 @@ use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermKey, TokenSite, Use,
     WrittenForm,
 };
-use crate::constant::Constants;
+use crate::constant::{Constants, holds_struct};
 use crate::program::{Binding, DependentPack, Module, Program, Served};
-use crate::substitution::{named_arguments, plain_struct};
+use crate::substitution::named_arguments;
 use crate::type_facts::names_parameter;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, DeltaInput, Detail, GenericParameter,
@@ -63,6 +63,7 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
+pub(crate) use applications::flat_struct_arity;
 pub(crate) use scan::{
     call_entries, entry_location, generic_entries, generic_location, written_type_range,
 };
@@ -98,8 +99,8 @@ pub(crate) fn complete(
     program: &mut Program,
     indexed: &Index,
     diagnostics: &mut Diagnostics,
-) -> Vec<OrdinaryInput> {
-    let mut ordinary_inputs = Vec::new();
+) -> Left {
+    let mut left = Left::default();
     // Clone the Arc to keep the store while the program changes.
     let tree = program.body_tree.clone();
     let store = &tree;
@@ -157,14 +158,16 @@ pub(crate) fn complete(
             argument_typed,
             delta_inputs,
             key_type_inputs,
-            ordinary_inputs: pending_ordinary,
+            ordinary_inputs,
+            set_blocks,
             struct_applications,
             instantiation_checks,
             mut written,
             ..
         } = reader;
 
-        ordinary_inputs.extend(pending_ordinary);
+        left.ordinary_inputs.extend(ordinary_inputs);
+        left.set_blocks.extend(set_blocks);
         program.argument_typed.extend(argument_typed);
         let module = &program.modules[index];
 
@@ -198,7 +201,39 @@ pub(crate) fn complete(
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);
-    ordinary_inputs
+    left
+}
+
+/// What [`complete`] leaves to later passes.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Judged once inherited fields are known.
+    pub(crate) ordinary_inputs: Vec<OrdinaryInput>,
+    /// Judged once the bodies are typed.
+    pub(crate) set_blocks: Vec<SetBlock>,
+}
+
+/// EXPR-9, CTRL-10: a block, `{a}`, refused as a generic argument where a set is
+/// expected. Its report gets the hint of the comma where `{a,}` is a constant,
+/// which a comparison in it says only once its candidate is selected (GEN-5).
+pub(crate) struct SetBlock {
+    /// The owner whose text holds the block.
+    pub(crate) owner: OwnerId,
+    /// The block, in `owner`.
+    pub(crate) used: Use,
+    /// The number of its report.
+    pub(crate) report: ReportId,
+    /// That report as it was told. An arm that CTRL-16 selects tells it again,
+    /// by another number.
+    pub(crate) told: Diagnostic,
+    /// The CTRL-16 branch to which the report was deferred, if any.
+    pub(crate) branch: Option<crate::body::Site>,
+    /// What the report calls its place: `` `n` ``.
+    pub(crate) place: String,
+    /// The type of the set's members.
+    pub(crate) member: Type,
+    /// The generic value parameters in scope, each with its type.
+    pub(crate) parameters: Vec<(Location, Type)>,
 }
 
 /// A named type written where an ordinary value is required (TYPE-12).
@@ -370,13 +405,18 @@ fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>
 
 /// UNIT-13, TYPE-3: gives a struct constant that a written type holds by its
 /// name, the `C` of `W<C>`, the value a call's argument has: its fields
-/// ([`crate::constant::struct_argument`]). The two spellings are then one
+/// ([`crate::constant::fold_struct_argument`]). The two spellings are then one
 /// type. It runs once each struct's members are known, which an inherited
-/// field needs. Returns whether a struct's parents or fields changed, so that
+/// field needs. EXPR-9: a set member or dictionary key that folding makes the
+/// same constant as an earlier entry is reported to `diagnostics` with both
+/// entry origins. Returns whether a struct's parents or fields changed, so that
 /// its members can be recomputed.
-pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
-    // The structs with a generic value parameter that can be of a struct
-    // type. Most programs, and core, have none.
+pub(crate) fn normalize_struct_arguments(
+    program: &mut Program,
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    // The structs with a generic value parameter that can take a struct. Most
+    // programs, and core, have none.
     let takers: Takers = (program.modules.iter().enumerate())
         .flat_map(|(module, unit)| {
             (unit.details.iter().enumerate())
@@ -396,14 +436,31 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
         false
     });
     let constants = Constants::default();
+    let mut repeats = Vec::new();
     let mut read = (held.iter())
-        .map(|(value, slot)| crate::constant::struct_argument(value, slot, program, &constants))
+        .map(|(value, slot)| {
+            let folded = crate::constant::fold_struct_argument(value, slot, program, &constants);
+            if !folded.repeats.is_empty() {
+                repeats.extend(folded.repeats);
+                Some(ConstantValue::Unknown)
+            } else {
+                folded.value
+            }
+        })
         .collect::<Vec<_>>()
         .into_iter();
+    for repeated in repeats {
+        if !repeated.reported_in(diagnostics.as_slice(), repeated.again()) {
+            diagnostics.emit(repeated.report_direct());
+        }
+    }
     // GEN-13: an instance tells the other slots, and takes the fields then.
-    let open = (held.iter())
-        .filter(|(_, slot)| !plain_struct(slot))
-        .filter_map(|(value, _)| {
+    let mut names = Vec::new();
+    for (value, _) in held.iter().filter(|(_, slot)| names_parameter(slot)) {
+        crate::constant::held_names(value, &mut names);
+    }
+    let open = (names.into_iter())
+        .filter_map(|value| {
             let mut value = value.clone();
             let ConstantValue::Named {
                 module,
@@ -419,11 +476,12 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
             let Detail::Constant(own) = program.modules[id.0].details.get(id.1)? else {
                 return None;
             };
-            let fields = crate::constant::struct_argument(&value, own, program, &constants)?;
-            Some((id, fields))
+            let folded = crate::constant::fold_struct_argument(&value, own, program, &constants);
+            let fields = folded.value?;
+            Some((id, (fields, folded.cost)))
         })
         .collect();
-    program.struct_constants = open;
+    program.struct_constants = Some(open);
     // The same order as above: each answer meets the argument it was read for.
     for_each_struct_argument(program, &takers, &mut |constant, _| {
         let Some(Some(value)) = read.next() else {
@@ -437,18 +495,19 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
 /// The structs that can take a struct constant, as they were declared.
 type Takers = HashMap<Id, StructType>;
 
-/// Whether a generic value parameter of `read` is of a struct type, or of one
-/// that its other arguments tell: the `s` of `<T, const s: T>`.
+/// Whether a generic value parameter of `read` is of a type that is or holds a
+/// struct, `Pair`, `Pair?` or `list<Pair>`, or of one that its other arguments
+/// tell: the `s` of `<T, const s: T>`.
 fn may_take_struct(read: &StructType) -> bool {
     read.generics.iter().any(|generic| {
         matches!(&generic.kind, crate::types::GenericKind::Value(ty)
-            if plain_struct(ty) || names_parameter(ty))
+            if holds_struct(ty) || names_parameter(ty))
     })
 }
 
-/// Calls `visit` with each constant held by its name that an application of
-/// one of `takers` gives a struct parameter, and that parameter's type with
-/// the application's arguments in place. One whose type still names a
+/// Calls `visit` with each constant held by its name, or that holds one, that
+/// an application of one of `takers` gives a parameter that takes a struct,
+/// and that parameter's type with the application's arguments in place. One whose type still names a
 /// parameter of the declaration around it is given too. The answer says
 /// whether `visit` changed it. Returns whether a struct's layout changed.
 fn for_each_struct_argument(
@@ -475,7 +534,7 @@ fn for_each_struct_argument(
         {
             for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
                 if let Argument::Constant(constant) = &mut arguments[place]
-                    && (plain_struct(&slot) || names_parameter(&slot))
+                    && (holds_struct(&slot) || names_parameter(&slot))
                 {
                     changed |= visit(constant, &slot);
                 }
@@ -684,6 +743,8 @@ struct Reader<'a> {
     key_type_inputs: Vec<KeyTypeInput>,
     /// Named types whose fields must be ordinary (TYPE-12).
     ordinary_inputs: Vec<OrdinaryInput>,
+    /// Refused arguments that a comma may make a set (EXPR-9).
+    set_blocks: Vec<SetBlock>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
     struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
@@ -704,6 +765,9 @@ struct Reader<'a> {
     /// (UNIT-13).
     constants: Constants,
     diagnostics: &'a mut Diagnostics,
+    /// What was reported before each list of arguments being read whose
+    /// reports are kept apart, the innermost last (ERR-9).
+    set_aside: Vec<Diagnostics>,
 }
 
 impl<'a> Reader<'a> {
@@ -737,6 +801,7 @@ impl<'a> Reader<'a> {
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),
             ordinary_inputs: Vec::new(),
+            set_blocks: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
             served: Vec::new(),
@@ -747,6 +812,7 @@ impl<'a> Reader<'a> {
             paired_default_names: HashMap::new(),
             constants: Constants::deferred(),
             diagnostics,
+            set_aside: Vec::new(),
         })
     }
 }

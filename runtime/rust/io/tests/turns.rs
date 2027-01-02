@@ -771,3 +771,16 @@ fn shared_source_collects_both_completions_after_the_walk() {
     drop(turns);
     run.end().unwrap();
 }
+
+/// CRUN-2, CRUN-5, CRUN-6. An empty run still waits for its explicit
+/// end before stopping nodes and tearing down I/O.
+#[test]
+fn an_empty_run_waits_before_stop() {
+    let s = Script::default();
+    s.state().now = 10;
+    let (mut run, node, inbox) = graph(&s, [], 100);
+    let mut turns = s.drive(&mut run, node, inbox, 1);
+    assert_eq!(turns.turn().unwrap(), Next::End);
+    assert_eq!(s.events(), [Wait(At(100), 1), Stop]);
+    assert_eq!(s.state().now, 100);
+}

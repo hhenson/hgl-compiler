@@ -53,7 +53,7 @@ mod comparison_order;
 mod core_comparison;
 mod listed;
 pub(super) use listed::{
-    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name_with, written_bindings,
 };
 mod literals;
 mod pack_literals;
@@ -70,7 +70,7 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    Input, ParameterTypes, StatedValue, Unpaired, callback_result, guarantees_success,
     homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
@@ -1416,7 +1416,7 @@ impl<'a> Typer<'a> {
         tried: &BoundCandidate<'_, 'a>,
         generic: &GenericParameter,
         found: &[Option<Argument>],
-    ) -> Option<(Constant, bool)> {
+    ) -> Option<defaults::BoundDefault> {
         let signature = tried.signature;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
         let unstated = std::cell::Cell::new(false);
@@ -1430,7 +1430,7 @@ impl<'a> Typer<'a> {
             )
         {
             // GEN-18b.5: an unstated law cannot supply the default.
-            return (!unstated.get()).then_some((value, false));
+            return (!unstated.get()).then_some((value, false, default.owner));
         }
         // What the call gives the operator, with what is known of the
         // candidate's own parameters.
@@ -1448,7 +1448,7 @@ impl<'a> Typer<'a> {
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
         let known = (self.env.program, &self.constants);
         let fails = read.fails(&own, found, known);
-        Some((read.constant, fails))
+        Some((read.constant, fails, read.writer))
     }
 
     /// Resolves the packs that the callbacks given reflect (GEN-17), and
@@ -1825,7 +1825,7 @@ impl<'a> Typer<'a> {
                         template.result.clone_from(&reading.template.result);
                     }
                     let mut law_inputs = Vec::new();
-                    if source.ungrouped().reference() {
+                    if anonymous || source.ungrouped().reference() {
                         if let Some(public_slot) = given.key.public_parameter(public) {
                             law_inputs.extend(typer.callback_law_inputs(
                                 (operator.module, operator.declaration, public),
@@ -1871,7 +1871,7 @@ impl<'a> Typer<'a> {
                         // is not read: a dictionary form would type `x` as the
                         // whole list, and the calls inside would be read again for
                         // that type.
-                        let Some((completed, false)) =
+                        let Ok((completed, false)) =
                             typer.reflected_template(&source.ungrouped(), &template, &inputs)
                         else {
                             return None;

@@ -102,6 +102,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
@@ -113,5 +114,17 @@ hgl-rust: partial
   So too where the member that gives the entry puts it together from parts (#5267).
   Nor does a reader of a part selected by key, where that walk edits a sibling or another
   entry, or gives the same key again (#5628).
-  Tested in `graph::rewalk`.
-- General composite references and other generated references remain open.
+  Equal writes still publish through a continuing switch, and a move samples the new field
+  (#4825). Tested in `graph::rewalk`.
+- A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
+  member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
+  (#5301). See `graph::refs::brought_in`.
+- Left: references to composites and to collections, and one that an argument of a `capture` carries to a `ref`
+  parameter, also through a graph that the `capture` calls (ERR-8.3). The
+  engine copies what leaves a branch, a member of a `map`, a step of a `reduce` or a `capture`, so the
+  designation is lost there. A `ref` input that is given such a connection is refused, through graph calls
+  too, and where a function at a position of a fixed list captures it (`hgl_rust::designations`, CTRL-13,
+  MAP-7, MAP-10). So is an entry that a live key chose, once it left a `capture`. So too, also where
+  an ordinary input is designated: a part of an entry that a live key selects, `book[k].bid`, which the engine
+  copies from whichever entry the key has (END-10), and an entry of a split argument of a `map` with explicit
+  `keys`, an outer join or, but for the first, a left join, which a member can lack (MAP-8, #5965).

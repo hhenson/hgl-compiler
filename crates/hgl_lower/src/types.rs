@@ -9,9 +9,11 @@ use hgl_analyser::{
 };
 
 mod deltas;
+mod keys;
 mod structs;
 
 pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
+pub use keys::{KeyBy, has_key_parts, key_by, plain_arguments};
 pub use structs::{
     ancestors, applied_ancestors, holds_itself, inherited, inherits, parent_structs,
     recursive_struct, structs_in, visit_applied_structs, visit_structs,
@@ -247,6 +249,8 @@ fn any_type(ty: &Type, test: &mut dyn FnMut(&Type) -> bool) -> bool {
         | Type::List { element: inner, .. }
         | Type::Set(inner)
         | Type::Delta(inner)
+        // TYPE-25: the struct of a key is a part, and its named parts are not.
+        | Type::Keyed(inner, _)
         | Type::Atomic(inner) => any_type(inner, test),
         Type::Dict { key, value }
         | Type::Result {

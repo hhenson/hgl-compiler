@@ -5,9 +5,8 @@
 //! (CSVC-6, #2832), and the offers of deltas that join (CSVC-20, #2483). In the
 //! integration tier.
 
-use std::process::Command;
-
-use super::{scratch, sdk_named, text, write};
+use super::common::hgl_at;
+use super::{scratch, sdk_named, write};
 
 const FIXTURE: [(&str, &str); 8] = [
     (
@@ -77,16 +76,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     for (file, written) in FIXTURE {
         write(&root, file, written);
     }
-    let hgl = |arguments: &[&str]| {
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&root)
-            .env(super::common::PROGRESS, "off")
-            .args(arguments)
-            .output()
-            .unwrap();
-        let said = text(&output.stdout) + &text(&output.stderr);
-        (output.status.code(), said)
-    };
+    let hgl = |arguments: &[&str]| hgl_at(&root, arguments);
     let (status, said) = hgl(&["prepare"]);
     assert_eq!(status, Some(0), "{said}");
     for (file, written) in PROVIDERS {

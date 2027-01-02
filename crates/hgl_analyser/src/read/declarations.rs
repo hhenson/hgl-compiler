@@ -10,10 +10,11 @@ use crate::body::terms::{
     Predicate, Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
+pub(super) use crate::body::walk::cardinality;
 use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, TermId, TokenSite, Use, WrittenForm,
 };
-pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
+pub(super) use crate::constant_terms::{Form, generic_forms};
 use crate::declared::{names_one_of, same_type};
 use crate::program::{
     Binding, CHANNEL_RESET, Declaration, DeclarationKind, INTERFACE_PATH, InterfaceKind, LocalKind,
@@ -480,9 +481,12 @@ impl Reader<'_> {
         // gives the real one back, to be restored after.
         let reported = std::mem::replace(self.diagnostics, Diagnostics::new());
         let recorded = self.written.len();
+        let blocks = self.set_blocks.len();
         self.value_parameter_types(&forms);
         *self.diagnostics = reported;
         self.written.truncate(recorded);
+        // Their reports have the numbers of the sink set aside.
+        self.set_blocks.truncate(blocks);
         self.read.clear();
         self.value_parameter_types(&forms);
     }

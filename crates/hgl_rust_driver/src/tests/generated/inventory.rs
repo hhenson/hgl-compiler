@@ -64,10 +64,12 @@ const FIXTURES: &[Fixture] = &[
         "../hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
     ),
     fixture("keyed.txt", "tests/goldens/keyed.hgl"),
+    fixture("lists.txt", "tests/goldens/lists.hgl"),
     fixture("map_forms.txt", "tests/goldens/map_forms.hgl"),
     fixture("map_lists.txt", "tests/goldens/map_lists.hgl"),
     fixture("maps.txt", "tests/goldens/maps.hgl"),
     fixture("nodes/hgraph.txt", "tests/goldens/nodes/nodes.hgl"),
+    fixture("nullables.txt", "tests/goldens/nullables.hgl"),
     fixture("ordinary.txt", "tests/goldens/ordinary.hgl"),
     fixture("places.txt", "tests/goldens/places.hgl"),
     fixture(
@@ -75,6 +77,10 @@ const FIXTURES: &[Fixture] = &[
         "tests/goldens/recordings/recordings.hgl",
     ),
     fixture("reductions.txt", "tests/goldens/reductions.hgl"),
+    fixture(
+        "references/references.txt",
+        "tests/goldens/references/references.hgl",
+    ),
     fixture("results.txt", "tests/goldens/results.hgl"),
     folder(
         "scalar/hgraph.txt",

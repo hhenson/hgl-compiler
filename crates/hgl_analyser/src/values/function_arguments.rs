@@ -3,7 +3,8 @@
 //! chooses between those and an anonymous function.
 
 use super::callback_evidence::{
-    CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
+    CallbackInputs, InputKey, MemberReading, ReadingFailure, ReflectedResultEvidence,
+    select_readings,
 };
 use super::fit::{
     callback_refused, function_type, lifted_template, matches_template, misfit,
@@ -260,7 +261,7 @@ impl<'a> Typer<'a> {
                 .project(ty, &map)
                 .inspect_err(|fault| self.pack_member_fault(at, fault))
                 .ok()?;
-            *ty = self.env.program.normalize_keys(projected);
+            *ty = self.normalize_keys_reporting(projected);
         }
         Some(taken)
     }
@@ -1979,6 +1980,19 @@ impl<'t> ReferenceShape<'t> {
         }
     }
 
+    /// A type of `signature` that `found` resolves completely: none of
+    /// `signature`'s own generics stays open in it (GEN-34.5).
+    fn known(&self, signature: &Signature, ty: &Type) -> Option<Type> {
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(&self.found)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let resolved = substitute_within(ty, &map);
+        (!mentions(&resolved, &self.unresolved) && whole(&resolved)).then_some(resolved)
+    }
+
     /// Trial substitution preserves whatever is already known. A tuple
     /// pack can take the sequence this type gives it, as in the final
     /// reference inference. Keep this trial separate from that inference.
@@ -2116,21 +2130,19 @@ fn reflected_arguments<'a>(
     let result_shapes: Vec<_> = inputs
         .known_result_shapes(template, node.bare_function() || written_shape.is_some())
         .collect();
-    let choices: Vec<_> = supplied
+    let details: Vec<_> = supplied
         .iter()
         .zip(&parameters)
         .map(|((key, value), parameter)| {
-            let unchanged = || vec![MemberReading::unchanged(&value.ty)];
-            let Some(evidence) = evidence else {
-                return unchanged();
-            };
             let slot = key.public_parameter(public);
-            let name = key
-                .name()
-                .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
-            let position = match key {
-                Key::Position(position) => position.checked_sub(fixed),
-                _ => None,
+            let input_key = InputKey {
+                name: key
+                    .name()
+                    .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str())),
+                position: match key {
+                    Key::Position(position) => position.checked_sub(fixed),
+                    _ => None,
+                },
             };
             let fixed_type = slot.and_then(|slot| {
                 let before = public.parameters[..slot]
@@ -2149,37 +2161,89 @@ fn reflected_arguments<'a>(
                 let ty = &public.parameters[slot?].ty;
                 (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
             });
-            if declared_shape.is_some() && parameter.is_none() {
-                return unchanged();
-            }
-            // A fixed callback input still determines shared generics
-            // of the enclosing call, such as a keyed map's K (GEN-3).
-            let mut readings = evidence.readings(name, position, &value.ty);
-            if let Some(fixed) = fixed_type {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|ty| {
-                        same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty)
-                    })
-                });
-            }
-            if let Some((shape, parameter)) = shape.zip(*parameter) {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|actual| {
-                        shape.fits(
-                            typer,
-                            public,
-                            std::iter::once((parameter, actual)),
-                            result_shapes.iter().copied(),
-                        )
-                    })
-                });
-            }
-            if readings.is_empty() {
-                return unchanged();
-            }
-            readings
+            let known_type = fixed_type.cloned().or_else(|| {
+                shape
+                    .zip(*parameter)
+                    .and_then(|(shape, parameter)| shape.known(public, parameter))
+            });
+            (input_key, fixed_type, known_type)
         })
         .collect();
+    let declared_result = shape
+        .zip(public.result.as_ref())
+        .and_then(|(shape, result)| shape.known(public, result));
+    let resolved = if let Some(evidence) = evidence {
+        let program = typer.env.program;
+        let reached: Vec<_> = details
+            .iter()
+            .zip(&supplied)
+            .map(|((input_key, _, known_type), (_, value))| {
+                Some((*input_key, known_type.as_ref(), &value.ty))
+            })
+            .collect();
+        evidence
+            .supplied_generics(
+                program,
+                declared_result.as_ref(),
+                &reached,
+                true,
+                &mut || typer.may_reread(),
+            )
+            .map_err(|_| ())?
+    } else {
+        Vec::new()
+    };
+    let mut choices = Vec::with_capacity(supplied.len());
+    for (((_, value), parameter), (input_key, fixed_type, known_type)) in
+        supplied.iter().zip(&parameters).zip(&details)
+    {
+        let unchanged = || vec![MemberReading::unchanged(&value.ty)];
+        let Some(evidence) = evidence else {
+            choices.push(unchanged());
+            continue;
+        };
+        if declared_shape.is_some() && parameter.is_none() {
+            choices.push(unchanged());
+            continue;
+        }
+        // A fixed callback input still determines shared generics
+        // of the enclosing call, such as a keyed map's K (GEN-3).
+        // GEN-34.5: an alternative that still names more than one unresolved
+        // type waits until something else resolves one of them.
+        let mut readings = evidence
+            .bare_readings(
+                *input_key,
+                known_type.as_ref(),
+                &value.ty,
+                &resolved,
+                &mut || typer.may_reread(),
+            )
+            .map_err(|_| ())?;
+        if let Some(fixed) = *fixed_type {
+            readings.retain(|reading| {
+                reading
+                    .evidence_type()
+                    .is_none_or(|ty| same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty))
+            });
+        }
+        if let Some((shape, parameter)) = shape.zip(*parameter) {
+            readings.retain(|reading| {
+                reading.evidence_type().is_none_or(|actual| {
+                    shape.fits(
+                        typer,
+                        public,
+                        std::iter::once((parameter, actual)),
+                        result_shapes.iter().copied(),
+                    )
+                })
+            });
+        }
+        choices.push(if readings.is_empty() {
+            unchanged()
+        } else {
+            readings
+        });
+    }
     // Even one reading of the inputs can leave several results of a
     // partially written operator. Check the complete candidate (FN-17).
     let operator_trial = match target {
@@ -2196,7 +2260,11 @@ fn reflected_arguments<'a>(
     };
     let at = node.at();
     let mut select = |check| {
-        select_readings(&choices, |trial, complete| {
+        let mut stopped = false;
+        let selected = select_readings(&choices, |trial, step| {
+            if stopped {
+                return false;
+            }
             let trial_result = evidence.map_or_else(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
@@ -2231,12 +2299,18 @@ fn reflected_arguments<'a>(
             let Some((operator, candidates, written)) =
                 operator_trial.filter(|_| check != ReflectedTrial::TypesOnly)
             else {
-                return true;
+                // EXPR-5: with no candidate to try, a step costs something
+                // only once the search goes back.
+                stopped = step.again && !typer.may_reread();
+                return !stopped;
             };
+            // EXPR-5: an operator search whose allowance runs out stops as
+            // `ReadingFailure::Limit` instead of falling back to types alone.
             if !typer.may_reread() {
+                stopped = true;
                 return false;
             }
-            if !complete {
+            if !step.whole_call {
                 return true;
             }
             let (mut given, _) = reflected_operands(
@@ -2269,7 +2343,12 @@ fn reflected_arguments<'a>(
                             unknown || !matches.is_empty()
                         }
                     });
-                return typer.take_back(mark, false) && possible;
+                let clean = typer.take_back(mark, false);
+                if (!clean || !possible) && typer.rereads == 0 {
+                    stopped = true;
+                    return false;
+                }
+                return clean && possible;
             }
             let place = inputs.requested_result(node, template, &shapes);
             let open_result = open_result(template, place);
@@ -2313,9 +2392,16 @@ fn reflected_arguments<'a>(
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);
+            if !possible && typer.rereads == 0 {
+                stopped = true;
+                return false;
+            }
             possible
-        })
-        .map(|readings| (readings, check == ReflectedTrial::Proven))
+        });
+        if stopped {
+            return Err(ReadingFailure::Limit);
+        }
+        selected.map(|readings| (readings, check == ReflectedTrial::Proven))
     };
     let mut readings = if include_requirements && operator_trial.is_some() {
         select(ReflectedTrial::Proven)
@@ -2338,7 +2424,11 @@ fn reflected_arguments<'a>(
         }
         result => result,
     }
-    .map_err(|_| {
+    .map_err(|failure| {
+        // EXPR-5: a search that did not end says nothing of the types.
+        if matches!(failure, ReadingFailure::Limit) {
+            return;
+        }
         let reference = if node.bare_function() {
             "the bare function"
         } else {
