@@ -871,7 +871,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts. It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
+- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts, and as one of them is lost while another has a value (END-3, END-4, #5868). It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
 - Left: a `ref` parameter or result of a written node.
 
 ## TYPE-13

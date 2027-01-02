@@ -26,7 +26,7 @@ pub fn left_text(wiring: &mut Wiring, span: Wire<::hgl_value_rules::temporal::Du
             Ok(())
         }
     }
-    let labels: ::std::vec::Vec<::hgl_engine::types::Member> = { #[allow(unused_braces, unused_parens)] let made = (|| -> ::std::result::Result<::std::vec::Vec<::hgl_engine::types::Member>, ::hgl_engine::Fault> { Ok(::std::vec::Vec::<::hgl_engine::types::Member>::from([::hgl_engine::types::Member::new(0, "Side.buy")])) })(); match made { Ok(value) => value, Err(fault) => { wiring.fail(fault); return wiring.replay::<::hgl_engine::types::Str>(vec![]); } } };
+    let labels: ::std::vec::Vec<::hgl_engine::types::Member> = { #[allow(unused_braces, unused_parens)] let made = (|| -> ::std::result::Result<::std::vec::Vec<::hgl_engine::types::Member>, ::hgl_engine::Fault> { Ok(::std::vec::Vec::<::hgl_engine::types::Member>::from([::hgl_engine::types::Member::new(0, "Side.buy")])) })(); match made { Ok(value) => value, Err(fault) => { wiring.fail(fault); return wiring.silent::<::hgl_engine::types::Str>(); } } };
     { let settings_value = Settings0 { p0: ::hgl_engine::types::Str::from("<not valid>"), p1: ::hgl_engine::types::Str::from("*"), p2: ::hgl_engine::types::Str::from("{} {}"), p4: labels.clone(),  }; let settings_key = (settings_value.p0.clone(), settings_value.p1.clone(), settings_value.p2.clone(), settings_value.p4.iter().copied().map(::hgl_engine::Wiring::setting_bits).collect::<::std::vec::Vec<u64>>(), ); wiring.value_call::<Value0, _, _>("format:\"{} {}\":3,4:cccwc:str,str,str,list<left::Side>", settings_value, (span, ), [span.node(), ], settings_key) }
 }
 }
@@ -73,13 +73,13 @@ pub fn both(wiring: &mut Wiring, span: Wire<::hgl_value_rules::temporal::Duratio
         }
     }
 
-    let first = { let Some(_graph) = wiring.enter_graph(crate::m::at(8)) else { return wiring.replay::<::hgl_engine::types::Str>(vec![]); }; crate::left::left_text(wiring, span) };
+    let first = { let Some(_graph) = wiring.enter_graph(crate::m::at(8)) else { return wiring.silent::<::hgl_engine::types::Str>(); }; crate::left::left_text(wiring, span) };
     if wiring.failure().is_some() {
-        return wiring.replay::<::hgl_engine::types::Str>(vec![]);
+        return wiring.silent::<::hgl_engine::types::Str>();
     }
-    let second = { let Some(_graph) = wiring.enter_graph(crate::m::at(9)) else { return wiring.replay::<::hgl_engine::types::Str>(vec![]); }; crate::right::right_text(wiring, span) };
+    let second = { let Some(_graph) = wiring.enter_graph(crate::m::at(9)) else { return wiring.silent::<::hgl_engine::types::Str>(); }; crate::right::right_text(wiring, span) };
     if wiring.failure().is_some() {
-        return wiring.replay::<::hgl_engine::types::Str>(vec![]);
+        return wiring.silent::<::hgl_engine::types::Str>();
     }
     wiring.lifted::<Add0>((84, ""), (), (first, second))
 }
@@ -112,7 +112,7 @@ pub fn right_text(wiring: &mut Wiring, span: Wire<::hgl_value_rules::temporal::D
             Ok(())
         }
     }
-    let labels: ::std::vec::Vec<::hgl_engine::types::Member> = { #[allow(unused_braces, unused_parens)] let made = (|| -> ::std::result::Result<::std::vec::Vec<::hgl_engine::types::Member>, ::hgl_engine::Fault> { Ok(::std::vec::Vec::<::hgl_engine::types::Member>::from([::hgl_engine::types::Member::new(0, "Side.sell")])) })(); match made { Ok(value) => value, Err(fault) => { wiring.fail(fault); return wiring.replay::<::hgl_engine::types::Str>(vec![]); } } };
+    let labels: ::std::vec::Vec<::hgl_engine::types::Member> = { #[allow(unused_braces, unused_parens)] let made = (|| -> ::std::result::Result<::std::vec::Vec<::hgl_engine::types::Member>, ::hgl_engine::Fault> { Ok(::std::vec::Vec::<::hgl_engine::types::Member>::from([::hgl_engine::types::Member::new(0, "Side.sell")])) })(); match made { Ok(value) => value, Err(fault) => { wiring.fail(fault); return wiring.silent::<::hgl_engine::types::Str>(); } } };
     { let settings_value = Settings0 { p0: ::hgl_engine::types::Str::from("<not valid>"), p1: ::hgl_engine::types::Str::from("*"), p2: ::hgl_engine::types::Str::from("{} {}"), p4: labels.clone(),  }; let settings_key = (settings_value.p0.clone(), settings_value.p1.clone(), settings_value.p2.clone(), settings_value.p4.iter().copied().map(::hgl_engine::Wiring::setting_bits).collect::<::std::vec::Vec<u64>>(), ); wiring.value_call::<Value0, _, _>("format:\"{} {}\":3,4:cccwc:str,str,str,list<right::Side>", settings_value, (span, ), [span.node(), ], settings_key) }
 }
 }

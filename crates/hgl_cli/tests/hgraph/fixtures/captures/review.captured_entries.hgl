@@ -1,22 +1,15 @@
 module review.captured_entries
 
 # ERR-8.5 (#5921): `.value` goes on with an entry outside the part that has ended, whatever
-# else its dictionary does in that cycle. A test for each form, as a run tells which fail.
-
-struct Quote {
-    bid: i64
-    ask: i64
-}
+# else its dictionary does in that cycle. `demo.captures` has the other forms, for both targets.
 
 fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
-fn same(x: i64) -> i64 { when valid(x) { return x } }
 
 fn entry(d: dict<str, i64>, key: str, x: i64) -> i64 {
     check(x)
     return d[key]
 }
 fn kept(d: dict<str, i64>, key: str, x: i64) -> i64 => capture{restart: false}(entry, d, key, x).value
-fn again(d: dict<str, i64>, key: str, x: i64) -> i64 => capture(entry, d, key, x).value
 
 test one_entry { assert eval kept([{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
 test a_sibling_stays {
@@ -37,28 +30,6 @@ test the_entry_leaves {
     assert eval kept([{"a": 1, "b": 2}, _, {"a": 3, "b": 2}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
 }
 
-test a_sibling_and_then_the_entry_leave {
-    assert eval kept([{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
-}
-
-test a_new_part { assert eval again([{"a": 1}, _, {"a": 3}, _, {"a": 5}], ["a"], [2, 0, _, 3]) == [1, _, 3, 3, 5] }
-
-fn picked(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 {
-    check(x)
-    return if on { d[key] } else { x }
-}
-fn kept_branch(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 =>
-    capture{restart: false}(picked, on, d, key, x).value
-test through_a_branch { assert eval kept_branch([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
-
-# What a node of the part gave ends with it.
-fn own(d: dict<str, i64>, key: str, x: i64) -> i64 {
-    check(x)
-    return same(d[key])
-}
-fn kept_own(d: dict<str, i64>, key: str, x: i64) -> i64 => capture{restart: false}(own, d, key, x).value
-test a_node_of_the_part { assert eval kept_own([{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1] }
-
 fn inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 {
     check(y)
     let seen = capture{restart: false}(entry, d, key, x)
@@ -66,22 +37,6 @@ fn inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 {
 }
 fn kept_inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 =>
     capture{restart: false}(inner, d, key, x, y).value
-test the_inner_part_fails_first {
-    assert eval kept_inner([{"a": 1}, _, _, {"a": 3}], ["a"], [2, 0], [2, _, 0]) == [1, _, _, 3]
-}
 test the_outer_part_fails_alone { assert eval kept_inner([{"a": 1}, _, {"a": 3}], ["a"], [2], [2, 0]) == [1, _, 3] }
 
-fn quote_of(d: dict<str, Quote>, key: str, x: i64) -> Quote {
-    check(x)
-    return d[key]
-}
-fn spread(q: Quote) -> i64 { when all_valid(q) { return q.bid * 100 + q.ask } }
-fn kept_quote(d: dict<str, Quote>, key: str, x: i64) -> i64 {
-    let seen = capture{restart: false}(quote_of, d, key, x)
-    return spread(seen.value)
-}
-test a_struct {
-    assert eval kept_quote([{"a": Quote(bid: 1, ask: 2)}, _, {"a": Quote(bid: 3, ask: 4)}], ["a"], [2, 0]) == [102, _, 304]
-}
-
-# eval-run: compiler, 15 tests: the outside entry an Hgraph capture goes on with once its part has ended, each form apart #5921
+# eval-run: compiler, 9 tests: the outside entry an Hgraph capture goes on with once its part has ended, as other keys come and go #5921

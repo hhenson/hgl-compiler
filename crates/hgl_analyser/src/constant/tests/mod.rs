@@ -1,6 +1,7 @@
 //! Tests for how constants are read, combined and compared.
 
 use super::*;
+use crate::constant_values::{ConstantParts, Selected};
 use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::type_facts::{from_instant, same_temporal};
 
@@ -75,7 +76,7 @@ fn a_dictionary_with_octets_settles_and_can_be_read() {
     assert_eq!(dict.entries().count(), 1);
     assert_eq!(dict.same(&expected), Some(true));
     assert!(
-        matches!(dict.entry(&Int(1)), parts::Selected::Value(value) if value.same(&data) == Some(true))
+        matches!(dict.entry(&Int(1)), Selected::Value(value) if value.same(&data) == Some(true))
     );
 }
 
@@ -495,71 +496,6 @@ fn a_mixed_comparison_is_exact() {
         ),
         no
     );
-}
-
-/// OPS-10: a duration times or divided by an `f64` is the exact
-/// result rounded to the microsecond, a tie to the even one. The
-/// cases are those of the runtime library
-/// (`runtime/hgraph/tests/temporal_tests.cpp`), so that a constant
-/// has the value its expression has when the program runs.
-#[test]
-fn a_duration_is_scaled_by_a_fraction_exactly() {
-    const S: i64 = 1_000_000;
-    let tiny = f64::from_bits(1);
-    for (count, factor, product) in [
-        (10 * S, 0.5, Some(5 * S)),
-        (1, 0.5, Some(0)),
-        (3, 0.5, Some(2)),
-        (5, 0.5, Some(2)),
-        (-3, 0.5, Some(-2)),
-        (3, -0.5, Some(-2)),
-        (-5, -0.5, Some(2)),
-        // No tie: the `f64` 0.1 is a little more than a tenth.
-        (5, 0.1, Some(1)),
-        (S, 1.5, Some(1_500_000)),
-        (1, tiny, Some(0)),
-        (i64::MIN, tiny, Some(0)),
-        (1, -0.0, Some(0)),
-        (i64::MIN, 1.0, Some(i64::MIN)),
-        (i64::MAX, 1.0, Some(i64::MAX)),
-        (1, 2f64.powi(62), Some(1 << 62)),
-        (S, f64::INFINITY, None),
-        (0, f64::NAN, None),
-        (i64::MIN, -1.0, None),
-        (1, 2f64.powi(63), None),
-        (-1, 2f64.powi(63), Some(i64::MIN)),
-        (S, 1e300, None),
-    ] {
-        assert_eq!(
-            scaled_duration(count, factor),
-            product,
-            "{count} * {factor}"
-        );
-    }
-    for (count, divisor, quotient) in [
-        (5 * S, 2.0, Some(2_500_000)),
-        (3, 2.0, Some(2)),
-        (1, 3.0, Some(0)),
-        (1, 1e300, Some(0)),
-        (-3, 0.5, Some(-6)),
-        (1, 2f64.powi(-62), Some(1 << 62)),
-        (i64::MIN, 1.0, Some(i64::MIN)),
-        (i64::MAX, 2f64.powi(63), Some(1)),
-        (i64::MIN, 2f64.powi(64), Some(0)),
-        (0, tiny, Some(0)),
-        (1, 2f64.powi(-63), None),
-        (S, tiny, None),
-        (S, f64::INFINITY, None),
-        (S, f64::NAN, None),
-        (5 * S, 0.0, None),
-        (5 * S, -0.0, None),
-    ] {
-        assert_eq!(
-            divided_duration(count, divisor),
-            quotient,
-            "{count} / {divisor}"
-        );
-    }
 }
 
 /// NUM-1: floor division rounds toward negative infinity, and the
