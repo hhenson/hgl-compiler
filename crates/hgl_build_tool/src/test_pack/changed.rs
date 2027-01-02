@@ -39,6 +39,8 @@ const LIMIT: Duration = Duration::from_secs(420);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
+/// The same with the paths that are gone, by which documents are chosen (#5379).
+const ALL_PATHS: &str = "target/debug/changed-and-removed-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -755,18 +757,18 @@ fn filename_filter(
     )?))
 }
 
-/// The paths of a diff, NUL-delimited. Those whose mode alone changed are in neither.
-#[derive(Debug, Default, PartialEq)]
-struct ContentPaths {
-    /// The files that are there after the change.
-    written: Vec<u8>,
-    /// Those that it took away: a renamed file is here with its old path.
-    removed: Vec<u8>,
+/// The changed paths of a comparison, each of which ends with a NUL.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangedPaths {
+    /// Those that the change leaves in the tree.
+    pub(super) present: Vec<u8>,
+    /// Those and the removed ones. A renamed file has both of its paths here.
+    pub(super) all: Vec<u8>,
 }
 
-/// Read a raw diff.
-fn content_paths(raw: &[u8]) -> Result<ContentPaths> {
-    let mut found = ContentPaths::default();
+/// The paths of a raw diff, without those whose mode alone changed.
+pub(super) fn content_paths(raw: &[u8]) -> Result<ChangedPaths> {
+    let mut paths = ChangedPaths::default();
     let mut fields = raw
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
@@ -776,17 +778,19 @@ fn content_paths(raw: &[u8]) -> Result<ContentPaths> {
         let &[_, _, old, new, status] = entry.as_slice() else {
             return Err("unread raw diff entry".into());
         };
-        if old != new || status == b"T" {
-            let paths = if status == b"D" {
-                &mut found.removed
-            } else {
-                &mut found.written
-            };
-            paths.extend_from_slice(path);
-            paths.push(0);
+        if old == new && status != b"T" {
+            continue;
+        }
+        let present = matches!(status, b"A" | b"M" | b"T");
+        for list in [Some(&mut paths.all), present.then_some(&mut paths.present)]
+            .into_iter()
+            .flatten()
+        {
+            list.extend_from_slice(path);
+            list.push(0);
         }
     }
-    Ok(found)
+    Ok(paths)
 }
 
 /// The change of one file, without context.
@@ -846,13 +850,12 @@ pub(super) fn pack_cases(
         "--no-abbrev",
         "-z",
         "--no-renames",
-        "--diff-filter=AMTD",
         base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff.written, source, |path| patch(base, path))?;
-    documents::pack(tree, source, &diff.written, |path| patch(base, path))?;
+    let files = changed_files(&diff.present, source, |path| patch(base, path))?;
+    documents::pack(tree, source, &diff.present, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
 
@@ -860,7 +863,7 @@ fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
     pack: &Pack,
-    diff: &ContentPaths,
+    diff: &ChangedPaths,
     files: &ChangedFiles,
     crate_limit: usize,
 ) -> Result<()> {
@@ -883,7 +886,7 @@ fn pack_cases_for_diff(
         crate_tests::changed_modules(source, pack, files)
     };
     // A test that reads a program has to see that it is gone.
-    let readers = inputs::tests(&[&diff.written[..], &diff.removed].concat(), pack);
+    let readers = inputs::tests(&diff.all, pack);
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
         // Its listing commands share that allowance.
@@ -949,7 +952,8 @@ fn pack_cases_for_diff(
         plan.len() - changed,
         start.elapsed()
     );
-    fs::write(tree.join(CHANGED_PATHS), &diff.written)?;
+    fs::write(tree.join(CHANGED_PATHS), &diff.present)?;
+    fs::write(tree.join(ALL_PATHS), &diff.all)?;
     Plan::Compared {
         cases: plan,
         deferred_harnesses,
@@ -965,10 +969,13 @@ fn listing_deadline(now: Instant, limit: Duration, discovery_end: Instant) -> In
 }
 
 /// Read the same comparison as Rust test discovery, including its no-base fallback.
-pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn fixture_paths(tree: &Path) -> Result<Option<ChangedPaths>> {
     match Plan::read(tree)? {
         Plan::NoBase => Ok(None),
-        Plan::Compared { .. } => Ok(Some(fs::read(tree.join(CHANGED_PATHS))?)),
+        Plan::Compared { .. } => Ok(Some(ChangedPaths {
+            present: fs::read(tree.join(CHANGED_PATHS))?,
+            all: fs::read(tree.join(ALL_PATHS))?,
+        })),
     }
 }
 
@@ -1027,11 +1034,12 @@ fn without_warning(mut log: fs::File) -> io::Result<fs::File> {
     Ok(plain)
 }
 
-/// The libtest events of a line. A process that the case started can write to
-/// the same log, and leave its last line open before an event, also within
-/// JSON of its own. The limit can stop a process while it writes the output of
-/// a failed case: what comes before that output still counts.
-fn events(mut line: &[u8]) -> Vec<Value> {
+/// The libtest events of a line, each paired with the slice it occupies. A
+/// process that the case started can write to the same log, and leave its last
+/// line open before an event, also within JSON of its own. The limit can stop a
+/// process while it writes the output of a failed case: what comes before that
+/// output still counts.
+fn events(mut line: &[u8]) -> Vec<(Value, &[u8])> {
     // No output inside an event matches either, as its quotes are escaped there.
     const START: &[u8] = br#"{ "type": ""#;
     const OUTPUT: &[u8] = br#", "stdout": "#;
@@ -1042,15 +1050,20 @@ fn events(mut line: &[u8]) -> Vec<Value> {
         // The stream reads one value and leaves what follows it.
         let mut values = serde_json::Deserializer::from_slice(line).into_iter::<Value>();
         if let Some(Ok(event)) = values.next() {
-            events.push(event);
-            line = &line[values.byte_offset()..];
+            let end = values.byte_offset();
+            events.push((event, &line[..end]));
+            line = &line[end..];
             continue;
         }
         // Look at bytes, as the cut can be inside a character.
-        let cut = find(line, OUTPUT)
-            .and_then(|end| serde_json::from_slice::<Value>(&[&line[..end], b"}"].concat()).ok());
-        events.extend(cut);
-        line = &line[START.len()..];
+        let next = find(&line[START.len()..], START).map_or(line.len(), |at| START.len() + at);
+        let span = &line[..next];
+        if let Some(event) = find(span, OUTPUT)
+            .and_then(|end| serde_json::from_slice::<Value>(&[&span[..end], b"}"].concat()).ok())
+        {
+            events.push((event, span));
+        }
+        line = &line[next..];
     }
     events
 }
@@ -1111,7 +1124,7 @@ fn batch_results(
 /// first test, as where the loader does not find a library (#5874).
 fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
     for line in log.split(b'\n') {
-        let began = events(&line?).iter().any(|event| {
+        let began = events(&line?).iter().any(|(event, _)| {
             event["type"] == "test"
                 && event["name"] == name
                 && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
@@ -1216,8 +1229,9 @@ fn record_cases(
 }
 
 /// Record the cases of the third group that failed before the limit stopped
-/// their process. The runner counts those left over, so name none of them. No
-/// process finished here, so a case that reported `ok` has not passed alone.
+/// their process. The runner counts those left over, so name none of them, also
+/// where a harness that a case started reports one under its name. No process
+/// finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     written: &[u8],
@@ -1226,16 +1240,21 @@ fn record_stopped(
 ) -> HarnessResult<runner::BatchResult> {
     let (codes, _) = batch_results(written, names, None);
     if codes.contains(&Some(101)) {
+        let failed = |event: &Value| {
+            let mut results = names.iter().zip(&codes);
+            event["type"] == "test"
+                && event["event"] == "failed"
+                && results.any(|(name, code)| *code == Some(101) && event["name"] == *name)
+        };
         ended.log.rewind()?;
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if events(&line)
-                .iter()
-                .any(|event| event["type"] == "test" && event["event"] == "failed")
-            {
-                out.write_all(&line)?;
-                writeln!(out)?;
+            for (event, span) in events(&line) {
+                if failed(&event) {
+                    out.write_all(span)?;
+                    writeln!(out)?;
+                }
             }
         }
         writeln!(
@@ -1597,9 +1616,11 @@ mod tests {
             r#"{ "type": "artifact", "size": "#,
             r#"{ "type": "artifact", "stdout": "cut"#,
         ] {
-            let read = events(format!("{open}{event}").as_bytes());
-            let last = read.last().expect("the event");
+            let line = format!("{open}{event}");
+            let read = events(line.as_bytes());
+            let (last, span) = read.last().expect("the event");
             assert!(last["name"] == "a" && last["event"] == "ok", "{open}");
+            assert_eq!(*span, event.as_bytes(), "{open}");
         }
         // An event without an end of line does not hide the next one.
         assert_eq!(events(format!("{event}{event}").as_bytes()).len(), 2);
@@ -1618,39 +1639,50 @@ mod tests {
         let started = r#"{ "type": "test", "event": "started", "name": "late" }"#;
         let passed = r#"{ "type": "test", "event": "ok", "name": "early" }"#;
         let failed = r#"{ "type": "test", "event": "failed", "name": "early", "stdout": "why" }"#;
+        // #5984: a harness that `late` started reports a case of the same name.
+        let inner = r#"{ "type": "test", "event": "failed", "name": "late", "stdout": "inner" }"#;
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
-                let mut log = tempfile::tempfile()?;
-                let results = NamedTempFile::new()?;
-                if names.len() > 1 {
-                    writeln!(log, "{first}")?;
-                    let word = if code == 0 { "ok" } else { "failed" };
-                    fs::write(results.path(), format!("{word} early\n"))?;
+                for shared_line in [false, true] {
+                    let mut log = tempfile::tempfile()?;
+                    let results = NamedTempFile::new()?;
+                    if names.len() > 1 {
+                        let word = if code == 0 { "ok" } else { "failed" };
+                        fs::write(results.path(), format!("{word} early\n"))?;
+                        if shared_line {
+                            // A child failure for `late` without a trailing newline stands on
+                            // the same line as `early`'s outer event.
+                            writeln!(log, "{started}\n{inner}{first}")?;
+                        } else {
+                            writeln!(log, "{first}\n{started}\n{inner}")?;
+                        }
+                    } else {
+                        writeln!(log, "{started}\n{inner}")?;
+                    }
+                    let harness = Harness {
+                        program: &program,
+                        path: PathBuf::new(),
+                        case: String::new(),
+                        header: "Running the batch".into(),
+                        log,
+                        state: Ok(Ok(None)),
+                    };
+                    let mut record = tempfile::tempfile()?;
+                    let ended = Cases { harness, results };
+                    let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
+                    record.rewind()?;
+                    let mut text = String::new();
+                    record.read_to_string(&mut text)?;
+                    assert!(result.retry);
+                    assert_eq!(result.crash, None);
+                    assert_eq!(result.codes.last(), Some(&None));
+                    assert!(!text.contains("late"), "{text}");
+                    if names.len() > 1 {
+                        assert_eq!(result.codes[0], Some(code));
+                    }
+                    assert_eq!(text.contains(failed), names.len() > 1 && code != 0);
+                    assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
                 }
-                writeln!(log, "{started}")?;
-                let harness = Harness {
-                    program: &program,
-                    path: PathBuf::new(),
-                    case: String::new(),
-                    header: "Running the batch".into(),
-                    log,
-                    state: Ok(Ok(None)),
-                };
-                let mut record = tempfile::tempfile()?;
-                let ended = Cases { harness, results };
-                let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
-                record.rewind()?;
-                let mut text = String::new();
-                record.read_to_string(&mut text)?;
-                assert!(result.retry);
-                assert_eq!(result.crash, None);
-                assert_eq!(result.codes.last(), Some(&None));
-                assert!(!text.contains("late"), "{text}");
-                if names.len() > 1 {
-                    assert_eq!(result.codes[0], Some(code));
-                }
-                assert_eq!(text.contains(failed), names.len() > 1 && code != 0);
-                assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
             }
         }
         Ok(())
@@ -1887,20 +1919,21 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_change_is_no_changed_content() -> Result<()> {
+    fn a_mode_change_is_no_changed_content_and_a_removal_is_apart() -> Result<()> {
         let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
                     :100644 100755 aa bb M\0crates/both.hgl\0\
                     :000000 100644 00 cc A\0crates/a new.hgl\0\
-                    :100644 120000 dd dd T\0crates/link.hgl\0\
-                    :100644 000000 ee 00 D\0crates/old.hgl\0";
+                    :100644 000000 ee 00 D\0examples/gone.hgl\0\
+                    :100644 120000 dd dd T\0crates/link.hgl\0";
         assert_eq!(
             content_paths(raw)?,
-            ContentPaths {
-                written: b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0".to_vec(),
-                removed: b"crates/old.hgl\0".to_vec(),
+            ChangedPaths {
+                present: b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0".to_vec(),
+                all: b"crates/both.hgl\0crates/a new.hgl\0examples/gone.hgl\0crates/link.hgl\0"
+                    .to_vec(),
             }
         );
-        assert_eq!(content_paths(b"")?, ContentPaths::default());
+        assert_eq!(content_paths(b"")?, ChangedPaths::default());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
     }
@@ -1949,11 +1982,11 @@ mod tests {
         Ok((pack, source))
     }
 
-    /// A change that takes no file away.
-    fn written(paths: &[u8]) -> ContentPaths {
-        ContentPaths {
-            written: paths.to_vec(),
-            removed: Vec::new(),
+    /// A change that removes no file.
+    fn surviving(paths: &[u8]) -> ChangedPaths {
+        ChangedPaths {
+            present: paths.to_vec(),
+            all: paths.to_vec(),
         }
     }
 
@@ -2018,8 +2051,12 @@ mod tests {
         // HGL paths survive even when no Rust file needs hunk discovery.
         let paths = b"README.md\0crates/hgl_build_tool/tests/fixtures/changed/main.hgl\0";
         let files = changed_files(paths, root.path(), |_| unreachable!())?;
-        pack_cases_for_diff(&tree, root.path(), &pack, &written(paths), &files, 2_000)?;
-        assert_eq!(fixture_paths(&tree)?.as_deref(), Some(paths.as_slice()));
+        let diff = ChangedPaths {
+            present: paths.to_vec(),
+            all: [paths.as_slice(), b"examples/gone.hgl\0"].concat(),
+        };
+        pack_cases_for_diff(&tree, root.path(), &pack, &diff, &files, 2_000)?;
+        assert_eq!(fixture_paths(&tree)?, Some(diff));
         assert_eq!(
             Plan::read(&tree)?,
             Plan::Compared {
@@ -2055,7 +2092,8 @@ mod tests {
                 b"@@ -0,0 +1,6 @@\n".to_vec()
             })
         })?;
-        pack_cases_for_diff(&tree, &source, &pack, &written(edited), &files, 2_000)?;
+        let diff = surviving(edited);
+        pack_cases_for_diff(&tree, &source, &pack, &diff, &files, 2_000)?;
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
@@ -2208,7 +2246,14 @@ mod tests {
             let cut = format!("@@ -{} +{line},0 @@\n", line + 1);
             for hunk in [edit, cut] {
                 let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
-                pack_cases_for_diff(&tree, &source, &pack, &written(path.as_bytes()), &files, 0)?;
+                pack_cases_for_diff(
+                    &tree,
+                    &source,
+                    &pack,
+                    &surviving(path.as_bytes()),
+                    &files,
+                    0,
+                )?;
                 let Plan::Compared {
                     cases,
                     ignored_edits,
@@ -2280,7 +2325,7 @@ mod tests {
         let new = ":000000 100644 00 aa A\0crates/hgl_rust_driver/tests/moved.hgl\0";
         for raw in [old.to_owned(), format!("{old}{new}")] {
             let diff = content_paths(raw.as_bytes())?;
-            let files = changed_files(&diff.written, &source, |_| unreachable!())?;
+            let files = changed_files(&diff.present, &source, |_| unreachable!())?;
             let planned = pack_cases_for_diff(&tree, &source, &pack, &diff, &files, 0);
             let error = planned.unwrap_err().to_string();
             assert!(error.contains(&format!("{{{:?}}}", reader.test)), "{error}");
@@ -2298,7 +2343,7 @@ mod tests {
         let (pack, source) = pack_of_this_program(&tree)?;
         let plan = |paths: &[u8], limit| {
             let files = changed_files(paths, &source, |_| Ok(b"@@ -0,0 +1,6 @@\n".to_vec()))?;
-            pack_cases_for_diff(&tree, &source, &pack, &written(paths), &files, limit)?;
+            pack_cases_for_diff(&tree, &source, &pack, &surviving(paths), &files, limit)?;
             let Plan::Compared {
                 cases,
                 beyond_count,

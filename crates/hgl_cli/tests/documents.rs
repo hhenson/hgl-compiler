@@ -20,11 +20,13 @@ mod markdown;
 #[path = "common/rules.rs"]
 mod rules;
 
+use std::process::Command;
+
 use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
     examples_index, index, links, pages, part_links, run_cases, run_commands, shown_code,
-    shown_places, sources_accepted, table_code, unexpected_results, unregistered,
+    shown_places, sources_accepted, table_code, tests_not_run, unexpected_results, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
 use hgl_driver::case_outcome::Status;
@@ -80,7 +82,7 @@ fn the_cheat_sheets_rejection_cases_pass() {
 #[test]
 fn the_cheat_sheets_manifest_and_library_are_accepted() {
     let run = |arguments: &[&str]| {
-        let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(cheat_sheet().sources)
             .args(arguments)
             .output()
@@ -120,6 +122,53 @@ fn every_example_has_its_sections() {
     assert_none(problems);
 }
 
+/// #5379: a change of an example's test runs the commands of its README, and not
+/// the test by its name too. So the commands run every test.
+#[test]
+fn the_commands_of_an_example_run_all_its_tests() {
+    let examples = example_directories();
+    let problems = |directory| tests_not_run(&Document::read(&Checked::example(directory)));
+    assert_none(examples.iter().flat_map(problems).collect());
+
+    let root = scratch("tests-not-run");
+    let source = "module m\ntest unit { assert true }\nintegration_test live { assert true }\n";
+    write(&root, "m.hgl", source);
+    write(&root, "part/n.hgl", "module n\n");
+    let both: &[&str] = &["`unit`", "`live`"];
+    // The manifest's `source`, where there is one, and the command's arguments.
+    let cases: [(Option<&str>, &str, &[&str]); 12] = [
+        (None, ". --target hgraph", &["`live`"]),
+        (None, ". --target hgraph --integration", &[]),
+        (None, ". --target hgraph --integration-only", &["`unit`"]),
+        (
+            None,
+            ". --target hgraph --results-json out.json",
+            &["`live`"],
+        ),
+        (None, ". --target hgraph --test unit", both),
+        (None, ". --target hgraph --debug-build out", both),
+        (None, ".", both),
+        // A command for some of the sources says nothing of the others.
+        (None, "part/n.hgl --target hgraph --integration", both),
+        (None, "part --target hgraph --integration", both),
+        (None, "--target hgraph", both),
+        (Some("."), "--target hgraph", &["`live`"]),
+        (Some("part"), "--target hgraph", both),
+    ];
+    for (source, arguments, left) in cases {
+        if let Some(source) = source {
+            write(&root, "hgl.toml", &format!("source = [\"{source}\"]\n"));
+        }
+        let shown = format!("```console\n$ hgl test {arguments}\n```\n");
+        write(&root, "README.md", &shown);
+        let found = problems(&root);
+        assert_eq!(found.len(), left.len(), "{arguments}: {found:?}");
+        for name in left {
+            rejects(&found, name);
+        }
+    }
+}
+
 #[test]
 fn the_index_links_every_example_once() {
     assert_none(index(&examples_index(), &example_directories()));
@@ -157,7 +206,7 @@ fn the_rust_plan_reports_a_tenor_in_a_graph_alone() {
     let plan = read_text(&workspace().join("docs/design/hgl-rust/PLAN.md"));
     let plan = plan.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, reported) = plan
-        .split_once("Reported with their place: `debug_print`")
+        .split_once("Reported with their place: in a graph, a `format`")
         .expect("the plan lists what `format` and `debug_print` report");
     let (reported, _) = reported.split_once(". ").expect("the list ends");
     let tenors: Vec<_> = reported
@@ -592,6 +641,45 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
 
+/// #5379, UNIT-2: an empty case list checks the surviving sources and rejection
+/// cases without building executable tests (no SDK required), and still fails
+/// when a surviving source imports a removed module.
+#[test]
+fn an_empty_case_list_checks_surviving_sources_for_broken_imports() {
+    let root = scratch("empty-case-list");
+    write(
+        &root,
+        "helper.hgl",
+        "module sheet.helper\nexport const fn val() -> i64 => 1\n",
+    );
+    write(
+        &root,
+        "consumer.hgl",
+        concat!(
+            "module sheet.consumer\n",
+            "use sheet.helper::{val}\n",
+            "const fn doubled() -> i64 => val() + val()\n",
+            "test not_compiled { assert false }\n",
+        ),
+    );
+    write(
+        &root,
+        "rejected.hgl",
+        concat!(
+            "module sheet.rejected\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn bad() -> i64 => true\n",
+        ),
+    );
+    let sheet = Checked::new(cheat_sheet().document, &root);
+    assert_none(run_cases(&sheet, &scratch("empty-case-list-run"), &[]));
+
+    std::fs::remove_file(root.join("helper.hgl")).unwrap();
+    let problems = run_cases(&sheet, &scratch("empty-case-list-broken"), &[]);
+    rejects(&problems, "import.unknown_module");
+    rejects(&problems, "sheet.helper");
+}
+
 /// LIB-12, NATIVE-7: an example with `hgl.toml` runs selected cases from its
 /// manifest so that providers beside it are found.
 #[test]
@@ -703,6 +791,28 @@ fn a_manifest_example_ignores_excluded_directories_when_naming_examples() {
     rejects(&problems, "it has no header: `hgl prepare` writes one");
     assert!(!problems[0].contains("did not run"), "{problems:?}");
     assert!(!problems[0].contains("demo~2#example-1"), "{problems:?}");
+}
+
+/// LIB-6, #5992: name discovery shares project root validation with execution,
+/// so a manifest whose `source` names a file is refused during discovery too.
+#[test]
+fn a_manifest_with_a_file_source_root_is_refused() {
+    let root = scratch("file-source-root");
+    write(&root, "hgl.toml", "source = [\"src/m.hgl\"]\n");
+    let file = "src/m.hgl";
+    write(
+        &root,
+        file,
+        "module demo.file_root\ntest ok { assert true }\n",
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("file-source-root-run"),
+        &cases,
+    );
+    rejects(&problems, "the copied sources could not be read");
 }
 
 /// TST-14, #5992: name discovery matches cases even when the scratch directory

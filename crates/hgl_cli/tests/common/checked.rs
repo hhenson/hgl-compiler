@@ -41,8 +41,8 @@ use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_fetch::{Cache, Missing};
-use hgl_manifest::{MANIFEST_FILE, Manifest};
+use hgl_manifest::Manifest;
+use hgl_parser::ast::{AstNode, TestDecl};
 use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
@@ -1042,6 +1042,77 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
     problems
 }
 
+/// The tests of an example that none of the commands in its README runs, each as
+/// its source and name. A change that edits one relies on the commands for it
+/// (#5379).
+pub fn tests_not_run(document: &Document) -> Vec<String> {
+    let commands = match commands(document) {
+        Ok(commands) => commands,
+        Err(problems) => return problems,
+    };
+    let kinds: Vec<_> = commands
+        .iter()
+        .map(|command| tests_run_by(document, command))
+        .collect();
+    let run = [0, 1].map(|kind| kinds.iter().any(|kinds| kinds[kind]));
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let mut problems = Vec::new();
+    for file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
+        for test in file.root.descendants().filter_map(TestDecl::cast) {
+            if let Some(name) = test.name()
+                && !run[usize::from(test.is_integration())]
+            {
+                problems.push(format!(
+                    "{}: the test `{}` is run by no command of the document that takes all \
+                     its sources",
+                    parsed.sources.file(file.file).name(),
+                    name.text()
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Whether `command` runs every unit test of the document, and whether it runs
+/// every integration test. It is `hgl test` on a target over the whole folder: with
+/// the root `.`, or with none where the document's `hgl.toml` names that root. An
+/// option not known here may select fewer tests, so a command with one counts for
+/// none.
+fn tests_run_by(document: &Document, command: &Command) -> [bool; 2] {
+    let mut arguments = command.arguments.iter().map(String::as_str);
+    if arguments.next() != Some("test") || command.status != 0 {
+        return [false; 2];
+    }
+    let mut roots = Vec::new();
+    let mut target = false;
+    let mut kinds = [true, false];
+    while let Some(argument) = arguments.next() {
+        match argument {
+            "--target" => {
+                target = true;
+                arguments.next();
+            }
+            "--jobs" | "--optimise" | "--results-json" => {
+                arguments.next();
+            }
+            "--integration" => kinds = [true, true],
+            "--integration-only" => kinds = [false, true],
+            option if option.starts_with('-') => return [false; 2],
+            root => roots.push(PathBuf::from(root)),
+        }
+    }
+    if roots.is_empty()
+        && let Ok(project) = Manifest::read_project(&document.sources.join("hgl.toml"))
+    {
+        let Manifest { source, tests, .. } = project.manifest;
+        roots.extend(source.into_iter().chain(tests).flatten());
+    }
+    let whole = roots.iter().any(|root| root == Path::new("."));
+    if target && whole { kinds } else { [false; 2] }
+}
+
 /// Runs the tests of the sources of `checked` on hgraph, in a copy made
 /// in `scratch`. Each passes, but those of a source named `not_yet_*.hgl`,
 /// which the target declines: one that comes to run is a problem, so
@@ -1130,65 +1201,21 @@ fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Optio
     })
 }
 
-/// The source roots for `copy`: from `hgl.toml` (including `tests` and locked
-/// libraries, LIB-12) when `manifest` is true, or `copy` itself otherwise.
-fn discovery_roots(copy: &Path, manifest: bool) -> Result<Vec<SourcePath>, String> {
-    if !manifest {
-        return Ok(vec![SourcePath::given(copy.to_owned())]);
-    }
-    let directory = copy.canonicalize().unwrap_or_else(|_| copy.to_path_buf());
-    let project = Manifest::read_project(&directory.join(MANIFEST_FILE))
-        .map_err(|error| error.to_string())?
-        .manifest;
-    let source = project
-        .source
-        .as_deref()
-        .ok_or_else(|| format!("{}: missing `source`", project.file.display()))?;
-    let mut roots: Vec<SourcePath> = source
-        .iter()
-        .map(|path| SourcePath::given(project.directory().join(path)))
-        .collect();
-    if let Some(tests) = &project.tests {
-        roots.extend(
-            tests
-                .iter()
-                .map(|path| SourcePath::given(project.directory().join(path))),
-        );
-    }
-    let locked = hgl_fetch::locked(
-        &project,
-        true,
-        Missing::Fetch,
-        Cache::from_environment,
-        &mut |_| {},
-    )?;
-    for held in locked.libraries {
-        let Some(library) = held.manifest else {
-            return Err(format!("library `{}` has no manifest", held.library.name));
-        };
-        let lib_source = library
-            .source
-            .as_deref()
-            .ok_or_else(|| format!("{}: missing `source`", library.file.display()))?;
-        roots.extend(
-            lib_source
-                .iter()
-                .map(|path| SourcePath::given(library.directory().join(path))),
-        );
-    }
-    Ok(roots)
-}
-
 /// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
 /// That of a documentation example counts those of its whole module (SDOC-9), so
-/// every source of the project is parsed. No rejection case is checked for it
+/// every source of the project is parsed using the same root resolution as
+/// `hgl test` (LIB-6, LIB-12, LIB-13). No rejection case is checked for it
 /// (#5992).
 fn names_of(
     cases: &[&WrittenCase],
     copy: &Path,
     manifest: bool,
 ) -> Result<BTreeSet<String>, String> {
-    let roots = discovery_roots(copy, manifest)?;
+    let roots = if manifest {
+        hgl_cli::project_roots::test_roots(copy)?
+    } else {
+        vec![SourcePath::given(copy.to_owned())]
+    };
     let parsed = parse_program_as_written(&roots, Default::default(), true)
         .map_err(|_| "the copied sources could not be read".to_owned())?;
     let canonical = copy.canonicalize().ok();

@@ -8,7 +8,7 @@ use crate::body::terms::{
     Role as InputRole, Term,
 };
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program};
@@ -103,12 +103,21 @@ struct ValueEquality {
 /// The value of a default or an equality of a struct named bare that waits
 /// until the declarations are read, `used` of `owner` (TYPE-18, OPS-12): a
 /// `type(e)`, or a comparison that the program declares a candidate for.
-fn waiting_value(program: &Program, owner: OwnerId, used: Use) -> ConstantValue {
+/// `applied_at` is the struct's name where the failure of a default is that
+/// application's (GEN-2d, item 7).
+fn waiting_value(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+    applied_at: Option<Location>,
+) -> ConstantValue {
     program.keep_query_source(owner, used);
     let body = program.body_tree.owner(owner);
     let file = program.body_tree.files[body.key.file as usize].file;
     let span = body.origin(walk::own(body, used).at).span;
-    ConstantValue::DeferredDefaultQuery(Location::new(file, span))
+    ConstantValue::DeferredDefaultQuery {
+        at: Location::new(file, span),
+        applied_at,
+    }
 }
 
 /// Whether one of the arguments at `positions` still waits for the
@@ -149,7 +158,7 @@ impl BareEqualities {
                         return (names.iter().all(|&index| found[index].is_some())).then(|| {
                             Argument::Constant(Constant {
                                 text: offer.text.clone(),
-                                value: waiting_value(program, owner, *used),
+                                value: waiting_value(program, (owner, *used), None),
                             })
                         });
                     }
@@ -2233,6 +2242,35 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
+    /// a call that the typing pass may give one, with the declarations read: a
+    /// direct call, or a comparison of two struct constants, decides it. That
+    /// pass types bodies, conditions, a constant's value and the defaults of
+    /// parameters and fields, and no written type.
+    fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
+        let body = self.body();
+        let typed = match body.parents.root(node.term) {
+            Some(
+                Slot::Body
+                | Slot::Expect(_)
+                | Slot::Value
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_),
+            ) => true,
+            // TYPE-18: an enum's numbers and an operator's properties are read
+            // with the declarations.
+            Some(Slot::MemberValue(_)) => body.declaration.role == OwnerRole::Struct,
+            _ => false,
+        };
+        typed
+            && self.argument_of_a_call(node)
+            && !self.rejected_comparison_run(node)
+            && !self.may_read_field_name_at_call(node)
+            && self.constant_scope(|scope| {
+                crate::constant::waits_for_declarations((self.owner, node), expected, scope)
+            })
+    }
+
     /// GEN-14, condition 3: a comparison run is rejected when its first
     /// comparison is a malformed application.
     fn rejected_comparison_run(&self, mut node: Use) -> bool {
@@ -2435,6 +2473,16 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
+            }
+            // FN-7, GEN-8c: the typing pass follows what this one cannot.
+            ref value @ (Ok(_) | Err(Fault::NotConstant))
+                if place.is_some()
+                    && !failed
+                    && !value.as_ref().is_ok_and(crate::constant::worked_out)
+                    && self.waits_for_typing(node, expected) =>
+            {
                 self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }
@@ -2792,6 +2840,17 @@ impl Reader<'_> {
         let view = crate::TestCandidateScope::of(self.program, declaring, declaration.test_only);
         let apart = self.constants.apart_in(view);
         let constants = apart.as_ref().unwrap_or(&self.constants);
+        let at_name = self.at(name.span);
+        // GEN-2d, items 7 and 8: a default that another parameter decides is
+        // judged at the application, and any other where it is declared
+        // (`signatures`).
+        let by_application = |default: Use| {
+            crate::constant_terms::names_generic_parameter(self.program, (owner, default))
+        };
+        let waiting = |default: Use| {
+            let applied_at = by_application(default).then_some(at_name);
+            waiting_value(self.program, (owner, default), applied_at)
+        };
         let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
@@ -2828,9 +2887,7 @@ impl Reader<'_> {
             // What is wrong with a default is reported where it is
             // written (`signatures`), and says nothing more (ERR-9).
             let value = match read {
-                Ok(value) if crate::constant::has_deferred_type_query(&value) => {
-                    waiting_value(self.program, owner, default)
-                }
+                Ok(value) if crate::constant::has_deferred_type_query(&value) => waiting(default),
                 Ok(value) => value,
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(_) => ConstantValue::Unknown,
@@ -2857,7 +2914,6 @@ impl Reader<'_> {
         let offers = self.bare_equalities((module, index), &own, &types);
         let source = (self.program, owner);
         offers.bind(source, &mut arguments);
-        let at_name = self.at(name.span);
         let mut taken = vec![false; forms.len()];
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
@@ -2868,7 +2924,7 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             // GEN-2d, OPS-12: what names one that waits is read after it.
             if names_waiting(dependencies, arguments) {
-                let value = waiting_value(self.program, owner, *default);
+                let value = waiting(*default);
                 return Some(Argument::Constant(Constant { text, value }));
             }
             let rejected =
@@ -2881,23 +2937,12 @@ impl Reader<'_> {
                 } else {
                     value.substituted(&given)
                 };
-            // LEX-12, GEN-2d item 7: a default that another parameter decides
-            // is judged at the application, and any other where it is
-            // declared (`signatures`).
+            // LEX-12, GEN-2d, item 7.
             let value = if !crate::constant::worked_out(&value)
                 && !crate::constant::has_deferred_type_query(&value)
                 && constants.reads_left_out(self.program, (owner, *default))
             {
-                let by_application = walk::references(body, *default).any(|used| {
-                    matches!(
-                        self.program.binding_of(owner, used),
-                        Some(Binding::Local {
-                            kind: LocalKind::GenericParameter,
-                            ..
-                        })
-                    )
-                });
-                if by_application {
+                if by_application(*default) {
                     self.diagnostics.emit(rejected(NoDefault::LeftOut));
                 }
                 ConstantValue::Unknown
@@ -2932,7 +2977,11 @@ impl Reader<'_> {
                     && crate::constant::holds_comparison(&constant.value)
                     && !crate::constant::has_deferred_type_query(&constant.value)
                 {
-                    let waiting = ConstantValue::DeferredDefaultQuery(*at);
+                    // Its comparison reports nothing, so no place is kept.
+                    let waiting = ConstantValue::DeferredDefaultQuery {
+                        at: *at,
+                        applied_at: None,
+                    };
                     let value = std::mem::replace(&mut constant.value, waiting);
                     self.program.keep_bare_default(*at, owner, value);
                 }
