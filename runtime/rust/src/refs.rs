@@ -23,7 +23,7 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::beyond::{self, Beyond, Endpoint};
-use crate::composite::Seen;
+use crate::composite::{EntryParts, InPlace, Seen};
 use crate::flow::{Flow, Job};
 use crate::keep::Kept;
 use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
@@ -308,6 +308,14 @@ pub enum Translation {
 pub enum NamedLink<T> {
     /// The one candidate of an ordinary connection.
     Direct(u32),
+    /// A split entry of a `map`, which has a reference only while its dictionary has the
+    /// member's key (MAP-8, TIME-10).
+    Split {
+        /// The candidate number of the split port.
+        at: u32,
+        /// Where the entry lies, to ask whether the dictionary has the key.
+        link: Link<T>,
+    },
     /// The input designation and its candidates in this node's list.
     Forward {
         /// Where the designation lies.
@@ -322,6 +330,11 @@ impl<T: Stored> NamedLink<T> {
         let (to, modified, lost) = match self {
             // It was given when the graph started, and stays (TIME-10).
             Self::Direct(at) => (Some(To::At(*at)), lower.started() == now, false),
+            // MAP-8, TIME-10. Present only while the split dictionary has the key.
+            Self::Split { at, link } => {
+                let (present, modified, lost) = lower.split_presence(*link, now);
+                (present.then_some(To::At(*at)), modified, lost)
+            }
             Self::Forward { cell, indices } => {
                 let cell = lower.input(*cell, now);
                 let to = cell.value().map(|cell| cell.to.forwarded(indices));
@@ -471,6 +484,62 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
         };
         cx.want(want, dict, key);
         true
+    }
+}
+
+/// One leaf `nth` of each composite entry of a dictionary, as [`Entries`] for a resolver
+/// (FN-16, END-10). Each entry keeps its lifetime, and only edits of leaf `nth` publish.
+pub(crate) struct EntryPartDict<K, P> {
+    pub(crate) dict: Link<Dict<K, InPlace<P>>>,
+    pub(crate) nth: u32,
+}
+
+impl<K: Key, P: EntryParts, T: Stored> Entries<T> for EntryPartDict<K, P> {
+    fn holds(&self, lower: &Lower<'_>, now: Time, entry: EntryId) -> bool {
+        self.dict.holds(lower, now, entry)
+    }
+
+    fn find(
+        &self,
+        lower: &Lower<'_>,
+        now: Time,
+        key: &dyn Any,
+        had: Option<EntryId>,
+    ) -> Option<EntryId> {
+        self.dict.find(lower, now, key, had)
+    }
+
+    fn target<'c>(&self, lower: &Lower<'c>, now: Time, entry: EntryId) -> Option<&'c Stamped<T>> {
+        let place = dict_at(self.dict, lower, now)?.named(entry)?;
+        let parts = In::new(place, now).value()?;
+        let leaf: &Stamped<T> = parts
+            .0
+            .leaf(self.nth)?
+            .downcast_ref()
+            .expect("a leaf has the type of its wire");
+        Some(leaf)
+    }
+
+    fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool {
+        let told = Some(lower.publication(self.dict, report));
+        lower
+            .input(self.dict, now)
+            .leaf_ticked(told, entry, self.nth)
+    }
+
+    fn endpoint(&self, entry: EntryId) -> Beyond<T> {
+        Some(Box::new(beyond::EntryPart::new(self.dict, entry, self.nth)))
+    }
+
+    fn want(
+        &self,
+        lower: &Lower<'_>,
+        hears: Hears<'_>,
+        dict: u32,
+        want: &mut Want,
+        cx: &mut Cx<'_>,
+    ) -> bool {
+        self.dict.want(lower, hears, dict, want, cx)
     }
 }
 

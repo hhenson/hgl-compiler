@@ -70,6 +70,8 @@ struct Member {
     /// cycle entry (CTRL-13). The next bits mark a live member and a
     /// slot in [`State::look`]. The top ones count dictionaries with the key.
     flags: u16,
+    /// One bit per split whose entry arrived or was replaced in this cycle (MAP-8, TIME-10).
+    arrived: u8,
 }
 
 impl Member {
@@ -257,6 +259,7 @@ impl<K: Key> State<K> {
             );
             let member = &mut self.members[slot as usize];
             member.remember();
+            member.arrived = 0;
             // At most MOST_SPLITS positions. A lost key may have come back.
             let first = slot as usize * splits;
             for at in &mut self.slots[first..first + splits] {
@@ -479,20 +482,31 @@ impl<'t, K: Key> Turn<'t, K> {
     }
 }
 
-/// Makes the readers of a port due that hear such news. Gives whether there is
-/// one.
-fn wake(plan: &Plan, frame: &mut FrameMut<'_>, port: usize, news: News) -> bool {
-    let readers = plan.ports[port].hearing(news);
-    for &reader in readers {
-        plan.levels.add(frame.due(), reader);
-    }
-    !readers.is_empty()
+/// Makes the readers of a port due that hear such news, or a split designation change
+/// when `named`. Gives whether there is one.
+fn wake(plan: &Plan, frame: &mut FrameMut<'_>, port: usize, news: News, named: bool) -> bool {
+    let mut woke = false;
+    plan.ports[port].wake(news, named, |readers| {
+        woke = true;
+        for &reader in readers {
+            plan.levels.add(frame.due(), reader);
+        }
+    });
+    woke
 }
 
 impl<K: Key> Template<K> {
     /// Makes the readers of a port due in a live member, and the member.
-    fn wake_member(&self, slab: &mut Slab, due: &mut Due, slot: u32, port: usize, news: News) {
-        if wake(&self.plan, &mut slab.one(slot).0, port, news) {
+    fn wake_member(
+        &self,
+        slab: &mut Slab,
+        due: &mut Due,
+        slot: u32,
+        port: usize,
+        news: News,
+        named: bool,
+    ) {
+        if wake(&self.plan, &mut slab.one(slot).0, port, news, named) {
             due.add(slot);
         }
     }
@@ -672,6 +686,10 @@ impl<K: Key> Template<K> {
         if !had {
             member.flags += Member::ONE_SOURCE;
             look_at(&mut own.look, member, slot);
+            if member.live() {
+                member.arrived |= 1 << split;
+                own.due.mark_changed(slot);
+            }
         }
         if member.live() {
             if valid
@@ -684,8 +702,11 @@ impl<K: Key> Template<K> {
                 && let Some(apart) = &mut own.apart
             {
                 apart.publications.split(slot, split, news);
+                if !had {
+                    apart.publications.split_name(slot, split);
+                }
             }
-            self.wake_member(turn.slab, &mut own.due, slot, split, news);
+            self.wake_member(turn.slab, &mut own.due, slot, split, news, !had);
         }
     }
 
@@ -706,14 +727,16 @@ impl<K: Key> Template<K> {
         own.due.mark_changed(slot);
         member.flags &= !(1 << split);
         member.flags -= Member::ONE_SOURCE;
+        member.arrived &= !(1 << split);
         look_at(&mut own.look, member, slot);
         if member.live() {
             if turn.walk != 0
                 && let Some(apart) = &mut own.apart
             {
                 apart.publications.split(slot, split, news);
+                apart.publications.split_name(slot, split);
             }
-            self.wake_member(turn.slab, &mut own.due, slot, split, news);
+            self.wake_member(turn.slab, &mut own.due, slot, split, news, true);
         }
     }
 
@@ -736,7 +759,7 @@ impl<K: Key> Template<K> {
     fn gather_wholes(&self, turn: &mut Turn<'_, K>, parent: Option<Report<'_>>) {
         for (nth, tell) in self.wholes.iter().enumerate() {
             let port = self.splits.len() + nth;
-            let (news, valid) = tell(&turn.host, turn.now, parent);
+            let (news, valid, named) = tell(&turn.host, turn.now, parent);
             // TIME-3, END-4. A passive value can return and leave before
             // the next read. Remember it without waking the readers.
             if turn.walk != 0
@@ -749,14 +772,14 @@ impl<K: Key> Template<K> {
                     row[port] = None;
                 }
             }
-            if self.plan.ports[port].hearing(news).is_empty() {
+            if !self.plan.ports[port].hears(news, named) {
                 continue;
             }
             for slot in 0..turn.own.members.len() as u32 {
                 #[cfg(test)]
                 crate::trial::count(|counts| counts.told += 1);
                 if turn.own.members[slot as usize].live() {
-                    self.wake_member(turn.slab, &mut turn.own.due, slot, port, news);
+                    self.wake_member(turn.slab, &mut turn.own.due, slot, port, news, named);
                 }
             }
         }
@@ -874,6 +897,7 @@ impl<K: Key> Template<K> {
         let flags = was.flags & follows;
         was.flags &= !follows;
         own.members[new as usize].flags = flags;
+        own.members[new as usize].arrived = 0;
         let splits = self.splits.len();
         for split in 0..splits {
             let was = &mut own.slots[old as usize * splits + split];
@@ -920,15 +944,25 @@ impl<K: Key> Template<K> {
         }
         let (frame, _) = turn.slab.one(slot);
         // CTRL-2. This member held nothing before its start. Seed the
-        // next cycle here so starting a member needs no change bit.
+        // next cycle here so starting a member needs no change bit, and
+        // clear any loss marks left from before the member existed.
+        let splits = self.splits.len();
+        let first = slot as usize * splits;
+        for at in &mut own.slots[first..first + splits] {
+            if !is_slot(*at) {
+                *at = ABSENT;
+            }
+        }
         let member = &mut own.members[slot as usize];
         member.remember();
+        member.arrived = 0;
         let up = Up {
             host: turn.host,
             parent: None,
             splits: &turn.splits,
-            slots: slots_of(&own.slots, slot, self.splits.len()),
+            slots: slots_of(&own.slots, slot, splits),
             valid: member.current(),
+            arrived: 0,
             started: now,
             stops: false,
         };
@@ -977,13 +1011,13 @@ impl<K: Key> Template<K> {
         // It sees each valid input now for the first time (CTRL-2).
         // Overwrite the entire row, even for a reused member slot.
         for (port, tell) in self.ports.iter().enumerate() {
-            let (news, valid) = tell(&frame.read(), now, None);
+            let (news, valid, named) = tell(&frame.read(), now, None);
             if let Some(&source) = self.sources.get(port)
                 && let Some(warm) = &mut own.in_branch
             {
                 warm.unseen[slot as usize * self.sources.len() + port] = (!valid).then_some(source);
             }
-            wake(plan, &mut frame, port, news);
+            wake(plan, &mut frame, port, news, named);
         }
         member.flags |= Member::LIVE;
         own.due.add(slot);
@@ -1010,6 +1044,7 @@ impl<K: Key> Template<K> {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].validity(),
+            arrived: own.members[slot as usize].arrived,
             started,
             stops: true,
         };
@@ -1056,6 +1091,7 @@ impl<K: Key> Template<K> {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].validity(),
+            arrived: own.members[slot as usize].arrived,
             started,
             stops: false,
         };
@@ -1074,7 +1110,7 @@ impl<K: Key> Template<K> {
             waiting.push(slot);
         }
         // Also where it waits or failed: what it wrote stands (ERR-8).
-        let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
+        let (news, valid, _) = (self.result)(&frame.read(), turn.now, cx.report());
         if news != News::None && turn.keys.held(slot) {
             turn.keys.note(slot, news, valid);
             // CTRL-13. A stamp of this cycle does not say which walk gave it.

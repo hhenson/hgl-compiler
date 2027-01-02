@@ -293,6 +293,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
             splits,
             slots,
             valid: BOTH_VALID,
+            arrived: 0,
             started,
             stops,
         }
@@ -341,10 +342,12 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
             return Err(self.inside(failed.first, of));
         }
         for ((_, tell), port) in self.ports.iter().zip(plan.ports.iter()) {
-            let (news, _) = tell(&frame.read(), now, None);
-            for &reader in port.hearing(news) {
-                plan.levels.add(frame.due(), reader);
-            }
+            let (news, _, named) = tell(&frame.read(), now, None);
+            port.wake(news, named, |readers| {
+                for &reader in readers {
+                    plan.levels.add(frame.due(), reader);
+                }
+            });
         }
         steps.seats[seat as usize].live = true;
         Ok(seat)
@@ -538,15 +541,17 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         }
         for ((outside, _), port) in self.ports.iter().zip(plan.ports.iter()) {
             let Some(tell) = outside else { continue };
-            let readers = port.hearing(tell(&turn.host, now, None).0);
-            if readers.is_empty() {
+            let (news, _, named) = tell(&turn.host, now, None);
+            if !port.hears(news, named) {
                 continue;
             }
             for (seat, of) in seats.iter().enumerate().filter(|(_, of)| of.live) {
                 let mut frame = slab.one(seat as u32).0;
-                for &reader in readers {
-                    plan.levels.add(frame.due(), reader);
-                }
+                port.wake(news, named, |readers| {
+                    for &reader in readers {
+                        plan.levels.add(frame.due(), reader);
+                    }
+                });
                 levels[of.level as usize].queue(of.pair, 0);
             }
         }

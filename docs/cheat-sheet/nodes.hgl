@@ -556,6 +556,9 @@ fn followed_price(price: i64) -> i64 { when { return price } }
 fn saved_price(take: bool, ref price: i64) -> ref i64 { when modified(take) { return price } }
 fn kept_bid(take: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(saved_price(take, book[k].bid))
 fn current_bid(on: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(offered(on, book[k].bid))
+fn bid_of_quote(take: bool, quote: TwoSided) -> i64 => followed_price(saved_price(take, quote.bid))
+fn kept_bid_beside_ask(take: bool, price: i64, k: str, book: dict<str, TwoSided>) -> i64 =>
+    bid_of_quote(take, TwoSided(bid: price, ask: book[k].ask))
 
 # MAP-8, TIME-10. A key of `ks` without an entry has no reference until the entry comes.
 fn entry_changes(ref price: i64) -> i64 {
@@ -570,6 +573,12 @@ fn changes_by_key(ks: set<i64>, prices: dict<i64, i64>) -> dict<i64, i64> => map
 test references_to_entries {
     assert eval kept_bid(take: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, _]
     assert eval current_bid(on: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, 9]
+    assert eval kept_bid_beside_ask(
+        take: [true, _, _],
+        price: [10, _, 12],
+        k: ["a", "b", _],
+        book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}],
+    ) == [10, _, 12]
     assert eval changes_by_key(ks: [{1, 2}], prices: [{2: 20}, _, {1: 10, 2: 20}, {2: 20}, {1: 11, 2: 20}]) ==
         [{2: 1}, _, delta<dict<i64, i64>>(updated: {1: 1}), _, delta<dict<i64, i64>>(updated: {1: 2})]
 }
