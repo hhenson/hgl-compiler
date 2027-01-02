@@ -23,16 +23,19 @@
 )]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
 use crate::declared::types_meet_with;
 use crate::substitution::{
-    Agreement, EqualConstants, TypePart, agree_as, for_each_part, known_apart,
+    Agreement, EqualConstants, TypePart, agree_as, change_held_types, change_types, for_each_part,
+    known_apart,
 };
 use crate::type_facts::contains_part;
 use crate::types::{
-    Argument, Constant, ConstantValue, EntryOrigin, FunctionParameter, FunctionType, Type,
+    Argument, Constant, ConstantValue, EntryOrigin, FunctionParameter, FunctionType, NamedKind,
+    Type,
 };
 
 /// The answer of [`same`] and [`same_constant`].
@@ -98,8 +101,8 @@ enum Reading {
 
 /// TYPE-18, GEN-13: whether two types held as values are one constant.
 fn descriptors(left: &Type, right: &Type, facts: &Facts<'_>) -> Same {
-    if !reflects(&packs_in(left))
-        && !reflects(&packs_in(right))
+    if !reflects(left)
+        && !reflects(right)
         && let (Some(one), Some(other)) = (left.identity(), right.identity())
     {
         return if one == other { Same::Yes } else { Same::No };
@@ -142,7 +145,8 @@ fn surely_same(left: &ConstantValue, right: &ConstantValue) -> bool {
     known_value(left)
         && known_value(right)
         && left.same(right) == Some(true)
-        && packs_in_value(left) == packs_in_value(right)
+        && (!(value_reflects(left) || value_reflects(right))
+            || with_packs(left).same(&with_packs(right)) == Some(true))
 }
 
 /// The answer for two sides of which one would weigh too much with the equal
@@ -228,53 +232,77 @@ fn unknown(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Hole)
 }
 
-/// GEN-17: the pack still to be given of each function type in `ty`, in the
-/// order of its parts, and `None` for one with no such pack.
-/// [`Type::identity`] leaves the packs out, so two types that it makes one are
-/// one only where these are the same too.
-fn packs_in(ty: &Type) -> Vec<Option<Location>> {
-    reflected_packs(|test| holds(ty, test, &|_| false))
+/// GEN-17: whether a function type in `ty` has a pack still to be given.
+fn reflects(ty: &Type) -> bool {
+    holds(ty, &has_pack, &|_| false)
 }
 
-/// [`packs_in`] of a constant.
-fn packs_in_value(value: &ConstantValue) -> Vec<Option<Location>> {
-    reflected_packs(|test| value_holds(value, test, &|_| false))
+/// [`reflects`] of a constant.
+fn value_reflects(value: &ConstantValue) -> bool {
+    value_holds(value, &has_pack, &|_| false)
 }
 
-/// The pack of each function type that `walk` shows to the test it is given.
-fn reflected_packs(walk: impl Fn(&dyn Fn(&Type) -> bool) -> bool) -> Vec<Option<Location>> {
-    // The test cannot change what it captures, so the packs are kept in a
-    // `RefCell`, whose contents may change behind a shared reference. It is
-    // never true, so the walk reaches every part.
-    let found = RefCell::new(Vec::new());
-    walk(&|part| {
-        if let Type::Function(function) = part {
-            let pack = function.named_pack.as_ref().map(|pack| pack.at);
-            found.borrow_mut().push(pack);
-        }
-        false
-    });
-    found.into_inner()
+/// GEN-17: whether `ty` itself is a function type with a pack still to be given.
+fn has_pack(ty: &Type) -> bool {
+    matches!(ty, Type::Function(function) if function.named_pack.is_some())
 }
 
-/// Whether one of `packs`, as [`packs_in`] gives them, is still to be given.
-fn reflects(packs: &[Option<Location>]) -> bool {
-    packs.iter().any(Option::is_some)
+/// Gives `ty`, where it is a function type with a pack still to be given, one
+/// more input, whose type names that pack and is no type of a program.
+/// [`Type::identity`] leaves the packs out (GEN-17), so two types that it makes
+/// one are one only where they are so with this too. The pack is then compared
+/// where it stands, also in a set or a dictionary, which has no order (EXPR-9).
+fn show_pack(ty: &mut Type) {
+    if let Type::Function(function) = ty
+        && let Some(pack) = &function.named_pack
+    {
+        let text = format!("{:?}", pack.at);
+        let value = ConstantValue::Str(text.clone());
+        let ty = Type::Named {
+            widths: None,
+            name: pack.name.clone(),
+            module: usize::MAX,
+            declaration: usize::MAX,
+            arguments: vec![Argument::Constant(Constant { text, value })],
+            kind: NamedKind::Struct,
+        };
+        let input = FunctionParameter::Fixed { name: None, ty };
+        function.parameters.push(input);
+    }
+}
+
+/// `value` with [`show_pack`] of each type in it. An expression keeps its form:
+/// worked out with the packs shown, `P == Q` would be false, and an instance can
+/// make it true (GEN-7).
+fn with_packs(value: &ConstantValue) -> ConstantValue {
+    let mut value = value.clone();
+    change_held_types(&mut value, &mut show_pack);
+    value
 }
 
 /// Whether two types are written alike in all that `reading` compares.
 fn written_alike(left: &Type, right: &Type, reading: Reading) -> bool {
+    if reflects(left) || reflects(right) {
+        let (mut left, mut right) = (left.clone(), right.clone());
+        change_types(&mut left, &mut show_pack);
+        change_types(&mut right, &mut show_pack);
+        return inputs_alike(&left, &right, reading);
+    }
+    inputs_alike(left, right, reading)
+}
+
+/// [`written_alike`] of two types whose packs show ([`show_pack`]).
+fn inputs_alike(left: &Type, right: &Type, reading: Reading) -> bool {
     let alike = |left: &Type, right: &Type| match reading {
         Reading::Plain => agree_as(left, right, Agreement::Known),
         Reading::Held => left == right,
     };
-    let written = alike(left, right) || {
+    alike(left, right) || {
         let (mut left, mut right, mut place) = (left.clone(), right.clone(), None);
         keep_compared(&mut left, reading, &mut place);
         keep_compared(&mut right, reading, &mut place);
         alike(&left, &right)
-    };
-    written && packs_in(left) == packs_in(right)
+    }
 }
 
 /// Takes out of `ty` what `reading` does not compare and `==` does. Each
@@ -328,14 +356,37 @@ fn may_meet(left: &Type, right: &Type, facts: &Facts<'_>, reading: Reading) -> b
 
 /// [`may_meet`] of two constants.
 fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> bool {
-    values_may_meet(&left.value, &right.value, facts)
+    values_may_meet(&left.value, &right.value, facts, &Pairs::default())
 }
+
+/// What [`values_may_meet`] has said of two values in the constants that it
+/// compares, by where the two are in memory, the lower first. Each has its place
+/// for as long as the comparison borrows the constants.
+type Pairs = RefCell<HashMap<(*const ConstantValue, *const ConstantValue), bool>>;
 
 /// [`constants_may_meet`] of their values. TYPE-18, GEN-13: a type in a
 /// constant is compared as one by itself is, so a pack that an identity leaves
 /// out (GEN-17) opens the place where it stands and no other.
-fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_>) -> bool {
-    let meet = |left: &ConstantValue, right: &ConstantValue| values_may_meet(left, right, facts);
+///
+/// The members of two collections are asked of from both sides, so what is said
+/// of two values is kept in `pairs`: each level of nested ones would double the
+/// work.
+fn values_may_meet(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    facts: &Facts<'_>,
+    pairs: &Pairs,
+) -> bool {
+    let meet = |left: &ConstantValue, right: &ConstantValue| {
+        let (one, other) = (std::ptr::from_ref(left), std::ptr::from_ref(right));
+        let pair = (one.min(other), one.max(other));
+        let said = pairs.borrow().get(&pair).copied();
+        said.unwrap_or_else(|| {
+            let answer = values_may_meet(left, right, facts, pairs);
+            pairs.borrow_mut().insert(pair, answer);
+            answer
+        })
+    };
     let types_meet = |left: &Type, right: &Type| descriptors(left, right, facts) != Same::No;
     match (left, right) {
         (ConstantValue::Type(left), ConstantValue::Type(right)) => types_meet(left, right),
@@ -656,9 +707,7 @@ mod tests {
     use crate::hir::BinaryOperator;
     use crate::substitution::Equalities;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
-    use crate::types::{
-        NamedKind, Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle,
-    };
+    use crate::types::{Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle};
 
     fn sum(left: ConstantValue, right: i64) -> ConstantValue {
         let right = Box::new(ConstantValue::Int(right));
@@ -1376,6 +1425,89 @@ mod tests {
             for (left, right) in [(&left, &right), (&right, &left)] {
                 let given = same_constant(left, right, &Facts::default());
                 assert_eq!(given, answer, "{left:?} and {right:?}");
+            }
+        }
+    }
+
+    /// GEN-17, EXPR-9: a pack still to be given is compared at its own key,
+    /// in whichever order the entries stand.
+    #[test]
+    fn a_reflected_pack_stays_at_its_key() {
+        let (x, y) = (value(0), value(1));
+        let dictionary = |entries: [(&ConstantValue, u32); 2]| {
+            let entries = entries
+                .map(|(key, pack)| ConstantValue::Tuple(vec![key.clone(), held(reflecting(pack))]));
+            ConstantValue::Dict(entries.into(), Vec::new())
+        };
+        let first = dictionary([(&x, 4), (&y, 5)]);
+        for (other, answer) in [
+            (dictionary([(&x, 4), (&y, 5)]), Same::Yes),
+            (dictionary([(&y, 5), (&x, 4)]), Same::Yes),
+            (dictionary([(&y, 4), (&x, 5)]), Same::Open),
+            (dictionary([(&x, 5), (&y, 4)]), Same::Open),
+        ] {
+            let nested = |value: &ConstantValue| held(tagged(value.clone()));
+            for (left, right) in [
+                (first.clone(), other.clone()),
+                (nested(&first), nested(&other)),
+            ] {
+                let row = (tagged(left.clone()), tagged(right.clone()), answer);
+                check(&[row], &Facts::default());
+                let (left, right) = (constant(left), constant(right));
+                for (left, right) in [(&left, &right), (&right, &left)] {
+                    let given = same_constant(left, right, &Facts::default());
+                    assert_eq!(given, answer, "{left:?} and {right:?}");
+                }
+            }
+        }
+    }
+
+    /// GEN-7, GEN-17: whether two packs are one waits for an instance, so a
+    /// comparison of them is not worked out, and two such are one only where
+    /// they are of the same packs.
+    #[test]
+    fn a_comparison_of_reflected_packs_waits() {
+        let compared = |left, right| {
+            let (left, right) = (held(reflecting(left)), held(reflecting(right)));
+            ConstantValue::Binary(BinaryOperator::Equal, Box::new(left), Box::new(right))
+        };
+        for (left, right, answer) in [
+            (compared(4, 5), compared(4, 5), Same::Yes),
+            (compared(4, 5), compared(4, 6), Same::Open),
+        ] {
+            let row = (tagged(left.clone()), tagged(right.clone()), answer);
+            check(&[row], &Facts::default());
+            let (left, right) = (constant(left), constant(right));
+            for (left, right) in [(&left, &right), (&right, &left)] {
+                let given = same_constant(left, right, &Facts::default());
+                assert_eq!(given, answer, "{left:?} and {right:?}");
+            }
+        }
+    }
+
+    /// EXPR-9, ERR-9: two nested dictionaries are compared in a time that does
+    /// not double with each level.
+    #[test]
+    fn nested_dictionaries_are_compared_once() {
+        let nested = |inner: ConstantValue| {
+            let value = (0..35).fold(inner, |value, _| {
+                let entry = ConstantValue::Tuple(vec![ConstantValue::Int(1), value]);
+                ConstantValue::Dict(vec![entry], Vec::new())
+            });
+            constant(value)
+        };
+        let (unknown, three) = (ConstantValue::Unknown, ConstantValue::Int(3));
+        for (left, right, answer) in [
+            (unknown.clone(), unknown.clone(), Same::Open),
+            (unknown, three.clone(), Same::Open),
+            (value(2), value(2), Same::Yes),
+            (value(2), value(3), Same::Open),
+            (three.clone(), three.clone(), Same::Yes),
+            (three, ConstantValue::Int(4), Same::No),
+        ] {
+            let (left, right) = (nested(left), nested(right));
+            for (left, right) in [(&left, &right), (&right, &left)] {
+                assert_eq!(same_constant(left, right, &Facts::default()), answer);
             }
         }
     }

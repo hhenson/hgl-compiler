@@ -196,7 +196,7 @@ fn a_parameter_left_open_does_not_hide_the_field() {
     );
     assert_eq!(
         message,
-        "the `requires` of `Seen` does not hold for this call: `Other.x` is an `i64`"
+        "the `requires` of `Seen` does not hold for this application: `Other.x` is an `i64`"
     );
 }
 
