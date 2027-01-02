@@ -122,9 +122,10 @@ impl Options {
         Ok(())
     }
 
-    /// The sources of `folder`. Refuses a link below its root that leads outside
-    /// the workspace: a source there is not part of the commit, so a result that
-    /// rests on it says nothing about the commit. `hgl` follows such a link.
+    /// The sources of `folder`. Refuses a root, or a link below it, that leads
+    /// outside the workspace: a source there is not part of the commit, so a
+    /// result that rests on it says nothing about the commit. `hgl` follows such
+    /// a link.
     fn sources_inside(&self, folder: &Folder) -> Result<Sources> {
         let wrong = |error: String| Unreadable(format!("{}: {error}", folder.name));
         let canonical = |path: &Path| {
@@ -132,7 +133,10 @@ impl Options {
                 .map_err(|error| wrong(format!("{}: {error}", path.display())))
         };
         let workspace = canonical(&self.root)?;
-        let found = checked_sources(&self.root.join(&folder.root), |link| {
+        let root = self.root.join(&folder.root);
+        // The walk follows its root without a check, so each walk needs this one.
+        inside(&self.root, &root).map_err(wrong)?;
+        let found = checked_sources(&root, |link| {
             if canonical(link)?.starts_with(&workspace) {
                 return Ok(());
             }
