@@ -135,13 +135,21 @@ impl<T: Stored> Endpoint<T> for Expired {
     }
 }
 
+/// Where an entry of a local dictionary leads outside the graph.
+enum Stepped<K, V> {
+    /// The outside dictionary and the entry that holds the key there now.
+    At(Box<dyn Endpoint<Dict<K, V>>>, EntryId),
+    /// The outside dictionary no longer holds the key (ERR-8.1, END-4).
+    Expired,
+}
+
 /// Moves an entry of a local dictionary to the outside dictionary that it observes, and
 /// finds the key's entry there (ERR-8.5, #5501).
 fn step_entry<K: Key, V: Stored>(
     dict: &dyn Endpoint<Dict<K, V>>,
     entry: EntryId,
     from: &mut Reach<'_>,
-) -> Option<(Box<dyn Endpoint<Dict<K, V>>>, Option<EntryId>)> {
+) -> Option<Stepped<K, V>> {
     let mut key = None;
     dict.read(from, &mut |local| key = local.key_of(entry));
     let key = key?;
@@ -149,7 +157,10 @@ fn step_entry<K: Key, V: Stored>(
     let outside = from.resolve(next)?;
     let mut found = None;
     outside.read(from, &mut |target| found = target.entry_of(&key));
-    Some((outside, found))
+    Some(match found {
+        Some(entry) => Stepped::At(outside, entry),
+        None => Stepped::Expired,
+    })
 }
 
 /// An entry of a dictionary.
@@ -184,10 +195,9 @@ impl<K: Key, V: Stored> Endpoint<V> for Entry<K, V> {
     }
 
     fn step(&self, from: &mut Reach<'_>) -> Beyond<V> {
-        let (dict, entry) = step_entry(self.dict.as_ref(), self.entry, from)?;
-        Some(match entry {
-            Some(entry) => Box::new(Entry { dict, entry }),
-            None => Box::new(Expired),
+        Some(match step_entry(self.dict.as_ref(), self.entry, from)? {
+            Stepped::At(dict, entry) => Box::new(Entry { dict, entry }),
+            Stepped::Expired => Box::new(Expired),
         })
     }
 
@@ -252,14 +262,13 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
     }
 
     fn step(&self, from: &mut Reach<'_>) -> Beyond<T> {
-        let (dict, entry) = step_entry(self.dict.as_ref(), self.entry, from)?;
-        Some(match entry {
-            Some(entry) => Box::new(EntryPart {
+        Some(match step_entry(self.dict.as_ref(), self.entry, from)? {
+            Stepped::At(dict, entry) => Box::new(EntryPart {
                 dict,
                 entry,
                 nth: self.nth,
             }),
-            None => Box::new(Expired),
+            Stepped::Expired => Box::new(Expired),
         })
     }
 
