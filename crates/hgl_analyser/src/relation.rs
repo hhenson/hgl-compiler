@@ -27,10 +27,10 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use crate::constant::ConstantSubstitution;
 use crate::declared::types_meet_with;
 use crate::substitution::{
-    Agreement, EqualConstants, TypePart, agree_as, for_each_part, known_apart,
+    Agreement, EqualConstants, TypePart, agree_as, change_held_types, change_types, for_each_part,
+    known_apart,
 };
 use crate::type_facts::contains_part;
 use crate::types::{
@@ -247,12 +247,12 @@ fn has_pack(ty: &Type) -> bool {
     matches!(ty, Type::Function(function) if function.named_pack.is_some())
 }
 
-/// Gives each function type in `ty` that has a pack still to be given one more
-/// input, whose type names that pack and is no type of a program.
+/// Gives `ty`, where it is a function type with a pack still to be given, one
+/// more input, whose type names that pack and is no type of a program.
 /// [`Type::identity`] leaves the packs out (GEN-17), so two types that it makes
 /// one are one only where they are so with this too. The pack is then compared
 /// where it stands, also in a set or a dictionary, which has no order (EXPR-9).
-fn show_packs(ty: &mut Type) {
+fn show_pack(ty: &mut Type) {
     if let Type::Function(function) = ty
         && let Some(pack) = &function.named_pack
     {
@@ -269,48 +269,29 @@ fn show_packs(ty: &mut Type) {
         let input = FunctionParameter::Fixed { name: None, ty };
         function.parameters.push(input);
     }
-    for_each_part(ty, &mut |part| match part {
-        TypePart::Type(inner) | TypePart::Key(inner) => show_packs(inner),
-        TypePart::Constant(constant) => constant.value = with_packs(&constant.value),
-    });
 }
 
-/// `value` with [`show_packs`] of each type in it.
+/// `value` with [`show_pack`] of each type in it. An expression keeps its form:
+/// worked out with the packs shown, `P == Q` would be false, and an instance can
+/// make it true (GEN-7).
 fn with_packs(value: &ConstantValue) -> ConstantValue {
-    let shown = |held: &ConstantValue| {
-        let mut held = held.clone();
-        match &mut held {
-            ConstantValue::Type(ty) => show_packs(ty),
-            ConstantValue::InstanceTypeQuery { bindings, .. } => {
-                for (_, argument) in bindings {
-                    match argument {
-                        Argument::Type(ty) => show_packs(ty),
-                        Argument::Constant(constant) => {
-                            constant.value = with_packs(&constant.value);
-                        }
-                        Argument::NoResult => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-        held
-    };
-    value.substituted_with_types(&|_| None, &shown)
+    let mut value = value.clone();
+    change_held_types(&mut value, &mut show_pack);
+    value
 }
 
 /// Whether two types are written alike in all that `reading` compares.
 fn written_alike(left: &Type, right: &Type, reading: Reading) -> bool {
     if reflects(left) || reflects(right) {
         let (mut left, mut right) = (left.clone(), right.clone());
-        show_packs(&mut left);
-        show_packs(&mut right);
+        change_types(&mut left, &mut show_pack);
+        change_types(&mut right, &mut show_pack);
         return inputs_alike(&left, &right, reading);
     }
     inputs_alike(left, right, reading)
 }
 
-/// [`written_alike`] of two types whose packs show ([`show_packs`]).
+/// [`written_alike`] of two types whose packs show ([`show_pack`]).
 fn inputs_alike(left: &Type, right: &Type, reading: Reading) -> bool {
     let alike = |left: &Type, right: &Type| match reading {
         Reading::Plain => agree_as(left, right, Agreement::Known),
@@ -1477,6 +1458,29 @@ mod tests {
                     let given = same_constant(left, right, &Facts::default());
                     assert_eq!(given, answer, "{left:?} and {right:?}");
                 }
+            }
+        }
+    }
+
+    /// GEN-7, GEN-17: whether two packs are one waits for an instance, so a
+    /// comparison of them is not worked out, and two such are one only where
+    /// they are of the same packs.
+    #[test]
+    fn a_comparison_of_reflected_packs_waits() {
+        let compared = |left, right| {
+            let (left, right) = (held(reflecting(left)), held(reflecting(right)));
+            ConstantValue::Binary(BinaryOperator::Equal, Box::new(left), Box::new(right))
+        };
+        for (left, right, answer) in [
+            (compared(4, 5), compared(4, 5), Same::Yes),
+            (compared(4, 5), compared(4, 6), Same::Open),
+        ] {
+            let row = (tagged(left.clone()), tagged(right.clone()), answer);
+            check(&[row], &Facts::default());
+            let (left, right) = (constant(left), constant(right));
+            for (left, right) in [(&left, &right), (&right, &left)] {
+                let given = same_constant(left, right, &Facts::default());
+                assert_eq!(given, answer, "{left:?} and {right:?}");
             }
         }
     }

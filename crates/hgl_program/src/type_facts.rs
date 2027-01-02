@@ -1696,21 +1696,36 @@ impl Type {
 mod tests {
     use super::*;
 
+    fn int() -> Type {
+        Type::Scalar(Scalar::I64)
+    }
+
+    /// An atomic as it is written, not formed.
+    fn atomic(of: Type) -> Type {
+        Type::Atomic(Box::new(of))
+    }
+
+    /// A delta as it is written, not formed.
+    fn delta(of: Type) -> Type {
+        Type::Delta(Box::new(of))
+    }
+
+    /// `value`, written as `N`.
+    fn constant(value: ConstantValue) -> Constant {
+        let text = "N".to_string();
+        Constant { text, value }
+    }
+
+    /// `list<i64, N>`.
+    fn list(size: ConstantValue) -> Type {
+        Type::list(int(), Some(constant(size)))
+    }
+
     /// ERR-9, TYPE-9, TYPE-16: an atomic or a delta has the identity of what it
     /// is formed as, and none where a part is not known. Such a part is not
     /// equal to itself, so the two forms are not compared to tell this.
     #[test]
     fn the_identity_of_an_atomic_or_a_delta_ends() {
-        let constant = |value| Constant {
-            text: "N".to_string(),
-            value,
-        };
-        let int = || Type::Scalar(Scalar::I64);
-        let (atomic, delta) = (
-            |of| Type::Atomic(Box::new(of)),
-            |of| Type::Delta(Box::new(of)),
-        );
-        let list = |size| Type::list(int(), Some(constant(size)));
         let three = || list(ConstantValue::Int(3));
         let window = |maximum| Type::RollingWindow {
             value: Box::new(int()),
@@ -1743,18 +1758,7 @@ mod tests {
     /// known, and is that of what it is formed as.
     #[test]
     fn the_spelling_of_an_atomic_or_a_delta_ends() {
-        let int = || Type::Scalar(Scalar::I64);
-        let (atomic, delta) = (
-            |of| Type::Atomic(Box::new(of)),
-            |of| Type::Delta(Box::new(of)),
-        );
-        let list = || {
-            let size = Constant {
-                text: "N".to_string(),
-                value: ConstantValue::Unknown,
-            };
-            Type::list(int(), Some(size))
-        };
+        let list = || list(ConstantValue::Unknown);
         let program = Program::default();
         for (ty, text) in [
             (atomic(list()), "atomic<list<i64, N>>"),
