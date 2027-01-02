@@ -265,17 +265,22 @@ const fn calls() -> bool {
     );
 }
 
-/// TST-1, GEN-7: a generic body is read once, and its instance in a test
-/// compares by the test's candidate. Ordinary code keeps its answer and its
-/// types.
+/// TST-26, GEN-7: a comparison that a module writes for a generic value
+/// parameter has the value it has without the candidates of tests, also in an
+/// instance that a test makes (#5706). The same one in a test's own function, and
+/// in the module's ordinary call, has the test's (TST-1).
 #[test]
-fn an_instance_made_in_a_test_compares_by_the_tests_candidate() {
+fn an_instance_made_in_a_test_compares_by_the_candidate_of_its_declaration() {
     let text = "const fn told<const B: bool>() -> bool => B
 const fn below<const N: i64>() -> bool => told<(N < 3)>()
+const fn closed() -> bool => told<(1 < 2)>()
+const fn direct(n: i64) -> bool => n < 3
 ";
     let test = "test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
-    assert !below<2>()
+    assert below<2>()
+    assert closed()
+    assert !direct(2)
 }
 ";
     let told = |checked: &Checked| {
@@ -288,8 +293,8 @@ const fn below<const N: i64>() -> bool => told<(N < 3)>()
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let keys = told(&checked);
     assert!(
-        keys.len() == 1 && keys[0].contains("false"),
-        "only the test makes an instance: {keys:?}"
+        keys.len() == 1 && keys[0].contains("true"),
+        "the module's own value: {keys:?}"
     );
 
     let ordinary = "const fn open<const N: i64>() -> Truth<(N < 3)> => flag<(N < 3)>()
@@ -300,9 +305,139 @@ const fn calls() -> bool => below<2>()
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let keys = told(&checked);
     assert!(
-        keys.iter().any(|key| key.contains("true")) && keys.iter().any(|key| key.contains("false")),
-        "one for each view: {keys:?}"
+        keys.len() == 1 && keys[0].contains("true"),
+        "one value in both: {keys:?}"
     );
+
+    told_apart(
+        &format!(
+            "{text}test scoped {{
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
+    const fn own<const N: i64>() -> bool => told<(N < 3)>()
+    assert below<2>()
+    assert !own<2>()
+}}
+"
+        ),
+        true,
+    );
+}
+
+/// TST-1, TST-26, GEN-7 (#5825): a comparison of two scalars in a written type
+/// that an instance completes is worked out by the candidates that its own
+/// declaration sees: a test's for the test's own function, and not for the
+/// module's. So is each of two that one type holds.
+#[test]
+fn an_instance_completes_a_scalar_comparison_by_its_declaration() {
+    let open = |name: &str| {
+        format!("const fn {name}<const N: i64>() -> Truth<(N < 3)> => flag<(N < 3)>()\n")
+    };
+    let text = |own: bool| {
+        format!(
+            "{}test scoped {{
+    {GREATER}    {}    let x: Truth<{own}> = own<2>()
+    let y: Truth<true> = open<2>()
+    assert true
+}}
+",
+            open("open"),
+            open("own"),
+        )
+    };
+    let checked = case(&text(false));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(!case(&text(true)).summary().is_empty());
+
+    for field in ["B && (N < 3)", "(N < 3) && B"] {
+        let checked = case(&format!(
+            "abstract struct Base<const B: bool, const N: i64> {{ x: Truth<({field})> }}
+test scoped {{
+    {GREATER}    struct Child<const M: i64> : Base<(M > 7), M> {{}}
+    const fn given(child: Child<2>) -> Truth<true> => child.x
+    assert true
+}}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{field}{}", checked.report);
+    }
+}
+
+/// CTRL-6, TST-1 (#5758): a `switch` label of a module has the value it has
+/// without the candidates of tests where a test calls the function, and a
+/// test's own has theirs. The `switch` repeats no label in either.
+#[test]
+fn a_label_of_a_module_keeps_its_value_in_a_test() {
+    let switch = |name: &str, label: &str, other: &str| {
+        format!(
+            "const fn {name}(x: bool) -> i64 {{
+    switch x {{
+        case {label}: return 10
+        case {other}: return 0
+    }}
+}}
+"
+        )
+    };
+    let text = |own: &str| {
+        format!(
+            "{}test scoped {{
+    {GREATER}    {own}    assert named(true) == 10
+}}
+",
+            switch("named", "(1 < 2)", "false")
+        )
+    };
+    let checked = case(&text(""));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // With the test's candidate the first label is `false` too.
+    let own = switch("own", "(1 < 2)", "false");
+    let repeated = case(&text(&own));
+    assert!(
+        (repeated.findings.iter()).any(|finding| finding.code == "type/switch.duplicate_label"),
+        "{}",
+        repeated.report
+    );
+    let own = switch("own", "(1 < 2)", "true");
+    let checked = case(&text(&own));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// CTRL-12, GEN-19, TST-1 (#5758): an entry that a program's `getitem_` gives on
+/// a struct is not worked out as a compile-time constant yet, so it reports
+/// `switch.label_constant` in both views; this part of #5758 stays open.
+#[test]
+fn a_label_that_a_declared_getitem_gives_reports_not_constant() {
+    let text = |test: &str| {
+        format!(
+            "struct Mark<T> {{ at: T }}
+impl const fn getitem_<T>(container: Mark<T>, key: i64) -> i64 => 2
+const TOP: Mark<i64> = Mark(at: 7)
+const fn named(x: i64) -> i64 {{
+    switch x {{
+        case TOP[0]: return 10
+        default: return 0
+    }}
+}}
+{test}"
+        )
+    };
+    let alone = case(&text(""));
+    let called = case(&text(
+        "test own {
+    impl const fn getitem_(container: Mark<i64>, key: i64) -> i64 => 1
+    assert named(2) == 10
+}
+",
+    ));
+    for checked in [&alone, &called] {
+        assert!(
+            !checked.findings.is_empty()
+                && (checked.findings.iter())
+                    .all(|finding| finding.code == "type/switch.label_constant"),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// EXPR-6: the outcome of a comparison on the left decides whether the right
@@ -772,24 +907,24 @@ const fn calls() -> bool => only<\"a\">()
     }
 }
 
-/// TST-1, GEN-7: a generic body is read once, and its instance in a test
-/// compares a position by the test's candidate.
+/// TST-26, GEN-7: a position of a tuple that a module compares for a generic value
+/// parameter keeps its value in an instance that a test makes.
 #[test]
-fn an_instance_made_in_a_test_compares_positions_by_the_tests_candidate() {
+fn an_instance_made_in_a_test_compares_positions_without_the_tests_candidate() {
     let checked = case(
         "enum Marker { ready }
 const fn told<const B: bool>() -> bool => B
 const fn same<const N: str>() -> bool => told<((N, Marker.ready) == (\"b\", Marker.ready))>()
 test scoped {
     impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
-    assert same<\"a\">()
+    assert !same<\"a\">()
 }
 ",
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let keys = told_keys(&checked);
     assert!(
-        !keys.is_empty() && keys.iter().all(|key| key.contains("true")),
+        !keys.is_empty() && keys.iter().all(|key| key.contains("false")),
         "{keys:?}"
     );
 }
@@ -999,11 +1134,11 @@ const fn nested() -> Truth<{empties}> => same<list<list<str>>, [[]], [[]]>()
     }
 }
 
-/// TST-1, GEN-7: a generic body of the module is read once. Its instance in a
-/// test compares the parts of a collection by the test's candidate, and
-/// ordinary code by core's.
+/// TST-1, TST-26, GEN-7: an instance compares the parts of a collection by the
+/// candidates that the declaration which writes the comparison sees: a module's
+/// by core's, also where a test makes it, and a test's by the test's.
 #[test]
-fn an_instance_made_in_a_test_compares_a_collection_by_the_tests_candidate() {
+fn an_instance_made_in_a_test_compares_a_collection_by_its_declaration() {
     for (generics, given, written) in [
         ("const A: str", "\"b\"", "[A] == [\"a\"]"),
         (
@@ -1017,11 +1152,20 @@ fn an_instance_made_in_a_test_compares_a_collection_by_the_tests_candidate() {
 const fn same<{generics}>() -> bool => told<({written})>()
 const fn ordinary() -> bool => same<{given}>()
 test scoped {{
-    {EQUIVALENT}    assert same<{given}>()
+    {EQUIVALENT}    {{own}}    assert !same<{given}>()
 }}
 "
         );
-        told_apart(&text, false);
+        let checked = case(&text.replace("{own}", ""));
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+        let keys = told_keys(&checked);
+        assert!(keys.iter().all(|key| key.contains("false")), "{keys:?}");
+        let own = format!(
+            "const fn own<{generics}>() -> bool => told<({written})>()
+    assert own<{given}>()
+"
+        );
+        told_apart(&text.replace("{own}", &own), false);
     }
 }
 

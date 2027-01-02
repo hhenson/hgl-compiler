@@ -941,12 +941,7 @@ pub(super) fn with_providers(
 ) -> (Vec<String>, hgl_hgraph::Output) {
     let (_, program, mut diagnostics) = analysed(files);
     let before = diagnostics.len();
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |_: hgl_diagnostics::Location| String::new();
     let files = ProviderFiles {
         root,

@@ -577,7 +577,7 @@ fn recovered_agree(
             return false;
         }
         if let Some(first) = &agreed {
-            if !same_type(first, recovered) {
+            if same_type(first, recovered) != Some(true) {
                 return false;
             }
         } else {
