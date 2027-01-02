@@ -180,17 +180,6 @@ operator sum_prices_in(prices: list<f64>) -> f64
 impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)
 fn sum_by_operator(price: f64) -> f64 => sum_prices_in(recent(price))
 
-# TYPE-14, GEN-17: `Given` shows the atomic given as its argument, so its `?` marks
-# omission. `Own`, which shows the one that `Led` writes, is in `not_yet_run.hgl`.
-struct Nth<const k: i64, ...Us> { value: Us[k] }
-struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
-struct Given<T> { held: Led<1, T> }
-fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
-
-test an_atomic_given_as_an_argument {
-    assert eval given_arrives(xs: null) == []
-}
-
 test windows_in_a_struct {
     assert eval filled_count(fill: [[(1, 2)], [(3, 4), (5, 6)]]) == [1, 2]
     assert eval no_prices(bid: [1.0]) == [false]
