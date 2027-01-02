@@ -121,7 +121,7 @@ fn forget_repeats(
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Constructed { from: operand, .. } => within(operand),
         ConstantValue::Binary(_, left, right)
         | ConstantValue::Entry(left, right, _)
@@ -222,7 +222,7 @@ fn first_repeats(
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Constructed { from: operand, .. } => return within(operand),
         // EXPR-6: what `&&` or `||` skips is not evaluated.
         ConstantValue::Binary(operator, left, right) => {
@@ -347,7 +347,7 @@ pub(crate) fn fails_when_given(
         }
         ConstantValue::Boxed(_, from, _)
         | ConstantValue::Field(from, _, _)
-        | ConstantValue::Compared(from) => fails_when_given(from, given),
+        | ConstantValue::Compared(from, _) => fails_when_given(from, given),
         // EXPR-7: an index outside a list "fails where it is evaluated".
         ConstantValue::Entry(of, key, _) => {
             fails_when_given(of, given)

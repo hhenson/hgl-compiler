@@ -215,8 +215,9 @@ pub(crate) struct Constants {
     /// inside one then judges no more, so that nesting is not read over and
     /// over, but where it is in the body of a function that one calls.
     judging: Option<computed::Judging>,
-    /// Types already checked in the enclosing lexical reading (TYPE-18).
-    types: RefCell<HashMap<Location, QueryType>>,
+    /// Types already checked in the enclosing lexical reading (TYPE-18), shared
+    /// with what works out the constants of modules for it.
+    types: Rc<RefCell<HashMap<Location, QueryType>>>,
     /// The constants being worked out, so that one whose value depends
     /// on itself, which is reported as that (`constant.cycle`), ends
     /// here.
@@ -328,6 +329,18 @@ impl Constants {
         Some(self.modules())
     }
 
+    /// TST-1, TST-26: what works out a constant that the declaration `owner`
+    /// writes, for a reader in the view of a test. A module's own "has the value
+    /// it has without the candidates of tests"; a test's sees them.
+    pub(crate) fn of_writer(&self, program: &Program, owner: OwnerId) -> &Self {
+        let in_tests = (self.left_out.borrow().view()).is_some_and(|view| view.is_tests());
+        if in_tests && written_by_module(program, owner) {
+            self.modules()
+        } else {
+            self
+        }
+    }
+
     /// What works out the constants of modules for the readers in other views
     /// (TST-1). It shares what an ordinary reader has worked out, so that each
     /// constant is worked out once (UNIT-13).
@@ -336,6 +349,7 @@ impl Constants {
             let modules = Self {
                 defer_type_queries: self.defer_type_queries,
                 folded_structs: self.folded_structs.clone(),
+                types: self.types.clone(),
                 ..Self::default()
             };
             if self.left_out.borrow().view().is_none() && self.reads_as_modules() {
@@ -3669,8 +3683,9 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         left.value = with_type(of_left, left.value, tests);
         right.value = with_type(of_right, right.value, tests);
     } else if waits {
-        left.value = left.value.compared_operand();
-        right.value = right.value.compared_operand();
+        let tests = tests_of(scope.program, at.owner);
+        left.value = left.value.compared_operand(tests);
+        right.value = right.value.compared_operand(tests);
     }
     // EXPR-6, GEN-7l: an instance decides whether this operand is evaluated, so
     // its failure is held until then.
@@ -3814,10 +3829,10 @@ fn whole_operand(operand: ConstantValue) -> ConstantValue {
         Type::Named { kind, .. } => *kind != NamedKind::Struct,
         _ => false,
     };
-    if let Some((ty, value)) = typed_operand(&operand)
+    if let Some((ty, value, tests)) = held_operand(&operand)
         && whole(non_null(ty))
     {
-        return value.clone().compared_operand();
+        return value.clone().compared_operand(tests);
     }
     operand
 }
@@ -3883,6 +3898,16 @@ fn tests_of(program: &Program, owner: OwnerId) -> Option<usize> {
         return None;
     }
     (program.modules.iter()).position(|other| std::ptr::eq(other, module))
+}
+
+/// TST-26: whether `owner` is a declaration of a module, and none of a test. An
+/// application's own code declares no candidate (UNIT-14), and is none here.
+fn written_by_module(program: &Program, owner: OwnerId) -> bool {
+    program.module_of(owner).is_some_and(|module| {
+        !module.application
+            && (module.declarations.iter())
+                .any(|declared| declared.owner == Some(owner) && !declared.test_only)
+    })
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
@@ -4607,7 +4632,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -4827,7 +4852,7 @@ impl ConstantValue {
 
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
-            ConstantValue::Compared(operand) => part(operand).compared_operand(),
+            ConstantValue::Compared(operand, tests) => part(operand).compared_operand(*tests),
             ConstantValue::Boxed(ty, value, lifted) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;

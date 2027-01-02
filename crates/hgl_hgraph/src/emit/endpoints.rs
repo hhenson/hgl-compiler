@@ -217,16 +217,23 @@ impl Emitter<'_> {
         let Some(step) = path.steps.pop() else {
             return match path.root {
                 Root::Local(local) => self.view(&scope.body.locals, local),
-                // TIME-9: a null on the way to it fails a read of its value.
-                Root::Bound(local) if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) => {
-                    Some(format!("{}({where_}, true)", scope.local(local)))
+                // TIME-9, ERR-14: a bound child checks its captured selectors
+                // and nulls when read, before any outer selector runs (EXPR-2).
+                Root::Bound(local) => {
+                    if captures.is_none() {
+                        scope.read = true;
+                        scope.acted = true;
+                    }
+                    Some(
+                        if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) {
+                            format!("{}({where_}, true)", scope.local(local))
+                        } else if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) {
+                            format!("{}({where_}, {READS})", scope.local(local))
+                        } else {
+                            format!("{}({where_})", scope.local(local))
+                        },
+                    )
                 }
-                Root::Bound(local)
-                    if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) =>
-                {
-                    Some(format!("{}({where_}, {READS})", scope.local(local)))
-                }
-                Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
             };
         };
         let lib = runtime::NAMESPACE;
@@ -234,19 +241,28 @@ impl Emitter<'_> {
         match read {
             Read::Payload(raise) => {
                 let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                Some(match (nulls, raise) {
+                let view = match (nulls, raise) {
                     (Nulls::Pass, _) | (_, None) => format!("::{lib}::held_view({parent})"),
                     (Nulls::AsUsed, Some(raise)) => {
                         let returns = raise == Raise::Return;
                         format!("::{lib}::used_view<{returns}>({parent}, {READS}, {where_})")
                     }
                     (Nulls::Fail, Some(Raise::Return)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
                         format!("::{lib}::propagate_non_null_view({parent})")
                     }
                     (Nulls::Fail, Some(_)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
                         format!("::{lib}::non_null_view({parent}, {where_})")
                     }
-                })
+                };
+                Some(view)
             }
             Read::Field(member) => {
                 let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
@@ -267,42 +283,69 @@ impl Emitter<'_> {
                 };
                 // TIME-9, EXPR-2: a binding captures selectors now, while
                 // a direct read evaluates them in its own expression.
-                if key_before_parent(step.base, index) {
-                    let selected = temporary("selector", self.temporary());
-                    let key = self.expression(scope, index);
-                    let declaration = format!("const auto {selected} = {key};");
-                    if let Some(names) = captures {
-                        scope.before.push(declaration);
-                        names.push(selected.clone());
+                if captures.is_some() {
+                    if key_before_parent(step.base, index) {
+                        let selected = temporary("selector", self.temporary());
+                        let key = self.expression(scope, index);
+                        scope.before.push(format!("const auto {selected} = {key};"));
+                        captures.as_mut().expect("checked").push(selected.clone());
                         let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                         return Some(select(&parent, &selected));
                     }
                     let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                    let view = select(&parent, &selected);
-                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
-                }
-                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                let index_code = self.expression(scope, index);
-                if let Some(captures) = captures {
+                    let index_code = self.expression(scope, index);
                     let held = temporary("selector", self.temporary());
                     scope
                         .before
                         .push(format!("const auto {held} = {index_code};"));
-                    captures.push(held.clone());
+                    captures.as_mut().expect("checked").push(held.clone());
                     return Some(select(&parent, &held));
                 }
-                // EXPR-2: the parent is written first here.
-                if self.held_read(scope, step.base, index) {
-                    let held = temporary("parent", self.temporary());
-                    let selected = temporary("selector", self.temporary());
-                    let view = select(&held, &selected);
-                    return Some(format!(
-                        "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
-                    ));
-                }
-                Some(select(&parent, &index_code))
+                self.direct_selector(
+                    scope,
+                    step.base,
+                    index,
+                    |emitter, scope| emitter.endpoint_steps(scope, path, nulls, &mut None, where_),
+                    select,
+                )
             }
         }
+    }
+
+    /// EXPR-2, EXPR-3, IDX-2: evaluate a direct list or dictionary selector
+    /// around its parent in written order and record the fallible barrier
+    /// before any outer selector runs.
+    pub(super) fn direct_selector(
+        &mut self,
+        scope: &mut Scope,
+        base: &Expr,
+        index: &Expr,
+        emit_parent: impl FnOnce(&mut Self, &mut Scope) -> Option<String>,
+        select: impl Fn(&str, &str) -> String,
+    ) -> Option<String> {
+        let written = if key_before_parent(base, index) {
+            let selected = temporary("selector", self.temporary());
+            let key = self.expression(scope, index);
+            let parent = emit_parent(self, scope)?;
+            let view = select(&parent, &selected);
+            format!("[&]() {{ const auto {selected} = {key}; return {view}; }}()")
+        } else {
+            let parent = emit_parent(self, scope)?;
+            let index_code = self.expression(scope, index);
+            if self.held_read(scope, base, index) {
+                let held = temporary("parent", self.temporary());
+                let selected = temporary("selector", self.temporary());
+                let view = select(&held, &selected);
+                format!(
+                    "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
+                )
+            } else {
+                select(&parent, &index_code)
+            }
+        };
+        scope.read = true;
+        scope.acted = true;
+        Some(written)
     }
 }
 

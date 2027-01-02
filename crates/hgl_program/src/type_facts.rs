@@ -315,7 +315,7 @@ fn contains_leaf(
         }
         ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -540,7 +540,9 @@ impl ConstantValue {
             (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
                 alike(left.compared(right, floats))
             }
-            (V::Compared(operand), V::Compared(other)) => alike(operand.compared(other, floats)),
+            (V::Compared(operand, of), V::Compared(other, of_other)) if of == of_other => {
+                alike(operand.compared(other, floats))
+            }
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -767,7 +769,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -1244,7 +1246,7 @@ impl ConstantValue {
                 })
             }
             ConstantValue::BoxRead(_, operand)
-            | ConstantValue::Compared(operand)
+            | ConstantValue::Compared(operand, _)
             | ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
