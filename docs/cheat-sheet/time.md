@@ -30,6 +30,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn relay<T>(f: fn(T?) -> i64, x: T)`, `fn watch<T>(x: T, change: delta<T?>)` | A generic graph or node that takes a window: `relay(count_held, from_two(price))`, `watch(from_two(price), price)` | [FN-17][fn], [TYPE-14][types], [TYPE-16a][types] |
 | `xs: list<Recent, 2>?`, `eval recent_count(xs: null)` | A window field makes `?` mark omission. With no default, a bare `null` leaves the list invalid and `len(xs)` gives no ticks (`[]`) | [TYPE-14][types], [TYPE-10][types] |
 | `delta_value(xs).size_modified`, `eval length_change(xs: null)` | Of `xs: list<rolling_window<i64, 2>>?`: the list's new length where this cycle changed it (2 for a list cut from 3 to 2), otherwise null. In a test, a bare `null` leaves the input out, and `[null]` rejects. A `list<i64>?` can publish a null: its delta has just `value`, and it takes `[null]` | [TYPE-14][types], [TYPE-16][types], [TST-5][tst] |
+| `xs: Own<atomic<list<i64>>>?`, `eval own_is_null(xs: [null])`<br>`xs: Given<atomic<list<i64>>>?`, `eval given_arrives(xs: null)` | With `struct Nth<const k: i64, ...Us> { value: Us[k] }` and `struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }`: `struct Own<T> { held: Led<0, T> }` holds the `atomic` that `Led` writes itself, so its null is a value, `[null]`. `struct Given<T> { held: Led<1, T> }` holds the `atomic` given as an argument, so `?` marks omission and takes a bare `null`. Each rejects the other form. Running either input on hgraph is **not yet** supported (`Own` [#5956][i5956], `Given` [#5988][i5988]) | [TYPE-14][types], [TYPE-12][types], [TST-5][tst] |
 | `const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])` | Pass a dictionary of windows to a value function. Each valid window must reach its minimum before the function receives the lists | [TYPE-11][types], [FN-12][fn] |
 | `fn sum_recent(price: f64) -> f64 => total(recent(price))`, `sum_a({"a": recent(price)})` | A value function takes the window as a list, even inside a dictionary. It waits for the window's minimum | [GEN-5c][gen], [FN-12][fn] |
 | `operator sum_prices_in(prices: list<f64>) -> f64`, `impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)`, `sum_prices_in(recent(price))` | The value candidate receives the list once the window holds three prices. For `[1.0, 2.0, 3.0, 4.0]` it gives `[_, _, 6.0, 9.0]` | [GEN-5c][gen], [FN-12][fn] |
@@ -77,5 +78,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
+[i5956]: https://github.com/hhenson/hgl-compiler/issues/5956
+[i5988]: https://github.com/hhenson/hgl-compiler/issues/5988
 [s1]: https://github.com/hhenson/hgl_std/issues/1
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

@@ -65,7 +65,7 @@ test once {
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);
     let made = Checked::from_source(directory.path(), &format!("{copied}{rest}"));
-    let output = streams_of(&made, &workspace, "m::once");
+    let output = streams_of(&made, &workspace, "printed::once");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).as_ref(),
         "other\ntail\nnoted\n"

@@ -298,6 +298,31 @@ pub fn integer(atom: &Literal) -> Option<i64> {
     }
 }
 
+/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
+/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
+/// number. `written` is the cardinality's node, when one is written.
+pub fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
+    let Some(written) = written else {
+        return (0, None);
+    };
+    let tokens = &body.origin(written).tokens;
+    let bounds: Vec<u64> = tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_integer())
+        .filter_map(|token| decode_integer(&token.text).ok())
+        .collect();
+    let colon = tokens.iter().any(|(_, token)| token.is_colon());
+    // `as_slice` lets the `match` look at how many there are and what
+    // they are in one step.
+    match (bounds.as_slice(), colon) {
+        ([exact], false) => (*exact, Some(*exact)),
+        ([minimum], true) => (*minimum, None),
+        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
+        _ => (0, None),
+    }
+}
+
 /// True when `used`, written in `body`, is the integer literal 2^63.
 /// LEX-7: "Minus is an operator, not part of a numeric literal", and the
 /// least `i64` is written as a minus before 2^63, the one magnitude

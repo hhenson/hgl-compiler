@@ -34,11 +34,15 @@ fn the_order_validation_example_checks_its_desk_cap() {
     let keep = directory.path().join("w");
     let mut arguments = arguments(&directory.path().join("hgl"), &keep);
     arguments.optimisation = Optimisation::Full;
-    let path = directory.path().join("full.txt");
+    // The results of the run before this one stay beside the workspace.
+    let full = directory.path().join("full");
+    fs::create_dir(&full).unwrap();
+    arguments.results_json = Some(full.join(RESULTS));
+    let path = full.join("record.txt");
     let file = RecordFile::create(&path, TARGET).unwrap();
     let status = test(&arguments, &Selection::default(), None, Some(file)).unwrap();
-    let full = passed((status, fs::read_to_string(&path).unwrap()));
-    assert_eq!(full, plain);
+    let optimised = passed(&full, (status, fs::read_to_string(&path).unwrap()));
+    assert_eq!(optimised, plain);
 }
 
 /// FN-12, FN-20, TIME-1, TYPE-10: a check over a list that grows, in each cycle before the

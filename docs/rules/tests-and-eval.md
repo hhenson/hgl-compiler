@@ -15,8 +15,9 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant's initialiser keeps the production candidate. TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
+- Left: a size or a `switch` label that the body of a module's function writes, and that calls an operator itself, as `TOP[0]` on a struct does, is read again with the test's candidates where a test calls the function (#5758).
 
 ## TST-2
 

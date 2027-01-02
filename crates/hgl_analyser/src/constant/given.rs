@@ -82,6 +82,13 @@ fn forget_repeats(
     match value {
         ConstantValue::Set(parts, _) | ConstantValue::Dict(parts, _) => {
             parts.iter_mut().for_each(within);
+            // ERR-9, EXPR-9: this asks for the first repeat alone, and then
+            // gives up the whole collection. That leaves no second pair
+            // unreported: a written argument is still a collection here only
+            // where its repeats were not known when it was first read, and
+            // then the read of its braces in the instance has reported each
+            // pair (`check_collection_constants`). One whose repeat was known
+            // is `Unevaluated` (`Keyed::told_apart`).
             let repeated = repeated_when_given(value, &|_| None, known, select);
             if repeated.is_some_and(|repeated| reported(&repeated)) {
                 *value = ConstantValue::Unknown;
