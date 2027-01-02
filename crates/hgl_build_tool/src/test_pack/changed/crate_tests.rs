@@ -47,13 +47,18 @@ pub(in crate::test_pack) fn case_limit() -> Result<usize> {
     }
 }
 
-/// Whether a path of the repository is Rust source in `crates/*/src`. A crate
+/// Whether a path of the repository lies below `crates/*/src`. A crate
 /// elsewhere, as under `runtime/`, gets no unit tests from this group.
-pub(super) fn in_src(path: &Path) -> bool {
+pub(super) fn in_crate_src(path: &Path) -> bool {
     let mut parts = path.iter();
     parts.next().is_some_and(|part| part == "crates")
         && parts.nth(1).is_some_and(|part| part == "src")
-        && path.extension().is_some_and(|extension| extension == "rs")
+}
+
+/// Whether a path of the repository is Rust source in `crates/*/src`. A crate
+/// elsewhere, as under `runtime/`, gets no unit tests from this group.
+pub(super) fn in_src(path: &Path) -> bool {
+    in_crate_src(path) && path.extension().is_some_and(|extension| extension == "rs")
 }
 
 /// Whether a change touches more than the tests written in the file: whether

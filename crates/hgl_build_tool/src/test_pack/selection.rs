@@ -231,8 +231,22 @@ impl Workspace {
         let mut files = changed_sources(source, &others)?;
         // A test that embeds a changed program needs its own program in the pack (#5927).
         files.extend(changed::embedded::readers(source, diff.as_bytes())?.into_keys());
+        // A non-`.rs` file can still be compiled via a literal `include!` (#6064).
+        // Pass surviving candidates to `select_with` without requiring an owner
+        // for files that no target includes.
+        let mut optional = BTreeSet::new();
+        for name in others.split_terminator('\0') {
+            if name.ends_with(".rs") {
+                continue;
+            }
+            if let Ok(file) = source.join(name).canonicalize()
+                && file.is_file()
+            {
+                optional.insert(file);
+            }
+        }
         required.extend(readers(diff));
-        self.select(source, &files, required, edits_source)
+        self.select_with(source, &files, &optional, required, edits_source)
     }
 
     /// The test programs that Cargo builds by the changed file `name`, where
@@ -316,10 +330,28 @@ impl Workspace {
     /// A file for which `edits_source` holds also selects the library or binary
     /// that owns it, for the unit tests near the change (#5287), and the
     /// programs of `UNIT_PROGRAMS` in that crate.
+    #[cfg(test)]
     fn select(
         &self,
         source: &Path,
         files: &BTreeSet<PathBuf>,
+        expected: BTreeSet<String>,
+        edits_source: impl Fn(&Path) -> Result<bool>,
+    ) -> Result<Plan> {
+        self.select_with(source, files, &BTreeSet::new(), expected, edits_source)
+    }
+
+    /// A file for which `edits_source` holds also selects the library or binary
+    /// that owns it, for the unit tests near the change (#5287), and the
+    /// programs of `UNIT_PROGRAMS` in that crate.
+    ///
+    /// Files in `files` must be claimed by a target; files in `optional` select
+    /// any target that includes them without failing when none does (#6064).
+    fn select_with(
+        &self,
+        source: &Path,
+        files: &BTreeSet<PathBuf>,
+        optional: &BTreeSet<PathBuf>,
         mut expected: BTreeSet<String>,
         edits_source: impl Fn(&Path) -> Result<bool>,
     ) -> Result<Plan> {
@@ -344,10 +376,10 @@ impl Workspace {
                 // Cargo's tests leave these out, and clippy compiles them: a
                 // change of one is known and needs no program.
                 let untested = !target.test && matches!(kind.as_str(), "bench" | "example");
-                if (target.test || untested) && !files.is_empty() {
+                if (target.test || untested) && (!files.is_empty() || !optional.is_empty()) {
                     let unit = is_unit(kind);
                     for (path, module) in modules(source, &target.src_path)? {
-                        if !files.contains(&path) {
+                        if !files.contains(&path) && !optional.contains(&path) {
                             continue;
                         }
                         missing.remove(&path);
@@ -1101,6 +1133,42 @@ mod tests {
         Ok(())
     }
 
+    /// #6064: changing only a non-`.rs` file pulled in by a literal `include!`
+    /// selects the target that includes it, while an unrelated non-`.rs` file does not.
+    #[test]
+    fn a_changed_literal_include_selects_the_target_that_includes_it() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let dir = source.join("crates/sample");
+        fs::create_dir_all(dir.join("src"))?;
+        fs::create_dir_all(dir.join("tests/made"))?;
+        fs::write(dir.join("src/lib.rs"), "pub fn f() {}")?;
+        fs::write(
+            dir.join("tests/root.rs"),
+            "include!(\"made/checks.inc\");\n",
+        )?;
+        fs::write(dir.join("tests/made/checks.inc"), "#[test] fn check() {}\n")?;
+        fs::write(dir.join("tests/made/notes.txt"), "not included\n")?;
+        let workspace = library(&dir, &["root"]);
+
+        let plan = workspace.plan(
+            &source,
+            "crates/sample/tests/made/checks.inc\0",
+            BTreeSet::new(),
+            |_| Ok(true),
+        )?;
+        assert_eq!(plan.expected, BTreeSet::from(["sample-test-root".into()]));
+
+        let unrelated = workspace.plan(
+            &source,
+            "crates/sample/tests/made/notes.txt\0",
+            BTreeSet::new(),
+            |_| Ok(true),
+        )?;
+        assert!(unrelated.expected.is_empty());
+        Ok(())
+    }
+
     /// #5959: one program whose modules cannot be followed makes each Rust edit link the
     /// whole workspace. So every tested root across all workspace members can be, and an
     /// edit of the lexer links one.
@@ -1131,6 +1199,22 @@ mod tests {
         assert_eq!(
             plan.expected,
             BTreeSet::from(["hgl_lexer-lib-hgl_lexer".into()])
+        );
+        // #6064: an embedded golden selects both the driver's inventory and the
+        // Rust target test that embeds it via `include_str!`.
+        let golden = workspace.plan(
+            &source,
+            "crates/hgl_rust_driver/tests/goldens/candidates/grades.hgl\0",
+            BTreeSet::new(),
+            |_| Ok(true),
+        )?;
+        assert!(
+            golden.expected.contains("hgl_rust-lib-hgl_rust")
+                && golden
+                    .expected
+                    .contains("hgl_rust_driver-lib-hgl_rust_driver"),
+            "{:?}",
+            golden.expected
         );
         println!("{} of {} programs", plan.expected.len(), roots.count());
         Ok(())
