@@ -83,7 +83,8 @@ check that the code shown is the code in its sources
 ## Native C++
 
 - [Native symbols](native-symbols/): a value function declared in HGL and
-  written in C++, with `hgl prepare` and the project's own provider.
+  written in C++, with `hgl prepare` and the project's own provider, and one
+  C++ function that reads the fields of any struct.
 
 ## Dates and calendars
 

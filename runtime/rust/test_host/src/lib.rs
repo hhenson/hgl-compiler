@@ -42,8 +42,8 @@
 mod assertions;
 mod recordings;
 
-pub use assertions::{Expected, TestFailure, TestResult, Within};
-pub use recordings::{Publication, Recording, input_times, ordered_times};
+pub use assertions::{Expected, TestFailure, TestResult, Within, holds, holds_in_run};
+pub use recordings::{Publication, Recording, input_times};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -136,10 +136,10 @@ macro_rules! own_cell {
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
-    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
-    SetRecord,
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, NullEdit,
+    NullRecord, RecordOf, SetEdit, SetRecord,
 };
-use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
+use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsOrNull, PartsRecord, Told};
 use hgl_engine::types::Value;
 
 /// The scalars that a test records: each `record` and `null` of the engine's `roles!`.
@@ -235,35 +235,97 @@ mod scalars {
     hgl_engine::roles!(role);
 }
 
-impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
-    type Cell = Self;
+/// TST-5. The record of a result with parts is its own cell.
+macro_rules! recorded_parts {
+    ($($record:ident),*) => {$(
+        impl<P: EntryParts, D: Described> Recorded for $record<P, D> {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                self.to_text()
+            }
+
+            // The change of a publication is a cell that expects it.
+            fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                self.meets(other, within)
+            }
+
+            fn change_alone(&self) -> Self {
+                // The method of the record itself.
+                $record::change_alone(self)
+            }
+
+            // The group of wires already feeds a single recorder (CEVAL-4).
+            fn observe(_: &mut Wiring, _: Held) {}
+        }
+
+        impl<P: EntryParts, D: Described> Cell for $record<P, D> {
+            type Of = Self;
+
+            fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+                seen.meets(self, within)
+            }
+
+            fn cell_text(&self) -> String {
+                self.to_text()
+            }
+        }
+    )*};
+}
+// TYPE-9. The second is that of a nullable struct.
+recorded_parts!(PartsRecord, PartsOrNull);
+
+/// TYPE-9. A nullable set, dictionary or list: a cell is a null, or one of its V.
+impl<R: Recorded + RecordOf> Recorded for NullRecord<R>
+where
+    R::Cell: Stored,
+{
+    type Cell = NullEdit<R::Cell>;
 
     fn text(&self) -> String {
         self.to_text()
     }
 
-    // The change of a publication is a cell that expects it.
+    // A null is a change as any other, and agrees with a null alone.
     fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
-        self.meets(other, within)
+        match (self.present(), other.present()) {
+            (None, None) => true,
+            (Some(one), Some(other)) => one.agrees(other, within),
+            _ => false,
+        }
     }
 
     fn change_alone(&self) -> Self {
-        PartsRecord::change_alone(self)
+        self.with(Recorded::change_alone)
     }
 
-    // The group of wires already feeds a single recorder (CEVAL-4).
-    fn observe(_: &mut Wiring, _: Held) {}
+    fn observe(wiring: &mut Wiring, held: Held) {
+        wiring.record_nullable::<R>(held);
+    }
 }
 
-impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
-    type Of = Self;
+impl<C: Cell<Of: RecordOf> + Stored> Cell for NullEdit<C>
+where
+    C::Of: Recorded<Cell = C>,
+{
+    type Of = NullRecord<C::Of>;
 
-    fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
-        seen.meets(self, within)
+    fn met_by(&self, seen: &Self::Of, within: &mut Tolerance) -> bool {
+        match self {
+            Self::Null => seen.present().is_none(),
+            Self::Held(cell) => seen.present().is_some_and(|seen| cell.met_by(seen, within)),
+        }
     }
 
     fn cell_text(&self) -> String {
-        self.to_text()
+        match self {
+            Self::Null => "null".to_owned(),
+            Self::Held(cell) => cell.cell_text(),
+        }
+    }
+
+    fn holds(&self) -> bool {
+        matches!(self, Self::Held(cell) if cell.holds())
     }
 }
 
@@ -359,12 +421,27 @@ recorded_collection!(
 /// What a [`Recording`] keeps of each publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// Its change alone, for a comparison with another recording (TST-16). What a
-    /// collection holds would be a copy of the whole for each publication.
+    /// Its change alone, for a comparison with another recording (TST-16), or with a trace
+    /// written out that has no whole cell. What a collection holds would be a copy of the
+    /// whole for each publication.
     Change,
-    /// What it holds too, for a trace written out, whose cells can be whole (TST-5), and
-    /// for a recording that a `let` keeps.
+    /// At these times after the start, which rise, what it holds too, and its change alone
+    /// at any other: for a trace written out, whose whole cells are at these (TST-5).
+    At(&'static [Time]),
+    /// What it holds too, for a trace written out whose times only the test knows, and for a
+    /// recording that a `let` keeps.
     Whole,
+}
+
+impl Kept {
+    /// Whether what a publication holds is kept, at `time` after the start.
+    fn holds_at(self, time: Time) -> bool {
+        match self {
+            Self::Change => false,
+            Self::At(times) => times.binary_search(&time).is_ok(),
+            Self::Whole => true,
+        }
+    }
 }
 
 /// A test of the program.
@@ -552,14 +629,16 @@ impl Running<'_> {
         let mut cells = Vec::new();
         // A run that is written out observes what is held, whatever is kept of it.
         let keep = |time: Time, value: &T| {
-            let value = match kept {
-                Kept::Change => value.change_alone(),
-                Kept::Whole => value.clone(),
+            let value = if kept.holds_at(time) {
+                value.clone()
+            } else {
+                value.change_alone()
             };
             cells.push((time, value));
         };
         let whole = match kept {
             Kept::Change => Some(Vec::new()),
+            Kept::At(times) => Some(times.to_vec()),
             Kept::Whole => None,
         };
         let start = self.observe::<T>(mode, run, whole, wire, keep)?;
@@ -591,7 +670,10 @@ impl Running<'_> {
         let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
         self.observe::<T>(mode, (statement, config), Some(whole), wire, compare)?;
         match expected {
-            Some(trace) => trace.finish(mismatch),
+            Some(trace) => {
+                Within::check(trace.within.as_ref())?;
+                trace.finish(mismatch)
+            }
             None => Ok(()),
         }
     }

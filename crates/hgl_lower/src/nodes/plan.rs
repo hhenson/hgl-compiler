@@ -17,7 +17,7 @@ use crate::code::{self, Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
-use crate::references::follow::{Designation, listed};
+use crate::references::follow::{Designation, candidates};
 use crate::wire::{Read, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
@@ -675,7 +675,7 @@ impl Node {
             settings,
             inputs,
             output,
-            designates: listed(signature, body),
+            designates: candidates(signature, body),
             cells,
             injected,
             timer,

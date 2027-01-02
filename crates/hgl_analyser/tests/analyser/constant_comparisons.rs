@@ -312,9 +312,33 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
 /// GEN-6f, UNIT-13: a plain `==` of two boxes with no value here is held for the
 /// run beside an `eq_` that needs a further argument or option, as it cannot
 /// call that one. An `eq_` whose further parameter or option may be left out
-/// counts (#5760).
+/// counts (#5760), and so does one whose generic option has a default or is
+/// resolved from the operands (GEN-2b). Its `requires` gives an omitted option no
+/// value by a test against a constant (GEN-6f.3), but does by an equality with an
+/// option that has one (GEN-3c, #5792). A `var` parameter is always given, also
+/// where its type is `bool?` (FN-15, UNIT-8), and a pack can ask for an entry
+/// (FN-19).
 #[test]
 fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
+    // CTRL-10, EXPR-6: what is read does not depend on how deep it is written.
+    let deep = |guard: bool, source: &str| {
+        format!(
+            "eq_<const a: bool, const b: bool, const c: bool = {guard}>(lhs: i64, rhs: i64) \
+             requires a == ({source}) && b == a"
+        )
+    };
+    let arms = format!("{}b{}", "if c { ".repeat(20), " } else { c }".repeat(20));
+    let negated = format!("{}c || b", "!".repeat(40));
+    let alternating = |leaf: &str| {
+        format!(
+            "{}{leaf}{}",
+            "if c == c { !(".repeat(12),
+            ") } else { b }".repeat(12)
+        )
+    };
+    let [deep_b, deep_c] = [true, false].map(|guard| deep(guard, &arms));
+    let [negated_b, negated_c] = [false, true].map(|guard| deep(guard, &negated));
+    let [alternating_b, alternating_c] = ["b", "c"].map(|leaf| deep(true, &alternating(leaf)));
     for (candidate, counts) in [
         ("", false),
         ("eq_(lhs: i64, rhs: i64, forced: bool)", false),
@@ -322,13 +346,169 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         ("eq_(lhs: i64, rhs: i64, forced: bool = true)", true),
         ("eq_{forced: bool = true}(lhs: i64, rhs: i64)", true),
         ("eq_(lhs: i64, rhs: i64, forced: bool?)", true),
+        ("eq_(lhs: i64, rhs: i64, var forced: bool?)", false),
+        ("eq_(lhs: i64, rhs: i64, more: ...i64)", true),
+        ("eq_(lhs: i64, rhs: i64, more: ...i64{1:*})", false),
+        ("eq_<...Ts{1:*}>(lhs: i64, rhs: i64, more: ...Ts)", false),
+        ("eq_<const forced: bool>(lhs: i64, rhs: i64)", false),
+        ("eq_<const forced: bool = true>(lhs: i64, rhs: i64)", true),
+        ("eq_<const n: i64>(lhs: i64, rhs: Tag<n>)", true),
+        // GEN-2b: the parameter that is left out does not say what `n` is.
+        (
+            "eq_<const n: i64>(lhs: i64, rhs: i64, extra: Tag<n>?)",
+            false,
+        ),
+        (
+            "eq_<const forced: bool>(lhs: i64, rhs: i64) requires forced == true",
+            false,
+        ),
+        // GEN-3c: neither option gives the other a value.
+        (
+            "eq_<const a: bool, const b: bool>(lhs: i64, rhs: i64) requires a == b",
+            false,
+        ),
+        // GEN-3c.1, GEN-8d: the default of `other` gives `forced` its value.
+        (
+            "eq_<const forced: bool, const other: bool = true>(lhs: i64, rhs: i64) \
+             requires forced == other",
+            true,
+        ),
+        // GEN-3c.3: what one equality gives, another can read.
+        (
+            "eq_<const a: i64, const b: i64, const c: i64 = 3>(lhs: i64, rhs: i64) \
+             requires a == b + c && b == c",
+            true,
+        ),
+        (
+            "eq_<const a: i64, const b: i64, const c: i64 = 3>(lhs: i64, rhs: i64) \
+             requires a == b + c",
+            false,
+        ),
+        // GEN-3c.3: each of `a` and `b` waits for the other.
+        (
+            "eq_<const a: i64, const b: i64, const c: i64 = 3>(lhs: i64, rhs: i64) \
+             requires a == -b + c && b == -a + c",
+            false,
+        ),
+        // EXPR-6: `c || b` is true whatever `b` is, and then gives `a`.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (c || b) && b == a",
+            true,
+        ),
+        // `false || b` reads `b`, which waits for `a`.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (c || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (!c || b) && b == a",
+            true,
+        ),
+        // The value that an equality gives `d` decides too.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == !c && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == !!c && a == (d || b) && b == a",
+            false,
+        ),
+        // CTRL-10: the guard chooses the arm, and only that one is read.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (if c { c } else { b }) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (if c { c } else { b }) && b == a",
+            false,
+        ),
+        // A read by a known index takes that part alone.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (c, b)[0] && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (c, b)[1] && b == a",
+            false,
+        ),
+        // GEN-3c.3: a part or an arm that an equality passes on keeps its value.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (c, b)[0] && a == (d || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (c, b)[0] && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (if c { b } else { c }) && a == (d || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == (if c { b } else { !c }) && a == (d || b) && b == a",
+            true,
+        ),
+        // A part of a part is read alone, and so is one of a tuple passed on.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == ((c, b), b)[0][0] && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: tuple<bool, bool>>(lhs: i64, rhs: i64) \
+             requires d == (c, !c) && a == (d[0] || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: tuple<bool, bool>>(lhs: i64, rhs: i64) \
+             requires d == (c, !c) && a == (d[1] || b) && b == a",
+            true,
+        ),
+        (deep_b.as_str(), false),
+        (deep_c.as_str(), true),
+        (negated_b.as_str(), false),
+        (negated_c.as_str(), true),
+        (alternating_b.as_str(), false),
+        (alternating_c.as_str(), true),
+        // GEN-3c: alternating choices through `given` exhaust the step budget
+        // without overflowing the stack.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool, const e: bool>(lhs: i64, rhs: i64) \
+             requires a == !(if c == c { b } else { c }) && b == !(if c == c { a } else { c }) \
+             && d == !(if c == c { a } else { e }) && e == d",
+            true,
+        ),
+        // GEN-3c: an equality of tuples binds no name inside them.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires (a, b) == (c, c)",
+            false,
+        ),
     ] {
-        let declared = match candidate {
+        let (head, requires) = match candidate.split_once(" requires ") {
+            Some((head, condition)) => (head, format!(" requires {condition}")),
+            None => (candidate, String::new()),
+        };
+        let declared = match head {
             "" => String::new(),
-            candidate => format!("impl const fn {candidate} -> bool => true\n"),
+            head => format!("impl const fn {head} -> bool{requires} => true\n"),
         };
         let text = format!(
             r#"
+struct Tag<const n: i64> {{ v: i64 }}
 const fn missing_value<T>() -> T? => null
 const LEFT_NUMBER: i64? = missing_value<i64>()
 const RIGHT_TEXT: str? = missing_value<str>()
@@ -349,6 +529,17 @@ test joined {{
             assert_eq!(found, NONE, "{text}");
         }
     }
+}
+
+/// GEN-3c.1, GEN-8d, GEN-10b.1: a `requires` gives an omitted option that has no
+/// default the value of another's default, and the call selects the candidate. So
+/// a comparison of constants counts such a candidate too (#5792).
+#[test]
+fn an_equality_with_a_default_still_gives_an_omitted_option() {
+    let text = "operator op(x: i64) -> i64\n\
+         impl const fn op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a == b => a\n\
+         const fn used() -> i64 => op(1)\n";
+    assert_eq!(codes(text), NONE, "{text}");
 }
 
 /// TYPE-8, OPS-2, GEN-5l: `==` of two `any` with no value here is held for the
@@ -448,6 +639,12 @@ fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
     let equal = "impl const fn eq_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
     let unequal = "impl const fn ne_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
     let equal_text = "impl const fn eq_(lhs: str, rhs: str) -> bool => false";
+    // GEN-6f: a plain `==` calls no candidate that needs more than its operands.
+    let needs_input = "impl const fn eq_(lhs: str, rhs: str, forced: bool) -> bool => forced";
+    let needs_option =
+        "impl const fn eq_<const forced: bool>(lhs: str, rhs: str) -> bool => forced";
+    let has_default =
+        "impl const fn eq_<const forced: bool = false>(lhs: str, rhs: str) -> bool => forced";
     let ordered =
         format!("{equal}\n    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less");
     let same = "(1 <=> 2) == CmpResult.less";
@@ -465,6 +662,10 @@ fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
         (equal_text, "\"a\" == \"a\"", unknown),
         (equal_text, "\"a\" != \"b\"", unknown),
         (equal_text, same, none),
+        (needs_input, "\"a\" == \"a\"", none),
+        (needs_input, "\"a\" != \"b\"", none),
+        (needs_option, "\"a\" == \"a\"", none),
+        (has_default, "\"a\" == \"a\"", unknown),
     ] {
         let asked = match expected.is_empty() {
             true => format!("holds(flag<({comparison})>())"),
@@ -624,7 +825,8 @@ const L: list<i64> = [1]
 /// different sizes. Where one in scope may, the comparison has no value, and is
 /// no guess from their lengths. Two of one size have theirs, but for those that
 /// an `eq_` takes, or a `ne_` for `!=`: the compiler works out none that one of
-/// these decides, and `!=` is then no negation of `==` (OPS-12).
+/// these decides, and `!=` is then no negation of `==` (OPS-12). An `eq_` of two
+/// lists that needs a further argument takes none of them (GEN-6f, #5792).
 #[test]
 fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let unknown = &["type/generic.argument_constant"][..];
@@ -632,6 +834,8 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
     let compare = "compare_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> CmpResult => .greater";
     let equal = "eq_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => true";
     let equal_lists = "eq_(lhs: list<i64>, rhs: list<i64>) -> bool => false";
+    let needs_more = "eq_(lhs: list<i64>, rhs: list<i64>, forced: bool) -> bool => forced";
+    let has_default = "eq_(lhs: list<i64>, rhs: list<i64>, forced: bool = true) -> bool => forced";
     let unequal_lists = "ne_(lhs: list<i64>, rhs: list<i64>) -> bool => true";
     let unequal_sizes = "ne_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => false";
     let unequal_structs = "ne_(lhs: Cell, rhs: Cell) -> bool => true";
@@ -643,6 +847,8 @@ fn a_scoped_comparison_of_two_sizes_has_no_value() {
         (equal, "ONE == TWO", unknown),
         (equal_lists, "L == L", unknown),
         (equal_lists, "S == S", none),
+        (needs_more, "L == L", none),
+        (has_default, "L == L", unknown),
         (unequal_lists, "L != L", unknown),
         (unequal_lists, "L == L", none),
         (unequal_sizes, "ONE != TWO", unknown),
@@ -767,12 +973,49 @@ const HD: Holder = Holder(shape: D)
     );
 }
 
+/// The program that compares two `M` by a `compare_` of the body `body`, beside
+/// the module's `declared`, and its codes. It compares them outside the tests and,
+/// where there is a `candidate`, in a test beside another that declares it.
+fn compared_beside(declared: &str, body: &str, candidate: Option<&str>) -> (String, Vec<String>) {
+    let tests = candidate.map(|candidate| {
+        format!(
+            r#"
+test declares {{
+    impl const fn {candidate} -> CmpResult => .less
+    assert true
+}}
+test another {{
+    assert told<(M1 == M2)>()
+}}
+"#
+        )
+    });
+    let tests = tests.unwrap_or_default();
+    let text = format!(
+        r#"{SHARED}
+struct M {{
+    amount: i64
+    note: str
+}}
+{declared}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+{tests}"#
+    );
+    let found = codes(&text);
+    (text, found)
+}
+
 /// GEN-5, TST-1: a candidate that a test declares counts in every test of its
 /// module, inside the bodies they call too. A `compare_` body that it may
 /// change has no value there, and keeps the one it has outside the tests.
 #[test]
 fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
     let unknown = &["type/generic.argument_constant"][..];
+    let by_amount = "const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b";
     for (body, of_i64) in [
         ("lhs.amount <=> rhs.amount", unknown),
         ("by_amount(lhs.amount, rhs.amount)", unknown),
@@ -788,29 +1031,85 @@ fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
         ),
     ] {
         for (scalar, expected) in [("i64", of_i64), ("str", &NONE[..])] {
-            let text = format!(
-                r#"{SHARED}
-struct M {{
-    amount: i64
-    note: str
-}}
-const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b
-impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
-const M1: M = M(amount: 1, note: "a")
-const M2: M = M(amount: 1, note: "b")
-const fn told<const same: bool>() -> bool => same
-const fn outside() -> Flag<true> => flag<(M1 == M2)>()
-test declares {{
-    impl const fn compare_(lhs: {scalar}, rhs: {scalar}) -> CmpResult => .less
-    assert true
-}}
-test another {{
-    assert told<(M1 == M2)>()
-}}
-"#
-            );
-            assert_eq!(codes(&text), expected, "{text}");
+            let candidate = format!("compare_(lhs: {scalar}, rhs: {scalar})");
+            let (text, found) = compared_beside(by_amount, body, Some(&candidate));
+            assert_eq!(found, expected, "{text}");
         }
+    }
+}
+
+/// GEN-6f, TST-1: a candidate that a test declares changes no body whose calls
+/// cannot select it: one with a parameter or an option that they do not give and
+/// that has no default. It changes one whose call gives what it needs (#5792). The
+/// module's own candidate takes `i64?`, so the test's is the more specific one.
+#[test]
+fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let plain = ("", "lhs.amount <=> rhs.amount");
+    let gives = (
+        "impl const fn compare_(lhs: i64?, rhs: i64?, forced: bool = false) -> CmpResult => \
+         .equivalent",
+        "compare_(lhs.amount, rhs.amount, forced: true)",
+    );
+    // The constants do not reach the call, whose pack has no value here.
+    let packs = (
+        "impl const fn compare_(lhs: i64?, rhs: i64?, more: ...bool) -> CmpResult => .less",
+        "if lhs.amount == rhs.amount { .equivalent } else { \
+         compare_(lhs.amount, rhs.amount, true) }",
+    );
+    for (declared, body) in [plain, gives, packs] {
+        let (text, found) = compared_beside(declared, body, None);
+        assert_eq!(found, NONE, "{text}");
+    }
+    for (of, needs, expected) in [
+        (plain, "(lhs: i64, rhs: i64, forced: bool)", none),
+        (plain, "{forced: bool}(lhs: i64, rhs: i64)", none),
+        (plain, "<const forced: bool>(lhs: i64, rhs: i64)", none),
+        (plain, "(lhs: i64, rhs: i64, var forced: bool?)", none),
+        (plain, "(lhs: i64, rhs: i64, more: ...i64{1:*})", none),
+        (plain, "(lhs: i64, rhs: i64, forced: bool = true)", unknown),
+        (plain, "{forced: bool = true}(lhs: i64, rhs: i64)", unknown),
+        (
+            plain,
+            "<const forced: bool = true>(lhs: i64, rhs: i64)",
+            unknown,
+        ),
+        (gives, "(lhs: i64, rhs: i64, forced: bool)", unknown),
+        (
+            gives,
+            "(lhs: i64, rhs: i64, forced: bool, extra: bool = true)",
+            unknown,
+        ),
+        // FN-8: one argument supplies one parameter, in either order.
+        (
+            gives,
+            "(lhs: i64, rhs: i64, forced: bool, extra: bool)",
+            none,
+        ),
+        (
+            gives,
+            "(lhs: i64, rhs: i64, extra: bool, forced: bool)",
+            none,
+        ),
+        (packs, "(lhs: i64, rhs: i64, a: bool)", unknown),
+        (packs, "(lhs: i64, rhs: i64, a: bool, b: bool)", none),
+        // FN-8, FN-19: a pack takes entries of its type, as many as it asks for,
+        // and a named one takes none that has no name.
+        (packs, "(lhs: i64, rhs: i64, more: ...bool{1})", unknown),
+        (packs, "(lhs: i64, rhs: i64, more: ...bool{2})", none),
+        (packs, "(lhs: i64, rhs: i64, more: ...str{1:*})", none),
+        (
+            packs,
+            "<...Ts>(lhs: i64, rhs: i64, more: ...{Ts}{1:*})",
+            none,
+        ),
+        // FN-18: an argument with no braces gives no brace parameter.
+        (gives, "{forced: bool}(lhs: i64, rhs: i64)", none),
+    ] {
+        let (declared, body) = of;
+        let (text, found) = compared_beside(declared, body, Some(&format!("compare_{needs}")));
+        assert_eq!(found, expected, "{text}");
     }
 }
 
@@ -875,6 +1174,59 @@ const BELOW: M = M(amount: -1, note: "a")
         let text = format!("{shared}const fn bad() -> i64 => {call}.value\n");
         assert_eq!(codes(&text), ["type/constant.failure"], "{text}");
     }
+}
+
+/// GEN-8c, OPS-12, GEN-5: a `compare_` may call an operator of the program, as
+/// it may a plain `const fn`. The value candidates are typed before the calls
+/// that need the comparison's value, so an argument for a parameter that only
+/// the candidate has, and an `expect` line, leave it known (#5867).
+#[test]
+fn a_comparison_whose_body_calls_a_programs_operator_has_a_value() {
+    let line = "\n    expect lhs.amount > 0 raises \"numeric.out_of_range\"\n";
+    for (further, given) in [("", ""), (", forced: bool = false", ", forced: true")] {
+        for line in ["", line] {
+            for (rate, holds, fails) in [(0, "M1 == M2", "M1 != M2"), (1, "M1 < M2", "M1 == M2")] {
+                let declarations = format!(
+                    r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?{further}) -> i64 => {rate}
+struct M {{ amount: i64 }}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult{line} =>
+    if rated(lhs.amount{given}) == 0 {{ .equivalent }} else {{ .less }}
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+"#
+                );
+                compare(&declarations, &[holds], &[fails]);
+            }
+        }
+    }
+}
+
+/// GEN-5, TST-1: a candidate that a test declares may take the call in the
+/// body of a `compare_`. The comparison then has no value in a test, and keeps
+/// the one it has outside.
+#[test]
+fn a_test_candidate_of_a_called_operator_leaves_a_comparison_open() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?) -> i64 => 0
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if rated(lhs.amount) == 0 { .equivalent } else { .less }
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {
+    impl const fn rated(x: i64) -> i64 => 1
+    assert told<(M1 == M2)>()
+}
+"#
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
 }
 
 /// OPS-2, ERR-9: as when the program runs, the first part that differs

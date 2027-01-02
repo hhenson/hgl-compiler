@@ -489,6 +489,11 @@ impl Emitter<'_> {
             let crossed = self.crossed(made, &member.ty, 1, way)?;
             fields.push(applied(crossed, field(&member.name)));
         }
+        if way == Way::In {
+            // TIME-9a.1: a descendant struct made across a native or channel
+            // boundary may be wired as a constant connection of its parent.
+            self.note_constructed_leaf(ty, true);
+        }
         Some(format!("{theirs}{{{}}}", fields.join(", ")))
     }
 

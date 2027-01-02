@@ -1686,5 +1686,20 @@ const fn maybe<const V: Base?>() -> i64 => 1
             [format!("7:{at} type/type.mismatch")],
             "{bad}"
         );
+        // So do a call, and a constant that names the one at fault.
+        assert_eq!(
+            findings(&format!(
+                "{shared}{bad}\nconst fn call() -> i64 => {used}<M>()\n"
+            )),
+            [format!("7:{at} type/type.mismatch")],
+            "{bad}"
+        );
+        assert_eq!(
+            findings(&format!(
+                "{shared}{bad}\nconst N: Base? = M\ninstantiate maybe<N>\n"
+            )),
+            [format!("7:{at} type/type.mismatch")],
+            "{bad}"
+        );
     }
 }

@@ -53,6 +53,5 @@ pending_modules = [
     "hgl_spec/spec/language/generics-and-operators.md | examples.requirement_atomic | GEN-16c.5: an `atomic` inside an argument type of a value requirement (#5657)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.requires_bindings | GEN-3c: a binding must make every term of a `requires` true (#2415), and one from a type that names the caller's parameter (#2398)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_sequence_reading | EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
-    "hgl_spec/spec/language/tests-and-eval.md | examples.lots | TST-1: the size in a module's type selects a candidate of the test (#5706)",
-    "hgl_spec/spec/language/tests-and-eval.md | examples.trace_tolerance | TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
+    "hgl_spec/spec/language/tests-and-eval.md | examples.lots | TST-1: a size that a program's `getitem_` gives is not worked out (#5758)",
 ]

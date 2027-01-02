@@ -24,8 +24,8 @@ use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
 use super::nodes::{
-    Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm, ResultForms,
-    Role, nested, registration,
+    Again, Context, IMPLEMENTATION, Kind, OUT, Placed, RESULT_FORM, RESULT_OUT, ResultForm,
+    ResultForms, Role, nested, registration,
 };
 use super::statements::Scope;
 use super::store;
@@ -432,9 +432,14 @@ impl Emitter<'_> {
             &format!("{qualified}::state_type_"),
             &placed.state_name(program, self.module, index, None),
         ));
-        let Some((prototype, wiring)) =
-            self.node_wiring(signature, &placed, shown, body, forms.as_ref(), &[])
-        else {
+        let Some((prototype, wiring)) = self.node_wiring(
+            signature,
+            &placed,
+            shown,
+            body,
+            forms.as_ref(),
+            Again::default(),
+        ) else {
             return;
         };
         whole.push_str(&wiring);

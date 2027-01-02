@@ -8,7 +8,7 @@ use crate::body::terms::{
     Role as InputRole, Term,
 };
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program};
@@ -103,12 +103,21 @@ struct ValueEquality {
 /// The value of a default or an equality of a struct named bare that waits
 /// until the declarations are read, `used` of `owner` (TYPE-18, OPS-12): a
 /// `type(e)`, or a comparison that the program declares a candidate for.
-fn waiting_value(program: &Program, owner: OwnerId, used: Use) -> ConstantValue {
+/// `applied_at` is the struct's name where the failure of a default is that
+/// application's (GEN-2d, item 7).
+fn waiting_value(
+    program: &Program,
+    (owner, used): (OwnerId, Use),
+    applied_at: Option<Location>,
+) -> ConstantValue {
     program.keep_query_source(owner, used);
     let body = program.body_tree.owner(owner);
     let file = program.body_tree.files[body.key.file as usize].file;
     let span = body.origin(walk::own(body, used).at).span;
-    ConstantValue::DeferredDefaultQuery(Location::new(file, span))
+    ConstantValue::DeferredDefaultQuery {
+        at: Location::new(file, span),
+        applied_at,
+    }
 }
 
 /// Whether one of the arguments at `positions` still waits for the
@@ -149,7 +158,7 @@ impl BareEqualities {
                         return (names.iter().all(|&index| found[index].is_some())).then(|| {
                             Argument::Constant(Constant {
                                 text: offer.text.clone(),
-                                value: waiting_value(program, owner, *used),
+                                value: waiting_value(program, (owner, *used), None),
                             })
                         });
                     }
@@ -314,6 +323,35 @@ fn add((fewest, most): Beside, (least, greatest): Beside) -> Beside {
     )
 }
 
+/// GEN-2a, GEN-10c, GEN-10d: how many arguments a flat written struct
+/// application takes under the `StructType::taken` split. Every non-pack
+/// parameter takes 1, the first pack takes its declared `(minimum, maximum)`
+/// range, and every later pack takes 1 (returning `None` where a later pack's
+/// bounds exclude 1).
+pub(crate) fn flat_struct_arity(
+    parameters: impl IntoIterator<Item = Option<(u64, Option<u64>)>>,
+) -> Option<Beside> {
+    let mut seen_pack = false;
+    parameters
+        .into_iter()
+        .try_fold((0, Some(0)), |total, pack| {
+            let takes = match pack {
+                None => (1, Some(1)),
+                Some((minimum, maximum)) if !seen_pack => {
+                    seen_pack = true;
+                    (minimum, maximum)
+                }
+                Some((minimum, maximum)) => {
+                    if minimum > 1 || maximum.is_some_and(|most| most < 1) {
+                        return None;
+                    }
+                    (1, Some(1))
+                }
+            };
+            Some(add(total, takes))
+        })
+}
+
 /// The types an application gives its pack: where the pack is declared, and
 /// the types, or `None` where they are not known.
 type HeldPack = (Location, Option<Vec<Type>>);
@@ -458,6 +496,9 @@ impl Slots {
     /// and the pack a number it takes. A pack spread twice has one length
     /// (GEN-10d, condition 4). For arguments with parameters after the pack.
     fn placed(&self, list: &[Written], kinds: bool, tries: &mut Tries) -> Result<bool, Undecided> {
+        if self.holds.1.is_some_and(|most| most < self.holds.0) {
+            return Ok(false);
+        }
         let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
         let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
         if !kinds {
@@ -474,8 +515,7 @@ impl Slots {
             return (count, Some(count));
         }
         let fixed = count - 1;
-        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
-        (fixed.saturating_add(self.holds.0), most)
+        add((fixed, Some(fixed)), self.holds)
     }
 
     /// True where the values of `list` from the first of `next` on can be
@@ -1012,29 +1052,35 @@ impl Reader<'_> {
         diagnostics: &mut Diagnostics,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
-        // How many the type declares: its fixed parameters, and what a
-        // pack among them may add (GEN-10).
-        let mut fixed: u64 = 0;
-        let mut pack = None;
+        // How many the type declares under the flat `StructType::taken` split
+        // (GEN-10c, GEN-10d).
         let forms = self
             .body_of(target)
             .map(|(_, body)| generic_forms(body))
             .unwrap_or_default();
-        for (_, _, form) in &forms {
-            match form {
-                Form::Pack(minimum, maximum) => pack = Some((*minimum, *maximum)),
-                Form::Plain | Form::Value => fixed += 1,
+        let arity = flat_struct_arity(forms.iter().map(|(_, _, form)| match form {
+            Form::Pack(minimum, maximum) => Some((*minimum, *maximum)),
+            Form::Plain | Form::Value => None,
+        }));
+        let Some((fewest, most)) = arity else {
+            if list.is_none() && position.bare {
+                return;
             }
-        }
-        // A cardinality may be any integer literal, so the sums are
-        // taken with care. `saturating_add` stops at the largest `u64`
-        // where a sum would pass it; `checked_add` gives `None`, which
-        // here is no limit.
-        let fewest = fixed.saturating_add(pack.map_or(0, |(minimum, _)| minimum));
-        // `None`: no limit.
-        let most = match pack {
-            None => Some(fixed),
-            Some((_, maximum)) => maximum.and_then(|maximum| fixed.checked_add(maximum)),
+            diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_COUNT,
+                    self.at(name.span),
+                    format!(
+                        "`{}` cannot be applied with a flat argument list: a pack after the first \
+                         does not admit 1 argument",
+                        declaration.name
+                    ),
+                    "GEN-2",
+                )
+                .with_related(declaration.at, "declared here"),
+            );
+            return;
         };
         let takes = match most {
             Some(most) if most == fewest => arguments(fewest),
@@ -1042,9 +1088,13 @@ impl Reader<'_> {
             None => format!("at least {}", arguments(fewest)),
         };
 
+        // GEN-2a, GEN-10c.4: a bare struct type stands only where it has no
+        // generic parameters, each parameter has a default (handled before
+        // this check), or its only parameter is a pack that admits none.
+        let bare_allowed =
+            forms.is_empty() || matches!(forms.as_slice(), [(_, _, Form::Pack(0, _))]);
         let problem = match list {
-            // A type that needs none may be named bare.
-            None if fewest == 0 || position.bare => return,
+            None if bare_allowed || position.bare => return,
             None => format!(
                 "`{}` is a generic type and is given no arguments: it takes {takes}",
                 declaration.name
@@ -1274,21 +1324,26 @@ impl Reader<'_> {
         let declaration =
             target.map(|(module, index)| &self.program.modules[module].declarations[index]);
         let target_name = declaration.map_or(String::new(), |target| target.name.clone());
+        let is_struct = declaration.is_some_and(|target| target.kind == DeclarationKind::Struct);
         let pack = slots
             .iter()
             .position(|&slot| matches!(forms[slot].2, Form::Pack(..)));
         let after = pack
-            .filter(|_| declaration.is_some_and(|target| target.kind == DeclarationKind::Struct))
+            .filter(|_| is_struct)
             .map_or(0, |pack| parameters.len() - pack - 1);
-        // Among several packs nothing here divides the arguments.
+        // GEN-10c, GEN-10d: in a flat struct application (`StructType::taken`),
+        // the first pack absorbs the remainder and every later pack takes 1.
+        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
         let mut packs = slots.iter().filter_map(|&slot| match forms[slot].2 {
-            Form::Pack(fewest, most) => Some((fewest, most)),
+            Form::Pack(fewest, most) => Some((fewest, most.map(|most| most.max(fewest)))),
             _ => None,
         });
-        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
-        let holds = match (packs.next(), packs.next()) {
-            (Some((fewest, most)), None) => (fewest, most.map(|most| most.max(fewest))),
-            _ => (0, None),
+        let first = packs.next();
+        let later_valid = packs.all(|(fewest, most)| fewest <= 1 && most.is_none_or(|m| m >= 1));
+        let holds = match first {
+            Some(_) if is_struct && !later_valid => (1, Some(0)),
+            Some(bounds) => bounds,
+            None => (0, None),
         };
         let given = Slots {
             parameters,
@@ -1445,12 +1500,19 @@ impl Reader<'_> {
             places,
             ..
         } = &parameters;
-        let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
         // The arguments that name a parameter whose kind is not settled.
         let mut plain: Vec<(usize, Location)> = Vec::new();
-        // The first expansion whose length is a range.
-        let mut ranged = None;
+        let entries = self.entries(list);
+        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
+        // arguments may fit for no number of types that an expansion holds.
+        // This is the first expansion whose length is a range.
+        let ranged = (entries.iter())
+            .find(|entry| given.after > 0 && entry.length.1 != Some(entry.length.0))
+            .map(|entry| entry.argument);
+        if ranged.is_some() {
+            self.set_reports_aside();
+        }
         let mut arguments = Vec::new();
         // Bound generic arguments indexed by target parameter position, so
         // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
@@ -1464,7 +1526,7 @@ impl Reader<'_> {
             .pack
             .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
-        for entry in self.entries(list) {
+        for entry in entries {
             let Entry {
                 argument,
                 source,
@@ -1771,9 +1833,6 @@ impl Reader<'_> {
                 plain.push((written.len(), *at));
             }
             written.push((own_kind, source, (at_least, at_most)));
-            if at_most != Some(at_least) {
-                ranged.get_or_insert(argument);
-            }
             // GEN-10d: an expansion of no types gives none to the pack.
             if at_most == Some(0) {
                 continue;
@@ -1797,11 +1856,9 @@ impl Reader<'_> {
                 bound[slot] = arguments.get(argument_index).cloned();
             }
         }
-        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
-        // arguments may fit for no number of types that an expansion holds.
-        if given.after > 0
-            && self.diagnostics.len() == reported
-            && let Some(argument) = ranged
+        // ERR-9: where an argument is rejected, the list is not judged too.
+        if let Some(argument) = ranged
+            && self.take_reports_back(&mut tries.misplaced)
         {
             let open = OpenList {
                 given: given.clone(),
@@ -1828,6 +1885,34 @@ impl Reader<'_> {
         let known = (places.as_slice(), omitted.as_slice());
         self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Gives the reader a sink of its own, which says whether what is read
+    /// next is rejected: the one before does not grow by a report that it has
+    /// already (ERR-9). [`Reader::take_reports_back`] ends it.
+    fn set_reports_aside(&mut self) {
+        // `mem::take` leaves an empty sink in the place of the one it gives.
+        let before = std::mem::take(self.diagnostics);
+        self.set_aside.push(before);
+    }
+
+    /// Puts back the sink that [`Reader::set_reports_aside`] took and adds what
+    /// was reported since. `misplaced` has places among those reports, and is
+    /// given those of the ones added. True where nothing was reported.
+    fn take_reports_back(&mut self, misplaced: &mut Vec<usize>) -> bool {
+        let before = self.set_aside.pop().expect("a sink was set aside");
+        let mut reports = std::mem::replace(self.diagnostics, before);
+        for warning in reports.take_warnings() {
+            self.diagnostics.defer_warning(warning);
+        }
+        let places = std::mem::take(misplaced);
+        for (place, report) in reports.as_slice().iter().enumerate() {
+            let at = self.diagnostics.len();
+            if self.diagnostics.emit(report.clone()) && places.contains(&place) {
+                misplaced.push(at);
+            }
+        }
+        reports.is_empty()
     }
 
     /// Reports an application for which no length of its packs gives each
@@ -2203,6 +2288,35 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
+    /// a call that the typing pass may give one, with the declarations read: a
+    /// direct call, or a comparison of two struct constants, decides it. That
+    /// pass types bodies, conditions, a constant's value and the defaults of
+    /// parameters and fields, and no written type.
+    fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
+        let body = self.body();
+        let typed = match body.parents.root(node.term) {
+            Some(
+                Slot::Body
+                | Slot::Expect(_)
+                | Slot::Value
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_),
+            ) => true,
+            // TYPE-18: an enum's numbers and an operator's properties are read
+            // with the declarations.
+            Some(Slot::MemberValue(_)) => body.declaration.role == OwnerRole::Struct,
+            _ => false,
+        };
+        typed
+            && self.argument_of_a_call(node)
+            && !self.rejected_comparison_run(node)
+            && !self.may_read_field_name_at_call(node)
+            && self.constant_scope(|scope| {
+                crate::constant::waits_for_declarations((self.owner, node), expected, scope)
+            })
+    }
+
     /// GEN-14, condition 3: a comparison run is rejected when its first
     /// comparison is a malformed application.
     fn rejected_comparison_run(&self, mut node: Use) -> bool {
@@ -2405,6 +2519,16 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
+            }
+            // FN-7, GEN-8c: the typing pass follows what this one cannot.
+            ref value @ (Ok(_) | Err(Fault::NotConstant))
+                if place.is_some()
+                    && !failed
+                    && !value.as_ref().is_ok_and(crate::constant::worked_out)
+                    && self.waits_for_typing(node, expected) =>
+            {
                 self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }
@@ -2762,6 +2886,17 @@ impl Reader<'_> {
         let view = crate::TestCandidateScope::of(self.program, declaring, declaration.test_only);
         let apart = self.constants.apart_in(view);
         let constants = apart.as_ref().unwrap_or(&self.constants);
+        let at_name = self.at(name.span);
+        // GEN-2d, items 7 and 8: a default that another parameter decides is
+        // judged at the application, and any other where it is declared
+        // (`signatures`).
+        let by_application = |default: Use| {
+            crate::constant_terms::names_generic_parameter(self.program, (owner, default))
+        };
+        let waiting = |default: Use| {
+            let applied_at = by_application(default).then_some(at_name);
+            waiting_value(self.program, (owner, default), applied_at)
+        };
         let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
@@ -2798,9 +2933,7 @@ impl Reader<'_> {
             // What is wrong with a default is reported where it is
             // written (`signatures`), and says nothing more (ERR-9).
             let value = match read {
-                Ok(value) if crate::constant::has_deferred_type_query(&value) => {
-                    waiting_value(self.program, owner, default)
-                }
+                Ok(value) if crate::constant::has_deferred_type_query(&value) => waiting(default),
                 Ok(value) => value,
                 Err(Fault::NotConstant) => ConstantValue::Unevaluated,
                 Err(_) => ConstantValue::Unknown,
@@ -2827,7 +2960,7 @@ impl Reader<'_> {
         let offers = self.bare_equalities((module, index), &own, &types);
         let source = (self.program, owner);
         offers.bind(source, &mut arguments);
-        let at_name = self.at(name.span);
+        let mut taken = vec![false; forms.len()];
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
@@ -2837,7 +2970,7 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             // GEN-2d, OPS-12: what names one that waits is read after it.
             if names_waiting(dependencies, arguments) {
-                let value = waiting_value(self.program, owner, *default);
+                let value = waiting(*default);
                 return Some(Argument::Constant(Constant { text, value }));
             }
             let rejected =
@@ -2850,29 +2983,19 @@ impl Reader<'_> {
                 } else {
                     value.substituted(&given)
                 };
-            // LEX-12, GEN-2d item 7: a default that another parameter decides
-            // is judged at the application, and any other where it is
-            // declared (`signatures`).
+            // LEX-12, GEN-2d, item 7.
             let value = if !crate::constant::worked_out(&value)
                 && !crate::constant::has_deferred_type_query(&value)
                 && constants.reads_left_out(self.program, (owner, *default))
             {
-                let by_application = walk::references(body, *default).any(|used| {
-                    matches!(
-                        self.program.binding_of(owner, used),
-                        Some(Binding::Local {
-                            kind: LocalKind::GenericParameter,
-                            ..
-                        })
-                    )
-                });
-                if by_application {
+                if by_application(*default) {
                     self.diagnostics.emit(rejected(NoDefault::LeftOut));
                 }
                 ConstantValue::Unknown
             } else {
                 value
             };
+            taken[position] = true;
             Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, |found| {
@@ -2888,6 +3011,27 @@ impl Reader<'_> {
             ));
             // ERR-9: the arity is correct. Recover as for missing arguments.
             return Some(Vec::new());
+        }
+        // GEN-2d.8, TST-1: two struct constants are compared once the fields
+        // are read, and with the candidates that the declaration sees. Where the
+        // reader sees others, such a default waits with the arguments in it.
+        if apart.is_some() {
+            for ((argument, at), _) in
+                (arguments.iter_mut().zip(&own).zip(taken)).filter(|(_, taken)| *taken)
+            {
+                if let Some(Argument::Constant(constant)) = argument
+                    && crate::constant::holds_comparison(&constant.value)
+                    && !crate::constant::has_deferred_type_query(&constant.value)
+                {
+                    // Its comparison reports nothing, so no place is kept.
+                    let waiting = ConstantValue::DeferredDefaultQuery {
+                        at: *at,
+                        applied_at: None,
+                    };
+                    let value = std::mem::replace(&mut constant.value, waiting);
+                    self.program.keep_bare_default(*at, owner, value);
+                }
+            }
         }
         arguments.into_iter().collect()
     }

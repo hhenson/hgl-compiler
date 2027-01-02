@@ -574,7 +574,7 @@ impl<'a> Typer<'a> {
                 // GEN-18a: settle predicates before reading dependent defaults.
                 let constant = law(&default)
                     .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
-                let value = defaulted_argument(self, constant, index, own, found)?;
+                let value = defaulted_argument(self, (constant, default.owner), index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },

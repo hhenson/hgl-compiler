@@ -299,12 +299,8 @@ fn mixed(x: i64) -> i64 {
         if !injection_first {
             body.statements.swap(0, 1);
         }
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let node = lowered.nodes.declared((module, 0), None).first().unwrap();
         assert_eq!(node.injected[0].kind, Injectable::RunConfig);
         let refusal = node.refusal.unwrap();

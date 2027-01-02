@@ -1,7 +1,7 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
 use super::capabilities::{Capability, Within};
 use super::repr::Repr;
-use super::{Cycle, Nested, Writer, indent};
+use super::{Cycle, Defaults, Nested, Writer, indent};
 use crate::{
     composites::OUTCOME,
     graphs::Piece,
@@ -16,6 +16,7 @@ use hgl_lower::{
     nodes::Local,
 };
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 impl<'a> Writer<'a> {
     pub(super) fn ordinary(
@@ -42,6 +43,7 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            defaults: Default::default(),
             within: Within::Handler,
             wiring: false,
             cycle: Cycle::None,
@@ -143,15 +145,17 @@ pub(crate) fn function(
 
 /// FN-14, FN-17. The Rust closure of a value function written in place, for the crate of
 /// `module`. Its parameters are those of the function and then what it captures. The text
-/// around it is at `depth`.
+/// around it is at `depth`, and has the count `defaults` too.
 pub(super) fn anonymous(
     lowered: &Lowered,
     names: &ProgramNames,
     module: usize,
     function: &Anonymous,
+    defaults: &Rc<Defaults>,
     depth: usize,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
+    writer.defaults = Rc::clone(defaults);
     let given = (
         function.result.as_ref(),
         function.propagates,
@@ -262,7 +266,29 @@ pub(crate) fn in_graph(
     writer.finish()
 }
 
-/// FN-3. The same for statements that a graph runs as it is built.
+/// TST-4. A value of a test that holds a comparison of two traces, as one of the type `ty`.
+/// `nested` writes the comparison. `wiring` says whether the value stands where a graph is
+/// built, as [`in_graph`] has it.
+pub(crate) fn comparing<'a>(
+    lowered: &'a Lowered<'a>,
+    names: &'a ProgramNames,
+    (module, locals): (usize, &'a [Local]),
+    (value, ty): (&Value, &Type),
+    (wiring, depth): (bool, usize),
+    nested: &'a mut Nested<'a>,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    let Some(repr) = Repr::of(lowered.program, ty) else {
+        return Piece::left_out(value.at, format!("a value of the type `{ty}`"));
+    };
+    writer.testing = true;
+    writer.wiring = wiring;
+    writer.nested = Some(nested);
+    writer.piece.text = writer.fitted(value, Some(&repr), depth);
+    writer.finish()
+}
+
+/// FN-3. The same as [`in_graph`] for statements that a graph runs as it is built.
 pub(crate) fn statements_in_graph(
     lowered: &Lowered,
     names: &ProgramNames,
@@ -286,7 +312,7 @@ pub(crate) enum Code<'a> {
 }
 
 /// TST-3. The ordinary code `code` of a test of `module`, whose locals are `locals`.
-/// `nested` writes each statement of the test itself inside it.
+/// `nested` writes what is the test's own inside it.
 pub(crate) fn test_code<'a>(
     lowered: &'a Lowered<'a>,
     names: &'a ProgramNames,
