@@ -446,18 +446,16 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls(
-        (at.owner, at.used),
-        Some(ty),
-        scope,
-        Calls::default(),
-        false,
-    ) else {
+    let used = (at.owner, at.used);
+    let Ok(Some(read)) = follow_calls(used, Some(ty), scope, Calls::default(), false) else {
         return Ok(hold(None));
     };
     let read = super::settle_in_scope(read, scope);
     if read.failed {
         return Err(Fault::Failed);
+    }
+    if super::has_deferred_type_query(&read.value) && !super::awaits_fields(&read.value, Some(ty)) {
+        return Ok(Typed::of(read.value, Some(ty.clone())));
     }
     let needs_offset = read.needs_offset;
     let Some(read) = settled(read, ty, scope) else {
