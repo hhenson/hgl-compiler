@@ -2394,3 +2394,32 @@ test t {
     )]);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// TST-5, TYPE-9, TYPE-16: once explicit generic arguments settle a temporal
+/// parameter's type, its eval input forms the publication cell type (`delta<T>`
+/// for composites, whole `T` for `atomic<T>`).
+#[test]
+fn generic_eval_forms_publication_cells_after_explicit_type_arguments() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn relay<T>(value: T) -> T { when { return value } }
+fn whole<T>(value: atomic<T>) -> atomic<T> { when { return value } }
+test cells {
+    let first = Quote(bid: 1, ask: 3)
+    eval relay<Quote>([first, delta<Quote>(removed: {\"bid\",})])
+    eval relay<list<i64, 2>>([[1, 2], delta<list<i64, 2>>(removed: {0,})])
+    eval whole<Quote>([first, delta<Quote>(removed: {\"bid\",})])
+}",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:31 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
