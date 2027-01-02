@@ -33,7 +33,7 @@ mod fixtures;
 mod kept;
 mod order;
 mod sdk_fixtures;
-mod selection;
+pub(crate) mod selection;
 mod times;
 use times::{Results, Times, Used};
 
