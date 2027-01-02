@@ -521,32 +521,39 @@ impl CallbackEvidence {
     }
 
     /// Alternatives that satisfy the positive requirements for one argument.
+    /// Returns [`ReadingFailure::Limit`] where joining them spends the
+    /// construct's allowance (EXPR-5).
     pub(super) fn readings(
         &self,
         name: Option<&str>,
         position: Option<usize>,
         actual: &Type,
-    ) -> Vec<MemberReading<'_>> {
+        may_step: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<MemberReading<'_>>, ReadingFailure> {
         let rules = self
             .arguments
             .iter()
             .filter(|rule| rule.applies(name, position));
-        Self::joined_readings(rules, actual)
+        Self::joined_readings(rules, actual, may_step)
     }
 
-    /// Alternatives for `actual` that satisfy every one of the `rules`.
+    /// Alternatives for `actual` that satisfy every one of the `rules`,
+    /// spending the construct's allowance once more than one reading is in
+    /// flight (EXPR-5).
     fn joined_readings<'e>(
         rules: impl Iterator<Item = &'e ArgumentPatterns>,
         actual: &Type,
-    ) -> Vec<MemberReading<'e>> {
+        may_step: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<MemberReading<'e>>, ReadingFailure> {
         let mut groups = rules.peekable();
         if groups.peek().is_none() {
-            return vec![MemberReading::unchanged(actual)];
+            return Ok(vec![MemberReading::unchanged(actual)]);
         }
         let mut readings = vec![MemberReading {
             ty: None,
             patterns: Vec::new(),
         }];
+        let mut branched = false;
         for rule in groups {
             let alternatives: Vec<_> = rule
                 .patterns
@@ -562,6 +569,12 @@ impl CallbackEvidence {
             let mut joined: Vec<MemberReading<'e>> = Vec::new();
             for reading in readings {
                 for alternative in &alternatives {
+                    // EXPR-5: once more than one reading is in flight, each
+                    // combination and pairwise check spends the allowance so
+                    // one argument cannot multiply readings without bound.
+                    if branched && !may_step() {
+                        return Err(ReadingFailure::Limit);
+                    }
                     let ty = selected_type(&alternative.inferred, rule.target);
                     if reading
                         .ty
@@ -574,13 +587,22 @@ impl CallbackEvidence {
                     let mut joined_reading = reading.clone();
                     joined_reading.ty = joined_reading.ty.or_else(|| ty.cloned());
                     joined_reading.patterns.push(alternative.clone());
-                    if joined.iter().any(|previous| {
-                        previous.same_binding(&joined_reading)
+                    let mut subsumed = false;
+                    for previous in &joined {
+                        if branched && !may_step() {
+                            return Err(ReadingFailure::Limit);
+                        }
+                        if previous.same_binding(&joined_reading)
                             && matches!(
                                 previous.specificity(&joined_reading),
                                 Specific::More | Specific::Same
                             )
-                    }) {
+                        {
+                            subsumed = true;
+                            break;
+                        }
+                    }
+                    if subsumed {
                         continue;
                     }
                     joined.retain(|previous| {
@@ -588,24 +610,31 @@ impl CallbackEvidence {
                             || joined_reading.specificity(previous) != Specific::More
                     });
                     joined.push(joined_reading);
+                    if joined.len() > 1 {
+                        branched = true;
+                    }
                 }
             }
             readings = joined;
         }
         // This only sets the search order. The final comparison also
         // considers combinations that rank equally or are incomparable.
-        let precedence: Vec<_> = readings
-            .iter()
-            .map(|reading| {
-                readings
-                    .iter()
-                    .filter(|other| other.specificity(reading) == Specific::More)
-                    .count()
-            })
-            .collect();
+        let mut precedence = Vec::with_capacity(readings.len());
+        for reading in &readings {
+            let mut count = 0;
+            for other in &readings {
+                if branched && readings.len() > 2 && !may_step() {
+                    return Err(ReadingFailure::Limit);
+                }
+                if other.specificity(reading) == Specific::More {
+                    count += 1;
+                }
+            }
+            precedence.push(count);
+        }
         let mut ordered: Vec<_> = precedence.into_iter().zip(readings).collect();
         ordered.sort_by_key(|(preceding, _)| *preceding);
-        ordered.into_iter().map(|(_, reading)| reading).collect()
+        Ok(ordered.into_iter().map(|(_, reading)| reading).collect())
     }
 
     /// GEN-34.5: the generics that the call resolves without the types the
@@ -617,7 +646,8 @@ impl CallbackEvidence {
         program: &Program,
         written: Option<&Type>,
         inputs: &[Option<ReachedInput<'_>>],
-    ) -> Vec<Supplied> {
+        may_step: &mut impl FnMut() -> bool,
+    ) -> Result<Vec<Supplied>, ReadingFailure> {
         let mut supplied: Vec<Supplied> = Vec::new();
         // GEN-34.3: a written result is known before the body is read.
         for receiver in &self.receivers {
@@ -638,7 +668,7 @@ impl CallbackEvidence {
         // more, so both kinds take turns until neither does. Each further
         // turn has one more generic or value.
         loop {
-            self.learn_from_inputs(inputs, &mut supplied, &mut values);
+            self.learn_from_inputs(inputs, &mut supplied, &mut values, may_step)?;
             let waits = inputs.iter().flatten().any(|&(name, known, actual)| {
                 known.is_none()
                     && self
@@ -671,7 +701,7 @@ impl CallbackEvidence {
                 break;
             }
         }
-        supplied
+        Ok(supplied)
     }
 
     /// Adds to `supplied` the generics that an `any` or an input with its
@@ -683,7 +713,8 @@ impl CallbackEvidence {
         inputs: &[Option<ReachedInput<'_>>],
         supplied: &mut Vec<Supplied>,
         values: &mut Vec<Supplied>,
-    ) {
+        may_step: &mut impl FnMut() -> bool,
+    ) -> Result<(), ReadingFailure> {
         // One generic that is resolved can leave an alternative only one more.
         loop {
             let mut progress = false;
@@ -706,7 +737,7 @@ impl CallbackEvidence {
                 {
                     continue;
                 }
-                let mut readings = self.readings(Some(name), None, actual);
+                let mut readings = self.readings(Some(name), None, actual, may_step)?;
                 readings.retain(|reading| reading.agrees_with(known));
                 let Some(first) = readings.first() else {
                     continue;
@@ -748,6 +779,7 @@ impl CallbackEvidence {
                 break;
             }
         }
+        Ok(())
     }
 
     fn rules<'e>(&'e self, name: &str) -> impl Iterator<Item = &'e ArgumentPatterns> {
@@ -1675,23 +1707,26 @@ impl<'a> Typer<'a> {
                 Some((names[index], types[index].as_ref(), &value.ty))
             })
             .collect();
-        let resolved = evidence.supplied_generics(self.env.program, result.as_ref(), &taken);
-        let choices: Vec<_> = taken
-            .iter()
-            .map(|input| {
-                let readings = input.map_or_else(Vec::new, |(name, known, actual)| {
-                    self.anonymous_readings((evidence, &resolved), (name, known), actual)
-                });
-                if readings.is_empty() {
-                    vec![MemberReading {
-                        ty: None,
-                        patterns: Vec::new(),
-                    }]
-                } else {
-                    readings
+        let program = self.env.program;
+        let resolved = evidence
+            .supplied_generics(program, result.as_ref(), &taken, &mut || self.may_reread())?;
+        let mut choices = Vec::with_capacity(taken.len());
+        for input in &taken {
+            let readings = match input {
+                Some((name, known, actual)) => {
+                    self.anonymous_readings((evidence, &resolved), (name, *known), actual)?
                 }
-            })
-            .collect();
+                None => Vec::new(),
+            };
+            choices.push(if readings.is_empty() {
+                vec![MemberReading {
+                    ty: None,
+                    patterns: Vec::new(),
+                }]
+            } else {
+                readings
+            });
+        }
         let complete = |readings: &[Option<&MemberReading<'_>>]| {
             let mut types = types.clone();
             for (reading, place) in readings.iter().zip(&places) {
@@ -1712,20 +1747,46 @@ impl<'a> Typer<'a> {
                 }));
             completed
         };
-        // GEN-34.3, GEN-34.6: one best interpretation of the whole call. The
-        // split arguments of one map share its size or its key type, and a
-        // written `key` has that type. So each trial that could be the best
-        // is held to the `requires` before it is compared.
         let open: Vec<_> = (names.iter().zip(&types).skip(fixed))
             .map(|(name, ty)| {
                 let ty = ty.clone().unwrap_or(Type::Unknown);
                 (PackKey::Name((*name).to_string()), ty)
             })
             .collect();
+        let (readings, refused) = self.choose_reflected_readings(
+            (evidence, &resolved),
+            &choices,
+            (&taken, &open),
+            (function.at(), supplied, inputs.law_inputs),
+            &complete,
+        )?;
+        if let Some(inferred) = inputs.inferred {
+            inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+        }
+        let readings: Vec<_> = readings.into_iter().map(Some).collect();
+        Ok((Cow::Owned(complete(&readings)), refused))
+    }
+
+    /// GEN-34.3, GEN-34.6, EXPR-5: chooses the single best reading of
+    /// `choices` that the receiver's `requires` does not refuse. The flag is
+    /// true where every reading is refused and the best of them is returned
+    /// only to report it.
+    fn choose_reflected_readings<'e>(
+        &mut self,
+        (evidence, resolved): (&CallbackEvidence, &[Supplied]),
+        choices: &'e [Vec<MemberReading<'e>>],
+        (taken, open): (&[Option<ReachedInput<'_>>], &[(PackKey, Type)]),
+        (at, supplied, law_inputs): (Location, &[(Option<&str>, &Expr)], &[CallbackLawInput]),
+        complete: &dyn Fn(&[Option<&MemberReading<'_>>]) -> FunctionType,
+    ) -> Result<(Vec<&'e MemberReading<'e>>, bool), ReadingFailure> {
+        // GEN-34.3, GEN-34.6: one best interpretation of the whole call. The
+        // split arguments of one map share its size or its key type, and a
+        // written `key` has that type. So each trial that could be the best
+        // is held to the `requires` before it is compared.
         let variable = choices.iter().any(|options| options.len() > 1);
         let mut possible: Option<PossibleReadings> = None;
         let (mut tried, mut stopped) = (false, false);
-        let selected = select_readings(&choices, |trial, step| {
+        let selected = select_readings(choices, |trial, step| {
             // EXPR-5: the way to the first complete trial is part of reading
             // the candidate. Each step after that trial, or after a branch
             // that failed before it, spends the allowance, and the search
@@ -1734,7 +1795,7 @@ impl<'a> Typer<'a> {
             if stopped
                 || possible
                     .as_ref()
-                    .is_some_and(|possible| !possible.allows(&choices, trial))
+                    .is_some_and(|possible| !possible.allows(choices, trial))
             {
                 return false;
             }
@@ -1743,43 +1804,38 @@ impl<'a> Typer<'a> {
             }
             tried = true;
             let refused = self.refuses_inputs(
-                (evidence, &resolved),
+                (evidence, resolved),
                 trial,
-                (&complete(trial), function.at()),
-                (supplied, inputs.law_inputs),
+                (&complete(trial), at),
+                (supplied, law_inputs),
             );
             // Most calls take their first trial. Where it is refused, what no
             // trial can satisfy is found once, for all the others.
             if refused && variable && possible.is_none() {
                 possible =
-                    Some(self.possible_readings((evidence, &resolved), &choices, (&taken, &open)));
+                    Some(self.possible_readings((evidence, resolved), choices, (taken, open)));
             }
             !refused
         });
         if stopped {
             return Err(ReadingFailure::Limit);
         }
-        let (readings, refused) = match selected {
-            Ok(readings) => (readings, false),
+        match selected {
+            Ok(readings) => Ok((readings, false)),
             Err(ReadingFailure::NoMatch) if tried => {
-                let best = select_readings(&choices, |_, step| {
+                let best = select_readings(choices, |_, step| {
                     stopped = stopped || step.again && !self.may_reread();
                     !stopped
                 });
                 if stopped {
                     return Err(ReadingFailure::Limit);
                 }
-                (best?, true)
+                Ok((best?, true))
             }
             // Only shared bindings refused a reading, as they would again,
             // or the best readings differ.
-            Err(failure) => return Err(failure),
-        };
-        if let Some(inferred) = inputs.inferred {
-            inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+            Err(failure) => Err(failure),
         }
-        let readings: Vec<_> = readings.into_iter().map(Some).collect();
-        Ok((Cow::Owned(complete(&readings)), refused))
     }
 
     /// GEN-3, GEN-34.3: whether a receiver's `requires` is false whatever
@@ -1935,13 +1991,13 @@ impl<'a> Typer<'a> {
     /// first. `known` is the type the input has already (GEN-34.3), and
     /// `resolved` what else the call resolves (GEN-34.5).
     fn anonymous_readings<'e>(
-        &self,
+        &mut self,
         (evidence, resolved): (&'e CallbackEvidence, &[Supplied]),
         (name, known): (&str, Option<&Type>),
         actual: &Type,
-    ) -> Vec<MemberReading<'e>> {
+    ) -> Result<Vec<MemberReading<'e>>, ReadingFailure> {
         if !whole(actual) || open(actual) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         // GEN-34.8: a `V` of the enclosing declaration may stand for the
         // list that another alternative splits.
@@ -1954,17 +2010,20 @@ impl<'a> Typer<'a> {
                 !self.holds_as_listed([actual, pattern], disjoint)
             })
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         // GEN-34.5: a membership that waits supplies nothing. Another of the
         // same argument still can.
         let ready =
             |rule: &&ArgumentPatterns| known.is_some() || !rule.waits(false, actual, resolved);
         if evidence.rules(name).next().is_some() && !evidence.rules(name).any(|rule| ready(&rule)) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let mut readings =
-            CallbackEvidence::joined_readings(evidence.rules(name).filter(ready), actual);
+        let mut readings = CallbackEvidence::joined_readings(
+            evidence.rules(name).filter(ready),
+            actual,
+            &mut || self.may_reread(),
+        )?;
         readings.retain(|reading| {
             known.is_none_or(|known| reading.agrees_with(known))
                 && reading.shared_bindings().all(|(at, value)| {
@@ -1976,7 +2035,7 @@ impl<'a> Typer<'a> {
                     })
                 })
         });
-        readings
+        Ok(readings)
     }
 
     /// Read an argument the callee expects to be a function known at compile time.

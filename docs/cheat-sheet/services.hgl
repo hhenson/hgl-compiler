@@ -23,6 +23,16 @@ struct BothPacks<const k: i64, H, G, ...Us> {
 }
 channel paired<const k: i64>(send: BothPacks<k, i64, atomic<Event>, i64>?)
 
+# GEN-10d, GEN-17a, SVC-41. One key reads both variable-length packs from the
+# front. With i64 for H, key 0 or 1 is ordinary in both; with atomic<Event>,
+# the two fields need different offsets from that end and the declaration is
+# rejected with `channel.type`.
+struct Firsts<const k: i64, H, ...Us> {
+    a: Pick<k, H, atomic<Event>, ...Us>
+    b: Pick<k, atomic<Event>, H, ...Us>
+}
+channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Event>>>?)
+
 const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
     var quotes: dict<str, i64> = {:}
     for symbol in symbols { quotes[symbol] = prices[symbol] }
