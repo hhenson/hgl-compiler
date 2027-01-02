@@ -227,7 +227,8 @@ impl<'a> Typer<'a> {
                 at,
                 via: None,
             };
-            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
+            if let Some(report) = argument_fails(program, &made, &given, &own, self.own_constants())
+            {
                 if let Some(mark) = speculative {
                     self.take_back(mark, false);
                     self.report_branch_admission(limit());
@@ -273,7 +274,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in((program, &self.constants), argument, &given, &own),
+                        _ => given_in((program, self.own_constants()), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs

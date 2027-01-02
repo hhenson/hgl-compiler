@@ -9,6 +9,7 @@
 use std::any::TypeId;
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
@@ -370,8 +371,9 @@ impl Wiring {
 // A stop releases the hold even when a map retains the slot's values
 // until the next cycle. Each new branch entry gets its own identity.
 
-/// The number that its first ask gave it, while it holds a member.
-struct SelectionState(Option<usize>);
+/// The number that its first ask gave it, while it holds a member. It is never 0, so
+/// that each selection in a frame takes one word for it and not two (G5).
+struct SelectionState(Option<NonZeroUsize>);
 crate::stored::registered! { [] SelectionState { Self(place) } }
 
 type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;
@@ -429,13 +431,13 @@ impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
         let now = cx.now();
         let mut out = Out::with(out, now, after);
         if let Some(key) = lower.input(self.key, now).value() {
-            let found = mesh::find(&lower, cx.node);
-            let (around, path) = found.expect("an inline ask has a member");
+            let around = mesh::around(&lower).expect("an inline ask has a member");
+            let seq = cx.node;
             let Some(read) = around.ask(
                 cx.state(),
                 self.instance,
                 key,
-                path,
+                &|| mesh::path_to(&lower, seq),
                 &mut own.0,
                 self.moving,
             ) else {

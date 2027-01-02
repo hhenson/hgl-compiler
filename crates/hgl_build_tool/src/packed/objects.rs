@@ -129,12 +129,17 @@ fn generated(
     Ok(true)
 }
 
-/// The run-local key, and the digest of the generated text that it covers.
+/// Makes GCC name the files that a precompiled header was made of in the
+/// dependency file. Without it a unit does not show that it read them.
+const PCH_DEPS: &str = "-fpch-deps";
+
+/// The run-local key, with the digest of the generated text that it covers and
+/// the files of that text.
 fn key(
     store: &Path,
     command: &[OsString],
     source: &Path,
-) -> io::Result<Option<(Key, blake3::Hash)>> {
+) -> io::Result<Option<(Key, blake3::Hash, HashSet<PathBuf>)>> {
     let mut flags = Hasher::new();
     let mut paths = Paths {
         root: env::var_os("HGL_TEST_ROOT"),
@@ -192,7 +197,7 @@ fn key(
         [paths.step, paths.names, flags, environment, headers, pch],
         &compiler,
     );
-    Ok(Some((key, contents.finalize())))
+    Ok(Some((key, contents.finalize(), seen)))
 }
 
 /// Tell the step's timing report what became of a unit, where it has one.
@@ -225,14 +230,14 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     let [compiler, args @ ..] = command else {
         return Err("missing compiler".into());
     };
-    let run = || -> Result<u8> {
-        let status = Command::new(compiler).args(args).status()?;
+    let run = |extra: Option<&str>| -> Result<u8> {
+        let status = Command::new(compiler).args(extra).args(args).status()?;
         Ok(crate::test_pack::exit_code(status))
     };
     let survey = env::var_os("HGL_PACKED_OBJECT_SURVEY").map(PathBuf::from);
     let bypass = || {
         survey::record(survey.as_deref(), None)?;
-        run()
+        run(None)
     };
     let [.., md, mf, dep, c, source, o, object] = args else {
         return bypass();
@@ -247,7 +252,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
         return bypass();
     }
     let store = PathBuf::from(env::var_os("HGL_PACKED_OBJECTS").ok_or("missing object store")?);
-    let Ok(Some((key, contents))) = key(&store, command, Path::new(source)) else {
+    let Ok(Some((key, contents, texts))) = key(&store, command, Path::new(source)) else {
         return bypass();
     };
     survey::record(survey.as_deref(), Some(&key))?;
@@ -264,7 +269,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
         return Ok(0);
     }
     let (object, dep) = (Path::new(object), Path::new(dep));
-    let reuse = Reuse::open(&store, command, &contents);
+    let reuse = Reuse::open(&store, command, &contents, texts);
     if let Some(reuse) = &reuse
         && reuse.take(object, dep)?
     {
@@ -272,13 +277,14 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
         note("hit\nearlier");
         return Ok(0);
     }
-    let code = run()?;
+    // Only GCC has the programs that a key of earlier runs asks for.
+    let code = run(reuse.is_some().then_some(PCH_DEPS))?;
     if code == 0 {
         share(&store, &entry, object, dep)?;
         if let Some(reuse) = &reuse {
             match reuse.keep(object, dep) {
-                Ok(true) => {}
-                Ok(false) => note("step-path"),
+                Ok(None) => {}
+                Ok(Some(why)) => note(why),
                 // The unit is built. Only a later run misses it.
                 Err(error) => note(&format!("warning\tobject not kept: {error}")),
             }

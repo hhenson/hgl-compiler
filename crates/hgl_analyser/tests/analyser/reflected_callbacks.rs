@@ -1142,6 +1142,59 @@ fn a_named_callback_search_over_20_arguments_ends() {
     assert_eq!(codes, ["type/reading.limit"], "{}", checked.report);
 }
 
+/// EXPR-5, GEN-34.3 (#6020): joining many independent size alternatives on one
+/// argument spends the construct's allowance instead of building every
+/// combination before the cross-argument search starts.
+#[test]
+fn a_single_callback_argument_with_many_size_choices_ends() {
+    let sizes: Vec<_> = (0..20).map(|i| format!("const N{i}: i64")).collect();
+    let conditions: Vec<_> = (0..20)
+        .map(|i| format!("As[a] in {{list<list<Ps[a], N{i}>, 3>, list<list<Ps[a], 2>, N{i}>}}"))
+        .collect();
+    for (declared, callback) in [
+        ("", "fn(x) => 1"),
+        ("const fn open<T>(x: T) -> i64 => 1\n", "open"),
+    ] {
+        let checked = module(&format!(
+            "const fn pick<R, {}, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ {} }} => 1
+{declared}const fn g(a: list<list<i64, 2>, 3>) -> i64 => pick({callback}, a)
+",
+            sizes.join(", "),
+            conditions.join(" && "),
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/reading.limit"],
+            "{callback}: {}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-5, FN-17 (#6020): an operator callback search whose allowance runs out
+/// stops with `reading.limit` and does not retry using types alone to emit a
+/// false `operator.no_candidate`.
+#[test]
+fn an_exhausted_operator_callback_search_reports_only_the_limit() {
+    let generics: Vec<_> = (0..20).map(|i| format!("T{i}")).collect();
+    let pairs = vec!["pair"; 20].join(", ");
+    let checked = module(&format!(
+        "const fn pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each a in arg_keys(As) {{ As[a] in {{Ps[a], list<Ps[a], 2>}} }} => 1
+operator whole<{}>({}) -> i64
+impl const fn whole({}) -> i64 => 1
+const fn g(pair: list<i64, 2>) -> i64 => pick(whole, {pairs})
+",
+        generics.join(", "),
+        numbered(20, |i| format!(": T{i}")),
+        numbered(20, |_| ": list<i64, 2>".to_string()),
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/reading.limit"], "{}", checked.report);
+}
+
 /// GEN-34.3 (#5902): a short search that fails reports only the open types.
 #[test]
 fn a_short_callback_search_that_fails_has_one_report() {

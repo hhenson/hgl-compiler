@@ -105,10 +105,10 @@ pub(crate) use comparisons::{
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
-use comparisons::{has_comparison_operand, selected_in};
+use comparisons::{has_comparison_operand, selected_in, told_in};
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument,
+    skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
     closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
@@ -116,7 +116,8 @@ pub(crate) use equality::{
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
 pub(crate) use given::{
-    default_failure, fails_beside_repeats, fails_when_given, given_to, unvalued_when_given,
+    default_failure, fails_beside_repeats, fails_when_given, given_to, unreported_repeats,
+    unvalued_when_given,
 };
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
@@ -124,7 +125,9 @@ use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
     ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
 };
-pub(crate) use refusals::{NoDefault, Refused, Repeated, Unvalued, unknown_reason};
+pub(crate) use refusals::{
+    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
+};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
 };
@@ -211,8 +214,9 @@ pub(crate) struct Constants {
     /// inside one then judges no more, so that nesting is not read over and
     /// over, but where it is in the body of a function that one calls.
     judging: Option<computed::Judging>,
-    /// Types already checked in the enclosing lexical reading (TYPE-18).
-    types: RefCell<HashMap<Location, QueryType>>,
+    /// Types already checked in the enclosing lexical reading (TYPE-18), shared
+    /// with what works out the constants of modules for it.
+    types: Rc<RefCell<HashMap<Location, QueryType>>>,
     /// The constants being worked out, so that one whose value depends
     /// on itself, which is reported as that (`constant.cycle`), ends
     /// here.
@@ -269,8 +273,8 @@ impl Constants {
 
     /// What reads a declaration that sees the candidates of `view`, for a
     /// reader that sees others: nothing worked out yet but what the ordinary
-    /// view has, and the same record of folded struct literals. `None` where
-    /// the reader sees those already.
+    /// view has, the same record of folded struct literals, and the types
+    /// checked so far. `None` where the reader sees those already.
     pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
         if self.left_out.borrow().view() == view {
             return None;
@@ -279,6 +283,7 @@ impl Constants {
         let apart = Self {
             defer_type_queries: self.defer_type_queries,
             folded_structs: self.folded_structs.clone(),
+            types: self.types.clone(),
             released: self.released.clone(),
             ..Self::default()
         };
@@ -287,6 +292,23 @@ impl Constants {
             None => *apart.worked.borrow_mut() = modules.worked(),
         }
         Some(apart)
+    }
+
+    /// GEN-2d.8, TST-1: what reads a default that the declaration at `owner`
+    /// writes for a generic parameter, where that is a struct which sees other
+    /// candidates than this reader does. `None` where this one reads it.
+    pub(crate) fn of_default(&self, program: &Program, owner: OwnerId) -> Option<Self> {
+        let module = program.module_of(owner)?;
+        // Code in the ordinary view names no declaration of a test.
+        if self.left_out.borrow().view().is_none() && !module.application {
+            return None;
+        }
+        let declaration = (module.declarations.iter()).find(|one| one.owner == Some(owner))?;
+        if declaration.kind != DeclarationKind::Struct {
+            return None;
+        }
+        let view = crate::TestCandidateScope::of(program, module, declaration.test_only);
+        self.apart_in(view)
     }
 
     /// UNIT-13, TST-1: what works out the constant `key` of a module for a
@@ -306,6 +328,18 @@ impl Constants {
         Some(self.modules())
     }
 
+    /// TST-1, TST-26: what works out a constant that the declaration `owner`
+    /// writes, for a reader in the view of a test. A module's own "has the value
+    /// it has without the candidates of tests"; a test's sees them.
+    pub(crate) fn of_writer(&self, program: &Program, owner: OwnerId) -> &Self {
+        let in_tests = (self.left_out.borrow().view()).is_some_and(|view| view.is_tests());
+        if in_tests && written_by_module(program, owner) {
+            self.modules()
+        } else {
+            self
+        }
+    }
+
     /// What works out the constants of modules for the readers in other views
     /// (TST-1). It shares what an ordinary reader has worked out, so that each
     /// constant is worked out once (UNIT-13).
@@ -314,6 +348,7 @@ impl Constants {
             let modules = Self {
                 defer_type_queries: self.defer_type_queries,
                 folded_structs: self.folded_structs.clone(),
+                types: self.types.clone(),
                 ..Self::default()
             };
             if self.left_out.borrow().view().is_none() && self.reads_as_modules() {
@@ -753,14 +788,23 @@ impl Keyed {
 
     /// The first of `parts` that repeats one before it, after that one.
     fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
+        self.repeats(parts, origins).next()
+    }
+
+    /// Each of `parts` that repeats one before it, after the first such one.
+    fn repeats(
+        self,
+        parts: &[ConstantValue],
+        origins: &[EntryOrigin],
+    ) -> impl Iterator<Item = (usize, usize)> {
         let mut written = Written::default();
         // EXPR-9: only written constants can conflict. A local entry
         // between two constants does not hide their duplicate.
-        let mut parts = parts
+        parts
             .iter()
             .enumerate()
-            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
-        parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
+            .filter(move |(i, _)| origins.get(*i).is_none_or(|origin| !origin.local))
+            .filter_map(move |(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
     /// Recheck after fitting or substitution, when more keys may be known.
@@ -1724,7 +1768,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
         WrittenForm::Call => match constructed_member(at, scope) {
-            Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
+            Err(Fault::NotConstant) => {
+                computed::or_failed(at, scope, computed::call(at, place, scope))
+            }
             read => read,
         },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
@@ -1758,7 +1804,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } => computed::or_failed(at, scope, computed::call(at, scope)),
+            } => computed::or_failed(at, scope, computed::call(at, place, scope)),
             // ERR-9: a slice is not worked out here, and what it reads can fail.
             Term::Apply {
                 head: Head::Identity(CoreName::Slice),
@@ -3633,8 +3679,9 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         left.value = with_type(of_left, left.value, tests);
         right.value = with_type(of_right, right.value, tests);
     } else if waits {
-        left.value = left.value.compared_operand();
-        right.value = right.value.compared_operand();
+        let tests = tests_of(scope.program, at.owner);
+        left.value = left.value.compared_operand(tests);
+        right.value = right.value.compared_operand(tests);
     }
     // EXPR-6, GEN-7l: an instance decides whether this operand is evaluated, so
     // its failure is held until then.
@@ -3778,10 +3825,10 @@ fn whole_operand(operand: ConstantValue) -> ConstantValue {
         Type::Named { kind, .. } => *kind != NamedKind::Struct,
         _ => false,
     };
-    if let Some((ty, value)) = typed_operand(&operand)
+    if let Some((ty, value, tests)) = held_operand(&operand)
         && whole(non_null(ty))
     {
-        return value.clone().compared_operand();
+        return value.clone().compared_operand(tests);
     }
     operand
 }
@@ -3847,6 +3894,16 @@ fn tests_of(program: &Program, owner: OwnerId) -> Option<usize> {
         return None;
     }
     (program.modules.iter()).position(|other| std::ptr::eq(other, module))
+}
+
+/// TST-26: whether `owner` is a declaration of a module, and none of a test. An
+/// application's own code declares no candidate (UNIT-14), and is none here.
+fn written_by_module(program: &Program, owner: OwnerId) -> bool {
+    program.module_of(owner).is_some_and(|module| {
+        !module.application
+            && (module.declarations.iter())
+                .any(|declared| declared.owner == Some(owner) && !declared.test_only)
+    })
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
@@ -4510,7 +4567,7 @@ pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
     contains_query(value, &|value| {
         matches!(
             value,
-            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery(_)
+            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery { .. }
         )
     })
 }
@@ -4564,14 +4621,14 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
     match value {
         ConstantValue::Unevaluated
         | ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_) => false,
+        | ConstantValue::DeferredDefaultQuery { .. } => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
         ConstantValue::Struct(ty, fields) => {
             !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))
         }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -4779,7 +4836,7 @@ impl ConstantValue {
 
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
-            ConstantValue::Compared(operand) => part(operand).compared_operand(),
+            ConstantValue::Compared(operand, tests) => part(operand).compared_operand(*tests),
             ConstantValue::Boxed(ty, value, lifted) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;

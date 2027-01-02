@@ -39,8 +39,8 @@ pub fn unsafe_stays_in(allowed: &[&str]) {
 }
 
 /// The line, from 1, of the first keyword `unsafe` in the text of a Rust file. A
-/// comment, a literal and an identifier such as `r#unsafe` hold none. What a macro
-/// is given is read too.
+/// comment, a literal (with any suffix), a lifetime and an identifier such as
+/// `r#unsafe` hold none. What a macro is given is read too.
 pub fn line_of_unsafe(source: &str) -> Option<usize> {
     let mut rest = after_first_line_for_the_shell(source);
     while let Some(first) = rest.chars().next() {
@@ -49,7 +49,7 @@ pub fn line_of_unsafe(source: &str) -> Option<usize> {
         } else if first == '"' {
             string(rest)
         } else if first == '\'' {
-            character(rest)
+            character_or_lifetime(rest)
         } else if in_word(first) {
             let length = word(rest);
             if &rest[..length] == "unsafe" {
@@ -96,6 +96,19 @@ fn in_word(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric() || !(c.is_ascii() || is_space(c))
 }
 
+/// Whether `c` can begin a lifetime name or a literal suffix.
+fn starts_ident(c: char) -> bool {
+    in_word(c) && !c.is_ascii_digit()
+}
+
+/// The length of a literal suffix at the start of `text`, if one is there.
+fn suffix(text: &str) -> usize {
+    match text.chars().next() {
+        Some(first) if starts_ident(first) => word(text),
+        _ => 0,
+    }
+}
+
 /// The length of the word at the start of `text`.
 fn word(text: &str) -> usize {
     text.find(|c| !in_word(c)).unwrap_or(text.len())
@@ -123,36 +136,53 @@ fn comment(text: &str) -> Option<usize> {
     Some(at)
 }
 
-/// The length of the string at the start of `text`, where a backslash escapes a quote.
+/// The length of the string at the start of `text`, where a backslash escapes a quote,
+/// together with any literal suffix.
 fn string(text: &str) -> usize {
     let mut at = 1;
     loop {
         match text.as_bytes().get(at).expect("a string is closed") {
-            b'"' => return at + 1,
+            b'"' => {
+                let end = at + 1;
+                return end + suffix(&text[end..]);
+            }
             b'\\' => at += 2,
             _ => at += 1,
         }
     }
 }
 
-/// The length of the character at the start of `text`, or of the quote alone where that
-/// begins a lifetime.
-fn character(text: &str) -> usize {
+/// The length of the character literal (with any suffix) or lifetime at the start of
+/// `text`, or of the quote alone where neither follows.
+fn character_or_lifetime(text: &str) -> usize {
     if text.starts_with(r"'\") {
         // The escaped character can be a quote itself.
-        return 4 + text[3..].find('\'').expect("a character is closed");
+        let end = 4 + text[3..].find('\'').expect("a character is closed");
+        return end + suffix(&text[end..]);
     }
-    let mut next = text[1..].chars();
-    let inner = next.next().map_or(0, char::len_utf8);
+    let after = &text[1..];
+    let mut next = after.chars();
+    let Some(first) = next.next() else {
+        return 1;
+    };
     if next.next() == Some('\'') {
-        inner + 2
-    } else {
-        1
+        let end = 1 + first.len_utf8() + 1;
+        return end + suffix(&text[end..]);
     }
+    // Raw lifetimes (`'r#unsafe`) and ordinary lifetimes (`'unsafe`).
+    if let Some(raw_ident) = after.strip_prefix("r#")
+        && raw_ident.chars().next().is_some_and(starts_ident)
+    {
+        return 3 + word(raw_ident);
+    }
+    if starts_ident(first) {
+        return 1 + word(after);
+    }
+    1
 }
 
-/// The length of the raw string or raw identifier at the start of `text`, if its first
-/// word, which has this length, begins one.
+/// The length of the raw string (with any suffix) or raw identifier at the start of
+/// `text`, if its first word, which has this length, begins one.
 fn raw(text: &str, length: usize) -> Option<usize> {
     let prefix = &text[..length];
     if !matches!(prefix, "r" | "br" | "cr") {
@@ -164,7 +194,8 @@ fn raw(text: &str, length: usize) -> Option<usize> {
     if let Some(inner) = quoted.strip_prefix('"') {
         let end = format!("\"{hashes}");
         let inner = inner.find(&end).expect("a raw string is closed");
-        return Some(length + hashes.len() + 1 + inner + end.len());
+        let end = length + hashes.len() + 1 + inner + end.len();
+        return Some(end + suffix(&text[end..]));
     }
     (prefix == "r" && hashes == "#").then(|| length + 1 + word(quoted))
 }

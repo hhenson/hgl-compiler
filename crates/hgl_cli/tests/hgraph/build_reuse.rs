@@ -7,17 +7,16 @@ mod rebuild_inputs;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use super::common::heard::{Heard, wait_until};
 use super::executable::publish_executable;
 use super::{BACKTEST, CALC, TICKS, argument, hgl_in, scratch, sdk_named, text, write};
 
@@ -1421,75 +1420,6 @@ const STOPPING: &str = "hgl: stopping when the native tool has ended";
 /// What hgl says once another command has kept it from the workspace's lock.
 const WAITING: &str = "hgl: waiting for another command that uses";
 
-/// The output of a running hgl. Each stream is read on a thread of its own as it comes, so
-/// that hgl can fill neither pipe while the test waits on the other.
-struct Heard {
-    stdout: Option<JoinHandle<Vec<u8>>>,
-    lines: Receiver<Vec<u8>>,
-    stderr: Vec<u8>,
-}
-
-impl Heard {
-    /// Takes the piped streams of `hgl`; its standard output may be piped or not.
-    fn of(hgl: &mut Child) -> Self {
-        let stdout = hgl.stdout.take().map(|mut stdout| {
-            std::thread::spawn(move || {
-                let mut all = Vec::new();
-                stdout.read_to_end(&mut all).unwrap();
-                all
-            })
-        });
-        let mut stderr = BufReader::new(hgl.stderr.take().expect("standard error is piped"));
-        let (send, lines) = channel();
-        std::thread::spawn(move || {
-            loop {
-                let mut line = Vec::new();
-                let read = stderr.read_until(b'\n', &mut line);
-                if matches!(read, Ok(0) | Err(_)) || send.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Heard {
-            stdout,
-            lines,
-            stderr: Vec::new(),
-        }
-    }
-
-    /// Waits for the line that has `notice`. False where hgl ends without it, or it has not
-    /// come within the limit for a hang.
-    fn until(&mut self, notice: &str) -> bool {
-        let deadline = Instant::now() + HANG;
-        loop {
-            // Looked at for each line: one that is queued is given even with no time left.
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            let Ok(line) = self.lines.recv_timeout(left) else {
-                return false;
-            };
-            let found = text(&line).contains(notice);
-            self.stderr.extend(line);
-            if found {
-                return true;
-            }
-        }
-    }
-
-    /// Waits for `hgl` to end, and gives all that it wrote.
-    fn ended(mut self, mut hgl: Child) -> Output {
-        self.stderr.extend(self.lines.iter().flatten());
-        let stdout = self.stdout.map(|reader| reader.join().unwrap());
-        Output {
-            status: hgl.wait().unwrap(),
-            stdout: stdout.unwrap_or_default(),
-            stderr: self.stderr,
-        }
-    }
-}
-
 /// Interrupts hgl alone while its native child is held, lets the child go on once hgl has
 /// counted the stop, and gives what hgl wrote until it ended.
 fn interrupt_held(mut hgl: Child, release: &Path) -> Output {
@@ -1522,18 +1452,6 @@ fn blocked_on_lock(hgl: &Child) -> bool {
             })
         })
     })
-}
-
-/// How long a test waits for an event: a limit for a hang.
-const HANG: Duration = Duration::from_secs(30);
-
-/// Waits for `condition`, and no longer than a limit for a hang.
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while !condition() && start.elapsed() < HANG {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    condition()
 }
 
 /// A miss must take away permission to run without forgetting which

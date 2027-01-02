@@ -2211,6 +2211,44 @@ fn a_struct_argument_can_inherit_the_expected_type() {
     );
 }
 
+/// TYPE-3, GEN-6b.5, GEN-13b: a value parameter of an abstract struct takes a
+/// constant of a child, so what the operator asks of the value's type stays
+/// open. A struct's own type argument does not widen, and a struct that is not
+/// abstract has no child.
+#[test]
+fn a_candidates_abstract_value_type_leaves_the_operators_requires_open() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "struct Box<T> { v: T }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+    );
+    expect(
+        &format!(
+            "{shared}operator p<M>(x: i64) -> i64 requires type(M) == Child\n\
+             impl const fn p<const M: Base>(x: i64) -> i64 => x\n\
+             const fn calls() -> i64 => p<C>(1)\n"
+        ),
+        &[],
+    );
+    let cases: [(&str, &str, &[&str]); 5] = [
+        ("Child", "Base?", &[]),
+        ("list<Child>", "list<Base>", &[]),
+        ("tuple<Child, i64>", "tuple<Base, i64>", &[]),
+        ("Box<Child>", "Box<Base>", &["7 impl.requires"]),
+        ("Base", "Child", &["7 impl.requires"]),
+    ];
+    for (asked, written, expected) in cases {
+        expect(
+            &format!(
+                "{shared}operator p<M>(x: i64) -> i64 requires type(M) == {asked}\n\
+                 impl const fn p<const M: {written}>(x: i64) -> i64 => x\n"
+            ),
+            expected,
+        );
+    }
+}
+
 /// TYPE-3, GEN-8: a value parameter of a child's type can be passed on
 /// where its parent is expected, in a call and in a type. An unrelated
 /// struct, a parent for its child, a nullable for a required value and a

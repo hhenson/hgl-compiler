@@ -1445,6 +1445,12 @@ fn a_source_without_the_keyword_passes() {
         "#![deny(unsafe_code)]",
         "fn r#unsafe() {}",
         "fn unsafe\u{301}() {}",
+        "discard!('unsafe);",
+        "discard!('r#unsafe);",
+        r#"discard!("text"unsafe);"#,
+        r##"discard!(br#"text"#unsafe);"##,
+        "discard!('a'unsafe);",
+        r"discard!('\''unsafe);",
         "#!/usr/bin/env unsafe\nmod turns;",
     ] {
         assert_eq!(line_of_unsafe(source), None, "{source}");
@@ -1463,6 +1469,10 @@ fn the_keyword_is_found_at_its_line() {
         "const SLASH: char = '\\\\';\nunsafe fn read() {} // '",
         "const SAID: &str = r\"\\\";\nunsafe fn read() {} // \"",
         "fn of<'a>(r: &'a str) {\nunsafe { read(r) } }",
+        "discard!('unsafe);\nunsafe fn read() {}",
+        "discard!(\"text\"unsafe);\nunsafe fn read() {}",
+        "discard!(\"text\"\nunsafe);",
+        "discard!('a\nunsafe);",
         "fn r#in() {}\n\u{2028}unsafe\u{2028}fn read() {}",
         "#!/bin/echo \"\nfn f() { unsafe { core::ptr::read_volatile(&0); } }",
         "#! /*\nunsafe fn read() {}",

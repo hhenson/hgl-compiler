@@ -5,7 +5,7 @@
 //! fail when one of those files is in no pattern of the step. The nightly and
 //! release runs start every step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -13,7 +13,9 @@ use regex::Regex;
 use toml::Value;
 use walkdir::WalkDir;
 
-use crate::test_pack::changed::inputs::{READERS, Reader};
+use super::runtime_readers::{READERS, covers, takes_in};
+use crate::test_pack::changed::inputs::{self, Reader};
+use crate::workspace::Workspace;
 
 mod sources;
 
@@ -196,8 +198,8 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
     inputs
 }
 
-/// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
-/// each file that it reads.
+/// #5637: each test in `inputs::READERS` is there and needs no Cargo, and `test-changed`
+/// starts for each file that it reads.
 #[test]
 fn the_changed_tests_start_for_each_file_they_read() {
     let tree = Tree::repository();
@@ -206,16 +208,28 @@ fn the_changed_tests_start_for_each_file_they_read() {
         program,
         test,
         inputs: read,
-    } in READERS
+    } in inputs::READERS
     {
-        // A program is named after the folder of its crate.
-        let folder = match program.split_once("-lib-").unwrap().0 {
+        // A program is named after the folder of its crate. A unit test is in the
+        // file of its module, and another one in its program's root.
+        let folder = |dir| match dir {
             "rust" => "runtime/rust".to_owned(),
             "io" => "runtime/rust/io".to_owned(),
             krate => format!("crates/{krate}"),
         };
-        let (module, name) = test.rsplit_once("::").unwrap_or(("lib", test));
-        let file = format!("{folder}/src/{}.rs", module.replace("::", "/"));
+        let (file, name) = if let Some((dir, _)) = program.split_once("-lib-") {
+            let (module, name) = test.rsplit_once("::").unwrap_or(("lib", test));
+            let module = format!("{}/src/{}", folder(dir), module.replace("::", "/"));
+            let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
+            let file = files
+                .into_iter()
+                .find(|file| tree.exists(file))
+                .unwrap_or_else(|| panic!("no file of the module {module}"));
+            (file, name)
+        } else {
+            let (dir, root) = program.split_once("-test-").unwrap();
+            (format!("{}/tests/{root}.rs", folder(dir)), *test)
+        };
         let text = tree.text(&file);
         assert!(
             text.contains(&format!("#[test]\nfn {name}()")),
@@ -446,10 +460,16 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
     let known: Vec<_> = filters.map(Filter::new).collect();
     let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
+    let changed = Filter::new(&step(&tests, "test-changed")["paths"]);
     for path in tree.files("runtime/rust") {
         assert!(
             gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
             "{path} is known to the planner but does not start the native gates"
+        );
+        // #5418: an edited test of the engine runs before it lands.
+        assert!(
+            !path.ends_with(".rs") || changed.has(&path) || !is_known(&path),
+            "{path} is known to the planner but does not start `test-changed`"
         );
     }
     for path in [
@@ -556,6 +576,313 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
     }
     for new in ["crates/hgl_parser/build.rs", "scripts/new-script.sh"] {
         assert!(!known.iter().any(|filter| filter.has(new)), "{new}");
+    }
+}
+
+/// #5379: a changed file that a document's case reads starts the steps that run
+/// the case, and the step that they need.
+#[test]
+fn the_document_steps_start_for_each_file_a_case_reads() {
+    let tests = Tree::repository().table("tests.toml");
+    let documents = crate::test_pack::DOCUMENTS.iter();
+    let read: BTreeSet<_> = documents
+        .flat_map(|document| {
+            document
+                .reads
+                .iter()
+                // Any file of a folder, also in a folder of its own, filtered by
+                // the effective selection predicate (`Document::reads`).
+                .flat_map(|file| ["new.hgl", "a/b", "page.md"].map(|new| file.replace("**", new)))
+                .filter(move |path| document.reads(path))
+        })
+        .collect();
+    assert!(!read.contains("docs/cheat-sheet/page.md"));
+    assert!(read.contains("docs/cheat-sheet/new.hgl"));
+    assert!(read.contains("docs/cheat-sheet/a/b"));
+    assert!(read.contains("examples/pricing/page.md"));
+    for name in [
+        "check-changed-fixtures",
+        "run-changed-fixtures",
+        "macos-run-changed-fixtures",
+        "gate-changed-fixtures",
+        "macos-gate-changed-fixtures",
+    ] {
+        let filter = Filter::new(&step(&tests, name)["paths"]);
+        filter.covers(name, &read);
+        for other in ["README.md", "docs/rules.md", "examples/README.md"] {
+            assert!(!filter.has(other), "{name}: {other}");
+        }
+    }
+}
+
+/// The files that the build scripts of these libraries did put into them, by the
+/// library's own list and not by what its script names.
+fn packed_into_libraries() -> BTreeMap<&'static str, BTreeSet<String>> {
+    let hgraph = hgl_hgraph::runtime::FILES.iter();
+    // A generated workspace has three of the folders under another name.
+    let rust = hgl_rust::runtime::FILES.iter().map(|(path, _)| {
+        path.replacen("runtime/engine/", "runtime/rust/", 1)
+            .replacen("runtime/test_host/", "runtime/rust/test_host/", 1)
+            .replacen("runtime/value_rules/", "crates/hgl_value_rules/", 1)
+    });
+    BTreeMap::from([
+        (
+            "hgl_hgraph",
+            hgraph
+                .map(|(path, _)| format!("runtime/hgraph/{path}"))
+                .collect(),
+        ),
+        ("hgl_rust", rust.collect()),
+    ])
+}
+
+/// What a library gives of the files that its build script carries: the library,
+/// the names of its items and the files. A program that has such a name takes
+/// them in, though no source of its own says where they are.
+const CARRIED: &[(&str, &[&str], &str)] = &[
+    ("hgl_hgraph", &["FILES"], "runtime/**"),
+    (
+        "hgl_hgraph",
+        // Each of these asks the headers what the library declares.
+        &[
+            "declares_enum",
+            "provides",
+            "transpile",
+            "transpile_entries",
+            "transpile_for",
+            "transpile_for_debugger",
+            "transpile_project",
+            "transpile_with_positions",
+        ],
+        "runtime/hgraph/include/**",
+    ),
+    ("hgl_rust", &["FILES"], "runtime/**"),
+];
+
+/// The files of `runtime/` that each test program of the workspace takes in, by
+/// its name in a pack. A Rust file that is only its module is none of them.
+fn runtime_reads(tree: &Tree) -> BTreeMap<String, BTreeSet<String>> {
+    let workspace = Workspace::of_tree(&tree.0).unwrap();
+    let inside = |path: &Path| {
+        let path = path.strip_prefix(&tree.0).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let walk = |folder: &str, entry: &str, tests| {
+        sources::walk(tree, folder, entry, tests, Some("runtime"))
+    };
+    let carried = packed_into_libraries();
+    for (library, files) in &carried {
+        let gone: Vec<_> = files.iter().filter(|file| !tree.exists(file)).collect();
+        assert!(
+            gone.is_empty(),
+            "{library} has files of no source: {gone:?}"
+        );
+    }
+    for package in &workspace.packages {
+        if carried.contains_key(package.name.as_str()) {
+            continue;
+        }
+        let folder = inside(package.folder().unwrap());
+        let manifest = tree.table(&format!("{folder}/Cargo.toml"));
+        for script in build_scripts(tree, &folder, &manifest) {
+            let files = walk(&folder, &script, false).reads;
+            let files: Vec<_> = files.iter().filter(|f| f.starts_with("runtime/")).collect();
+            assert!(
+                files.is_empty(),
+                "{script} takes in {files:?}: add its library to `packed_into_libraries`"
+            );
+        }
+    }
+    // Each source with the names of its code.
+    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut takes = BTreeMap::new();
+    for package in &workspace.packages {
+        let folder = inside(package.folder().unwrap());
+        for target in package.targets.iter().filter(|target| target.test) {
+            let found = walk(&folder, &inside(&target.src_path), true);
+            let mut reads = found.reads;
+            if target.kind == ["lib"] {
+                let own = carried.get(package.name.as_str());
+                reads.extend(own.into_iter().flatten().cloned());
+            }
+            reads.extend(given_by_libraries(
+                tree,
+                &found.modules,
+                &carried,
+                &mut named,
+            ));
+            reads.retain(|path| path.starts_with("runtime/"));
+            takes.insert(package.program(target).unwrap(), reads);
+        }
+    }
+    takes
+}
+
+/// The carried files that a program of these `modules` has from a library. One
+/// module can import or wrap what another one calls, so the library and its item
+/// count wherever in the program each has its name.
+fn given_by_libraries(
+    tree: &Tree,
+    modules: &BTreeSet<String>,
+    carried: &BTreeMap<&str, BTreeSet<String>>,
+    named: &mut BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let mut given = BTreeSet::new();
+    let has = |name: &str| {
+        modules
+            .iter()
+            .any(|module| tree.text(module).contains(name))
+    };
+    // Most programs name no such library: their sources are not lexed.
+    if !CARRIED.iter().any(|(library, ..)| has(library)) {
+        return given;
+    }
+    let mut names = BTreeSet::new();
+    for module in modules {
+        let own = named
+            .entry(module.clone())
+            .or_insert_with(|| sources::names(tree, module));
+        names.extend(own.iter().cloned());
+    }
+    for (library, items, files) in CARRIED {
+        if names.contains(*library) && items.iter().any(|item| names.contains(*item)) {
+            let files = carried[library].iter().filter(|path| covers(files, path));
+            given.extend(files.cloned());
+        }
+    }
+    given
+}
+
+/// #5379: a changed file of `runtime/` builds the programs that take it in, by
+/// the list in `runtime_readers.rs`. A file that is missing there would leave its
+/// program out of a pull request's pack, and one too many builds it for nothing.
+#[test]
+fn each_program_that_takes_in_a_runtime_file_is_listed() {
+    let tree = Tree::repository();
+    let mut takes = runtime_reads(&tree);
+    let files = tree.files("runtime");
+
+    // This one joins the folders of a list, which the walk does not follow.
+    let corpus = tree.text("crates/hgl_format/tests/corpus.rs");
+    assert!(corpus.contains(r#""crates", "runtime"];"#));
+    let programs = files.iter().filter(|path| path.ends_with(".hgl"));
+    takes.insert(
+        "hgl_format-test-corpus".to_owned(),
+        programs.cloned().collect(),
+    );
+
+    let rows: BTreeMap<_, _> = READERS.iter().copied().collect();
+    assert_eq!(rows.len(), READERS.len(), "a program has two rows");
+    let unknown: Vec<_> = rows
+        .keys()
+        .filter(|program| !takes.contains_key(**program))
+        .collect();
+    assert!(unknown.is_empty(), "no test programs: {unknown:?}");
+    let mut wrong = BTreeMap::new();
+    for (program, taken) in &takes {
+        let patterns = rows.get(program.as_str()).copied().unwrap_or_default();
+        let covered = |path: &str| takes_in(patterns, path);
+        let missing: Vec<_> = taken.iter().filter(|path| !covered(path)).collect();
+        let other: Vec<_> = files
+            .iter()
+            .filter(|path| covered(path) && !taken.contains(*path))
+            .collect();
+        let empty: Vec<_> = patterns
+            .iter()
+            .filter(|pattern| match pattern.strip_prefix('!') {
+                Some(path) => !tree.exists(path),
+                None => !taken.iter().any(|path| covers(pattern, path)),
+            })
+            .collect();
+        if !(missing.is_empty() && other.is_empty() && empty.is_empty()) {
+            wrong.insert(program, (missing, other, empty));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "READERS in runtime_readers.rs differs from the sources. For each program: the files \
+         that it takes in and the list lacks, those that it does not take in, and the patterns \
+         of no file: {wrong:#?}"
+    );
+}
+
+/// #5379: each way in which a program takes in a file, apart from its modules.
+#[test]
+fn a_module_that_is_also_read_is_found_as_both() {
+    let library = r#"
+        mod inner;
+        mod read;
+        const TEXT: &str = include_str!("read.rs");
+        const MADE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../extra/",
+            "in.txt",
+        ));
+        #[test]
+        fn opens() {
+            for folder in vec![Path::new("shared").to_path_buf()] {}
+        }
+    "#;
+    let (_root, tree) = crate_with(library, "");
+    for file in ["inner.rs", "read.rs"] {
+        fs::write(tree.0.join("a/src").join(file), "").unwrap();
+    }
+    let found = sources::walk(&tree, "a", "a/src/lib.rs", true, Some("extra"));
+    assert_eq!(
+        Vec::from_iter(found.modules),
+        ["a/src/inner.rs", "a/src/lib.rs", "a/src/read.rs"]
+    );
+    assert_eq!(
+        Vec::from_iter(found.reads),
+        ["a/src/read.rs", "extra/in.txt"]
+    );
+    let found = sources::walk(&tree, "a", "a/src/lib.rs", true, Some("a"));
+    assert!(found.reads.contains("a/shared/part.rs"));
+    assert!(!found.reads.contains("a/src/inner.rs"));
+
+    fs::write(
+        tree.0.join("a/src/inner.rs"),
+        r##"
+            use one::{two as r#three}; // four
+            fn f() { five!("six", seven::EIGHT) }
+        "##,
+    )
+    .unwrap();
+    let names = sources::names(&tree, "a/src/inner.rs");
+    for name in ["one", "three", "EIGHT"] {
+        assert!(names.contains(name), "{names:?}");
+    }
+    assert!(!names.contains("four") && !names.contains("six"));
+}
+
+/// #5379: a helper in one module can call what another one imports.
+#[test]
+fn a_library_named_in_another_module_still_gives_its_files() {
+    let (_root, tree) = crate_with("mod inner;", "");
+    let inner = tree.0.join("a/src/inner.rs");
+    let modules = BTreeSet::from(["a/src/lib.rs", "a/src/inner.rs"].map(str::to_owned));
+    let header = "runtime/hgraph/include/hglrt/one.h".to_owned();
+    let carried = BTreeMap::from([
+        ("hgl_hgraph", BTreeSet::from([header.clone()])),
+        ("hgl_rust", BTreeSet::new()),
+    ]);
+    for (library, other, given) in [
+        (
+            "pub use hgl_hgraph::runtime;",
+            "fn f() { runtime::provides(\"x\"); }",
+            true,
+        ),
+        (
+            "pub use hgl_hgraph::runtime;",
+            "// It provides nothing.",
+            false,
+        ),
+        ("mod inner;", "fn f() { provides(\"x\"); }", false),
+    ] {
+        fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
+        fs::write(&inner, other).unwrap();
+        let found = given_by_libraries(&tree, &modules, &carried, &mut BTreeMap::new());
+        assert_eq!(found.contains(&header), given, "{library} {other}");
     }
 }
 
@@ -941,6 +1268,9 @@ fn a_path_after_a_part_that_cannot_be_told_is_refused() {
         format!("fs::read({base}.join(name).to_path_buf().join(\"in.txt\"));"),
         format!("let p = {base}.join(name); fs::read(p.join(\"in.txt\"));"),
         format!("let p = {base}.join(fixture!(\"extra/name.txt\")).join(\"in.txt\");"),
+        // Of two such parts the first can lead to another folder, and the last name a file there.
+        format!("fs::read({base}.join(\"data\").join(dir).join(file));"),
+        format!("let p = {base}.join(\"data\").join(dir); fs::read(p.join(&file));"),
         // The part itself can lead to another folder.
         format!(
             "let name = \"../../extra\"; fs::read({base}.join(\"data\").join(name).join(\"in.txt\"));"
