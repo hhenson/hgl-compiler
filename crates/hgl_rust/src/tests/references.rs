@@ -518,3 +518,57 @@ fn nonliteral_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =
         [20, 21, 32, 37, 49, 52].map(|line| format!("{line}: {selected}"))
     );
 }
+
+/// MAP-7, CTRL-13, CTRL-15, TYPE-5 (#6050): position-level tracking via `PathStep::Any` and
+/// `Carried::of_elements` works past 64 elements (here 65 `Quote`s, fitting the 1024-leaf
+/// limit) for `map`, `for`, and nonliteral indexing, and nested 64-position maps settle in a
+/// single child walk rather than `64^5`.
+#[test]
+fn wide_fixed_lists_preserve_position_level_and_settle_quickly() {
+    let clean = "Quote(bid: price, ask: price)";
+    let bad_bid = "Quote(bid: if on { a } else { b }, ask: price)";
+    let bad_ask = "Quote(bid: price, ask: if on { a } else { b })";
+    let rest = vec![clean; 63].join(", ");
+    let list_bad_bid = format!("[{clean}, {bad_bid}, {rest}]");
+    let list_bad_ask = format!("[{clean}, {bad_ask}, {rest}]");
+    let source = format!(
+        "module m
+struct Quote {{
+    bid: i64
+    ask: i64
+}}
+fn follow(x: i64) -> i64 {{ when {{ return x }} }}
+fn saved(take: bool, ref x: i64) -> ref i64 {{ when modified(take) {{ return x }} }}
+fn map_bids_65(take: bool, xs: list<Quote, 65>) -> list<i64, 65> => map(fn(q: Quote) => follow(saved(take, q.bid)), xs)
+fn map_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 65> =>
+    map_bids_65(take, {list_bad_bid})
+fn map_65_ask_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 65> =>
+    map_bids_65(take, {list_bad_ask})
+fn loop_bids_65(take: bool, xs: list<Quote, 65>) -> i64 {{
+    var last = follow(saved(take, xs[0].bid))
+    for q in xs {{ last = follow(saved(take, q.bid)) }}
+    return last
+}}
+fn loop_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    loop_bids_65(take, {list_bad_bid})
+fn nonliteral_65(take: bool, xs: list<Quote, 65>, const i: i64) -> i64 => follow(saved(take, xs[i + 0].bid))
+fn nonliteral_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_65(take, {list_bad_bid}, 1)
+fn nonliteral_65_ask_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_65(take, {list_bad_ask}, 0)
+fn nested_64(xs: list<i64, 64>) -> i64 =>
+    map(fn(x1: i64) =>
+        map(fn(x2: i64) =>
+            map(fn(x3: i64) =>
+                map(fn(x4: i64) =>
+                    map(fn(x5: i64) => x5, xs)[0],
+                xs)[0],
+            xs)[0],
+        xs)[0],
+    xs)[0]
+"
+    );
+    let (_, said) = module(&source);
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [10, 19, 22].map(|line| format!("{line}: {selected}")));
+}
