@@ -127,6 +127,29 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
 
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    /// Emission walks of [`observed_inputs`] on this test thread.
+    pub static OBSERVED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Count only nodes whose description starts with this, or all nodes where `None`.
+    pub static OBSERVED_WALK_NODE: std::cell::Cell<Option<&'static str>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// Notes an emitter's call of [`observed_inputs`]; does nothing without `test_hooks`.
+pub fn note_observed_input_walk(shown: &str) {
+    #[cfg(feature = "test_hooks")]
+    if OBSERVED_WALK_NODE
+        .get()
+        .is_none_or(|node| shown.starts_with(node))
+    {
+        OBSERVED_WALKS.set(OBSERVED_WALKS.get() + 1);
+    }
+    #[cfg(not(feature = "test_hooks"))]
+    let _ = shown;
+}
+
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
 /// modification or delta, including an input, or a child of one, passed on to

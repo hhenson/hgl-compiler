@@ -10,8 +10,6 @@ repository.workspace = true
 [features]
 # Include the extended test suite in cargo test.
 nightly = []
-# Let emitter tests count observed-input walks and follower walks across crate boundaries.
-test_hooks = ["hgl_hgraph_plan/test_hooks"]
 
 [dependencies]
 hgl_diagnostics.workspace = true
@@ -21,7 +19,6 @@ hgl_lexer.workspace = true
 hgl_lower.workspace = true
 
 [dev-dependencies]
-hgl_hgraph = { workspace = true, features = ["test_hooks"] }
 hgl_hgraph_plan = { workspace = true, features = ["test_hooks"] }
 hgl_test_paths.workspace = true
 hgl_runner.workspace = true

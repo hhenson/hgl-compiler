@@ -276,8 +276,8 @@ fn struct_field_reference_designations_are_written() {
 /// FN-16: the follower slot of every field follows first use, even on a wide node.
 #[test]
 fn wide_reference_selector_keeps_field_slots() {
-    use hgl_hgraph::{OBSERVED_WALK_NODE, OBSERVED_WALKS};
     use hgl_hgraph_plan::references::follow::CANDIDATE_WALKS;
+    use hgl_lower::nodes::{OBSERVED_WALK_NODE, OBSERVED_WALKS};
 
     let mut source = String::from("module m\nstruct Row {\n");
     for i in 0..200 {
