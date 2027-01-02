@@ -32,7 +32,7 @@
 //! `hgraph/documents.rs` runs that, which needs hgraph's C++ SDK, one test
 //! for each document.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitStatus};
@@ -43,7 +43,7 @@ use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 use hgl_manifest::Manifest;
 use hgl_parser::ast::{AstNode, TestDecl};
-use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
+use hgl_runner::{CaseKind, CaseSelection, CaseSite, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
@@ -1119,11 +1119,19 @@ fn tests_run_by(document: &Document, command: &Command) -> [bool; 2] {
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
+    let expected = match inventory_of(scratch, false, false) {
+        Ok(inventory) => inventory
+            .into_iter()
+            .map(|(key, entry)| (key, entry.site))
+            .collect(),
+        Err(problem) => return vec![format!("{}: {problem}", checked.name())],
+    };
     let ran = HglTest::of(
         test_run(scratch, Some("."), &["--target=hgraph".to_owned()]),
         scratch,
     );
     let mut problems = ran.problems(checked);
+    problems.extend(ran.inventory_problems(expected, &[]));
     let passed =
         |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
     if !ran.rows.iter().any(passed) {
@@ -1144,8 +1152,9 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     // so omit the source root for it. The cheat sheet's manifest is shown only.
     let manifest = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
     let root = (!manifest).then_some(".");
-    let is = |row: &CaseResult, case: &WrittenCase| {
-        row.kind == case.kind && row.site.place == case.place
+    let inventory = match inventory_of(scratch, manifest, true) {
+        Ok(inventory) => inventory,
+        Err(problem) => return vec![format!("{}: {problem}", checked.name())],
     };
     let files: BTreeSet<_> = cases.iter().map(|case| case.place.file.clone()).collect();
     let files = Vec::from_iter(files);
@@ -1154,29 +1163,48 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         .iter()
         .filter(|case| case.selection != CaseSelection::Always)
         .collect();
-    if named.is_empty() {
+    let expected: HashMap<(CaseKind, Place), CaseSite> = if named.is_empty() {
         arguments.push("--rejections-only".to_owned());
+        // TST-14, TST-17: `--rejections-only` runs every non-integration
+        // rejection in the selected files (or in the whole project when none
+        // are named).
+        inventory
+            .into_iter()
+            .filter_map(|((kind, place), entry)| {
+                let selected = kind == CaseKind::Rejection
+                    && entry.selection != CaseSelection::Named { integration: true }
+                    && (files.is_empty() || files.contains(&place.file));
+                selected.then_some(((kind, place), entry.site))
+            })
+            .collect()
     } else {
-        let names = match names_of(&named, scratch, manifest) {
-            Ok(names) => names,
-            Err(problem) => return vec![format!("{}: {problem}", checked.name())],
-        };
+        let names: BTreeSet<String> = named
+            .iter()
+            .filter_map(|case| inventory.get(&(case.kind, case.place.clone())))
+            .map(|entry| format!("{}::{}", entry.site.module, entry.site.name))
+            .collect();
         // Without a name, a run would select every test of the files.
         if names.is_empty() {
             let name = checked.name();
             return vec![format!("{name}: the sources list no such test")];
         }
         arguments.extend(names.iter().map(|name| format!("--test={name}")));
-    }
+        // TST-14: declaration-owned cases always run in the selected files,
+        // alongside the tests asked for by `--test`.
+        inventory
+            .into_iter()
+            .filter_map(|((kind, place), entry)| {
+                let selected = files.contains(&place.file)
+                    && (entry.selection == CaseSelection::Always
+                        || names.contains(&format!("{}::{}", entry.site.module, entry.site.name)));
+                selected.then_some(((kind, place), entry.site))
+            })
+            .collect()
+    };
     arguments.push("--target=hgraph".to_owned());
     let ran = HglTest::of(test_run(scratch, root, &arguments), scratch);
     let mut problems = ran.problems(checked);
-    for case in cases {
-        if !ran.rows.iter().any(|row| is(row, case)) {
-            let Place { file, line, .. } = &case.place;
-            problems.push(format!("the case at {file}:{line} did not run"));
-        }
-    }
+    problems.extend(ran.inventory_problems(expected, cases));
     ran.explain(checked, problems)
 }
 
@@ -1201,16 +1229,23 @@ fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Optio
     })
 }
 
-/// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
-/// That of a documentation example counts those of its whole module (SDOC-9), so
-/// every source of the project is parsed using the same root resolution as
-/// `hgl test` (LIB-6, LIB-12, LIB-13). No rejection case is checked for it
-/// (#5992).
-fn names_of(
-    cases: &[&WrittenCase],
+/// A case found in a document's copied sources before `hgl test` runs.
+struct InventoryCase {
+    /// How `hgl test` selects the case (TST-14, TST-17).
+    selection: CaseSelection,
+    /// The case's module, name and normalized place (TST-15, SDOC-9).
+    site: CaseSite,
+}
+
+/// The cases of the sources in `copy`, each with its selection and its site
+/// relative to `copy`, using the same root resolution as `hgl test` (TST-14,
+/// LIB-6, LIB-12, LIB-13). The name of a documentation example counts those of
+/// its whole module (SDOC-9). No rejection case is checked for it (#5992).
+fn inventory_of(
     copy: &Path,
     manifest: bool,
-) -> Result<BTreeSet<String>, String> {
+    integration: bool,
+) -> Result<HashMap<(CaseKind, Place), InventoryCase>, String> {
     let roots = if manifest {
         hgl_cli::project_roots::test_roots(copy)?
     } else {
@@ -1218,35 +1253,39 @@ fn names_of(
     };
     let parsed = parse_program_as_written(&roots, Default::default(), true)
         .map_err(|_| "the copied sources could not be read".to_owned())?;
-    let canonical = copy.canonicalize().ok();
-    Ok(
-        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
+    let selections: HashMap<(CaseKind, Place), CaseSelection> =
+        hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics)
             .into_iter()
-            .filter(|(kind, site)| {
-                let Some(file) =
-                    relative_in(Path::new(&site.place.file), copy, canonical.as_deref())
-                else {
-                    return false;
-                };
-                let place = Place {
-                    file,
-                    ..site.place.clone()
-                };
-                cases
-                    .iter()
-                    .any(|case| case.kind == *kind && case.place == place)
-            })
-            .map(|(_, site)| format!("{}::{}", site.module, site.name))
-            .collect(),
+            .map(|case| ((case.kind, case.place), case.selection))
+            .collect();
+    let canonical = copy.canonicalize().ok();
+    Ok(hgl_runner::inventory(
+        &parsed.sources,
+        &parsed.files,
+        &parsed.diagnostics,
+        integration,
     )
+    .into_iter()
+    .filter_map(|(kind, mut site)| {
+        let selection = *selections.get(&(kind, site.place.clone()))?;
+        let file = relative_in(Path::new(&site.place.file), copy, canonical.as_deref())?;
+        site.place.file = file;
+        Some((
+            (kind, site.place.clone()),
+            InventoryCase { selection, site },
+        ))
+    })
+    .collect())
 }
 
 /// What one `hgl test` of a copy of a document's sources gave, to be judged by
 /// the document.
 struct HglTest {
-    /// The results of `--results-json`. None where the run was stopped. The
+    /// The results of `--results-json`. Empty where the run was stopped. The
     /// files are paths in the copy.
     rows: Vec<CaseResult>,
+    /// Whether `--results-json` was written and read.
+    has_results: bool,
     status: ExitStatus,
     /// What it printed, standard error last.
     printed: String,
@@ -1257,6 +1296,7 @@ impl HglTest {
     /// made relative to `directory`.
     fn of(run: TestRun, directory: &Path) -> HglTest {
         let TestRun { output, results } = run;
+        let has_results = results.is_ok();
         let mut rows = results.unwrap_or_default();
         let canonical = directory.canonicalize().ok();
         for row in &mut rows {
@@ -1271,6 +1311,7 @@ impl HglTest {
         let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
         HglTest {
             rows,
+            has_results,
             status: output.status,
             printed: printed.concat().replace("\r\n", "\n"),
         }
@@ -1284,6 +1325,62 @@ impl HglTest {
         let expected = if declined { 2 } else { 0 };
         if self.status.code() != Some(expected) {
             problems.push(format!("{}, not exit status {expected}", self.status));
+        } else if !self.has_results {
+            problems.push("the run wrote no results".to_owned());
+        }
+        problems
+    }
+
+    /// TST-14, TST-15: account for each expected case once, under the module
+    /// and the name that the source gives it (SDOC-9), and check that each
+    /// requested case of `cases` ran under that identity.
+    fn inventory_problems(
+        &self,
+        mut expected: HashMap<(CaseKind, Place), CaseSite>,
+        cases: &[WrittenCase],
+    ) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut accounted = HashSet::new();
+        for row in &self.rows {
+            let site = &row.site;
+            let Place { file, line, column } = &site.place;
+            let key = (row.kind, site.place.clone());
+            match expected.remove(&key) {
+                None => problems.push(format!(
+                    "unexpected or duplicate case at {file}:{line}:{column}"
+                )),
+                Some(written) if written != *site => {
+                    problems.push(format!(
+                        "the case at {file}:{line}:{column} is {}::{}, and its result is of {}::{}",
+                        written.module, written.name, site.module, site.name
+                    ));
+                    accounted.insert(key);
+                }
+                Some(_) => {
+                    accounted.insert(key);
+                }
+            }
+        }
+        for case in cases {
+            let key = (case.kind, case.place.clone());
+            expected.remove(&key);
+            if !accounted.contains(&key) {
+                let Place { file, line, .. } = &case.place;
+                problems.push(format!("the case at {file}:{line} did not run"));
+            }
+        }
+        if self.has_results {
+            let mut missing: Vec<_> = expected
+                .into_keys()
+                .map(|(kind, at)| {
+                    format!(
+                        "missing {kind:?} case at {}:{}:{}",
+                        at.file, at.line, at.column
+                    )
+                })
+                .collect();
+            missing.sort();
+            problems.extend(missing);
         }
         problems
     }
