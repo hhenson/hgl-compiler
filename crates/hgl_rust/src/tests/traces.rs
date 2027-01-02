@@ -115,7 +115,7 @@ fn a_computed_time_counts_from_the_start_of_the_run() {
             "vec![((cell0.micros() - _started), 1), ((cell1.micros() - _started), 2)]",
             "let cell2: ::hgl_value_rules::temporal::DateTime = (||",
             "let _started = _seen.start();",
-            "::hgl_test_host::ordered_times(&[((cell2.micros() - _started), crate::at(",
+            "_seen.expect_timed(&[((cell2.micros() - _started), crate::at(",
             "cells: &[((cell2.micros() - _started), 1)]",
             "test.keep::<i64>(3, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
             "let cell3: ::hgl_value_rules::temporal::Duration = match",
@@ -405,16 +405,235 @@ test times {
             "pub fn times(",
             "let temp1: f64 = 0.5_f64;",
             "let _started = _left.start();",
-            "let _within = Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
-            "::hgl_test_host::Within::check(_within.as_ref())?;",
-            "::hgl_test_host::ordered_times(&[(",
-            "_left.expect(::hgl_test_host::Expected {",
-            "within: _within })?;",
+            "_left.expect_timed(&[(",
+            "::hgl_test_host::Expected {",
+            "within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
         ],
     );
     let parts = text.split_once("pub fn parts(").unwrap().1;
     let parts = parts.split_once("pub fn times(").unwrap().0;
     assert_eq!(parts.matches("struct Entry").count(), 1, "{parts}");
+}
+
+/// TST-3, TST-4, CTRL-10: a comparison that is a value is a block that gives it, under a
+/// `let`, in a condition and in the branch that it selects. Its runs are made there.
+#[test]
+fn a_comparison_of_traces_is_a_value() {
+    let text = written(
+        "fn price(x: f64) -> f64 => x
+test values {
+    let seen = eval price(x: [1.0])
+    let close = seen =={abs: 0.5} [1.5]
+    assert close && seen != [1.5]
+    if [2.0] == eval price(x: [2.0]) { assert close }
+    assert (if close { seen == eval price(x: [1.0]) } else { false })
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let close: bool = {",
+            "test.reach(2);",
+            "let temp1: f64 = 0.5_f64;",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)], \
+             negated: false, left: false, within: Some(::hgl_test_host::Within { abs: temp1,",
+            "let temp0: bool = (close && {",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)], \
+             negated: true, left: false, within: None }))?",
+            "test.check(3, || Ok(temp0))?;",
+            "if {",
+            "let _right = test.keep::<f64>(4, None, ::hgl_test_host::Kept::Whole,",
+            "::hgl_test_host::holds(_right.expect(",
+            "let temp0: bool = (if close {",
+            "let _right = test.keep::<f64>(5, None, ::hgl_test_host::Kept::Change,",
+            "::hgl_test_host::holds(seen.compare(&_right, false, None))?",
+        ],
+    );
+}
+
+/// TST-4, TST-5. A comparison in a cell of an expectation is worked out after the run, as a
+/// statement of the test, and can make a run of its own. The cells of the trace around it
+/// keep their names and their order.
+#[test]
+fn a_comparison_is_a_cell_of_an_expectation() {
+    let text = written(
+        "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn flags(on: list<bool>) -> list<bool> => on
+test values {
+    let seen = eval price(x: [1.0])
+    assert eval echo([true]) == [(seen =={abs: 0.5} [1.5])]
+    assert eval echo([true, false]) == [twice(1) == 2, seen == eval price(x: [2.0])]
+    assert eval flags([[true]]) == [[seen == [1.0]]]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let _seen = test.keep::<bool>(2,",
+            "let cell0: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "test.reach(2);",
+            "let temp1: f64 = 0.5_f64;",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)],",
+            "})()?;",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)],",
+            "let _seen = test.keep::<bool>(3,",
+            "let cell1: bool = (|| -> ::std::result::Result<bool, ::hgl_engine::Fault> {",
+            "let cell2: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "let _right = test.keep::<f64>(3,",
+            "::hgl_test_host::holds(seen.compare(&_right, false, None))?",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell1), (1, cell2)],",
+            "let cell3: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)],",
+        ],
+    );
+}
+
+/// TST-4, CEVAL-2, RUN-4, RUN-6. What a run is given can be a comparison of recordings: a
+/// cell, an ordinary argument and a bound. The run has the test then, so nothing in it
+/// names `test`, and a run inside it is refused.
+#[test]
+fn a_comparison_is_given_to_a_run() {
+    let given = "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
+";
+    let text = written(&format!(
+        "{given}test values {{
+    let seen = eval price(x: [1.0])
+    eval echo([seen =={{abs: 0.5}} [1.5]])
+    eval gated([1], on: seen != [2.0])
+    eval{{length: if seen == [1.0] {{ 1us }} else {{ 2us }}}} passed(x: [1])
+}}
+"
+    ));
+    let held = "::hgl_test_host::holds_in_run(seen.expect(";
+    let parts = text.split_once("test.eval::<bool>(2,").unwrap().1;
+    let (cell, rest) = parts.split_once("test.eval::<i64>(3,").unwrap();
+    let (argument, bound) = rest.split_once("test.reach(4);").unwrap();
+    for part in [cell, argument, bound] {
+        assert!(part.contains(held), "{part}");
+        assert!(!part.contains("test.reach("), "{part}");
+    }
+    assert!(
+        cell.contains("Err(fault) => { wiring.fail(fault); return; }"),
+        "{cell}"
+    );
+
+    let said = refusals(&format!(
+        "{FUNCTIONS}{given}test nested {{ eval echo([eval price(x: [1.0]) == [1.0]]) }}\n"
+    ));
+    assert_eq!(
+        said,
+        [(
+            Some("RUN_GIVEN"),
+            "10: an `eval` in what another run is given".to_owned()
+        )]
+    );
+}
+
+/// TST-3, TST-4. An option can hold statements of the test. In a cell of an expectation they
+/// are written, as the test is free then. In what a run is given each is refused where it
+/// stands: an assertion in an option, in a cell, in an argument and in a bound.
+#[test]
+fn a_statement_inside_a_comparison_needs_the_test() {
+    let given = "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
+";
+    let text = written(&format!(
+        "{given}test expected {{
+    let seen = eval price(x: [1.0])
+    assert eval echo([true]) == [seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.5]]
+}}
+"
+    ));
+    in_order(
+        &text,
+        &[
+            "let _seen = test.keep::<bool>(2,",
+            "let cell0: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "let temp1: f64 = ",
+            "test.check(2, || Ok(true))?;",
+            "::hgl_test_host::holds(seen.expect(",
+            "})()?;",
+        ],
+    );
+
+    let said = refusals(&format!(
+        "{FUNCTIONS}{given}test option {{
+    let seen = eval price(x: [1.0])
+    eval echo([seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.5]])
+}}
+test cell {{
+    let seen = eval price(x: [1.0])
+    eval echo([{{
+        assert raises(\"numeric.division_by_zero\") {{ eval price(x: [1.0]) }}
+        seen == [1.0]
+    }}])
+}}
+test argument {{
+    let seen = eval price(x: [1.0])
+    eval gated([1], on: {{
+        assert true
+        seen == [1.0]
+    }})
+}}
+test bound {{
+    let seen = eval price(x: [1.0])
+    eval{{length: if seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.0] {{ 1us }} else {{ 2us }}}} passed(x: [1])
+}}
+"
+    ));
+    let refused = |line: u32| {
+        let said = format!("{line}: a statement of the test in what another run is given");
+        (Some("RUN_GIVEN"), said)
+    };
+    assert_eq!(said, [13, 20, 27, 34].map(refused));
+}
+
+/// TST-5, TST-7. With a tolerance what a dictionary holds is kept at the times of the whole
+/// cells alone, or nowhere. Where only the test knows a time it is kept at each.
+#[test]
+fn a_tolerance_keeps_no_more_than_the_cells_read() {
+    let text = written(
+        "fn booked(book: dict<i64, f64>) -> dict<i64, f64> { when { return book } }
+test changes {
+    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [delta<dict<i64, f64>>(updated: {1: 1.5})]
+}
+test whole {
+    assert [_, {1: 1.0}] !={abs: 0.5} eval booked(book: [{1: 1.0}])
+    assert eval booked(book: [0us: {1: 1.0}]) =={abs: 0.5} [0us: {1: 1.0}, 7us: {1: 2.0}]
+}
+test late {
+    let t = 1us
+    assert eval booked(book: [0us: {1: 1.0}]) =={abs: 0.5} [t: {1: 1.0}]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "pub fn changes(",
+            "::hgl_test_host::Kept::Change,",
+            "pub fn whole(",
+            "::hgl_test_host::Kept::At(&[1]),",
+            "::hgl_test_host::Kept::At(&[0, 7]),",
+            "pub fn late(",
+            "::hgl_test_host::Kept::Whole,",
+        ],
+    );
 }
 
 /// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its

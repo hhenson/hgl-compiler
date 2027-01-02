@@ -252,6 +252,10 @@ test within_a_tolerance {
     assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
     assert eval third(value: [1.0]) !={rel: 0.001} [0.33]
     assert raises("numeric.invalid_tolerance") { assert eval third(value: []) =={abs: -1.0} [] }
+    # TST-4: the comparison is a `bool`, which a `let` can bind.
+    let seen = eval third(value: [1.0])
+    let close = seen =={abs: 0.01} [0.33]
+    assert close && seen != [0.33]
 }
 
 # TST-4, CTRL-10: each branch gives a recorded trace.

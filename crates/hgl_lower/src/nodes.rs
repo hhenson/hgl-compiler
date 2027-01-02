@@ -365,6 +365,11 @@ pub fn designations(
     signature: Option<&Signature>,
     statements: &[Stmt],
 ) -> Vec<(usize, Designated, Location)> {
+    #[cfg(feature = "test_hooks")]
+    {
+        use crate::references::follow::CANDIDATE_WALKS;
+        CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
+    }
     let mut found: Vec<(usize, Designated, Location)> = Vec::new();
     walk_statement_nodes(statements, &mut |node| {
         let value = match node {
