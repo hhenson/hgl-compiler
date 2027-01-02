@@ -115,6 +115,22 @@ fn the_cheat_sheets_limits_are_as_it_says() {
         assert!(source.contains(&format!("hgl check {option} 1")));
         assert_ne!(dump(&[option, "1"]), usual, "{option}");
     }
+    // FN-17: the first request is past this, and the later one still fits.
+    let (option, total) = ("--instance-total-limit", "10");
+    assert!(source.contains(&format!("hgl check {option} {total}")));
+    let made = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-typed-bodies", sheet.as_str()], limit].concat());
+        assert_eq!(dumped.status.code(), Some(0), "{}", text(&dumped.stderr));
+        let dumped = text(&dumped.stdout);
+        ["applied_four_times", "applied"].map(|name| {
+            (dumped.lines()).any(|line| {
+                line.starts_with("--- sheet.limits concrete ")
+                    && line.contains(&format!(" `{name}` @"))
+            })
+        })
+    };
+    assert_eq!(made(&[]), [true, true]);
+    assert_eq!(made(&[option, total]), [false, true]);
     // The program has no instance near these.
     for option in ["--instance-depth-limit 512", "--instance-growth-limit 64"] {
         assert!(source.contains(&format!("hgl check {option}")));

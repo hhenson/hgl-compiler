@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     CapturedError, Cx, Dict, Failure, Fault, In, Join, Named, NodeDesc, Out, Phase, Piece, Ref,
-    Wiring, stored,
+    Wire, Wiring, stored,
 };
 
 use crate::common::branch_parts::tell;
@@ -892,29 +892,105 @@ fn an_entry_outside_is_followed_after_the_part_has_ended() {
     }
 }
 
-/// ERR-8.5, END-4. The same of a connection that the part gives back, which also loses
-/// its value, and of one that ticks as the part fails.
+/// Where the argument that a part gives straight back comes from.
+#[derive(Clone, Copy, Debug)]
+enum Given {
+    /// A node gives it.
+    Plain,
+    /// The same, and an inner part gives it on.
+    PlainTwice,
+    /// A branch around the part gives it on.
+    Selected,
+    /// Another `capture` gives on what that branch gives.
+    Captured,
+    /// A graph between that branch and the part takes it in.
+    FromFurtherOut,
+    /// An inner part gives on what that branch gives.
+    SelectedTwice,
+}
+
+/// `.value` of a part that gives `price` straight back, `twice` through an inner part, and
+/// then fails where `x` is below zero.
+fn gives_back(w: &mut Wiring, x: Wire<i64>, price: Wire<i64>, twice: bool) -> Wire<i64> {
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, mut price) = (p.outer(x), p.outer(price));
+        if twice {
+            price = p.capture(CAP, |q| q.outer(price)).value;
+        }
+        p.node::<Guard>((), (x,));
+        price
+    });
+    c.value
+}
+
+/// ERR-8.5, FN-16, END-4. An ordinary argument that the part gives straight back keeps the
+/// value held as the part ends, which a tick in that cycle still gives. One that is a
+/// reference is followed through its ticks and its losses.
 #[test]
-fn a_returned_argument_is_followed_after_the_part_has_ended() {
-    let mut w = Wiring::new();
-    let x = w.replay(vec![(0, 1), (1, -1)]);
-    let price = maybe(
-        &mut w,
-        vec![
+fn a_returned_argument_is_followed_only_through_a_reference() {
+    use Given::{Captured, FromFurtherOut, Plain, PlainTwice, Selected, SelectedTwice};
+
+    for given in [
+        Plain,
+        PlainTwice,
+        Selected,
+        Captured,
+        FromFurtherOut,
+        SelectedTwice,
+    ] {
+        let mut w = Wiring::new();
+        let x = w.replay(vec![(0, 1), (1, -1)]);
+        let on = w.replay(vec![(0, true)]);
+        let steps = vec![
             (0, Some(7)),
             (1, Some(8)),
             (2, Some(9)),
             (3, None),
             (4, Some(5)),
-        ],
-    );
+        ];
+        let mut price = maybe(&mut w, steps);
+        let plain = matches!(given, Plain | PlainTwice);
+        if !plain {
+            price = w.if_then(CAP, on, |b| b.outer(price));
+        }
+        if matches!(given, Captured) {
+            price = w.capture(CAP, |p| p.outer(price)).value;
+        }
+        let twice = matches!(given, PlainTwice | SelectedTwice);
+        let value = if matches!(given, FromFurtherOut) {
+            w.if_then(CAP, on, |b| {
+                let (x, price) = (b.outer(x), b.outer(price));
+                gives_back(b, x, price, twice)
+            })
+        } else {
+            gives_back(&mut w, x, price, twice)
+        };
+        w.result(value);
+        let expected = if plain {
+            ["7*", "8*", "8", "8", "8"]
+        } else {
+            ["7*", "8*", "9*", "-", "5*"]
+        };
+        assert_eq!(held(w), expected, "{given:?}");
+    }
+}
+
+/// ERR-8.5. A branch of the part that gives on what an inner part held of an ordinary
+/// argument observes that inner `.value`, which ends with the part.
+#[test]
+fn a_plain_argument_of_an_inner_part_is_not_followed_through_a_branch() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let on = w.replay(vec![(0, true)]);
+    let price = w.replay(vec![(0, 7), (2, 9)]);
     let c = w.capture_with_restart(CAP, false, |p| {
-        let x = p.outer(x);
+        let (x, on, price) = (p.outer(x), p.outer(on), p.outer(price));
         p.node::<Guard>((), (x,));
-        p.outer(price)
+        let inner = p.capture(CAP, |q| q.outer(price)).value;
+        p.if_then(CAP, on, |b| b.outer(inner))
     });
     w.result(c.value);
-    assert_eq!(held(w), ["7*", "8*", "9*", "-", "5*"]);
+    assert_eq!(held(w), ["7*", "7", "7"]);
 }
 
 /// ERR-8.5, CTRL-6. So is one that the last branch of a switch gave, where the selector then
@@ -1057,9 +1133,10 @@ fn a_new_part_with_a_value_takes_over() {
     assert_eq!(held(w), ["10*", "10", "11*", "20*", "20", "21*"]);
 }
 
-/// ERR-8.5, TYPE-5. Each part of a composite follows or stays by where it lies, and wakes
+/// ERR-8.5, TYPE-5. Each part of a composite follows or stays by what it observes, and wakes
 /// its own reader. It does so through a branch too, whose parts have nodes of their own,
-/// wherever the entry is selected.
+/// wherever the entry is selected. The last part is an ordinary argument, which only the
+/// branch makes a reference.
 #[test]
 fn each_part_follows_its_own_endpoint() {
     for (branch, before) in [(false, false), (true, false), (true, true)] {
@@ -1094,16 +1171,21 @@ fn each_part_follows_its_own_endpoint() {
         }
         w.result(x);
         let told = told(w);
-        let expected = ["0 5", "1 10", "2 5", "2 6", "1 11"];
+        let mut expected = vec!["0 5", "1 10", "2 5", "2 6", "1 11"];
+        if !branch {
+            expected.retain(|told| *told != "2 6");
+        }
         assert_eq!(told, expected, "branch {branch}, before {before}");
     }
 }
 
-/// ERR-8.5, MAP-10, END-3. A dictionary that the part gives back goes on with its entries.
+/// ERR-8.5, MAP-10, END-3. A dictionary that the part gives back through a reference goes
+/// on with its entries.
 #[test]
 fn a_returned_dictionary_is_followed_after_the_part_has_ended() {
     let mut w = Wiring::new();
     let x = w.replay(vec![(0, 1), (1, -1)]);
+    let on = w.replay(vec![(0, true)]);
     let book = dict(
         &mut w,
         vec![
@@ -1113,12 +1195,163 @@ fn a_returned_dictionary_is_followed_after_the_part_has_ended() {
         ],
     );
     let c = w.capture_with_restart(CAP, false, |p| {
-        let (x, book) = (p.outer(x), p.outer(book));
+        let (x, on, book) = (p.outer(x), p.outer(on), p.outer(book));
         p.node::<Guard>((), (x,));
-        book
+        p.if_then(CAP, on, |b| b.outer(book))
     });
     w.result(c.value);
     gives::<Book>(w, &["0 {1: 10, 2: 20}", "2 {3: 30}", "3 {2: 21} -1"]);
+}
+
+/// How the dictionary is given inside the captured part before an entry is selected.
+#[derive(Clone, Copy, Debug)]
+enum ChosenDict {
+    /// Selected by a branch.
+    Branch,
+    /// Selected through two nested branches.
+    NestedBranch,
+    /// Returned by a live inner capture that selected it in a branch.
+    InnerCapture,
+    /// Returned by an inner capture that already ended before the outer one fails.
+    EndedInnerCapture,
+    /// Selected by a switch whose selector then matches no case.
+    UnmatchedSwitch,
+}
+
+/// ERR-8.5, END-4, END-10, CTRL-6 (#5501). An entry of a dictionary copied by a branch or
+/// an inner capture still follows the outside entry through ticks, withdrawals and new
+/// entries of the same key.
+#[test]
+fn an_entry_of_a_chosen_dictionary_is_followed() {
+    use ChosenDict::{Branch, EndedInnerCapture, InnerCapture, NestedBranch, UnmatchedSwitch};
+
+    for way in [
+        Branch,
+        NestedBranch,
+        InnerCapture,
+        EndedInnerCapture,
+        UnmatchedSwitch,
+    ] {
+        let mut w = Wiring::new();
+        let x = w.replay(vec![(0, 1), (1, -1)]);
+        let y = w.replay(vec![(0, 1), (1, -1)]);
+        let outer_fails = if matches!(way, EndedInnerCapture) {
+            w.replay(vec![(0, 1), (2, -1)])
+        } else {
+            x
+        };
+        let on = w.replay(vec![(0, true)]);
+        let selector = w.replay(vec![(0, 1), (1, 2)]);
+        let key = w.replay(vec![(0, 1)]);
+        let mut book_steps = vec![
+            (0, vec![Set(1, 7)]),
+            (2, vec![Set(1, 9)]),
+            (3, vec![Remove(1)]),
+            (4, vec![Set(1, 5)]),
+        ];
+        if matches!(way, EndedInnerCapture) {
+            book_steps = vec![
+                (0, vec![Set(1, 7)]),
+                (3, vec![Set(1, 9)]),
+                (4, vec![Remove(1)]),
+                (5, vec![Set(1, 5)]),
+            ];
+        }
+        let book = dict(&mut w, book_steps);
+        let c = w.capture_with_restart(CAP, false, |p| {
+            let (book, key) = (p.outer(book), p.outer(key));
+            if !matches!(way, UnmatchedSwitch) {
+                let fails = p.outer(outer_fails);
+                p.node::<Guard>((), (fails,));
+            }
+            let chosen = match way {
+                Branch => {
+                    let on = p.outer(on);
+                    p.if_then(CAP, on, |b| b.outer(book))
+                }
+                NestedBranch => {
+                    let on = p.outer(on);
+                    let inner = p.if_then(CAP, on, |b| b.outer(book));
+                    p.if_then(CAP, on, |b| b.outer(inner))
+                }
+                InnerCapture | EndedInnerCapture => {
+                    let on = p.outer(on);
+                    let inner_fails = matches!(way, EndedInnerCapture).then(|| p.outer(y));
+                    p.capture_with_restart(CAP, false, |q| {
+                        if let Some(y) = inner_fails {
+                            let y = q.outer(y);
+                            q.node::<Guard>((), (y,));
+                        }
+                        let (on, book) = (q.outer(on), q.outer(book));
+                        q.if_then(CAP, on, |b| b.outer(book))
+                    })
+                    .value
+                }
+                UnmatchedSwitch => {
+                    let selector = p.outer(selector);
+                    p.switch(SWITCH, selector, |cases| {
+                        cases.case(1, |b| b.outer(book));
+                    })
+                }
+            };
+            p.select(chosen, key)
+        });
+        w.result(c.value);
+        let mut expected = vec!["7*", "7", "9*", "-", "-"];
+        if matches!(way, EndedInnerCapture) {
+            expected.insert(1, "7");
+        }
+        assert_eq!(held(w), expected, "{way:?}");
+    }
+}
+
+/// ERR-8.5, ERR-8.1, END-4, END-10 (#5501). When the outside entry leaves in the failing
+/// cycle before the branch copy runs, `.value` withdraws in that cycle and ignores a later
+/// entry of the same key.
+#[test]
+fn an_entry_of_a_chosen_dictionary_removed_in_the_failing_cycle() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let selector = w.replay(vec![(0, 1)]);
+    let key = w.replay(vec![(0, 1)]);
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 7)]),
+            (1, vec![Remove(1)]),
+            (2, vec![Set(1, 9)]),
+        ],
+    );
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, selector, book, key) = (p.outer(x), p.outer(selector), p.outer(book), p.outer(key));
+        p.node::<Guard>((), (x,));
+        // Put the branch above Guard's rank so Guard fails before the branch copies the removal.
+        let selector = p.node::<Pass>(1, (selector,));
+        let chosen = p.switch(SWITCH, selector, |cases| {
+            cases.case(1, |b| b.outer(book));
+        });
+        p.select(chosen, key)
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["7*", "-", "-"]);
+}
+
+/// ERR-8.5 (#5899, #5501). Selecting from an inner capture that returned an ordinary
+/// dictionary argument observes no outside reference, so `.value` keeps its last value.
+#[test]
+fn an_entry_of_a_plain_captured_dictionary_keeps_its_last_value() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, -1)]);
+    let key = w.replay(vec![(0, 1)]);
+    let book = dict(&mut w, vec![(0, vec![Set(1, 7)]), (2, vec![Set(1, 9)])]);
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (x, book, key) = (p.outer(x), p.outer(book), p.outer(key));
+        p.node::<Guard>((), (x,));
+        let copy = p.capture_with_restart(CAP, false, |q| q.outer(book)).value;
+        p.select(copy, key)
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["7*", "7", "7"]);
 }
 
 node! {

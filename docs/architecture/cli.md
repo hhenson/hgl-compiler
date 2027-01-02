@@ -48,7 +48,7 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   library's function gives it. Roots given on the command line are not checked.
 - Each root carries its tree: the manifest's directory, the library's name
   where it has one, and whether it is the project, a path library or a
-  fetched one (`hgl_driver::tree`). Discovery gives each source file the
+  fetched one (`hgl_inputs::tree`). Discovery gives each source file the
   tree of its root, and a target driver looks a tree up by file. A file two
   roots reach has the tree that holds it most closely. A root given on the
   command line has no tree.
@@ -67,7 +67,8 @@ See the [generic stats example](../../examples/generic-stats/README.md).
 The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `prepare`, `build`,
 `run`, and `test --target`. That crate owns the accepted target names,
 the default driver, and the compiler version text. The interface, shared
-program preparation, and reports live in `hgl_driver`. `build --clean`
+program preparation, and reports live in `hgl_driver`. Source discovery, the
+trees and progress are in `hgl_inputs`, below lowering. `build --clean`
 calls the driver's `clean` operation, which clears generated artifacts
 and rebuilds while holding the same workspace lock. The hgraph
 implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
@@ -75,7 +76,7 @@ implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
 cases, their launch and time limit (`launch`), the results file and the
 [record](runner.md#the-record-of-a-run).
 
-The integration test `target_boundary` checks filenames and contents under
+The check `cli_targets` of `hgl_source_checks` reads filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, `hgraph`, `hgl-rust` and `hgl_rust`,
 ignoring case.
 
@@ -188,7 +189,7 @@ written    native/hgraph/std/text.cpp
 
 `hgl check`, `test`, `build` and `run` show their progress on standard
 error (#1941). A phase is marked where it happens through
-`hgl_driver::progress`; the CLI's `progress` module chooses the form and
+`hgl_inputs::progress`; the CLI's `progress` module chooses the form and
 draws it. Standard output is unchanged.
 
 | Phase | Name | Counts |
@@ -308,7 +309,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function for the same parameter than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`

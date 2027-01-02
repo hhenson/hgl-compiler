@@ -67,7 +67,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 // no expression reads. Track their type matches as well (#3296).
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // CTRL-10, TST-4, TST-16: a trace choice uses the storage type of its sources.
-    ("types.rs", 42, 41),
+    // TYPE-25: the struct of a key with parts is one of the types it names.
+    ("types.rs", 42, 42),
     // TYPE-16a: recognize a delta of a template parameter in a delta property.
     ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader. TIME-1: so
@@ -76,22 +77,29 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
+    // TYPE-25: a pack can stand in the struct of a key with parts.
     // GEN-10c: a field that forwards the whole pack is recognized by its declared type.
     // GEN-2, UNIT-13: a struct constant, and a value typed by another parameter, are
     // written by the type that the template's parameter declares.
-    ("composites/layouts.rs", 113, 83),
+    ("composites/layouts.rs", 113, 84),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 26),
 ];
 
+/// What [`reads`] counts.
 #[derive(Clone, Copy)]
-enum Access {
+pub(crate) enum Access {
+    /// Paths that start at one of these names.
     Path(&'static [&'static str]),
+    /// Calls of `.typed()`.
     TypedValue,
+    /// The two assertions of `Stmt`.
     Assertion,
 }
 
-fn reads(stream: TokenStream, access: Access) -> usize {
+/// How often `stream` has `access`, in macro bodies too. Comments and literals
+/// are no such tokens.
+pub(crate) fn reads(stream: TokenStream, access: Access) -> usize {
     let tokens: Vec<_> = stream.into_iter().collect();
     let nested: usize = tokens
         .iter()
@@ -125,7 +133,7 @@ fn reads(stream: TokenStream, access: Access) -> usize {
 
 #[test]
 fn graph_form_reads_match_the_table() {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/emit");
+    let root = crate::workspace("crates/hgl_hgraph/src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
         (ASSERTIONS, Access::Assertion),

@@ -47,11 +47,12 @@
 //! one declaration are made from one call than the program's limit,
 //! [`Program::most_instances`], nor one whose generic arguments are past its
 //! limits, and a call that reaches more through those made for others is
-//! rejected (GEN-13); and the target's limits ([`CallableLimits`]) bound the copies per request and
-//! across the pass, the depth and the growth of function arguments
-//! (FN-17), so a request past them is declined with its reason
-//! ([`Monomorphised::callable_limit`]). Whether the program checks does
-//! not depend on these limits: an instance the pass makes that the
+//! rejected (GEN-13); and the caller's limits ([`CallableLimits`]) bound the
+//! copies per request and across the pass, the depth and the growth of function
+//! arguments (FN-17), so a request past them is declined with its reason
+//! ([`Monomorphised::callable_limit`]). A limit can decide whether the
+//! program checks: a run that reaches a graph with no instance, which may
+//! call a service, is refused (SVC-11). An instance the pass makes that the
 //! checks did not reports what reading it found, once at each call that
 //! makes it ([`Faults`](crate::instance_set::Faults)).
 
@@ -1612,7 +1613,11 @@ fn resolve_defaults<'a>(
 /// GEN-13: the evaluated constructor has all fields in declaration order.
 /// The parameter's specialized type supplies the struct identity when the
 /// instance reads this tuple of field values.
-fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<ConstantValue> {
+pub(crate) fn default_value(
+    program: &Program,
+    value: &Expr,
+    expected: &Type,
+) -> Option<ConstantValue> {
     use crate::constant::{Typed, fit, non_null};
 
     // TYPE-8, TYPE-14: a non-null argument can enter any without a Widen
@@ -1731,7 +1736,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     )
 }
 
-/// The target's resource limits for instancing static function arguments.
+/// The caller's resource limits for instancing static function arguments.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CallableLimits {
     /// Copied targets, statements, expressions and locals allowed in one request.

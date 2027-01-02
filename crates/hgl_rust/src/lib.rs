@@ -38,7 +38,7 @@
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
-//! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
+//! It reads no expression and no callee of the typed tree (`hgl_source_checks`).
 
 mod collections;
 mod composites;

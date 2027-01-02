@@ -1264,12 +1264,10 @@ impl OrdinaryLoop<'_> {
             return !matches!(count.value, ConstantValue::Int(0));
         }
         if matches!(self.sequence.kind, ExprKind::Range { .. }) {
-            // EXPR-16: a bound that is a local, or that an operator of the
-            // program's own gives (GEN-4a), proves no number of passes.
+            // EXPR-16: a bound that is a local proves no number of passes.
             let bounds = node
                 .iteration_domain()
-                .filter(|_| typer.bounds_answered_by_core(self.sequence))
-                .and_then(|domain| typer.range_bounds(&domain));
+                .and_then(|domain| typer.passes_over(&domain, self.sequence));
             return !matches!(bounds, Some(RangePasses::Known(passes)) if passes.is_empty());
         }
         !matches!(

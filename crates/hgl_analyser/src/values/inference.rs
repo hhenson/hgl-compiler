@@ -566,7 +566,15 @@ impl<'a> Typer<'a> {
                                 );
                                 constant.value = ConstantValue::Unknown;
                             }
-                            self.normalize_default(&default, &mut constant, &expected);
+                            let repeats =
+                                self.normalize_default(&default, &mut constant, &expected);
+                            if !repeats.is_empty() && names_parameter(declared) {
+                                for repeated in repeats {
+                                    let failure = NoDefault::Repeats(repeated);
+                                    let _ =
+                                        self.refused_default(&generic.name, &default, failure, at);
+                                }
+                            }
                             found[index] = Some(Argument::Constant(constant));
                             changed = true;
                         }
@@ -1456,7 +1464,7 @@ impl<'a> Typer<'a> {
                 rejected = true;
             }
         }
-        self.give_struct_fields(generics, &mut found);
+        faulty |= self.give_struct_fields_reporting(generics, &mut found);
         (!rejected).then_some((found, faulty))
     }
 
@@ -1495,10 +1503,16 @@ impl<'a> Typer<'a> {
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
     /// name its fields, where its parameter is of a struct type with what
     /// `found` has for the other parameters: the `s` of `<T, const s: T>`.
+    /// When `repeats` is `Some`, any EXPR-9 duplicate member or key revealed
+    /// by folding is recorded there and the offending constant becomes
+    /// [`ConstantValue::Unknown`]. When `repeats` is `None` (speculative
+    /// candidate trials), a constant with repeats is left untouched so its
+    /// entry origins survive until final reporting.
     pub(super) fn give_struct_fields(
         &self,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
+        mut repeats: Option<&mut Vec<crate::constant::Repeated>>,
     ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         for (index, generic) in generics.iter().enumerate() {
@@ -1507,20 +1521,44 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !matches!(constant.value, ConstantValue::Named { .. }) {
+            if !crate::constant::holds_name(&constant.value) {
                 continue;
             }
-            let fields = crate::constant::struct_argument(
+            let folded = crate::constant::fold_struct_argument(
                 &constant.value,
                 &generic_value_place(declared, &own, found),
                 self.env.program,
                 &self.constants,
             );
-            if let (Some(fields), Some(Argument::Constant(constant))) = (fields, &mut found[index])
+            if !folded.repeats.is_empty() {
+                if let Some(out) = repeats.as_mut() {
+                    out.extend(folded.repeats);
+                    if let Some(Argument::Constant(constant)) = &mut found[index] {
+                        constant.value = ConstantValue::Unknown;
+                    }
+                }
+            } else if let (Some(fields), Some(Argument::Constant(constant))) =
+                (folded.value, &mut found[index])
             {
                 constant.value = fields;
             }
         }
+    }
+
+    /// [`Self::give_struct_fields`], emitting any EXPR-9 repeats it found.
+    /// Returns whether any repeat was reported.
+    pub(super) fn give_struct_fields_reporting(
+        &mut self,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        let mut repeats = Vec::new();
+        self.give_struct_fields(generics, found, Some(&mut repeats));
+        if repeats.is_empty() {
+            return false;
+        }
+        self.emit_struct_repeats(&repeats);
+        true
     }
 
     /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
@@ -1548,15 +1586,19 @@ impl<'a> Typer<'a> {
         (signature, slot): (&Signature, usize),
         at: Location,
     ) {
+        let pattern = callable_value_pattern(self.env.program, signature, slot);
         if !matches!(constant.value, ConstantValue::Unevaluated)
-            || callable_value_pattern(self.env.program, signature, slot)
-                .is_some_and(|ty| inferred_value_place(signature, slot, &ty))
+            || (pattern.as_ref()).is_some_and(|ty| inferred_value_place(signature, slot, ty))
         {
             return;
         }
+        // EXPR-9: a block where a set is expected may be meant as one.
+        let meant = pattern.filter(|ty| {
+            whole(ty) && !names_parameter(ty) && crate::brackets::one_member(node, ty).is_some()
+        });
         let node = node.retain();
         let read = self.computed_constant(&node, None);
-        let Some(why) = self.not_constant(&read, node.view(), None) else {
+        let Some(why) = self.not_constant(&read, node.view(), meant.as_ref()) else {
             return;
         };
         let name = &signature.generics[slot].name;

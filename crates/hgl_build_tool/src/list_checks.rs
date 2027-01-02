@@ -1,8 +1,9 @@
-//! `check-lists`: every check of a hand-kept count or list, in one run
-//! (hgl-compiler#2694).
+//! `check-lists`: the checks of hand-kept counts and lists that are not in
+//! `hgl_source_checks`, in one run (hgl-compiler#2694).
 //!
-//! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests. The tester runs the same tests from
+//! Those that only read source files move there, where no list names them:
+//! `cargo test -p hgl_source_checks` runs them (#5594). Name each other test of a
+//! hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
 //! checks compare the analyser's layer table and release notes with the merge
 //! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
@@ -80,19 +81,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_net",
-        program: Program::Test("layers"),
-        tests: &[
-            "each_layer_names_only_those_below_it",
-            "the_table_has_every_layer",
-        ],
-    },
-    Check {
-        krate: "hgl_analyser",
-        program: Program::Test("layers"),
-        tests: &["the_analyser_matches_its_layer_table"],
-    },
-    Check {
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
         tests: &[
@@ -131,7 +119,6 @@ const STATIC: &[Check] = &[
         tests: &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
-            "file_length::workspace_crates_fit_within_limit",
             "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
             "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
@@ -139,13 +126,16 @@ const STATIC: &[Check] = &[
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::step_inputs::a_change_runs_each_rust_case_that_it_can_reach",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
-            "list_checks::step_inputs::the_changed_tests_start_for_each_program_they_read",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
+            "list_checks::step_inputs::the_steps_of_a_rust_target_change_match_main",
+            "list_checks::the_constant_reader_only_shrinks",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
@@ -220,11 +210,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_cli",
-        program: Program::Test("target_boundary"),
-        tests: &["cli_sources_do_not_name_target_dependencies"],
-    },
-    Check {
         krate: "hgl_diagnostics",
         program: Program::Test("catalogue"),
         tests: &[
@@ -241,11 +226,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_format",
-        program: Program::Test("dependencies"),
-        tests: &["the_formatter_uses_only_the_crates_below_it"],
-    },
-    Check {
-        krate: "hgl_format",
         program: Program::Test("corpus"),
         tests: &["std_keeps_its_program_at_each_width"],
     },
@@ -258,11 +238,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
-    },
-    Check {
-        krate: "hgl_hgraph",
-        program: Program::Test("graph_boundary"),
-        tests: &["graph_form_reads_match_the_table"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -326,11 +301,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_rust",
-        program: Program::Test("boundary"),
-        tests: &["no_source_reads_an_expression_or_a_callee"],
-    },
-    Check {
-        krate: "hgl_rust",
         program: Program::Test("runtime"),
         tests: &[
             "the_carried_crates_have_the_dependencies_their_manifests_name",
@@ -346,11 +316,6 @@ const STATIC: &[Check] = &[
             "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
             "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
-    },
-    Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
     },
     Check {
         krate: "hgl_analyser",
@@ -558,7 +523,6 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
         "hgl_io" => root.join("runtime/rust/io"),
-        "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }
 }
@@ -608,6 +572,73 @@ fn static_tests_are_those_of_the_one_program() {
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
     assert!(static_tests("rust-lib-hgl_engine").len() > 1);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
+}
+
+/// The files of the analyser's reader of constants from source, by path under `source`,
+/// with their lines: `constant.rs` and what is below `constant/` but for its tests. A
+/// file or directory that is gone has no entry.
+#[cfg(test)]
+fn constant_reader(source: &Path) -> Result<BTreeMap<String, u64>> {
+    let mut files = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(source) {
+        let path = entry?.into_path();
+        let file = path.strip_prefix(source)?;
+        let reader = file == Path::new("constant.rs")
+            || file.starts_with("constant") && !file.starts_with("constant/tests");
+        if reader && file.extension().is_some_and(|extension| extension == "rs") {
+            let lines = std::fs::read_to_string(&path)?.lines().count();
+            // A path's parts are joined by `/` on every host.
+            let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+            files.insert(parts.join("/"), u64::try_from(lines)?);
+        }
+    }
+    Ok(files)
+}
+
+/// Each row of `[constant_reader]` in [`LAYER_TABLE`] is exactly what its file holds. The
+/// evaluator of typed code replaces that reader, so `analyser_layers` lets a row only fall
+/// or go against the base's table (#5554).
+#[test]
+fn the_constant_reader_only_shrinks() -> Result<()> {
+    let analyser = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser");
+    let table = std::fs::read_to_string(analyser.join("layers.toml"))?;
+    let rows = analyser_layers::Summary::parse(&table)?
+        .constant_reader
+        .ok_or("layers.toml has no section `constant_reader`")?;
+    assert_eq!(
+        constant_reader(&analyser.join("src"))?,
+        rows,
+        "the lines of the constant reader (left) differ from [constant_reader] in \
+         crates/hgl_analyser/layers.toml (right): lower a row to what its file holds, remove \
+         the row of a deleted file, and put code that would raise one elsewhere (#5554)"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deleted_file_of_the_constant_reader_has_no_entry() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let source = source.path();
+    std::fs::create_dir_all(source.join("constant/tests"))?;
+    for (file, text) in [
+        ("constant.rs", "a\nb\n"),
+        ("constant_values.rs", "a\n"),
+        ("constant/parts.rs", "a\n"),
+        ("constant/tests/mod.rs", "a\n"),
+    ] {
+        std::fs::write(source.join(file), text)?;
+    }
+    let entry = |file: &str, lines| (file.to_owned(), lines);
+    let both = BTreeMap::from([entry("constant.rs", 2), entry("constant/parts.rs", 1)]);
+    assert_eq!(constant_reader(source)?, both);
+    std::fs::remove_dir_all(source.join("constant"))?;
+    assert_eq!(
+        constant_reader(source)?,
+        BTreeMap::from([entry("constant.rs", 2)])
+    );
+    std::fs::remove_file(source.join("constant.rs"))?;
+    assert_eq!(constant_reader(source)?, BTreeMap::new());
+    Ok(())
 }
 
 #[test]
@@ -783,17 +814,19 @@ fn release_paths_select_the_release_note_check() {
     }
 }
 
-/// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// An SDK case runs in one of the three lists (#4146, #4398).
+/// Each list, including the gate's runtime subset, is in byte order
 /// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let remaining = include_str!("../../hgl_cli/tests/hgraph/remaining.txt");
     let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
     for (list, text) in [
         ("gate.txt", gate),
         ("integration.txt", integration),
+        ("remaining.txt", remaining),
         ("runtime.txt", runtime),
     ] {
         let names: Vec<_> = text.lines().collect();
@@ -803,11 +836,14 @@ fn no_sdk_case_is_in_both_lists() {
             "{list}: out of order or repeated: {unsorted:?}"
         );
     }
-    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+    let mut names: Vec<_> = gate
+        .lines()
+        .chain(integration.lines())
+        .chain(remaining.lines())
+        .collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
-    assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
-    assert!(!integration.is_empty(), "integration.txt is empty");
+    assert!(twice.is_empty(), "listed twice: {twice:?}");
 }
 
 /// The name, host and step of each standalone runtime build and of its CTest.

@@ -138,11 +138,11 @@ fn with_hgl_addition(program: &str) -> Checked {
     check(&files)
 }
 
-/// GEN-4a, EXPR-16, EXPR-7: an operator that is HGL code decides what a bound
-/// or an index comes to. The compiler does not run it: the range stays as it
-/// is written, and no index is judged with the native `+` in its place.
+/// GEN-4a, GEN-8c, EXPR-16, EXPR-7: an operator that is HGL code decides what a
+/// bound comes to, and is run: `1 + 1` is one pass here. An index is not judged
+/// with the native `+` in its place.
 #[test]
-fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
+fn an_operator_that_is_hgl_code_gives_the_range_its_passes() {
     let program = concat!(
         "module m\n",
         "fn counted(x: f64) -> f64 {\n",
@@ -161,14 +161,14 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
     assert!(
         matches!(
             body(&checked, "counted").statements.as_slice(),
-            [_, Stmt::For { .. }, _]
+            [_, Stmt::Expr(_), _]
         ),
-        "the bound's own operator says how many passes there are"
+        "the one pass is composed, with the branch it selects"
     );
 }
 
-/// GEN-4a, CTRL-16, GEN-17: such a bound is not known to give no pass, so what
-/// the loop's body applies is checked, in a graph and in value code (#3924).
+/// GEN-4a, CTRL-16, GEN-17: such a bound gives the one pass of its own operator
+/// and not none, so what the loop's body applies is checked, in a graph and in value code (#3924).
 #[test]
 fn a_bound_that_is_hgl_code_leaves_out_no_struct() {
     let program = concat!(
@@ -367,15 +367,182 @@ fn the_entries_of_the_passes_are_a_written_lists() {
     );
 }
 
-/// GEN-4a, EXPR-17: nor is the size of a loop form's list taken from it.
+/// GEN-4a, EXPR-17: the size of a loop form's list is that operator's too.
 #[test]
-fn an_operator_that_is_hgl_code_gives_a_loop_form_no_size() {
+fn an_operator_that_is_hgl_code_gives_a_loop_form_its_size() {
     let checked = with_hgl_addition(concat!(
         "module m\n",
-        "fn counted(x: f64) -> list<f64, 2> => [for i in 0..<(1 + 1): x]\n",
+        "fn counted(x: f64) -> list<f64, 1> => [for i in 0..<(1 + 1): x]\n",
+        "fn folded(x: f64) -> list<f64, 2> => [for i in 0..<(1 + 1): x]\n",
     ));
-    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
-    assert_eq!(codes, ["type/list.size"], "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:38 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8c, EXPR-16, EXPR-17, CTRL-16 (#2944): an operator of the program's own
+/// on constants is a compile-time constant, whatever its body does. It gives
+/// the list its size, and each pass its constant, as a sum of core's does.
+#[test]
+fn a_bound_of_the_programs_own_operator_counts_the_passes() {
+    let own = concat!(
+        "struct S { n: i64 }\n",
+        "const A: S = S(n: 1)\n",
+        "const B: S = S(n: 3)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 {\n",
+        "    var total = 0\n",
+        "    for step in 0..<(lhs.n + rhs.n) { total += 1 }\n",
+        "    return total\n",
+        "}\n",
+    );
+    let core = "const A: i64 = 1\nconst B: i64 = 3\n";
+    for declared in [own, core] {
+        let checked = module(&format!(
+            "{declared}{}",
+            concat!(
+                "fn shifted(offset: i64) -> list<i64, 4> => [for i in 0..<(A + B): offset + i]\n",
+                "fn picked(row: tuple<i64, i64, i64, i64>) -> list<i64, 4> =>\n",
+                "    [for i in 0..<(A + B): row[i]]\n",
+                "fn first(x: i64, row: tuple<i64, str, str, str>) -> i64 {\n",
+                "    var sum = x\n",
+                "    for i in 0..<(A + B) { if i == 0 { sum = sum + row[i] } }\n",
+                "    return sum\n",
+                "}\n",
+            )
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert!(
+            !matches!(
+                body(&checked, "first").statements.as_slice(),
+                [_, Stmt::For { .. }, _]
+            ),
+            "each pass has its own branch"
+        );
+        let wrong = module(&format!(
+            "{declared}fn shifted(offset: i64) -> list<i64, 3> => [for i in 0..<(A + B): offset + i]\n"
+        ));
+        let codes: Vec<_> = wrong.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, ["type/type.mismatch"], "{}", wrong.report);
+    }
+}
+
+/// GEN-8c, UNIT-13, EXPR-17: a call that runs a loop is a constant bound too,
+/// written in the bound or held by a constant. One past the bounds of a read has
+/// no value here, and gives a list with no size.
+#[test]
+fn a_bound_that_a_loop_computes_counts_the_passes() {
+    let up_to = concat!(
+        "const fn up_to(n: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for i in 0..<n { total += i }\n",
+        "    return total\n",
+        "}\n",
+        "const N: i64 = up_to(3)\n",
+    );
+    let checked = module(&format!(
+        "{up_to}{}",
+        concat!(
+            "fn called(offset: i64) -> list<i64, 3> => [for i in 0..<up_to(3): offset + i]\n",
+            "fn named(offset: i64) -> list<i64, 3> => [for i in 0..<N: offset + i]\n",
+            "fn counted(offset: i64, const n: i64) -> list<i64> => [for i in 0..<up_to(n): offset + i]\n",
+            "fn long(offset: i64) -> list<i64> => [for i in 0..<up_to(100_000): offset + i]\n",
+        )
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-8c, EXPR-16, EXPR-17 (#2944): a closed constant bound rooted at `if`,
+/// a field read, an index or a block still evaluates its own operator or loop
+/// call. When an own operator exceeds the step budget, symbolic and named calls
+/// both give an unsized `list<i64>` without `type/list.size`.
+#[test]
+fn a_compound_constant_bound_counts_the_passes_and_an_exhausted_operator_stays_unsized() {
+    let checked = module(concat!(
+        "struct S { n: i64 }\n",
+        "struct Pair { n: i64 }\n",
+        "const A: S = S(n: 1)\n",
+        "const B: S = S(n: 3)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+        "const fn make_pair() -> Pair => Pair(n: A + B)\n",
+        "fn by_if(offset: i64) -> list<i64, 4> => [for i in 0..<(if true { A + B } else { 0 }): offset + i]\n",
+        "fn by_field(offset: i64) -> list<i64, 4> => [for i in 0..<make_pair().n: offset + i]\n",
+        "fn by_index(offset: i64) -> list<i64, 4> => [for i in 0..<[A + B][0]: offset + i]\n",
+        "fn by_block(offset: i64) -> list<i64, 4> => [for i in 0..<{ A + B }: offset + i]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let exhausted = module(concat!(
+        "struct S { n: i64 }\n",
+        "const A: S = S(n: 50_000)\n",
+        "const B: S = S(n: 50_000)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 {\n",
+        "    var total = 0\n",
+        "    for step in 0..<(lhs.n + rhs.n) { total += 1 }\n",
+        "    return total\n",
+        "}\n",
+        "fn by_symbol(offset: i64) -> list<i64> => [for i in 0..<(A + B): offset + i]\n",
+        "fn by_name(offset: i64) -> list<i64> => [for i in 0..<add_(A, B): offset + i]\n",
+    ));
+    assert!(exhausted.findings.is_empty(), "{}", exhausted.report);
+}
+
+/// CTRL-16, EXPR-7 (#2944): a range sized by an own operator or a loop call
+/// keeps its evaluated passes for list-index bounds checking even when the
+/// loop body is read once rather than unrolled per pass.
+#[test]
+fn a_list_index_in_an_evaluated_range_checks_each_pass() {
+    let own = module(concat!(
+        "struct S { n: i64 }\n",
+        "const A: S = S(n: 1)\n",
+        "const B: S = S(n: 3)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+        "fn take(xs: list<i64, 2>) -> list<i64, 4> => [for i in 0..<(A + B): xs[i]]\n",
+    ));
+    let own_codes: Vec<_> = own.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(own_codes, ["type/list.index"], "{}", own.report);
+
+    let looped = module(concat!(
+        "const fn up_to(n: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for i in 0..<n { total += i }\n",
+        "    return total\n",
+        "}\n",
+        "fn take(xs: list<i64, 2>) -> list<i64, 3> => [for i in 0..<up_to(3): xs[i]]\n",
+    ));
+    let loop_codes: Vec<_> = looped.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(loop_codes, ["type/list.index"], "{}", looped.report);
+}
+
+/// LEX-12, EXPR-16, CTRL-16 (#2944): a bound that needs the offset the run's
+/// provider finds is no compile-time constant. The graph's building counts the
+/// passes, and the name is an ordinary value, so both branches are checked.
+#[test]
+fn a_bound_that_needs_an_offset_is_counted_when_the_graph_is_built() {
+    let declared = "const N: i64 = @2026-09-03T09:30[Europe/London].hour\n";
+    let checked = module(&format!(
+        "{declared}fn shifted(offset: i64) -> list<i64> => [for i in 0..<N: offset + i]\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let wrong = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn total(price: f64) -> f64 {\n",
+            "    var sum = price\n",
+            "    for i in 0..<N { if i < 99 { sum = sum + price } else { sum = sum + \"text\" } }\n",
+            "    return sum\n",
+            "}\n",
+        )
+    ));
+    let codes: Vec<_> = wrong.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        wrong.report
+    );
 }
 
 /// CTRL-10, CTRL-16, TYPE-14: the branch that a pass selects says whether an
@@ -652,12 +819,12 @@ fn a_fault_of_a_pass_stands_at_the_size() {
 /// Constants whose values the compiler does not work out.
 const COMPUTED_SIZES: &str = "const fn length() -> duration {
     var total = 0us
-    for i in 0..<3 { total = total + 1us }
+    for i in 0..<100_000 { total = total + 1us }
     return total
 }
 const fn ticks() -> i64 {
     var total = 0
-    for i in 0..<3 { total = total + 1 }
+    for i in 0..<100_000 { total = total + 1 }
     return total
 }
 const LENGTH: duration = length()
@@ -666,7 +833,7 @@ const TICKS: i64 = ticks()
 
 /// CTRL-16, TYPE-11, UNIT-13 (#5757): a window's other size has the kind of its
 /// type where the compiler does not work its value out, here because the
-/// function that computes it has a loop.
+/// function that computes it has a loop of more steps than a read may take.
 #[test]
 fn a_computed_size_beside_one_a_pass_gives_has_the_kind_of_its_type() {
     let computed = |body: &str| module(&format!("{COMPUTED_SIZES}{body}"));

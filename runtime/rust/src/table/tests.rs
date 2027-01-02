@@ -404,6 +404,63 @@ impl Hash for Collision {
     }
 }
 
+/// `Option with key {.id}`: the whole option, one key with any of its `id`.
+#[derive(Debug, Default)]
+struct ById {
+    id: i64,
+    strike: f64,
+}
+
+impl PartialEq for ById {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for ById {}
+
+impl Hash for ById {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.id.hash(h);
+    }
+}
+
+/// TYPE-25.4,5, END-5. The value held is the one that came first, for as long
+/// as its key is there. One held before the evaluation has not gone where the
+/// evaluation takes its key out and brings it back.
+#[test]
+fn a_key_with_parts_holds_the_value_that_brought_it() {
+    let option = |strike| ById { id: 1, strike };
+    let mut t = Table::<ById>::empty();
+    let strike = |t: &Table<ById>| t.key(t.find(&option(0.0)).unwrap()).strike;
+
+    t.begin(1);
+    let at = t.enter(option(1.0)).unwrap();
+    assert_eq!(t.enter(option(2.0)).unwrap(), at);
+    assert_eq!(strike(&t), 1.0);
+    // It comes and goes within the evaluation, so the last to come is held.
+    t.leave(at);
+    t.enter(option(3.0)).unwrap();
+    assert_eq!(strike(&t), 3.0);
+    t.finish();
+
+    t.begin(2);
+    t.leave(t.find(&option(0.0)).unwrap());
+    t.enter(option(4.0)).unwrap();
+    assert_eq!(strike(&t), 3.0);
+    t.finish();
+    assert_eq!(t.changes(2).count(), 0);
+
+    // Gone for a cycle, the next value that brings the key is held.
+    t.begin(3);
+    t.leave(t.find(&option(0.0)).unwrap());
+    t.finish();
+    t.begin(4);
+    t.enter(option(5.0)).unwrap();
+    assert_eq!(strike(&t), 5.0);
+    t.finish();
+}
+
 /// Even a whole chain in one bucket moves in steps. Both the old
 /// tail and the new heads must be readable and removable throughout.
 #[test]

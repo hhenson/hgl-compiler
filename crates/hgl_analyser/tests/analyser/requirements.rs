@@ -2331,7 +2331,7 @@ fn a_part_the_caller_states_the_opposite_of_fails_in_a_direct_call() {
 #[test]
 fn a_second_application_not_told_for_a_constant_makes_no_instance() {
     let gate = concat!(
-        "const fn two<T>(x: T) -> T => x\n",
+        "# A call of more steps than a read may take.\n",
         "const C: f64 = two(2.0)\n",
         "struct Gate<T, const N: f64> requires T != i64 && N != C { value: delta<T>? }\n",
     );
@@ -2341,7 +2341,12 @@ fn a_second_application_not_told_for_a_constant_makes_no_instance() {
         ("Gate<Type, 1.0>, i64", "m.hgl:5:23"),
     ] {
         let checked = module(&format!(
-            "{gate}const fn check(value: tuple<{annotations}>) {{}}\n"
+            "{gate}const fn check(value: tuple<{annotations}>) {{}}\n\
+             const fn two(x: f64) -> f64 {{\n\
+             var last = x\n\
+             for i in 0..<100_000 {{ last = x }}\n\
+             return last\n\
+             }}\n"
         ));
         assert_eq!(
             checked.summary(),

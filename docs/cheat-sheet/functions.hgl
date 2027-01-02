@@ -189,13 +189,29 @@ test a_type_that_an_alternative_leaves {
     assert unit_lots<bool>([true, false]) == 2
 }
 
+# GEN-6, GEN-8d, GEN-3c: `U in {T, list<T>}` leaves a choice for every input, so
+# each candidate declares `U` by name and takes what the call writes.
+operator shape_lots<U, T>(lots: T) -> str requires U in {T, list<T>}
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == T => "one"
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == list<T> => "list"
+operator missed_shape<U, T>(lots: T) -> str requires U in {T, list<T>}
+# expect-error(operator, "impl.parameter")
+impl const fn missed_shape<T>(lots: T) -> str => "one"
+test a_type_that_an_input_leaves_open {
+    assert shape_lots<i64, i64>(7) == "one"
+    assert shape_lots<list<i64>, i64>(7) == "list"
+}
+
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
 struct Rated<const rate: f64> { lots: f64 }
 operator rated<N>(lots: f64) -> Rated<N>
 impl const fn rated<N>(lots: f64) -> Rated<N> => Rated<N>(lots: lots)
 test a_placed_value {
     assert rated<1>(2.5) == Rated<1.0>(lots: 2.5)
+    assert rated{N: 1}(2.5) == Rated<1.0>(lots: 2.5)
 }
+# expect-error(type, "type.mismatch")
+const fn rated_high() -> f64 => rated{N: "high"}(2.5).lots
 const fn unrated<N>() -> Rated<N>? => null
 instantiate unrated<9223372036854775807 + 1>
 # expect-error(type, "type.mismatch")
@@ -208,6 +224,35 @@ operator rated_lots<const N: T, T>() -> i64 requires T == i64
 impl const fn rated_lots<const N: T, T>() -> i64 requires T == i64 => 1
 # expect-error(type, "type.mismatch")
 instantiate rated_lots<"high">
+
+# GEN-13a, GEN-8: the value of a request has one type in all its places.
+struct Tagged<T, const tag: T> { lots: i64 }
+const fn two_tags<N>() -> tuple<Tagged<i64, N>, Tagged<f64, N>>? => null
+# expect-error(type, "type.mismatch")
+instantiate two_tags<1>
+const fn pair_tag<T, N>() -> Tagged<tuple<T, str>, N>? => null
+instantiate pair_tag<_, (1, "late")>
+# expect-error(type, "type.mismatch")
+instantiate pair_tag<_, (1, 7)>
+# EXPR-9: the place makes the brackets a set, with a warning.
+const fn desk_tags<N>() -> Tagged<set<str>, N>? => null
+instantiate desk_tags<["east"]>
+
+# GEN-7, TYPE-10: the size of a list is an `i64` where the body passes it on.
+struct Counted<const size: i64> { lots: i64 }
+struct Named<const label: str> { lots: i64 }
+const fn counted_lots<N>(lots: list<i64, N>) -> i64 {
+    let counted: Counted<N>? = null
+    return len(lots)
+}
+const fn named_lots<N>(lots: list<i64, N>) -> i64 {
+    # expect-error(type, "type.mismatch")
+    let named: Named<N>? = null
+    return len(lots)
+}
+test a_list_size_passed_on {
+    assert counted_lots([4, 5]) == 2
+}
 
 # GEN-5b, FN-15: the graph lifts only the candidate without var.
 operator advance_count<T>(value: T) -> i64
