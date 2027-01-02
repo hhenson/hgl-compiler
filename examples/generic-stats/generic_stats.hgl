@@ -62,15 +62,18 @@ test audit_batch_starts_with_the_opening_amount {
     assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
 }
 
-# FN-8, GEN-17. The check names the cells of a row. The rows have the order of its
-# inputs, also where a call writes another name first.
+# FN-8, GEN-17. The first check names the cells of a row. The rows have the order of
+# its inputs, also where a call writes another name first. The other check takes the
+# same cells under names of its own.
 operator checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>>
 
 impl const fn checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>> => []
 
@@ -78,16 +81,18 @@ const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => le
 
 const fn starts_empty<...Us{1}>(
     check: const fn(label: str, ...{Us}) -> bool,
+    other: const fn(x: str, ...{Us}) -> bool,
     rest: tuple<...Us>,
 ) -> bool {
-    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    let rows = checked_rows(check, other, amount: rest[0], label: "opening")
     return no_rows_yet(rows)
 }
 
 const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+const fn has_text(x: str, minor: i64) -> bool => x != ""
 
 test a_checked_batch_keeps_the_label_first {
-    assert starts_empty(has_amount, (150,))
+    assert starts_empty(has_amount, has_text, (150,))
 }
 
 /** What a running summary has seen so far. */

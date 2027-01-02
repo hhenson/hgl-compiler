@@ -610,11 +610,18 @@ hgl-rust: partial
   dictionary is one too, in the form of value code, and so is one of a list that grows. A
   graph reads a list in it, and an element of a list at a literal index. A test gives one and
   records it, in any order of a set or a dictionary in it (#5302).
+- A nullable struct has a leaf for its null beside its parts (`composite::nullable`), and a
+  nullable set, dictionary or growing list of scalars is that collection with a mark
+  (`collections::nullable`). A node takes, tests, reads and gives one, a branch gives one, and a
+  trace and a record have one (`nullables.hgl`, #5215).
 - A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
   scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
   its own, and lies in place in the result of a node (`composite::rolled`, #5316).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
-  that is a set or a dictionary, and an index that is no literal.
+  of an `atomic` that is a set or a dictionary, and an index that is no literal; the
+  nullable of a tuple, a fixed list or a dictionary of composites; and of any nullable
+  composite a child or a test in a graph, a lifted call over it, its `delta_value`, a
+  `delta<V?>` that a node writes, a write of a part, and one that a source gives.
 
 ## TYPE-10
 
@@ -699,12 +706,18 @@ hgl-rust: partial
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
 - Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
-  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
-  `map` splits and gives one.
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
-  unsized input of a node or a graph, and a list held in a local as a node's result.
+- A list of scalars that grows is the engine's dictionary of its positions, with its size and a
+  stamp for each (`table::endpoint::positions`). It is an input and a result of a node, a result of a
+  source, an argument and a result of a lifted call, and the result of a branch or a `capture`
+  (`lists.hgl`, #5215).
+- A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
+  past the end extends the list (IDX-7).
+- A graph passes a growing one on, a test gives and expects one (`collections::listed`), and
+  `map` splits and gives one (MAP-6, #5192).
+- Left, as a connection: an empty fixed list, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result; and a
+  growing one of anything but scalars, as an entry of a dictionary or among several results,
+  and a position of it in a graph.
 
 ## TYPE-11
 
@@ -974,7 +987,7 @@ hgl-rust: partial
   one, and a null written in a graph is published (TYPE-15, #5200).
 - A graph tests a connection of a nullable scalar or enum against null and compares two of a
   nullable scalar whole. One that lost its value reads as null (OPS-2, FN-11, #5311).
-- Left: nullable composite interfaces (#5215), `not_null` and collection key checks.
+- Left: what TYPE-9 names of nullable composites, `not_null` and collection key checks.
 
 ## TYPE-15
 
@@ -1098,6 +1111,7 @@ hgl-rust: partial
   (#5212).
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
+  A node reads and publishes one, `size_modified` too (#5215).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
   (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
@@ -1105,12 +1119,11 @@ hgl-rust: partial
   (`replay_moves`, #5307). A `T?` given to a nullable field of a change sets it, and its null
   leaves it alone. A `T?` and a `delta<T?>?` are compared as the latter (TYPE-16g, OPS-2, #5732).
   Tests: `deltas.hgl`, which hgraph is held to as well.
-  Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
-  of `size_modified`, a change of a dictionary of anything else, and one of a list that
-  grows in a node. A change of a composite is held in a local, and its properties are read,
-  only where each part is a scalar. A computed position is refused in a change that is not
-  written where it stands, and in one that lies in another change. A loss inside a part that has parts itself is not expected by a
-  trace.
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, and a
+  change of a dictionary of anything else. A change of a composite is held in a local, and
+  its properties are read, only where each part is a scalar. A computed position is refused
+  in a change that is not written where it stands, and in one that lies in another change.
+  A loss inside a part that has parts itself is not expected by a trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
   window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that

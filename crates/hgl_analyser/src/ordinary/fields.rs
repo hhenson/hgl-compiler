@@ -22,6 +22,7 @@ use super::offsets::{Even, Key, Selected, Side, Tie, tie};
 use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
 use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, structure};
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::substitution::{Specialization, substitute_within};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type};
@@ -607,9 +608,10 @@ impl<'p> Fields<'p> {
     }
 
     /// The entry of the struct `id` with `given`, read where it is new.
-    /// `None` for constants too long to tell apart.
+    /// `None` for constants too long to tell apart. That is not reported, so it
+    /// is the default bound and no limit of the program (GEN-13).
     fn entry(&mut self, id: Id, given: Vec<Argument>) -> Option<usize> {
-        let key = bounded_instance_key(id, &given, &[], &[])?;
+        let key = bounded_instance_key(&Limits::DEFAULT, id, &given, &[], &[])?;
         if let Some(&at) = self.known.get(&key) {
             return Some(at);
         }

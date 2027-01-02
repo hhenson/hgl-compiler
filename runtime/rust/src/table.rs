@@ -303,6 +303,8 @@ pub struct Table<K, E = ()> {
     invalidated: bool,
     /// Whether this evaluation invalidated an entry, so that a write asks for it.
     barred: bool,
+    /// TYPE-9. Whether the nullable that this is holds a null. It has no key then.
+    null: bool,
 }
 
 registered! {
@@ -310,6 +312,7 @@ registered! {
         Self {
             identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
             entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
+            null,
         }
     }
 }
@@ -376,6 +379,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             wrote: false,
             invalidated: false,
             barred: false,
+            null: false,
         }
     }
 
@@ -407,6 +411,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             wrote: self.wrote,
             invalidated: self.invalidated,
             barred: self.barred,
+            null: self.null,
         }
     }
 

@@ -96,10 +96,11 @@ pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
     emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
-    past_the_limit, rejected_instance, report_instance_result_uses, unmet_within,
+    rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+    past_the_limit,
 };
 use instances::{
     fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
@@ -142,8 +143,8 @@ use super::requests::{Requested, from_place};
 use crate::constant::{OutsideTuple, requirement_connective};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
+use crate::instance_set::InstanceKey;
 pub(super) use crate::instance_set::bounded_instance_key;
-use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
@@ -989,7 +990,7 @@ impl<'a> Typer<'a> {
             {
                 OutsideIndex::Visited(found) => found,
                 OutsideIndex::PastLimit(found) => {
-                    return Some(Some(past_field_types(at, &found)));
+                    return Some(Some(past_field_types(program, at, &found)));
                 }
             };
         let as_written = requirement_tuple_index(&condition, generics, &[], constants);
@@ -1354,8 +1355,7 @@ impl<'a> Typer<'a> {
             // A repeat is not reported, but is rejected all the same.
             self.record_rejected(at, callee, &generics, type_packs);
         } else {
-            let report = unmet(self.env.program, callee, at, &condition);
-            self.reject(report, callee, &generics, type_packs);
+            self.reject_unmet(at, callee, (&generics, type_packs), &condition);
         }
         true
     }
@@ -1976,7 +1976,7 @@ pub(super) const TRIAL_LIMIT: &str =
 /// GEN-13: the rejection of a call or an application at `at` that puts an
 /// index outside its tuple, `found`, where whether the quantifiers around it
 /// make a pass is past a limit.
-fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
+fn past_field_types(program: &Program, at: Location, found: &OutsideTuple) -> Diagnostic {
     error(
         Category::Type,
         codes::INSTANCE_LIMIT,
@@ -1984,7 +1984,7 @@ fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
         format!(
             "finding the struct fields that the quantifiers of this `requires` visit takes more \
              than {} instances of one struct, or one past the compiler's type-size bound",
-            crate::INSTANCES
+            program.limits.value(crate::limits::Limit::Instances)
         ),
         "GEN-13",
     )

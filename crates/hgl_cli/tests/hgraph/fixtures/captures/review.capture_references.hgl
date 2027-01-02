@@ -1,0 +1,107 @@
+module review.capture_references
+
+# ERR-7, ERR-8.5, FN-16, TIME-10 (#5710): a `capture` of a call that gives a reference.
+# As the part ends, `.value` goes on with the endpoint outside it that the reference
+# designates. Both targets run this file.
+fn fails_at_zero(x: i64) { when valid(x) { let quotient = 12 // x } }
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+
+fn offered(on: bool, price: i64) -> i64 {
+    let seen = capture(offer, on, price)
+    return seen.value
+}
+test a_part_that_goes_on { assert eval offered([true], [7, _, 8]) == [7, _, 8] }
+
+# A sink of the part fails.
+fn guarded(on: bool, price: i64, x: i64) -> i64 {
+    fails_at_zero(x)
+    return offer(on, price)
+}
+fn once(on: bool, price: i64, x: i64) -> i64 {
+    let seen = capture{restart: false}(guarded, on, price, x)
+    return seen.value
+}
+fn again(on: bool, price: i64, x: i64) -> i64 {
+    let seen = capture(guarded, on, price, x)
+    return seen.value
+}
+test a_sink_that_fails {
+    assert eval once([true], [1, _, 3, _, 5], [2, 0]) == [1, _, 3, _, 5]
+    assert eval again([true], [1, _, 3, _, 5], [2, 0, _, 3]) == [1, _, 3, 3, 5]
+}
+
+# The price ticks as the sink fails.
+test a_price_in_the_cycle_of_the_failure {
+    assert eval once([true], [1, 2, 3], [2, 0]) == [1, 2, 3]
+}
+
+# ERR-8.1: what the node designated before it failed in the same cycle stands. The ask
+# ticks for the reader as it is designated, and the bid is followed no more.
+fn quote_then_fail(side: i64, bid: i64, ask: i64) -> ref i64 {
+    inject out
+    state share: i64 = 0
+    when modified(side) && valid([]) {
+        if side == 1 { out = bid }
+        if side == 2 { out = ask }
+        share = 10 // (side - 2)
+    }
+}
+fn quoted(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(quote_then_fail, side, bid, ask)
+    return seen.value
+}
+test a_designation_in_the_cycle_of_the_failure {
+    assert eval quoted([0, 1, 2, _, _], [7, _, 8, 9, 10], [7, _, 11, 12, 13]) == [_, 7, 11, 12, 13]
+    assert eval quoted([0, 1, 2, _, _], [7, _, _, 8, _], [9, _, _, _, 10]) == [_, 7, 9, _, 10]
+}
+
+# ERR-8.5: an endpoint of the part's own ends with the part, and its value stays.
+fn copied(price: i64) -> i64 { when modified(price) { return price } }
+fn own_quote(side: i64, bid: i64, ask: i64) -> i64 => quote_then_fail(side, bid, copied(ask))
+fn own_quoted(side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(own_quote, side, bid, ask)
+    return seen.value
+}
+test a_designation_of_the_parts_own {
+    assert eval own_quoted([0, 1, 2, _, _], [7, _, _, 8, _], [9, _, _, _, 10]) == [_, 7, 9]
+}
+
+# The reference comes out of a branch, and out of another captured part.
+fn chosen(take: bool, on: bool, price: i64, x: i64) -> i64 =>
+    if take { guarded(on, price, x) } else { x }
+fn of_a_branch(take: bool, on: bool, price: i64, x: i64) -> i64 {
+    let seen = capture{restart: false}(chosen, take, on, price, x)
+    return seen.value
+}
+fn inner(on: bool, price: i64, x: i64, y: i64) -> i64 {
+    fails_at_zero(y)
+    let seen = capture{restart: false}(guarded, on, price, x)
+    return seen.value
+}
+fn of_a_part(on: bool, price: i64, x: i64, y: i64) -> i64 {
+    let seen = capture{restart: false}(inner, on, price, x, y)
+    return seen.value
+}
+test a_reference_from_further_in {
+    assert eval of_a_branch([true], [true], [1, _, 3], [2, 0]) == [1, _, 3]
+    assert eval of_a_part([true], [1, _, 2, _, 3], [2, 0], [2, _, _, 0]) == [1, _, 2, _, 3]
+}
+
+# EXPR-7: a node designates an entry of a dictionary.
+fn entry(key: str, book: dict<str, i64>) -> ref i64 { when modified(key) { return book[key] } }
+fn guarded_entry(key: str, book: dict<str, i64>, x: i64) -> i64 {
+    fails_at_zero(x)
+    return entry(key, book)
+}
+fn of_an_entry(key: str, book: dict<str, i64>, x: i64) -> i64 {
+    let seen = capture{restart: false}(guarded_entry, key, book, x)
+    return seen.value
+}
+test an_entry_that_a_node_designates {
+    assert eval of_an_entry(["a"], [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3}), delta<dict<str, i64>>(updated: {"b": 4}), delta<dict<str, i64>>(updated: {"a": 5})], [2, 0]) ==
+        [1, _, 3, _, 5]
+    # END-10: a whole value without the key ends the entry. A later one of the key is another.
+    assert eval of_an_entry(["a"], [{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], [2, 0]) == [1, _, 3]
+}
+
+# eval-run: compiler, 7 tests: a `capture` of a call that gives a reference, on both targets #5710

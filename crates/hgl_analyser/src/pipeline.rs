@@ -649,6 +649,19 @@ fn analyse_store(
     (program, keys)
 }
 
+/// Analyse one file with `limits` on the program, through body typing
+/// (`values::check`), for unit tests of per-program limits (GEN-13).
+#[cfg(test)]
+pub(crate) fn check_values_with_limits(source: &str, limits: crate::limits::Limits) -> Diagnostics {
+    let store = crate::tests::store(source);
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) = resolve_store(&store, &[&[]], &[false], None, &mut diagnostics);
+    program.limits = limits;
+    prepare_signatures(&mut program, &mut diagnostics);
+    values::check(&mut program, &mut diagnostics, None);
+    diagnostics
+}
+
 /// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.
 /// Use the ordinary signature passes and search every eligible pair.
 #[test]
