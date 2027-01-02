@@ -1,7 +1,8 @@
-//! FN-6. Sets and dictionaries in a lifted call: an argument, the result, and core's `len`
-//! and `has` of one (COLL-5). Part of `graphs::lifted`, which writes the node.
+//! FN-6. Sets, dictionaries and lists that grow in a lifted call: an argument, the result,
+//! and core's `len` and `has` of one (COLL-5). Part of `graphs::lifted`, which writes the node.
 //!
-//! A value function takes an indexed snapshot, as any value code does.
+//! A value function takes an indexed snapshot of a set or a dictionary, and the elements of a
+//! list, as any value code does.
 //! `len` and `has` read the engine's own, so that a tick costs no copy:
 //!
 //! ```text
@@ -15,7 +16,7 @@ use hgl_lower::operations::OperationId;
 use hgl_lower::wire::{Admits, Lifted};
 
 use super::{Ports, Writer};
-use crate::collections::{Entries, Keyed};
+use crate::collections::{Entries, Keyed, listed, listed_length};
 use crate::natives;
 use crate::nodes::ordinary_type;
 
@@ -38,8 +39,10 @@ impl Writer<'_> {
             let each = match keyed {
                 Keyed::Set(_) => "members",
                 Keyed::Dict(..) => "entries",
+                // `ports` reads a list after the guards, as that can fail (TIME-1).
+                Keyed::List(_) => "",
             };
-            let read = if in_place {
+            let read = if in_place || (taken == input && each.is_empty()) {
                 format!("{port}.value()")
             } else if taken == input {
                 let ty = ordinary_type(program, taken)?;
@@ -66,21 +69,22 @@ impl Writer<'_> {
     /// published whole, so that its readers find what changed (TIME-7).
     pub(super) fn lifted_result(&mut self, ty: &Type, at: Location, ports: &mut Ports) -> String {
         if let Some(keyed) = Keyed::of(ty) {
-            ports.publish = Some("replace");
+            let [replace, _] = keyed.publishes();
+            ports.publish = Some((replace, keyed.sequence()));
             return keyed.endpoint();
         }
         let program = self.lowered.program;
         if let Some(entries) = Entries::of(program, ty)
             && ordinary_type(program, ty) == Some(entries.value())
         {
-            ports.publish = Some("replace_wholes");
+            ports.publish = Some(("replace_wholes", ".into_vec()"));
             return entries.endpoint();
         }
         self.lifted_type(ty, at)
     }
 
     /// COLL-1 to COLL-3, COLL-5. A lifted `len` or `has` of a set or a dictionary that a
-    /// connection carries. `None` for any other call.
+    /// connection carries, or a `len` of a list that grows. `None` for any other call.
     pub(in crate::graphs) fn collection_question(
         &mut self,
         lifted: &Lifted,
@@ -95,16 +99,26 @@ impl Writer<'_> {
         let admit = lifted.admits.get(first.written?)?.as_ref()?;
         let held = &admit.input;
         let key = match held {
-            Type::Set(key) | Type::Dict { key, .. } => &**key,
+            Type::Set(key) | Type::Dict { key, .. } => Some(&**key),
+            ty if length && listed(ty).is_some() => None,
             _ => return None,
         };
         let (endpoint, _) = self.collection_port(0, held, admit, true)?;
-        let types: &[&Type] = if length { &[held] } else { &[held, key] };
-        let Some(ports) = self.ports_as(lifted, name, types, true) else {
+        let types: Vec<&Type> = std::iter::once(held)
+            .chain(key.filter(|_| !length))
+            .collect();
+        let Some(ports) = self.ports_as(lifted, name, &types, true) else {
             return Some(String::new());
         };
         let (result, body) = match ports.arguments.get(1) {
             Some(key) => ("bool", format!("p0.has(&{key})")),
+            None if let Some(element) = listed(held) => {
+                let length = unset_fails(&listed_length("p0", element));
+                (
+                    "i64",
+                    format!("i64::try_from({length}).unwrap_or(i64::MAX)"),
+                )
+            }
             None => (
                 "i64",
                 "i64::try_from(p0.size()).unwrap_or(i64::MAX)".to_owned(),
@@ -113,4 +127,10 @@ impl Writer<'_> {
         let call = format!("{name}:{endpoint}:{}", ports.shape);
         Some(self.adapt(ports, name, &call, lifted.at, Some(result), &body))
     }
+}
+
+/// TIME-1, GEN-21. The Rust of `read`, an `Option`, in a lifted call: one that gives nothing
+/// fails the node.
+pub(super) fn unset_fails(read: &str) -> String {
+    format!("{read}.ok_or_else(|| Fault::new(\"value.unset_read\", Self::DESC.at))?")
 }
