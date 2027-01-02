@@ -2287,7 +2287,7 @@ fn told_by_candidate<'t>(
     (given, supplied): (&[Given], &[Option<&Type>]),
     wanted: &Wanted<'_>,
     known: Vec<Option<Argument>>,
-) -> Told {
+) -> Told<'t> {
     let left_out: Vec<_> = (public.parameters.iter().zip(supplied))
         .map(|(parameter, supplied)| supplied.is_none() && parameter.pack.is_none())
         .collect();
