@@ -916,20 +916,16 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
         }
     }
 
-    // #5317, #5426: on each host a pull request builds the C++ test files that it changes.
+    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
     for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
-        // The owner's pause of 2 January 2027: a pull request compiles them, a manual run runs them.
-        for (plan, suffix, on) in [
-            (&build, "", &["pull-request", "workflow-dispatch"][..]),
-            (&tests, "-test", &["workflow-dispatch"]),
-        ] {
+        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
             let name = format!("{prefix}runtime-changed{suffix}");
             let mut steps = plan["step"].as_array().unwrap().iter();
             let step = steps.find(|s| s["name"].as_str() == Some(&name));
             let step = step.unwrap_or_else(|| panic!("the step {name}"));
             for (key, wanted) in [
                 ("platforms", &[host][..]),
-                ("on", on),
+                ("on", &["pull-request"]),
                 (
                     "paths",
                     &[
