@@ -1235,6 +1235,37 @@ impl<'a> Typer<'a> {
             .all(|local| self.flow.unrolled_range_bindings().contains(&local))
     }
 
+    /// CTRL-16, EXPR-16, GEN-8c: whether `written` is a compile-time `i64`
+    /// constant expression when every enclosing constant range's name is
+    /// treated as an `i64` parameter. Covers bounds of a nested range whose
+    /// outer constant range was not unrolled (too long, awaiting an instance,
+    /// or kept as a single loop).
+    pub(super) fn constant_range_bound(&self, written: Written<'_>) -> bool {
+        if self.flow.unrolled_range_bindings().is_empty() {
+            return false;
+        }
+        let parameter = |at| {
+            self.value_parameter(at).or_else(|| {
+                self.flow
+                    .unrolled_range_bindings()
+                    .iter()
+                    .any(|&local| self.flow.locals()[local].at == at)
+                    .then(|| INTEGER.clone())
+            })
+        };
+        self.value_scope(written, |used, scope| {
+            crate::constant::checked(
+                used,
+                Some(INTEGER),
+                &Scope {
+                    parameter: &parameter,
+                    ..*scope
+                },
+            )
+        })
+        .is_ok_and(|value| crate::constant::worked_out(&value))
+    }
+
     /// The value of a bound that the constant reader does not work out, run
     /// with the bodies its calls select. What an instance or a pass gives a
     /// name is no part of where it is written, so only a value read outside
