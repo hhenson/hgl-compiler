@@ -860,8 +860,17 @@ fn materialize_operator(
         || project_requested(&mut request, public, &supplied, &public_arguments);
     if complete || request.found.iter().all(Option::is_some) {
         // EXPR-7: an index outside its tuple rejects whatever the condition
-        // comes to, as in a call (GEN-8a.3).
-        if typer.skipped_index_rejects(at, target, (&public_arguments, &supplied)) {
+        // comes to, as in a call. Only a request that writes every generic
+        // argument is judged (GEN-8a.3); an inferred argument still makes no
+        // instance a call would refuse.
+        let outside = if complete {
+            typer.skipped_index_rejects(at, target, (&public_arguments, &supplied))
+        } else {
+            typer
+                .outside_applied_tuple(at, target, (&public_arguments, &supplied))
+                .is_some()
+        };
+        if outside {
             return Judged::default();
         }
         if refuses_instance(typer, target, &public_arguments, &supplied) {
