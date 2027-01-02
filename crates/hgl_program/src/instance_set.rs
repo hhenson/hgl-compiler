@@ -37,16 +37,9 @@ use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 
-/// How long, written out, an instance's generic arguments may grow: `S +
-/// S` in `doubled<const S: str>` doubles a string at each instance. One
-/// past it is not made, and is reported as [`crate::INSTANCES`] is.
-pub const ARGUMENTS: usize = Limits::DEFAULT.of(Limit::ArgumentText);
-
-/// How deep a type an instance's generic arguments may hold: `list<T>`
-/// in `nest<T>` nests a list in a list at each instance. One past it is
-/// not made, and is reported as [`crate::INSTANCES`] is: the instances of a
-/// type that grows so never end (GEN-13), and a type that deep is not
-/// read further.
+/// The default of [`Limit::TypeNesting`]. The analyser takes the number to
+/// bound work that is no instance's argument: nested comparison orders and
+/// rounds of equal types. [`bounded_instance_key`] reads the program's limit.
 pub const NESTING: usize = Limits::DEFAULT.of(Limit::TypeNesting);
 
 /// How deep `ty` nests one type in another: one for a type that holds
@@ -107,25 +100,35 @@ fn nesting<'t>(ty: &'t Type) -> usize {
     deepest
 }
 
-/// The generic part of an instance's identity, within the GEN-13 walk's bounds.
+/// The generic part of an instance's identity. `None` where the arguments are
+/// past a limit of the program (GEN-13): the instance is not made, and is
+/// reported as one past [`Limit::Instances`] is.
+///
+/// [`Limit::ArgumentText`] is how long they may be, written out: `S + S` in
+/// `doubled<const S: str>` doubles a string at each instance.
+/// [`Limit::TypeNesting`] is how deep a type in them may be: `list<T>` in
+/// `nest<T>` nests a list in a list at each instance, and a type that deep is
+/// not read further.
 pub fn bounded_instance_key(
+    limits: &Limits,
     callee: (usize, usize),
     generics: &[Argument],
     type_packs: &[TypePackArgument],
     answers: &[Answer],
 ) -> Option<String> {
+    let deepest = limits.of(Limit::TypeNesting);
     if generics
         .iter()
-        .any(|argument| matches!(argument, Argument::Type(ty) if nesting(ty) > NESTING))
+        .any(|argument| matches!(argument, Argument::Type(ty) if nesting(ty) > deepest))
         || type_packs
             .iter()
             .flat_map(TypePackArgument::types_with_prefix)
-            .any(|ty| nesting(ty) > NESTING)
+            .any(|ty| nesting(ty) > deepest)
     {
         return None;
     }
     let key = generic_instance_key(callee, generics, type_packs, answers);
-    (key.len() <= ARGUMENTS).then_some(key)
+    (key.len() <= limits.of(Limit::ArgumentText)).then_some(key)
 }
 
 fn generic_instance_key(
@@ -1840,6 +1843,7 @@ impl CheckedInstance {
 mod tests {
     use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
     use crate::hir::{PackKey, ReflectedInputs, TypePackArgument};
+    use crate::limits::{Limit, Limits};
     use crate::types::{Argument, Constant, ConstantValue, Type};
 
     fn named(id: (usize, usize)) -> Option<String> {
@@ -1883,7 +1887,7 @@ mod tests {
                 numbered_by_place,
                 forwarded: None,
             });
-            bounded_instance_key((0, 2), &[], &[pack], &[]).unwrap()
+            bounded_instance_key(&Limits::DEFAULT, (0, 2), &[], &[pack], &[]).unwrap()
         };
         assert_eq!(key(true), key(true));
         assert_ne!(key(true), key(false));
@@ -1899,6 +1903,35 @@ mod tests {
         let open = candidate(vec![candidate(vec![AnswerKey::Stated(0)])]);
         assert!(!open.is_whole());
         assert_eq!(open.text_with(&named), None);
+    }
+
+    /// GEN-13: the key is bounded by the limits that the program has, for an
+    /// argument and for a type of a pack.
+    #[test]
+    fn a_program_gives_its_limits_to_the_key_of_an_instance() {
+        let integer = || Type::Scalar(crate::Scalar::I64);
+        let list = || Type::List {
+            element: Box::new(integer()),
+            size: None,
+        };
+        let admits = |limits: Limits, ty: Type| {
+            let packs = [TypePackArgument::positional(0, vec![ty.clone()])];
+            let generics = [Argument::Type(ty)];
+            let program = crate::Program {
+                limits,
+                ..Default::default()
+            };
+            [
+                bounded_instance_key(&program.limits, (0, 2), &generics, &[], &[]).is_some(),
+                bounded_instance_key(&program.limits, (0, 2), &[], &packs, &[]).is_some(),
+            ]
+        };
+        let flat = Limits::DEFAULT.with(Limit::TypeNesting, 1);
+        assert_eq!(admits(flat, integer()), [true, true]);
+        assert_eq!(admits(flat, list()), [false, false]);
+        assert_eq!(admits(Limits::DEFAULT, list()), [true, true]);
+        let short = Limits::DEFAULT.with(Limit::ArgumentText, 1);
+        assert_eq!(admits(short, integer()), [false, false]);
     }
 
     /// TYPE-25.6 preserves selector identity. GEN-13 and UNIT-13 compare
@@ -1918,7 +1951,8 @@ mod tests {
                 kind: crate::types::NamedKind::Struct,
             };
             let argument = Type::Keyed(Box::new(tag), vec![selector.to_string()]);
-            bounded_instance_key((0, 2), &[Argument::Type(argument)], &[], &[]).unwrap()
+            let arguments = [Argument::Type(argument)];
+            bounded_instance_key(&Limits::DEFAULT, (0, 2), &arguments, &[], &[]).unwrap()
         };
         assert_eq!(key("2", ".id"), key("1 + 1", ".id"));
         assert_ne!(key("2", ".id"), key("2", "type"));

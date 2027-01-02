@@ -145,9 +145,8 @@ fn named_constants_supply_nullable_generic_values() {
 /// parameter, one declared after the pack among them (#2368). Such a struct
 /// has parents and is one, and passes its pack on inside a parent's own
 /// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
-/// on past its parent's own pack, or one indexed by a generic value or nested
-/// inside a type argument (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
-/// and none is held as a temporal bundle.
+/// on past its parent's own pack, or one nested inside a type argument
+/// (`Box<tuple<...Ts>>`) is still reported.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
     let emitted = emit_with(
@@ -322,44 +321,18 @@ fn a_value_and_pack_struct_supports_omission_and_nullable_atomic_list() {
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
-    let types = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/type-m.h")
-        .expect("types header")
-        .text;
-    for expected in [
+    emitted.writes(&[
         "::hglrt::member_t<k_p_, Us_p_...> value_hgl;",
         "::hglrt::nominal_struct_name<\"Nth\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
         "::hgraph::BundleArguments<::hglrt::bundle_value<Us_p_>...>",
         "Nth_hgl<k_p_, ::hglrt::list<::hgraph::Int>, Us_p_...> inner_hgl;",
         "::hglrt::nominal_struct_name<\"Led\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
-    ] {
-        assert!(
-            types.contains(expected),
-            "missing `{expected}` in:\n{types}"
-        );
-    }
-    let written: String = emitted
-        .output
-        .files
-        .iter()
-        .filter(|file| file.path.starts_with("modules/"))
-        .map(|file| file.text.as_str())
-        .collect();
-    for expected in [
         "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>,",
         "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Given_hgl<::hglrt::list<::hgraph::Int>>,",
         "::hglrt::null_or<",
         "::hglrt::never<",
         "::hglrt::testing::Dense<::std::optional<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>>, ::hglrt::nullable_delta<",
-    ] {
-        assert!(
-            written.contains(expected),
-            "missing `{expected}` in:\n{written}"
-        );
-    }
+    ]);
 }
 
 /// GEN-1a, GEN-17, TYPE-16 (#5241): a window given to a struct that has the

@@ -1335,14 +1335,13 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     bool given_ = false;
 };
 
-/// A nullable whose payload's HGL delta `DV` is not `delta_t<V>` (for example
-/// a generic struct applied to an atomic, TYPE-3, TYPE-14, TYPE-16): a null
-/// clears what was held, and a present value or delta delegates to
-/// `Writer<V, DV>`.
-template <class V, class DV>
-    requires(!publishes_whole<std::optional<V>> &&
-             !std::is_same_v<nullable_delta<V, DV>, delta_t<std::optional<V>>>)
-class Writer<std::optional<V>, nullable_delta<V, DV>> {
+/// What each cell of a trace of a nullable composite publishes (TYPE-14,
+/// TST-9): a null clears what was held, and a present value or delta
+/// delegates to the payload's own `Writer<V, DV>`. Shared by nullable
+/// collections and abstract structs (`nullable_collections.h`) and nullable
+/// applied structs whose HGL delta `DV` is not `delta_t<V>` (TYPE-3, TYPE-16).
+template <class V, class DV = delta_t<V>>
+class NullableWriter {
   public:
     using D = nullable_delta<V, DV>;
 
@@ -1383,6 +1382,11 @@ class Writer<std::optional<V>, nullable_delta<V, DV>> {
     Writer<V, DV> held_{};
     bool null_ = false;
 };
+
+template <class V, class DV>
+    requires(!publishes_whole<std::optional<V>> &&
+             !std::is_same_v<nullable_delta<V, DV>, delta_t<std::optional<V>>>)
+class Writer<std::optional<V>, nullable_delta<V, DV>> : public NullableWriter<V, DV> {};
 } // namespace detail
 
 /// The items core's `replay` is given for the dense trace `trace` of a run

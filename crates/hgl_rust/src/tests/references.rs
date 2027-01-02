@@ -156,7 +156,7 @@ fn widened(ref x: i64) -> ref i64? { when { return x } }
             "2: the `ref` input `xs` of the type `list<i64, 2>`",
             "3: a `ref` result of the type `set<i64>`",
             "4: the `ref` input `x` of the type `str?`",
-            "5: the type `list<i64>` of the input `xs`",
+            "5: a designation of a position of a list that grows",
             "6: a node with more than twelve inputs, those that it designates counted again",
             "10: a designated input beside one that is switched",
             "13: a designation of an endpoint of another type",

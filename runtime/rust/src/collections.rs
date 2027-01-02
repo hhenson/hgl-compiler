@@ -18,7 +18,7 @@ use std::hash::Hash;
 
 use crate::Outcome;
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
@@ -30,11 +30,14 @@ use crate::views::{In, Out, Time};
 mod entries;
 mod indexed;
 mod listed;
+mod nullable;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 pub use indexed::{
     Entries, Indexed, Members, dict, entry, entry_mut, get, get_result, insert_set_member, put, set,
 };
 pub use listed::{ListDelta, ListEdit, ListRecord};
+pub(crate) use nullable::nullable_text;
+pub use nullable::{NullEdit, NullRecord, Nullable, RecordOf};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -157,7 +160,7 @@ registered! {
 }
 
 impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
-    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         match self {
             Self::Whole(members) => out.replace(members.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),
@@ -166,7 +169,12 @@ impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
 }
 
 impl<K: Key, V: Stored + Clone> Publishes<Dict<K, V>> for DictEdit<K, V> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, V>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, V>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace(entries.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),

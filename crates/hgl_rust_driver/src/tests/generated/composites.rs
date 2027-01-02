@@ -3,6 +3,76 @@
 
 use super::*;
 
+/// TYPE-9, TYPE-14, TYPE-15, TIME-7, TIME-9, ERR-12, CTRL-13: a nullable set, dictionary,
+/// list and struct in a node and from a branch. The test `nullables_on_the_sdk` of `hgl_cli`
+/// holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn nullables_have_one_record_on_both_targets() {
+    matches_its_record("nullables.txt");
+}
+
+/// TYPE-9, TYPE-15, TIME-7, END-6: a nullable that is given on to a result which held another
+/// value, and when a position of a nullable list was last published, or of a null.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_nullable_is_given_on_over_another_value() {
+    let source = "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn late(on: bool, quote: Quote?) -> Quote? {
+    when {
+        if !on { return null }
+        return quote
+    }
+}
+fn own(on: bool, quote: Quote?) -> Quote? {
+    when valid(on) {
+        if !on { return Quote(bid: 1.0, ask: 2.0) }
+        return quote
+    }
+}
+# The read fails where the null stands beside a bid.
+fn bid_of(quote: Quote?) -> f64 { when valid(quote.bid) { return quote.bid } }
+fn late_bid(on: bool, quote: Quote?) -> f64 => bid_of(late(on, quote))
+fn own_bid(on: bool, quote: Quote?) -> f64 => bid_of(own(on, quote))
+fn published(row: list<i64>?) -> bool { when { return last_modified(row[0]) != null } }
+test given_on {
+    assert eval late(
+        quote: [Quote(bid: 1.0, ask: 2.0), delta<Quote?>(value: delta<Quote>(bid: 5.0))],
+        on: [false, true],
+    ) == [null, delta<Quote?>(value: delta<Quote>(bid: 5.0))]
+    assert eval late_bid(
+        quote: [Quote(bid: 1.0, ask: 2.0), delta<Quote?>(value: delta<Quote>(bid: 5.0))],
+        on: [false, true],
+    ) == [_, 5.0]
+    assert eval own(
+        quote: [delta<Quote?>(value: delta<Quote>(bid: 5.0)), null],
+        on: [false, true],
+    ) == [Quote(bid: 1.0, ask: 2.0), null]
+    assert eval own_bid(
+        quote: [delta<Quote?>(value: delta<Quote>(bid: 5.0)), null],
+        on: [false, true],
+    ) == [1.0, _]
+}
+test a_position { assert eval published([[1], null, [2]]) == [true, false, true] }
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
+/// TYPE-9, TYPE-10, TYPE-14, TIME-9: the nullable of a struct that holds a list and a nullable,
+/// written, read whole and by its parts.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_nullable_struct_holds_a_list_and_a_nullable() {
+    let source = hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/book.hgl");
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+}
+
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in

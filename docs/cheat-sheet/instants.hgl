@@ -414,6 +414,23 @@ test an_entry_of_the_result_is_asked {
     ]
 }
 
+# TIME-9, END-6: a position of a growing list was last published in the evaluation before, and
+# its own write does not move that time.
+fn at_the_time_before(price: f64) -> list<f64> {
+    inject out
+    inject clock
+    state before: datetime? = null
+    when {
+        out[0] = price
+        if last_modified(out[0]) == before { out[1] = price }
+        before = clock.evaluation_time
+    }
+}
+
+test a_position_of_the_result_is_asked {
+    assert eval at_the_time_before(price: [1.0, 2.0, _, 3.0]) == [[1.0, 1.0], [2.0, 2.0], _, [3.0, 3.0]]
+}
+
 # TIME-1, TIME-7: the ask is unset when the bid is read.
 fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
     inject out
@@ -561,6 +578,22 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         # expect-error(phase, "out.write_after_invalidate")
         out[0] = price
     }
+}
+
+# TIME-7, END-11: a position of a list that grows is written and cleared alone.
+fn placed(slot: i64, price: f64) -> list<f64> {
+    inject out
+    when {
+        if price < 0.0 { invalidate(out[slot]) } else { out[slot] = price }
+    }
+}
+test a_position_of_a_growing_list_is_written_and_cleared {
+    assert eval placed(slot: [0, 1, 0, 0], price: [1.0, 2.0, 3.0, -1.0]) == [
+        [1.0],
+        delta<list<f64>>(updated: {1: 2.0}, size_modified: 2),
+        delta<list<f64>>(updated: {0: 3.0}),
+        delta<list<f64>>(removed: {0,}),
+    ]
 }
 
 # TIME-7, CTRL-16. Each pass names an entry of its own.

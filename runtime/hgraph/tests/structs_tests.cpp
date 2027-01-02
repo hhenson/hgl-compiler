@@ -977,6 +977,18 @@ TEST_CASE("nominal_struct_name distinguishes generic value arguments and builds 
     REQUIRE(std::get<1>(items[1]).value.has_value());
     CHECK(std::get<1>(items[1]).value->value == std::optional<hglrt::list<i64>>{hglrt::list<i64>{1, 2}});
     CHECK(std::get<1>(items[1]).value->count == std::optional<i64>{3});
+
+    // TYPE-14, TST-9: nullable collections share `NullableWriter` via `NullablePublisher`.
+    using MaybeList = std::optional<hglrt::list<i64>>;
+    const auto list_items = hglrt::testing::replay_items(
+        Dense<MaybeList>{
+            hglrt::testing::Cell<MaybeList>{hglrt::testing::Whole<MaybeList>{std::nullopt}},
+            hglrt::testing::Cell<MaybeList>{hglrt::testing::Whole<MaybeList>{hglrt::list<i64>{4, 5}}},
+        },
+        start);
+    REQUIRE(list_items.size() == 2);
+    CHECK_FALSE(std::get<1>(list_items[0]).value.has_value());
+    REQUIRE(std::get<1>(list_items[1]).value.has_value());
 }
 
 // The generated code sets the HGL file and line at each publication.
