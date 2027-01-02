@@ -4103,9 +4103,15 @@ fn operand_types(
     if unfit(left) || unfit(right) {
         return None;
     }
-    let known = |read: &Typed| {
-        (read.ty.clone()).filter(|ty| !unknown(non_null(ty)) && !partly_unknown(non_null(ty)))
+    // OPS-2: the parts of a list, a tuple or a dictionary answer where its type
+    // is open at any depth ([`waits_for_selection`]).
+    let told = |ty: &Type| match non_null(ty) {
+        ty @ (Type::List { .. } | Type::Tuple(_) | Type::Dict { .. }) => {
+            !ty.any_part(&Type::is_untold, &|_| false)
+        }
+        ty => !unknown(ty) && !partly_unknown(ty),
     };
+    let known = |read: &Typed| read.ty.clone().filter(told);
     let open = |read: &Typed| (read.ty.clone()).filter(of_parameter);
     // EXPR-9: `[]` has the type of what is beside it.
     let types = match (known(left), known(right)) {
@@ -4269,6 +4275,8 @@ fn apart(
 /// an enum, waits until a candidate is selected: the program declares a
 /// `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two.
 /// Each has a value, or is given one by an instance.
+/// OPS-2: so does `==` of two lists, tuples or dictionaries where a part may
+/// have such a candidate.
 fn waits_for_selection(
     operator: BinaryOperator,
     (left, right): (&Typed, &Typed),
@@ -4293,7 +4301,30 @@ fn waits_for_selection(
         let ty = read.ty.as_ref().map(non_null)?;
         (!unknown(ty)).then(|| ty.clone())
     };
-    let ty = match (known(left), known(right)) {
+    let types = [known(left), known(right)];
+    let positional = [left, right].into_iter().zip(&types).any(|(read, ty)| {
+        matches!(
+            read.value,
+            ConstantValue::List(_) | ConstantValue::Tuple(_) | ConstantValue::Dict(..)
+        ) || matches!(
+            ty,
+            Some(Type::List { .. } | Type::Tuple(_) | Type::Dict { .. })
+        )
+    });
+    if equality && positional {
+        let values = [&left.value, &right.value];
+        // One held with its type ([`with_type`]), or that holds a struct or a
+        // named constant, waits by itself.
+        return (values.into_iter())
+            .all(|value| worked_out(value) && !has_comparison_operand(value))
+            && (values
+                .into_iter()
+                .any(|value| operator_calls::positions_may_compare(scope.program, value))
+                || (types.iter().flatten())
+                    .any(|ty| operator_calls::type_may_compare(scope.program, ty)));
+    }
+    let [left, right] = types;
+    let ty = match (left, right) {
         (Some(left), Some(right)) if left != right => return false,
         (left, right) => left.or(right),
     };
@@ -4511,7 +4542,7 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     let operator = BinaryOperator::Equal;
     let value = match equated_as_written((left, None), (right, None), scope)? {
         // OPS-12: by the candidate that the operation selects where it is
-        // written as one.
+        // written as one. Two collections of a known type are held with it.
         Ok((left, right))
             if waits_for_selection(operator, (&left, &right), scope)
                 && operand_types(operator, &left, &right, scope).is_none() =>

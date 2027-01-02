@@ -331,6 +331,7 @@ fn ordinary(on: bool, a: i64) -> bool {
 
 /// CTRL-13, RED-2. Graphs that call each other and lose a reference for two reasons settle on
 /// one of them. The reasons once took turns for ever (#5965).
+/// The target writes no ordinary `if` in a graph yet, which it says beside that.
 #[test]
 fn graphs_that_call_each_other_settle_on_one_reason() {
     let (_, said) = module(
@@ -356,7 +357,15 @@ fn all(on: bool, d: dict<str, i64>) -> i64 => sees(a(on, d, 1))
 ",
     );
     let reduced = "a `ref` input that is given what a `reduce` gives, or a side of its step";
-    assert_eq!(said, [format!("19: {reduced}")]);
+    let chosen = "an `if` in a graph";
+    assert_eq!(
+        said,
+        [
+            format!("11: {chosen}"),
+            format!("15: {chosen}"),
+            format!("19: {reduced}"),
+        ]
+    );
 }
 
 /// MAP-5, MAP-8, TIME-10. A member without an entry has no reference, and the engine would give
