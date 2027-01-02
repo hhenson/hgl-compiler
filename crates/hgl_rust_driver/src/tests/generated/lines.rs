@@ -65,6 +65,12 @@ test once {
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);
     let made = Checked::from_source(directory.path(), &format!("{copied}{rest}"));
+    // The host ends well with a failed case too, and each line is out before the case
+    // compares: so look at its own result.
+    let (_, ran) = made.run(&made.output).unwrap();
+    assert_eq!(ran.len(), 1);
+    assert!(matches!(ran[0].0, CaseOutcome::Passed), "{:?}", ran[0].0);
+
     let output = streams_of(&made, &workspace, "printed::once");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).as_ref(),

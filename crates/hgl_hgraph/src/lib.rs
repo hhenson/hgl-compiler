@@ -52,7 +52,6 @@ use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
-use hgl_lower::instances::CallableLimits;
 use provider::{Committed, Provider, ProviderFiles, no_provider};
 
 /// First line of each generated C++ source and header, also used to identify older build outputs.
@@ -61,20 +60,6 @@ pub const GENERATED_HEADER: &str =
 
 /// The name `hgl emit --target` takes for this target.
 pub const TARGET: &str = "hgraph";
-
-/// FN-17: bound copies per request and across the pass, nesting and how many
-/// deeper requests a declaration can make along one request chain.
-pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
-    size: 200_000,
-    total: 2_000_000,
-    depth: 512,
-    growth: 64,
-};
-
-/// CTRL-5: the passes of loops that return that one graph may hold. Each is
-/// a selection in the one before it, so a flat range in the source makes
-/// calls as deep as it is long.
-pub const RETURNING_PASSES: usize = 128;
 
 /// The codes of this target's own diagnostics. They are local to the
 /// compiler: the specification catalogues what source is rejected, and

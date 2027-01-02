@@ -418,6 +418,62 @@ TEST_CASE_TEMPLATE("a delta that sets no part adds no key, and makes an unset di
     CHECK(seen[2] == Seen{hglrt_test::start + 3us, true, true, Book::type{}, Delta{{}, {2}}});
 }
 
+/// The same to `out[key]` itself, as generated code assigns it.
+template <bool Staged>
+struct AssignNoPart {
+    static constexpr auto name = "test::assign_no_part";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        const auto assign = [](auto& to, i64 key, const TaggedChange& change) {
+            if (hglrt::entry_takes<decltype(hglrt::out_entry(to, key))>(hglrt::keyed_child(to, key), change)) {
+                hglrt::publish(hglrt::out_entry(to, key), change);
+            }
+        };
+        const auto write = [&](auto& to) {
+            switch (step.value()) {
+            case 0:
+            case 2:
+                assign(to, 1, TaggedChange{t::d_::Tagged{}});
+                CHECK(hglrt::fn_valid(to) == (step.value() == 2));
+                break;
+            case 1:
+                assign(to, 2, WriteNoPart<Staged>::given());
+                break;
+            case 3:
+                // The removal of a field sets nothing either.
+                assign(to, 1, TaggedChange{t::d_::Tagged{.removed_ = {hglrt::str{"tag"}}}});
+                break;
+            default: {
+                const TaggedChange missing{t::d_::Tagged{.removed_ = {hglrt::str{"missing"}}}};
+                CHECK(hglrt_test::code_raised([&] { assign(to, 1, missing); }) == hglrt::codes::no_field);
+            }
+            }
+        };
+        if constexpr (Staged) {
+            hglrt::KeyedEvaluation<decltype(out)>{out}.run(write);
+        } else {
+            write(out);
+        }
+        CHECK(out.valid() == (step.value() != 0));
+        CHECK_FALSE(out.contains(i64{1}));
+        ++evaluations;
+    }
+};
+
+TEST_CASE_TEMPLATE("an assignment of no part to an absent key writes nothing (TIME-7g)", Writer, AssignNoPart<false>,
+                   AssignNoPart<true>) {
+    using Book = hglrt::keyed_form<TaggedBook>;
+    using Delta = Book::delta_type;
+    using Seen = hglrt_keyed_test::KeyedWatcher<TaggedBook>::Record;
+    const auto seen = hglrt_keyed_test::watched<TaggedBook, Writer>(Dense<i64>{0, 1, 2, 3, 4});
+    CHECK(Writer::evaluations == 5);
+    // Step 1 alone writes: the unset dictionary stays unset before it.
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0] == Seen{hglrt_test::start + 1us, true, true, Book::type{{2, t::Tagged{20, 7, hglrt::str{"hi"}}}},
+                          Delta{{{2, WriteNoPart<false>::given()}}, {}}});
+}
+
 /// Step 1 removes the empty dictionary at key 1 and gives it again. Step 2 gives the
 /// dictionary at a new key a delta that sets no part of an entry.
 struct RestoreEmptyEntry {

@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a growing list, a window or a reference.
+- Left: a branch that takes a window or a reference.
 
 ## CTRL-3
 
@@ -595,17 +595,22 @@ hgl-rust: partial
   `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
   is one part of a node's output, that part alone is kept
   (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
+- A moving mesh reader that leaves a member with a `reduce` by a graph as its result compares with the result from
+  before the cycle (RED-2, `moving_from_a_reduction_by_a_graph_uses_its_old_result`, #5903). Left: a run fails where a
+  later walk of a cycle evaluates such a `reduce`, also for the first time in that cycle.
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).
-- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
+- A branch gives a struct, a tuple, a fixed list, or a set, a dictionary or a growing list of
+  scalars (`lists.hgl`, #5215). At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
+- A branch gives the nullable of a struct or of a collection of scalars (`nullables.hgl`, #5215).
 - Selecting a map with neither keys nor a value leaves the result invalid.
   A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
-- Left: a result that is a nullable composite, a growing list, a window or a reference.
+- Left: a result that is the nullable of a tuple or a fixed list, a window or a reference.
 
 ## CTRL-14
 
@@ -644,7 +649,7 @@ hgl-rust: partial
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a set or a dictionary among several results.
+- Left: a set, a dictionary or a growing list among several results.
 
 ## CTRL-15
 
@@ -816,7 +821,7 @@ hgraph: done
 hgl-rust: partial
 
 - A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`. Its body and its hooks can use `clock`, `logger` and `global_state`.
-- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, and a result that is a window of a duration over lists, sets or dictionaries.
+- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, no enum and no list of these, a result that is a nullable composite, and one that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 

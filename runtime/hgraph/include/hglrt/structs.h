@@ -38,6 +38,7 @@
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value_builder.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <concepts>
@@ -1299,43 +1300,82 @@ inline constexpr std::size_t part_count = [] {
     }
 }();
 
-/// Whether `property`, a delta of a value of `F`, removes a part of it at any
-/// depth (TYPE-16i).
-template <class F, class P>
-bool removes_part_within(const P& property) {
+/// Walks a delta `property` of a value of `F` through nullable, struct, tuple
+/// and list shapes, asking `Check` for the base answer at each shape.
+template <class Check, class F, class P>
+bool match_part_within([[maybe_unused]] const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return property.value.has_value() && removes_part_within<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = typename part_type<I, F>::type;
-                const auto& given = part_of<I>(property);
-                return given.has_value() && removes_part_within<Part>(*given);
-            }() || ...);
-        }(std::make_index_sequence<part_count<F>>{});
+        return property.value.has_value() ? match_part_within<Check, typename F::value_type>(*property.value)
+                                          : Check::on_null;
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (struct_change<P> || is_tuple_delta<P>::value)) {
+        if (Check::template on_bundle<F>(property)) {
+            return true;
+        }
+        if constexpr (part_count<F> == 0) {
+            return false;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return ([&] {
+                    using Part = typename part_type<I, F>::type;
+                    const auto& given = part_of<I>(property);
+                    return given.has_value() && match_part_within<Check, Part>(*given);
+                }() || ...);
+            }(std::make_index_sequence<part_count<F>>{});
+        }
+    } else if constexpr ((is_fixed_list<F>::value || (Check::walks_growing_list && is_list<F>::value)) &&
+                         is_list_delta<P>::value) {
+        return Check::template on_list<F>(property) || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return match_part_within<Check, typename F::value_type>(entry.second);
+        });
     } else {
-        return false;
+        return Check::on_leaf;
     }
 }
 
+struct RemovesPartCheck {
+    static constexpr bool on_null = false;
+    static constexpr bool on_leaf = false;
+    static constexpr bool walks_growing_list = true;
+
+    template <class F, class P>
+    static bool on_bundle(const P& property) {
+        return removes_any(property);
+    }
+    template <class F, class P>
+    static bool on_list(const P& property) {
+        return !property.removed.empty();
+    }
+};
+
+struct SetsPartCheck {
+    static constexpr bool on_null = true;
+    static constexpr bool on_leaf = true;
+    static constexpr bool walks_growing_list = false;
+
+    template <class F, class P>
+    static bool on_bundle(const P&) {
+        return part_count<F> == 0;
+    }
+    template <class F, class P>
+    static bool on_list(const P&) {
+        return std::tuple_size_v<F> == 0;
+    }
+};
+
+/// Whether `property`, a delta of a value of `F`, removes a part of it at any
+/// depth (TYPE-16, TYPE-16i).
+template <class F, class P>
+bool removes_part_within(const P& property) {
+    return match_part_within<RemovesPartCheck, F>(property);
+}
+
 /// Whether `property`, a delta of a value of `F`, sets a part of it, at any
-/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct with no field is set
-/// by its delta, as an empty collection is.
+/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct or a fixed list
+/// with no part is set by its delta, as a growing collection is.
 template <class F, class P>
 bool sets_part(const P& property) {
-    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = typename part_type<I, F>::type;
-                const auto& given = part_of<I>(property);
-                return given.has_value() && sets_part<Part>(*given);
-            }() || ...);
-        }(std::make_index_sequence<part_count<F>>{});
-    } else {
-        return true;
-    }
+    return match_part_within<SetsPartCheck, F>(property);
 }
 } // namespace detail
 
@@ -2329,6 +2369,11 @@ using window_value = typename detail::window_value<V>::type;
 /// schema name when value arguments are also present (TYPE-3, TYPE-9).
 struct type_arg_slot {};
 
+/// Expands a generic type pack into one `type_arg_slot` per pack member in a
+/// compile-time nominal struct schema name (GEN-10, TYPE-3, TYPE-9).
+template <class>
+using pack_arg_slot = type_arg_slot;
+
 /// Wraps a generic type argument for display naming (`applied_struct_name`).
 template <class T>
 struct type_arg {};
@@ -2612,15 +2657,27 @@ struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {}
 
 namespace hglrt::detail {
 /// The name of `parted`'s bundle: the struct's own in hgraph, in a namespace
-/// apart. A generic struct applied to an atomic shares its ordinary bundle, and
-/// has other forms.
+/// apart. A generic struct with type arguments or one applied to an atomic
+/// keeps its arguments in the name so distinct applications do not collide
+/// (TYPE-3, TYPE-9).
 template <class T>
 struct parted_name {
-    static constexpr std::string_view suffix{};
+    static std::string local(const hgraph::ValueTypeMetaData* own) {
+        if constexpr (requires {
+                          sizeof(type_named<T>);
+                          typename type_named<T>::type_arguments;
+                      }) {
+            return type_name<T>();
+        } else {
+            return std::string{own->bundle_local_name()};
+        }
+    }
 };
 template <class V, class D>
 struct parted_name<applied<V, D>> {
-    static constexpr std::string_view suffix{".applied"};
+    static std::string local(const hgraph::ValueTypeMetaData* own) {
+        return std::string{own->bundle_local_name()} + ".applied." + detail::member_name<V, D>();
+    }
 };
 } // namespace hglrt::detail
 
@@ -2636,7 +2693,7 @@ struct hgraph::value_schema_descriptor<hglrt::parted<T, Parents, F...>> {
         const ValueTypeMetaData* own = scalar_descriptor<T>::value_meta();
         return TypeRegistry::instance().bundle(
             "hgl.parted." + std::string{own->bundle_namespace()},
-            std::string{own->bundle_local_name()} + std::string{hglrt::detail::parted_name<T>::suffix},
+            hglrt::detail::parted_name<T>::local(own),
             {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...},
             parents::meta(), own->is_abstract_bundle());
     }

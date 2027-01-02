@@ -329,8 +329,16 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
     };
     let arms = format!("{}b{}", "if c { ".repeat(20), " } else { c }".repeat(20));
     let negated = format!("{}c || b", "!".repeat(40));
+    let alternating = |leaf: &str| {
+        format!(
+            "{}{leaf}{}",
+            "if c == c { !(".repeat(12),
+            ") } else { b }".repeat(12)
+        )
+    };
     let [deep_b, deep_c] = [true, false].map(|guard| deep(guard, &arms));
     let [negated_b, negated_c] = [false, true].map(|guard| deep(guard, &negated));
+    let [alternating_b, alternating_c] = ["b", "c"].map(|leaf| deep(true, &alternating(leaf)));
     for (candidate, counts) in [
         ("", false),
         ("eq_(lhs: i64, rhs: i64, forced: bool)", false),
@@ -473,6 +481,16 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         (deep_c.as_str(), true),
         (negated_b.as_str(), false),
         (negated_c.as_str(), true),
+        (alternating_b.as_str(), false),
+        (alternating_c.as_str(), true),
+        // GEN-3c: alternating choices through `given` exhaust the step budget
+        // without overflowing the stack.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true, const d: bool, const e: bool>(lhs: i64, rhs: i64) \
+             requires a == !(if c == c { b } else { c }) && b == !(if c == c { a } else { c }) \
+             && d == !(if c == c { a } else { e }) && e == d",
+            true,
+        ),
         // GEN-3c: an equality of tuples binds no name inside them.
         (
             "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
@@ -1156,6 +1174,59 @@ const BELOW: M = M(amount: -1, note: "a")
         let text = format!("{shared}const fn bad() -> i64 => {call}.value\n");
         assert_eq!(codes(&text), ["type/constant.failure"], "{text}");
     }
+}
+
+/// GEN-8c, OPS-12, GEN-5: a `compare_` may call an operator of the program, as
+/// it may a plain `const fn`. The value candidates are typed before the calls
+/// that need the comparison's value, so an argument for a parameter that only
+/// the candidate has, and an `expect` line, leave it known (#5867).
+#[test]
+fn a_comparison_whose_body_calls_a_programs_operator_has_a_value() {
+    let line = "\n    expect lhs.amount > 0 raises \"numeric.out_of_range\"\n";
+    for (further, given) in [("", ""), (", forced: bool = false", ", forced: true")] {
+        for line in ["", line] {
+            for (rate, holds, fails) in [(0, "M1 == M2", "M1 != M2"), (1, "M1 < M2", "M1 == M2")] {
+                let declarations = format!(
+                    r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?{further}) -> i64 => {rate}
+struct M {{ amount: i64 }}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult{line} =>
+    if rated(lhs.amount{given}) == 0 {{ .equivalent }} else {{ .less }}
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+"#
+                );
+                compare(&declarations, &[holds], &[fails]);
+            }
+        }
+    }
+}
+
+/// GEN-5, TST-1: a candidate that a test declares may take the call in the
+/// body of a `compare_`. The comparison then has no value in a test, and keeps
+/// the one it has outside.
+#[test]
+fn a_test_candidate_of_a_called_operator_leaves_a_comparison_open() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?) -> i64 => 0
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if rated(lhs.amount) == 0 { .equivalent } else { .less }
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {
+    impl const fn rated(x: i64) -> i64 => 1
+    assert told<(M1 == M2)>()
+}
+"#
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
 }
 
 /// OPS-2, ERR-9: as when the program runs, the first part that differs

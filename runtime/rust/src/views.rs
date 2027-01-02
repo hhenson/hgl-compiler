@@ -347,6 +347,9 @@ pub struct Out<'c, T> {
     /// Whether the evaluation changed only keys that have no value (MAP-10), where
     /// `changed` says no.
     pub(crate) keyed: bool,
+    /// TYPE-9, END-5. Whether a nullable collection held a null as the evaluation began, once
+    /// this one wrote to it. Each write settles against that.
+    pub(crate) was_null: Option<bool>,
     /// What is left to do as the value changes, or at the end of the evaluation.
     pub(crate) after: Option<&'c After<'c, T>>,
     /// What a reference named before the evaluation, once it was given a name in
@@ -420,6 +423,7 @@ impl<'c, T> Out<'c, T> {
             last: entry.time(),
             changed: false,
             keyed: false,
+            was_null: None,
             named: None,
         }
     }

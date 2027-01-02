@@ -547,9 +547,20 @@ struct Offers<'p> {
 }
 
 impl Offers<'_> {
+    /// Takes one step from the budget, or gives `false` where none is left.
+    fn charge(&self) -> bool {
+        let Some(left) = self.steps.get().checked_sub(1) else {
+            return false;
+        };
+        self.steps.set(left);
+        true
+    }
+
     /// Reads one more place with `read`, or gives `None` where no step is left.
     fn step<T>(&self, read: impl FnOnce() -> Option<T>) -> Option<T> {
-        self.steps.set(self.steps.get().checked_sub(1)?);
+        if !self.charge() {
+            return None;
+        }
         // `stacker` gives the thread more stack where it runs low.
         stacker::maybe_grow(RED_ZONE, STACK_GROWTH, read)
     }
@@ -698,11 +709,14 @@ impl Offers<'_> {
     /// Where a left operand, a guard or an index has a value that is not told here,
     /// any of what it decides between may do.
     fn may_have_value(&self, used: Use) -> bool {
+        self.step(|| Some(self.may_have_value_of(used)))
+            .unwrap_or(true)
+    }
+
+    /// [`Offers::may_have_value`], in a step of its own.
+    fn may_have_value_of(&self, used: Use) -> bool {
         let mut needed = vec![used];
         while let Some(used) = needed.pop() {
-            if self.step(|| Some(())).is_none() {
-                return true;
-            }
             let term = self.term(used);
             if let Term::Ref(_) = term {
                 if self.reads(used).iter().any(|name| self.open.contains(name)) {
@@ -725,6 +739,9 @@ impl Offers<'_> {
                 }
             } else {
                 needed.extend(term.uses());
+            }
+            if !needed.is_empty() && !self.charge() {
+                return true;
             }
         }
         true

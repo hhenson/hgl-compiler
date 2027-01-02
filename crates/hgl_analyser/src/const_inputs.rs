@@ -441,7 +441,7 @@ impl Program {
         given: DefaultInputs<'_>,
         parameter: &crate::Parameter,
     ) -> Result<Option<Expr>, ConstInputFault> {
-        if given.tests_view(default).is_none() {
+        if given.tests_view(self, owner, default).is_none() {
             return Ok(None);
         }
         let mut reports = Diagnostics::new();
@@ -527,6 +527,7 @@ impl Program {
             };
             let declaration = (*module, *declaration);
             let Some(key) = crate::values::bounded_instance_key(
+                &self.limits,
                 declaration,
                 callee.generics(),
                 callee.type_packs(),
@@ -565,7 +566,7 @@ impl Program {
             }
             let count = followed.entry(declaration).or_default();
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > self.most_instances() {
                 // Only the root used this traversal's full budget.
                 let (root, _, _) = &paths[0];
                 self.keep_demand(root.clone(), SelectedDemand::Read(true));
@@ -1235,6 +1236,7 @@ impl Program {
             _ => return None,
         };
         let mut key = crate::values::bounded_instance_key(
+            &self.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1820,6 +1822,7 @@ impl StoreInstances<'_> {
         };
         let entries = pack_inputs_of(self.program, callee, signature, arguments);
         let mut key = crate::values::bounded_instance_key(
+            &self.program.limits,
             declaration,
             callee.generics(),
             callee.type_packs(),
@@ -1837,7 +1840,7 @@ impl StoreInstances<'_> {
         }
         let count = self.counts.entry(declaration).or_default();
         *count += 1;
-        if *count > crate::INSTANCES || self.nodes.len() >= INPUT_BUDGET {
+        if *count > self.program.most_instances() || self.nodes.len() >= INPUT_BUDGET {
             return None;
         }
         let (taken, body) = if unit

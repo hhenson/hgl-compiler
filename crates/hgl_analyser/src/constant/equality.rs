@@ -131,8 +131,8 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             if waits_for_selection(operator, (&left, &right), scope)
                 && operand_types(operator, &left, &right, scope).is_none() =>
         {
-            let [left, right] = [left, right].map(|read| read.value.compared_operand());
-            let held = combined(operator, &left, &right);
+            let marked = [left, right].map(|read| read.value.compared_operand(None));
+            let held = combined(operator, &marked[0], &marked[1]);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
         Ok((of_left, of_right)) => {

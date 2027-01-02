@@ -570,8 +570,44 @@ impl Typer<'_> {
         let mut trials = domains.ordinary_trials(memberships);
         if trials.len() <= crate::INSTANCES {
             trials.retain(|trial| self.admits_trial(trial));
+            self.drop_impossible_arm_trials(&mut trials);
         }
         trials
+    }
+
+    /// GEN-3b.5, GEN-7c, GEN-7d: drop any trial that only survives because an
+    /// alternative of an `||` leaves another parameter or `type(N)` no type.
+    /// When every alternative is contradictory, keep the trials so a global
+    /// contradiction supplies no vacuous evidence.
+    fn drop_impossible_arm_trials<V: Borrow<Argument>>(
+        &self,
+        trials: &mut Vec<Vec<(Location, V)>>,
+    ) {
+        if trials.is_empty() {
+            return;
+        }
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
+            return;
+        };
+        if !condition
+            .operations()
+            .any(|node| matches!(node.predicate(), Some(Predicate::Or | Predicate::Not)))
+        {
+            return;
+        }
+        let expanded = condition_arms(&condition);
+        if !expanded.complete || expanded.arms.len() <= 1 {
+            return;
+        }
+        let live: Vec<_> = expanded
+            .arms
+            .iter()
+            .filter(|arm| !self.arm_contradictory(arm))
+            .collect();
+        if live.is_empty() || live.len() == expanded.arms.len() {
+            return;
+        }
+        trials.retain(|trial| live.iter().any(|arm| self.admits_trial_in(trial, arm)));
     }
 
     /// Whether the body's own `requires` leaves `trial` open. GEN-7c: a

@@ -54,22 +54,15 @@ test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
 
-# TYPE-14, GEN-17: `Own` shows the atomic that `Led` writes, so its `?` is a null.
-# hgraph has no form of the nullable `Own` (#5956).
-struct Nth<const k: i64, ...Us> { value: Us[k] }
-struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
-struct Own<T> { held: Led<0, T> }
-fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
-
-test a_null_of_a_struct_that_writes_its_atomic {
-    assert eval own_is_null(xs: [null]) == [true]
+# TYPE-14, GEN-10d, GEN-17: `Split` declares two packs; `Ps[0]` exposes the
+# given atomic, so `?` marks omission. hgraph has no form of a second struct
+# pack.
+struct Split<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
 }
+fn split_arrives(xs: Split<0, i64, atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
 
-# TYPE-14, GEN-10: `Given` shows the atomic given as its argument, so its `?` marks
-# omission. hgraph has no form of `Nth`, which has a generic value and a pack (#5988).
-struct Given<T> { held: Led<1, T> }
-fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
-
-test an_atomic_given_as_an_argument {
-    assert eval given_arrives(xs: null) == []
+test a_second_pack_gives_an_atomic {
+    assert eval split_arrives(xs: null) == []
 }
