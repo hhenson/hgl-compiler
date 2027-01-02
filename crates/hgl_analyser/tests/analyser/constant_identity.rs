@@ -2035,3 +2035,20 @@ fn a_tie_reads_the_type_of_a_default_that_the_call_leaves_out() {
         );
     }
 }
+
+/// GEN-6h.2, GEN-8d (#5940): the call that tells the types of the defaults
+/// counts toward the 64 lists of a witness. Three parameters that a condition
+/// reads fill the limit, and the search asserts that it keeps to it.
+#[test]
+fn a_tie_search_with_a_default_keeps_to_its_limit() {
+    expect(
+        concat!(
+            "operator pick<A, B, C>(x: i64) -> i64\n",
+            "impl const fn pick<A, B, C>(x: i64 = 1) -> i64 \
+             requires A == str && B == str && C == str => 1\n",
+            "impl const fn pick<A, B, C>(x: i64 = 1) -> i64 \
+             requires A == str && B == str && C == bool => 2\n",
+        ),
+        &[],
+    );
+}

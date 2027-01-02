@@ -475,7 +475,8 @@ const MAX_CONFIG_TRIALS: usize = 256;
 const MAX_DPLL_STEPS: usize = 4096;
 
 /// Maximum number of lists of written types tried for one witness (GEN-8d),
-/// the one with the operator's own parameters among them.
+/// the one with the operator's own parameters among them, and the one that
+/// writes nothing where the defaults have to be told ([`Told::probes`]).
 const MAX_WRITINGS: usize = 64;
 
 #[derive(PartialEq)]
@@ -2170,6 +2171,10 @@ fn judge_witness<'t>(
         known,
     );
     let writings = witness_writings(typer.env.program, declaration, (public, &told), candidates);
+    debug_assert!(
+        told.probes + writings.len() <= MAX_WRITINGS,
+        "GEN-6h.2: a witness asks the matcher for at most {MAX_WRITINGS} lists"
+    );
     let mut first = None;
     let mut mark = Some(mark);
     for said in &writings {
@@ -2226,6 +2231,9 @@ struct Told {
     arguments: Vec<Vec<Option<Argument>>>,
     /// The types of the inputs that the call leaves out.
     omitted: Vec<Type>,
+    /// How many calls the matcher judged to tell this. They count toward
+    /// [`MAX_WRITINGS`].
+    probes: usize,
 }
 
 /// GEN-6, GEN-8d: what the witness with the inputs `supplied` says of the
@@ -2248,11 +2256,13 @@ fn told_by_candidate<'t>(
     let mut told = Told {
         arguments: Vec::new(),
         omitted: Vec::new(),
+        probes: 0,
     };
     if by_name && left_out.contains(&true) {
         // The matcher knows the types that a default or a `requires` settles.
         let mark = typer.mark();
         let (selected, _) = typer.admitted(operator, candidates, given, wanted, None);
+        told.probes += 1;
         typer.take_back(mark, false);
         for &(module, index, signature) in candidates {
             let chosen = (selected.iter())
@@ -2406,15 +2416,16 @@ fn witness_writings(
         add_types(&mut types, parts_of(&told.omitted));
     }
     add_types(&mut types, WITNESS_SCALARS.map(Type::Scalar));
-    bounded_writings(symbolic, &constrained, &types)
+    bounded_writings(symbolic, &constrained, &types, MAX_WRITINGS - told.probes)
 }
 
 /// The list `symbolic`, and then it with each combination of `types` at the
-/// positions `constrained`: at most [`MAX_WRITINGS`] lists in all.
+/// positions `constrained`: at most `limit` lists in all.
 fn bounded_writings(
     symbolic: Vec<Option<Argument>>,
     constrained: &[usize],
     types: &[Type],
+    limit: usize,
 ) -> Vec<Vec<Option<Argument>>> {
     let mut lists = vec![symbolic.clone()];
     for &index in constrained {
@@ -2426,7 +2437,7 @@ fn bounded_writings(
                     list
                 })
             })
-            .take(MAX_WRITINGS - 1)
+            .take(limit - 1)
             .collect();
     }
     let mut writings = vec![symbolic];
@@ -3355,7 +3366,7 @@ mod tests {
     /// of which takes `types`.
     fn writings(parameters: usize, types: &[Type]) -> Vec<Vec<Option<Argument>>> {
         let constrained: Vec<_> = (0..parameters).collect();
-        bounded_writings(vec![None; parameters], &constrained, types)
+        bounded_writings(vec![None; parameters], &constrained, types, MAX_WRITINGS)
     }
 
     /// GEN-6, GEN-6h.2 (#5940): the list with the operator's own parameters
