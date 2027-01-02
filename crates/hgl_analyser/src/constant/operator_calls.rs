@@ -29,9 +29,7 @@ use crate::body::terms::{
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
-use crate::constant_terms::{
-    cardinality, constant_expression, constant_type, default_of, temporal,
-};
+use crate::constant_terms::{constant_expression, constant_type, default_of, temporal};
 use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
@@ -447,7 +445,7 @@ pub(crate) fn takes_with(
 /// entry: neither its own cardinality nor that of a type pack it takes its types
 /// from, `...Ts{1:*}`, asks for one.
 fn may_be_empty(program: &Program, (of, body): (OwnerId, &OwnerBody), pack: &Binder) -> bool {
-    let needs = |written| cardinality(body, written).0 > 0;
+    let needs = |written| walk::cardinality(body, written).0 > 0;
     let mut types = (body.declaration.generics.iter())
         .filter(|generic| generic.policy == Policy::GenericPack && needs(generic.cardinality))
         .filter_map(|generic| generic.name.as_ref());
