@@ -13,7 +13,7 @@ use hgl_source::FileId;
 
 use crate::body::terms::{Aggregate, CoreName, Head, Input, Literal, Operand, Primitive};
 use crate::body::walk::{self, own};
-use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
 use crate::constant::{
     Constants, OutsideTuple, Scope, Typed, combined, given_type, position, typed,
 };
@@ -65,10 +65,6 @@ impl<'b> At<'b> {
         self.body.term(self.used.term)
     }
 
-    fn form(self) -> WrittenForm {
-        self.body.origin(self.used.at).form
-    }
-
     fn location(self, file: FileId) -> Location {
         Location::new(file, self.body.origin(self.used.at).span)
     }
@@ -82,7 +78,7 @@ impl<'b> At<'b> {
     }
 
     fn missing(self) -> bool {
-        self.form() == WrittenForm::Missing
+        matches!(self.term(), Term::Gap { surviving } if surviving.is_empty())
     }
 }
 
@@ -109,6 +105,7 @@ pub(super) fn outside_literal_read<'k>(
         let mut search = ReadSearch {
             keys,
             budget: scope.program.limits.budget(Limit::Instances),
+            bound_depth: 0,
         };
         match search.outside_of_node(literal, &reads, scope) {
             ControlFlow::Continue(()) => LiteralReadOutcome::Inside,
@@ -123,6 +120,10 @@ pub(super) fn outside_literal_read<'k>(
 struct ReadSearch<'k> {
     keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
     budget: Budget,
+    /// Number of quantifier keys bound along the active search path. Single-key
+    /// scans are linear in the pack's own keys; the budget applies when two or
+    /// more keys combine.
+    bound_depth: usize,
 }
 
 /// Outcome of indexing an aggregate literal at one read step.
@@ -189,8 +190,13 @@ fn required_literal(at: At<'_>) -> Option<(At<'_>, Vec<At<'_>>)> {
         base = base_of(base)?;
     }
     (matches!(
-        base.form(),
-        WrittenForm::Sequence | WrittenForm::Tuple | WrittenForm::SequencePair
+        base.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(
+                Aggregate::Product | Aggregate::Sequence,
+            )),
+            ..
+        }
     ) && at.body.parents.root(at.used.term) == Some(Slot::Requires))
     .then_some((base, reads))
 }
@@ -343,7 +349,7 @@ impl<'k> ReadSearch<'k> {
 
     /// Runs `check` with each combination of values for `choices` added to
     /// `scope`, stopping at the first [`ReadStop`] or once `self.budget` is
-    /// spent (GEN-13).
+    /// spent when two or more quantifier keys combine (GEN-13).
     fn with_bound_keys(
         &mut self,
         scope: &Scope,
@@ -352,11 +358,13 @@ impl<'k> ReadSearch<'k> {
         check: &mut dyn FnMut(&mut Self, &Scope<'_>) -> ControlFlow<ReadStop>,
     ) -> ControlFlow<ReadStop> {
         let Some(((at, values), rest)) = choices.split_first() else {
-            if self.budget.spend(1).is_err() {
+            if self.bound_depth > 1 && self.budget.spend(1).is_err() {
                 return ControlFlow::Break(ReadStop::PastLimit(limit_at));
             }
             return check(self, scope);
         };
+        self.bound_depth += 1;
+        let mut outcome = ControlFlow::Continue(());
         for value in *values {
             let mut arguments = scope.arguments.to_vec();
             arguments.push((*at, value));
@@ -372,9 +380,13 @@ impl<'k> ReadSearch<'k> {
                 arguments: &arguments,
                 ..*scope
             };
-            self.with_bound_keys(&next, rest, limit_at, check)?;
+            if let ControlFlow::Break(stop) = self.with_bound_keys(&next, rest, limit_at, check) {
+                outcome = ControlFlow::Break(stop);
+                break;
+            }
         }
-        ControlFlow::Continue(())
+        self.bound_depth -= 1;
+        outcome
     }
 
     /// True where a list literal `node` inside an index expression can select
