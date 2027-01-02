@@ -7,10 +7,18 @@
 
 use super::{Dict, HELD, Store};
 use crate::collections::ListDelta;
+use crate::error::CapturedError;
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::table::WAS_HELD;
+use crate::types::Str;
 use crate::views::{In, News, Out, Time};
+
+/// ERR-1. Growing past the table's slot limit fails cleanly without allocating gaps or
+/// panicking; the specification has no execution code for this limit.
+fn table_slot_limit(at: Place) -> Fault {
+    CapturedError::made(Str::from("the list exceeds the table slot limit"), None).raised_at(at)
+}
 
 impl<V: Stored> Dict<i64, V> {
     /// How many positions it has, with those that have no value (TIME-1).
@@ -53,7 +61,14 @@ impl<V: Stored> Out<'_, Dict<i64, V>> {
     /// Publishes the list of these elements, each of them also where it has the value it
     /// had (TIME-7).
     pub fn replace_positions(&mut self, elements: Vec<V>, at: Place) -> Result<(), Fault> {
-        self.replace((0..).zip(elements).collect(), at)?;
+        let entries: Vec<_> = (0_i64..).zip(elements).collect();
+        self.admit(entries.iter().map(|(key, _)| key), at)?;
+        let size = self.stored().length();
+        let after = i64::try_from(entries.len()).unwrap_or(i64::MAX);
+        if !self.edit().table.can_grow_positions(size, after) {
+            return Err(table_slot_limit(at));
+        }
+        self.replace(entries, at)?;
         // A tail that goes can have had no value.
         self.settle_positions();
         Ok(())
@@ -92,25 +107,32 @@ impl<V: Stored> Out<'_, Dict<i64, V>> {
     }
 
     /// Publishes a change of a list (TYPE-16d to TYPE-16h). It fails at `at`, before any
-    /// write, for a position that the list cannot have.
+    /// write, for a position that the list cannot have or a size past the table's slot
+    /// capacity.
     pub fn apply_positions(&mut self, delta: ListDelta<V>, at: Place) -> Result<(), Fault> {
         let size = self.stored().length();
         let last = delta.updated.iter().map(|(position, _)| *position).max();
-        let size_after = match delta.size_modified {
+        let size_after: i128 = match delta.size_modified {
             // A count to reduce it by.
-            Some(less @ ..0) => size.saturating_add(less).max(0),
-            Some(size) => size,
-            None => last.map_or(size, |last| size.max(last.saturating_add(1))),
+            Some(less @ ..0) => i128::from(size.saturating_add(less).max(0)),
+            Some(size) => i128::from(size),
+            None => last.map_or(i128::from(size), |last| {
+                i128::from(size).max(i128::from(last) + 1)
+            }),
         };
         let updated = delta.updated.iter().map(|(position, _)| position);
         let outside = updated
             .clone()
-            .any(|position| !(0..size_after).contains(position));
+            .any(|position| !(0..size_after).contains(&i128::from(*position)));
         if outside || delta.removed.iter().any(|position| *position < 0) {
             return Err(Fault::new("value.index_out_of_range", at));
         }
         self.admit(updated, at)?;
         let dict = self.edit();
+        let size_after = i64::try_from(size_after)
+            .ok()
+            .filter(|&after| dict.table.can_grow_positions(size, after))
+            .ok_or_else(|| table_slot_limit(at))?;
         dict.table.wrote = true;
         for position in &delta.removed {
             if let Some(slot) = dict.table.find(position)
@@ -190,5 +212,118 @@ impl<'c, V: Stored> In<'c, Dict<i64, V>> {
             removed,
             size_modified: (before != size).then_some(size),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Stamped;
+    use crate::outer::LEFT;
+    use crate::views::Evaluation;
+
+    const AT: Place = Place {
+        file: "m.hgl",
+        line: 1,
+    };
+
+    /// ERR-1, TYPE-16e, TYPE-16f: writing past the table's slot limit fails before
+    /// allocating gap entries or panicking, leaving the list unchanged.
+    #[test]
+    fn a_write_past_the_table_slot_limit_fails_without_allocating_gaps() {
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        for index in [i64::from(u32::MAX), i64::from(LEFT), i64::MAX] {
+            let err = Evaluation::new(&mut list, 1)
+                .put_position(index, 7, AT)
+                .unwrap_err();
+            assert_eq!((err.reported_code(), err.at), (None, AT));
+            assert!(!In::new(&list, 1).valid());
+            assert_eq!(list.inside().slots().count(), 0);
+        }
+        let grow = ListDelta {
+            size_modified: Some(i64::from(u32::MAX) + 1),
+            ..ListDelta::default()
+        };
+        let err = Evaluation::new(&mut list, 2)
+            .apply_positions(grow, AT)
+            .unwrap_err();
+        assert_eq!((err.reported_code(), err.at), (None, AT));
+        assert_eq!(list.inside().slots().count(), 0);
+
+        // An existing list stays intact after a refused growth, while bounds and
+        // invalidation checks still run first.
+        Evaluation::new(&mut list, 3)
+            .put_position(0, 10, AT)
+            .unwrap();
+        let err = Evaluation::new(&mut list, 4)
+            .put_position(i64::from(u32::MAX), 7, AT)
+            .unwrap_err();
+        assert_eq!(err.reported_code(), None);
+        assert_eq!(
+            In::new(&list, 4).value().unwrap().listed(None),
+            Some(vec![10])
+        );
+        assert!(!In::new(&list, 4).modified());
+
+        let contradicted = ListDelta {
+            updated: vec![(i64::from(u32::MAX), 7)],
+            size_modified: Some(0),
+            ..ListDelta::default()
+        };
+        let err = Evaluation::new(&mut list, 5)
+            .apply_positions(contradicted, AT)
+            .unwrap_err();
+        assert_eq!(err.reported_code(), Some("value.index_out_of_range"));
+
+        let mut out = Evaluation::new(&mut list, 6);
+        out.invalidate();
+        let err = out.put_position(i64::from(u32::MAX), 7, AT).unwrap_err();
+        assert_eq!(err.reported_code(), Some("value.write_after_invalidate"));
+    }
+
+    /// END-10: retired slots reduce remaining slot capacity, while non-retired slots
+    /// dropped in the same cycle can still be reused.
+    #[test]
+    fn retired_slots_count_against_list_growth_capacity() {
+        let _slots = crate::trial::allow_slots(3);
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        Evaluation::new(&mut list, 1)
+            .replace_positions(vec![1, 2, 3], AT)
+            .unwrap();
+        // Same-cycle shrink and regrow reuses the non-retired slots.
+        {
+            let mut out = Evaluation::new(&mut list, 2);
+            let shrink = ListDelta {
+                size_modified: Some(0),
+                ..ListDelta::default()
+            };
+            out.apply_positions(shrink, AT).unwrap();
+            let regrow = ListDelta {
+                size_modified: Some(3),
+                updated: vec![(2, 9)],
+                ..ListDelta::default()
+            };
+            out.apply_positions(regrow, AT).unwrap();
+        }
+        assert_eq!(In::new(&list, 2).at_position(2).value(), Some(&9));
+
+        // With 1 retired slot out of 3, only 2 positions fit.
+        let _generations = crate::trial::allow_generations(0);
+        let mut retired = Stamped::never(Dict::<i64, i64>::default());
+        Evaluation::new(&mut retired, 1)
+            .replace_positions(vec![1], AT)
+            .unwrap();
+        Evaluation::new(&mut retired, 2)
+            .replace_positions(vec![], AT)
+            .unwrap();
+        let err = Evaluation::new(&mut retired, 3)
+            .put_position(2, 7, AT)
+            .unwrap_err();
+        assert_eq!(err.reported_code(), None);
+        assert_eq!(retired.inside().slots().count(), 1);
+        Evaluation::new(&mut retired, 3)
+            .put_position(1, 7, AT)
+            .unwrap();
+        assert_eq!(In::new(&retired, 3).at_position(1).value(), Some(&7));
     }
 }

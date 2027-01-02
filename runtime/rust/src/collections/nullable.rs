@@ -44,27 +44,32 @@ impl<T: Nullable> Out<'_, T> {
 
     /// Does the write of a V or of its change. After a null that is one of a V with no
     /// value. An empty V is a tick where the evaluation began with a null, however often it
-    /// is written, and is none where it began with an empty V (END-5).
+    /// is written, and is none where it began with an empty V (END-5). A change that leaves
+    /// V with no value, such as growing a list with empty slots alone, keeps the held null
+    /// (TIME-7, TIME-9).
     pub fn publish_present(
         &mut self,
         write: impl FnOnce(&mut Self) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         self.note_null();
-        let null = self.stored().is_null();
+        let null = self.valid() && self.stored().is_null();
+        let saved = self.snapshot_publication();
         if null {
             T::mark(self, false);
         }
         let written = write(self);
-        // ERR-5. A write that is refused has changed nothing, so the null still stands.
-        if written.is_err() && null {
+        // ERR-5, TIME-7, TIME-9. A write that is refused has changed nothing, and one that
+        // leaves V with no value keeps the held null.
+        if null && (written.is_err() || !self.valid()) {
             T::mark(self, true);
+            self.restore_publication(saved);
         }
         written
     }
 
     /// Keeps what it held as the evaluation began.
     fn note_null(&mut self) {
-        let null = self.stored().is_null();
+        let null = self.valid() && self.stored().is_null();
         self.was_null.get_or_insert(null);
     }
 
@@ -371,5 +376,60 @@ mod tests {
         drop(out);
         let view = In::new(&list, 2);
         assert_eq!((view.modified(), view.null()), (true, Some(true)));
+    }
+
+    /// TIME-7, TIME-9, TYPE-16: growing a nullable list with empty slots alone leaves V with
+    /// no value and keeps the published null; resizing to zero publishes a valid empty list.
+    #[test]
+    fn growing_a_nullable_list_with_gaps_keeps_null() {
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        let resize = |size| {
+            NullEdit::Held(ListEdit::Delta(ListDelta {
+                size_modified: Some(size),
+                ..ListDelta::default()
+            }))
+        };
+        assert_eq!(
+            cycle::<ListRecord<i64>, _>(&mut list, 1, &NullEdit::Null),
+            "delta<list<i64>?>(), holding null"
+        );
+        // Growing to 1 empty slot keeps the held null with no tick.
+        assert_eq!(cycle::<ListRecord<i64>, _>(&mut list, 2, &resize(1)), "");
+        let view = In::new(&list, 3);
+        assert!(view.valid());
+        assert!(view.all_valid());
+        assert_eq!(view.null(), Some(true));
+        // An empty delta while every slot is still empty keeps the null too.
+        let empty = NullEdit::Held(ListEdit::Delta(ListDelta::default()));
+        assert_eq!(cycle::<ListRecord<i64>, _>(&mut list, 4, &empty), "");
+        assert_eq!(In::new(&list, 4).null(), Some(true));
+        // Shrinking to 0 publishes a valid empty list and drops the null mark.
+        assert_eq!(
+            cycle::<ListRecord<i64>, _>(&mut list, 5, &resize(0)),
+            "delta<list<i64>?>(value: delta<list<i64>>(removed: {0,}, size_modified: 0)), \
+             holding []"
+        );
+        assert_eq!(In::new(&list, 5).null(), Some(false));
+        // Resizing directly from null to zero also publishes a valid empty list.
+        let mut zeroed = Stamped::never(Dict::<i64, i64>::default());
+        cycle::<ListRecord<i64>, _>(&mut zeroed, 1, &NullEdit::Null);
+        assert_eq!(
+            cycle::<ListRecord<i64>, _>(&mut zeroed, 2, &resize(0)),
+            "delta<list<i64>?>(value: delta<list<i64>>()), holding []"
+        );
+        assert_eq!(In::new(&zeroed, 2).null(), Some(false));
+        // Within one evaluation, null followed by gap-only growth still ticks with null.
+        let mut same = Stamped::never(Dict::<i64, i64>::default());
+        {
+            let mut out = Evaluation::new(&mut same, 1);
+            out.publish_null(AT).unwrap();
+            resize(1).publish(&mut out, AT, &mut Cx::ending(1)).unwrap();
+        }
+        let view = In::new(&same, 1);
+        assert_eq!((view.modified(), view.null()), (true, Some(true)));
+        // After an explicit invalidation, gap-only growth does not resurrect a stale null.
+        Evaluation::new(&mut same, 2).invalidate();
+        assert_eq!(cycle::<ListRecord<i64>, _>(&mut same, 3, &resize(1)), "");
+        assert!(!In::new(&same, 3).valid());
     }
 }
