@@ -908,10 +908,7 @@ mod tests {
                 "runtime/rust/test_host/Cargo.toml",
                 &["test_host-lib-hgl_test_host", "hgl_rust-test-runtime"],
             ),
-            (
-                "runtime/rust/net/Cargo.toml",
-                &["net-test-layers", "net_tcp-lib-hgl_net_tcp"],
-            ),
+            ("runtime/rust/net/Cargo.toml", &["net_tcp-lib-hgl_net_tcp"]),
         ] {
             let plan = workspace.plan(&source, path, BTreeSet::new(), |_| Ok(true))?;
             for program in programs {
