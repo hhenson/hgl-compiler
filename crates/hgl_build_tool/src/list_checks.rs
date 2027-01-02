@@ -1,8 +1,9 @@
-//! `check-lists`: every check of a hand-kept count or list, in one run
-//! (hgl-compiler#2694).
+//! `check-lists`: the checks of hand-kept counts and lists that are not in
+//! `hgl_source_checks`, in one run (hgl-compiler#2694).
 //!
-//! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests. The tester runs the same tests from
+//! Those that only read source files move there, where no list names them:
+//! `cargo test -p hgl_source_checks` runs them (#5594). Name each other test of a
+//! hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
 //! checks compare the analyser's layer table and release notes with the merge
 //! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
@@ -86,19 +87,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_net",
-        program: Program::Test("layers"),
-        tests: &[
-            "each_layer_names_only_those_below_it",
-            "the_table_has_every_layer",
-        ],
-    },
-    Check {
-        krate: "hgl_analyser",
-        program: Program::Test("layers"),
-        tests: &["the_analyser_matches_its_layer_table"],
-    },
-    Check {
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
         tests: &[
@@ -137,7 +125,6 @@ const STATIC: &[Check] = &[
         tests: &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
-            "file_length::workspace_crates_fit_within_limit",
             "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
             "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
@@ -227,11 +214,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_cli",
-        program: Program::Test("target_boundary"),
-        tests: &["cli_sources_do_not_name_target_dependencies"],
-    },
-    Check {
         krate: "hgl_diagnostics",
         program: Program::Test("catalogue"),
         tests: &[
@@ -248,11 +230,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_format",
-        program: Program::Test("dependencies"),
-        tests: &["the_formatter_uses_only_the_crates_below_it"],
-    },
-    Check {
-        krate: "hgl_format",
         program: Program::Test("corpus"),
         tests: &["std_keeps_its_program_at_each_width"],
     },
@@ -265,11 +242,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
-    },
-    Check {
-        krate: "hgl_hgraph",
-        program: Program::Test("graph_boundary"),
-        tests: &["graph_form_reads_match_the_table"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -335,11 +307,6 @@ const STATIC: &[Check] = &[
             "tests::limits::a_lifted_function_has_at_most_twelve_of_each",
             "tests::limits::a_map_splits_at_most_four_collections",
         ],
-    },
-    Check {
-        krate: "hgl_rust",
-        program: Program::Test("boundary"),
-        tests: &["no_source_reads_an_expression_or_a_callee"],
     },
     Check {
         krate: "hgl_rust",
@@ -565,7 +532,6 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
         "hgl_io" => root.join("runtime/rust/io"),
-        "hgl_net" => root.join("runtime/rust/net"),
         "hgl_test_host" => root.join("runtime/rust/test_host"),
         _ => root.join("crates").join(krate),
     }

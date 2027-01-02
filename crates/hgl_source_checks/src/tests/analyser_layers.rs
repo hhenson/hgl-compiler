@@ -1,12 +1,12 @@
 //! The analyser dependency guard (hgl-compiler#1957, stage 0 of #1951).
 //!
 //! It holds the analyser's module dependencies to a checked table, so the tangle
-//! the review of #1951 measured can only shrink. The table is `layers.toml`, beside
-//! this crate's `Cargo.toml`: each unit (a file, or a family root with its private
+//! the review of #1951 measured can only shrink. The table is
+//! `crates/hgl_analyser/layers.toml`: each unit (a file, or a family root with its private
 //! children) and its layer, and each dependency of a unit on a unit in a higher
 //! layer, with its number of uses. The test fails where a file has no unit, a unit
 //! has no layer, a dependency against the order has no row, or a row or a count is
-//! not exactly what was found. It changes no source under `src`.
+//! not exactly what was found. It changes no source.
 //!
 //! The command `check-analyser-layers` of `hgl_build_tool` holds the totals to fall
 //! against the base's table. The page `docs/architecture/analyser-layers.md` says
@@ -18,18 +18,12 @@
 //! them and tests them on small sources written in the test itself.
 //!
 //! To write a table after a change, run
-//! `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`.
+//! `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`.
 
-// The steps live in `tests/layers/`: a file directly in `tests/` would be a test of its own.
-#[path = "layers/measure.rs"]
 mod measure;
-#[path = "layers/model.rs"]
 mod model;
-#[path = "layers/resolve.rs"]
 mod resolve;
-#[path = "layers/table.rs"]
 mod table;
-#[path = "layers/walk.rs"]
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,7 +150,7 @@ fn receiver_methods(files: &BTreeMap<String, String>) -> BTreeSet<String> {
 
 /// The crates the analyser depends on, and the methods those of this workspace define.
 fn foreign() -> Foreign {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("Cargo.toml");
     let cargo: toml::Table = text.parse().expect("Cargo.toml is TOML");
     let mut foreign = Foreign {
@@ -197,9 +191,9 @@ fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
 
 /// The real analyser against the real table.
 fn real() -> Report {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    guard(&both_crates(manifest), &table, &foreign())
+    guard(&both_crates(&manifest), &table, &foreign())
 }
 
 /// Each way the sources break the rule: where they and the table disagree, and an
@@ -220,7 +214,7 @@ fn broken(report: &Report) -> Vec<String> {
     broken
 }
 
-/// `check-lists` runs this test by its name, so the whole rule is in it.
+/// The whole rule.
 #[test]
 fn the_analyser_matches_its_layer_table() {
     let broken = broken(&real());
@@ -228,7 +222,7 @@ fn the_analyser_matches_its_layer_table() {
         broken.is_empty(),
         "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
          Lower a dependency, or write the fall down; a rise needs the owner. \
-         `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture` \
+         `cargo test -p hgl_source_checks print_table -- --ignored --nocapture` \
          prints the sections to write.",
         broken.len(),
         broken.join("\n")
@@ -557,13 +551,14 @@ fn a_door_covers_a_call_however_it_is_written() {
 }
 
 /// A function that `use` brings in is a use as well where a macro is given its name alone,
-/// beside the one call that the door allows. What only looks like the name is none.
+/// beside the one call that the door allows. What only looks like the name is none,
+/// including a discarded macro tag and a local macro sharing the function's name.
 #[test]
 fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
-    let guarded = |given: &str, uses: u64| {
+    let guarded = |extra_defs: &str, given: &str, uses: u64| {
         let files = cycle_sources(&format!(
             "use crate::high::top;\n\
-             macro_rules! top {{ () => {{ () }}; ($e:expr) => {{ $e }}; }}\n\
+             {extra_defs}\
              macro_rules! keep {{ ($f:expr => $tag:ident) => {{{{ let _ = $f; }}}}; }}\n\
              macro_rules! tagged {{ ($tag:ident => $e:expr) => {{{{ let _ = $e; }}}}; }}\n\
              pub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
@@ -577,32 +572,59 @@ fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
         broken(&report)
     };
     for given in [
-        "tagged!(a => top::<i64>)",
-        "tagged!(a => top)",
         "keep!(top => tag)",
         "keep!(crate::high::top => tag)",
-        "tagged!(a => f(top))",
-        "tagged!(a => top == own)",
-        "tagged!(a => top != own)",
-        "tagged!(a => 0..top)",
-        "tagged!(a => top!(top))",
+        "tagged!(a => top::<i64>)",
+        "tagged!(a => top)",
+        "m!(a => top::<i64>)",
+        "m!(a => top)",
+        "m!(top => tag)",
+        "m!(a => f(top))",
+        "m!(a => top == own)",
+        "m!(a => top != own)",
+        "m!(a => 0..top)",
     ] {
-        let found = guarded(given, 2);
+        let found = guarded("", given, 2);
         let refused = has(&found, "is no door's call: 2 upward uses");
         assert!(refused, "{given}: {found:?}");
     }
     for other in [
+        "tagged!(top => own)",
         "tagged!(a => own)",
-        "tagged!(a => own.top)",
-        "tagged!(tag => top!())",
-        "tagged!(tag => top![])",
-        "tagged!(tag => top!{})",
-        "tagged!(a => S { top: own })",
-        "tagged!(a => { let top = own; })",
-        "tagged!(a => $top)",
-        "{ let top = own; tagged!(a => top) }",
+        "m!(a => own)",
+        "m!(a => own.top)",
+        "m!(a => S { top: own })",
+        "m!(a => let top = own)",
+        "m!(a => $top)",
+        "{ let top = own; m!(a => top) }",
     ] {
-        assert_eq!(guarded(other, 1), Vec::<String>::new(), "{other}");
+        assert_eq!(guarded("", other, 1), Vec::<String>::new(), "{other}");
+    }
+    // A local `macro_rules! top` lives in the macro namespace: it does not shadow the
+    // imported function `top`, and invoking `top!(...)` does not count as using the function.
+    let shared_macro = "macro_rules! top { () => { () }; ($e:expr) => { $e }; }\n";
+    for given in [
+        "keep!(top => tag)",
+        "m!(a => top)",
+        "tagged!(a => top!(top))",
+        "m!(a => top!(top))",
+    ] {
+        let found = guarded(shared_macro, given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "top!()",
+        "tagged!(tag => top!())",
+        "m!(tag => top!())",
+        "m!(tag => top![])",
+        "m!(tag => top!{})",
+    ] {
+        assert_eq!(
+            guarded(shared_macro, other, 1),
+            Vec::<String>::new(),
+            "{other}"
+        );
     }
 }
 
