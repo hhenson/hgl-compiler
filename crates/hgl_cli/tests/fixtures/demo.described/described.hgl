@@ -1,0 +1,82 @@
+# The description of a type that a generic native function is given (NATIVE-7). One provider writes all of each.
+# `=` marks a field with a default, and a struct inside itself is written by its name alone.
+# eval-run: compiler, 7 tests: what a C++ provider is given, which no program of core's can show
+module demo.described
+
+/** All that the description of `R` holds. */
+native const fn outline<R>() -> str
+    requires R in struct
+/** The same of two types, the second first, between `left` and `right`. */
+native const fn both<A, B>(left: str, right: str) -> str
+
+enum Side { buy, sell = 5 }
+
+abstract struct Event {
+    at: datetime
+}
+
+struct Leg {
+    price: f64
+    size: i64 = 1
+}
+
+struct Fill : Event {
+    side: Side = .buy
+    legs: list<Leg>
+    pair: list<Leg, 2>
+    note: str?
+    fee: atomic<f64>
+    marks: dict<str, tuple<i64, date>>
+}
+
+struct Node {
+    value: i64
+    next: Node?
+}
+
+struct Empty {
+}
+
+struct Box<T> {
+    held: T
+    open: bool
+}
+
+# GEN-7: each instance gives the description of its own type.
+const fn within<S>(value: S) -> str
+    requires S in struct
+{
+    return outline<S>()
+}
+
+fn labelled(left: str) -> str => both<Leg, bytes>(left, ">")
+
+test a_field_and_its_default {
+    assert outline<Leg>() == "Leg{price: f64, size: i64 =}"
+}
+
+test every_part {
+    assert outline<Fill>() == "Fill{at: datetime, side: Side(buy 0, sell 5) =, legs: list<Leg>[Leg{price: f64, size: i64 =}], pair: list<Leg, 2>[2 of Leg{price: f64, size: i64 =}], note: str?[str], fee: f64, marks: dict<str, tuple<i64, date>>[str: tuple<i64, date>[i64, date]]}"
+}
+
+test a_struct_that_holds_itself {
+    assert outline<Node>() == "Node{value: i64, next: Node?[Node]}"
+}
+
+test no_field {
+    assert outline<Empty>() == "Empty{}"
+}
+
+test a_generic_struct {
+    assert outline<Box<time>>() == "Box<time>{held: time, open: bool}"
+}
+
+test a_generic_caller {
+    assert within(Leg(price: 1.0)) == outline<Leg>()
+    assert within(Empty()) == "Empty{}"
+}
+
+test two_types_and_a_lifted_call {
+    assert both<duration, list<str>>("<", ">") == "<list<str>[str], duration>"
+    assert eval labelled(left: ["a", "b"]) == ["abytes, Leg{price: f64, size: i64 =}>", "bbytes, Leg{price: f64, size: i64 =}>"]
+}

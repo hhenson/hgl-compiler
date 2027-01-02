@@ -86,6 +86,7 @@ hgl_lower::refusal_catalogue! {
     UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
     NATIVE_FUNCTION = "the native function `{}`{}", Some("NATIVE-7"), Some(519);
+    UNDESCRIBED_TYPE = "the native function `{}` for this type ({} has no description for a native function)", Some("NATIVE-7"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
     VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
     VAR_ARGUMENT_PLACE = "this place given to a `var` parameter", Some("FN-15"), None;
@@ -255,6 +256,7 @@ mod tests {
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),
+            include_str!("described.rs"),
             include_str!("equality.rs"),
             include_str!("formatting.rs"),
             include_str!("lists.rs"),
