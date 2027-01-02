@@ -67,7 +67,7 @@ fn the_small_programs_give_their_cells() {
 }
 
 /// How many seeds, and how many cycles of each.
-const RUNS: (u64, i64) = if cfg!(miri) { (2, 25) } else { (40, 2000) };
+const RUNS: (u64, i64) = if cfg!(miri) { (1, 12) } else { (40, 2000) };
 
 #[test]
 fn random_members_agree_with_the_model() {

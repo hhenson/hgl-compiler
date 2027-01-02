@@ -27,13 +27,13 @@
 //!
 //! ```compile_fail,E0451
 //! use hgl_engine::memory::Stamped;
-//! let forged = Stamped { stamp: 1, value: 2.0 };
+//! let forged = Stamped { stamp: Default::default(), value: 2.0 };
 //! ```
 //!
 //! ```compile_fail,E0451
 //! use hgl_engine::memory::{In, Stamped};
 //! let place = Stamped::never(2.0);
-//! let forged = In { place: Some(&place), now: 1, started: 0 };
+//! let forged = In { place: Some(&place), now: 1, started: Default::default() };
 //! ```
 //!
 //! ```compile_fail,E0624

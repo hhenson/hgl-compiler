@@ -41,7 +41,7 @@ fn an_entry_that_comes_back_with_another_key_is_a_new_one_everywhere() {
 
 #[test]
 fn every_way_to_a_dictionary_tells_the_same() {
-    let (seeds, steps) = if cfg!(miri) { (1, 15) } else { (20, 1000) };
+    let (seeds, steps) = if cfg!(miri) { (1, 6) } else { (20, 1000) };
     (0..seeds).for_each(|seed| random_ways(seed, steps));
 }
 

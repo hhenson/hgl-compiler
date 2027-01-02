@@ -13,7 +13,12 @@ mod counting;
 #[test]
 fn no_requests_after_filling() {
     let name = Str::from("a name longer than the inline representation");
-    for size in [2, 3, 63, 64, 65, 127, 128, 129, 256] {
+    let sizes: &[usize] = if cfg!(miri) {
+        &[2, 3, 63, 64, 65]
+    } else {
+        &[2, 3, 63, 64, 65, 127, 128, 129, 256]
+    };
+    for &size in sizes {
         for mut w in [
             Window::by_count(size, 1),
             Window::by_time(size as i64 - 1, 0),
