@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{Cell, Expr, ExprKind, Local, Node, Stmt, walk_statements};
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
 use hgl_lower::nodes;
@@ -127,12 +127,12 @@ struct HeldTo {
 
 /// TST-16. The Rust type of what a recording of a result of the type `ty` holds, where that
 /// is a scalar, an enum, a nullable of one or an arrival of a window.
-fn scalar_recording(ty: &Type) -> Option<String> {
+fn scalar_recording(program: &Program, ty: &Type) -> Option<String> {
     let of = match ty {
         Type::RollingWindow { value, .. } => value.as_ref(),
         ty => ty,
     };
-    nullable_scalar(of).or_else(|| super::single_type(of).map(str::to_owned))
+    nullable_scalar(program, of).or_else(|| super::single_type(program, of).map(str::to_owned))
 }
 
 /// Whether the test works out one of these bounds, which can then fail in it (ERR-1).
@@ -568,10 +568,11 @@ impl Writer<'_> {
     /// comparison with `cells` reads. What a collection holds is a copy of the whole, and so
     /// is kept at the times of the whole cells alone, where these are written out.
     fn kept_for(&self, cells: &[Cell], ty: Option<&Type>) -> String {
-        let nullable = ty.is_some_and(|ty| nullable_keyed(ty).is_some());
+        let program = self.lowered.program;
+        let nullable = ty.is_some_and(|ty| nullable_keyed(program, ty).is_some());
         let collection = nullable
             || ty.is_some_and(|ty| {
-                Keyed::of(ty).is_some() || Entries::of(self.lowered.program, ty).is_some()
+                Keyed::of(program, ty).is_some() || Entries::of(program, ty).is_some()
             });
         if !collection {
             return "Whole".to_owned();
@@ -659,8 +660,10 @@ impl Writer<'_> {
     ) -> HeldTo {
         self.works_at(false, depth);
         let cells = match recorded {
-            Some(ty) if listed(ty).is_some() => self.list_cells(cells, ty, start),
-            Some(ty) if let Some(keyed) = Keyed::of(ty) => {
+            Some(ty) if listed(self.lowered.program, ty).is_some() => {
+                self.list_cells(cells, ty, start)
+            }
+            Some(ty) if let Some(keyed) = Keyed::of(self.lowered.program, ty) => {
                 self.keyed_cells(cells, (ty, keyed), start)
             }
             Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
@@ -672,15 +675,19 @@ impl Writer<'_> {
             Some(Type::Nullable(held)) if struct_of(held).is_some() => {
                 self.expected_or_null(cells, held, start)
             }
-            Some(ty) if let Some(keyed) = nullable_keyed(ty) => {
+            Some(ty) if let Some(keyed) = nullable_keyed(self.lowered.program, ty) => {
                 self.nullable_cells(cells, (ty, keyed), start)
             }
             Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
             _ => {
-                let rust = recorded.and_then(scalar_recording).unwrap_or_default();
+                let rust = recorded
+                    .and_then(|ty| scalar_recording(self.lowered.program, ty))
+                    .unwrap_or_default();
                 // TYPE-14, TST-16. What arrives in a window can be a null too.
                 let nullable = match recorded {
-                    Some(Type::RollingWindow { value, .. }) => nullable_scalar(value).is_some(),
+                    Some(Type::RollingWindow { value, .. }) => {
+                        nullable_scalar(self.lowered.program, value).is_some()
+                    }
                     recorded => matches!(recorded, Some(Type::Nullable(_))),
                 };
                 self.cells(cells, start, nullable, &rust)
@@ -1112,7 +1119,7 @@ impl Writer<'_> {
             return None;
         };
         let value = &value.value;
-        let rust = super::scalar_type(ty)?;
+        let rust = super::scalar_type(self.lowered.program, ty)?;
         if value.widened || value.ty != *ty {
             return None;
         }
@@ -1142,7 +1149,7 @@ impl Writer<'_> {
         {
             return self.atomic_replay(replayed, whole, start);
         }
-        if let Some(keyed) = nullable_keyed(&replayed.ty) {
+        if let Some(keyed) = nullable_keyed(self.lowered.program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
                 self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
@@ -1151,10 +1158,10 @@ impl Writer<'_> {
             let (endpoint, edit) = (keyed.endpoint(), keyed.value("Edit"));
             return format!("wiring.replay_nullable::<{endpoint}, {edit}>(vec![{cells}])");
         }
-        if let Some(element) = listed(&replayed.ty) {
+        if let Some(element) = listed(self.lowered.program, &replayed.ty) {
             return self.list_replay(replayed, element, start);
         }
-        if let Some(keyed) = Keyed::of(&replayed.ty) {
+        if let Some(keyed) = Keyed::of(self.lowered.program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
                 self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
@@ -1177,7 +1184,7 @@ impl Writer<'_> {
             Type::RollingWindow { value, .. } if window.is_some() => value.as_ref(),
             ty => ty,
         };
-        let nullable = nullable_scalar(ty);
+        let nullable = nullable_scalar(self.lowered.program, ty);
         let rust = match &nullable {
             Some(nullable) => nullable.clone(),
             None => self.single(ty, replayed.at).to_owned(),
@@ -1212,7 +1219,10 @@ impl Writer<'_> {
         local: usize,
         rust: &str,
     ) -> String {
-        let held = self.kept(test, local).as_ref().and_then(scalar_recording);
+        let held = self
+            .kept(test, local)
+            .as_ref()
+            .and_then(|ty| scalar_recording(self.lowered.program, ty));
         let widened = replayed.nullable_widening;
         let given = held.map(|held| match widened {
             true => format!("::std::option::Option<{held}>"),
@@ -1290,7 +1300,7 @@ impl Writer<'_> {
             Some(data) if optional => data,
             Some(data) => format!("Some({data})"),
             None => {
-                let rust = nullable_scalar(ty).unwrap_or_default();
+                let rust = nullable_scalar(self.lowered.program, ty).unwrap_or_default();
                 self.fitting(plain, ty, &rust)
             }
         }
@@ -1462,7 +1472,7 @@ impl Writer<'_> {
     /// dictionary `value` of the type `ty`, or the list that grows. `None` where that is not
     /// written out.
     pub(super) fn keyed_constant(&mut self, value: &Expr, ty: &Type) -> Option<String> {
-        let keyed = Keyed::of(ty)?;
+        let keyed = Keyed::of(self.lowered.program, ty)?;
         if let Keyed::List(element) = keyed {
             let simple::Positions::Whole(elements) = simple::positions(value)? else {
                 return None;
@@ -1507,7 +1517,7 @@ impl Writer<'_> {
             return written;
         }
         let held = simple::payload(held);
-        let rust = super::single_type(&held.ty).unwrap_or_default();
+        let rust = super::single_type(self.lowered.program, &held.ty).unwrap_or_default();
         self.fitting(&held, &held.ty, rust)
     }
 
@@ -1599,7 +1609,7 @@ impl Writer<'_> {
     /// The Rust of the type of a result that is recorded, one whose text the test
     /// host writes.
     fn recorded(&mut self, ty: &Type, at: Location) -> String {
-        if let Some(optional) = nullable_scalar(ty) {
+        if let Some(optional) = nullable_scalar(self.lowered.program, ty) {
             return optional;
         }
         if holds_window(self.lowered.program, ty) {
@@ -1615,10 +1625,10 @@ impl Writer<'_> {
         {
             return record;
         }
-        if let Some(keyed) = Keyed::of(ty) {
+        if let Some(keyed) = Keyed::of(self.lowered.program, ty) {
             return keyed.value("Record");
         }
-        if let Some(keyed) = nullable_keyed(ty) {
+        if let Some(keyed) = nullable_keyed(self.lowered.program, ty) {
             return format!("{COLLECTIONS}::NullRecord<{}>", keyed.value("Record"));
         }
         if let Type::Nullable(held) = ty
@@ -1631,11 +1641,11 @@ impl Writer<'_> {
             return self.entries_record(&entries, ty);
         }
         if Window::of(self.lowered.program, ty).is_some()
-            && let Some(arrival) = scalar_recording(ty)
+            && let Some(arrival) = scalar_recording(self.lowered.program, ty)
         {
             return arrival;
         }
-        let scalar = super::single_type(ty).unwrap_or_else(|| {
+        let scalar = super::single_type(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline_for(at, &reasons::RECORD_TYPE, Some(&ty.to_string()));
             "()"
         });

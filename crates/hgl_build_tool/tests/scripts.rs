@@ -10,6 +10,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/branches.rs"]
+mod branches;
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
 #[path = "support/repository.rs"]
@@ -291,23 +293,10 @@ fn changed_runtime_tests_are_those_added_or_edited() {
     let tests = root.join("runtime/hgraph/tests");
     std::fs::create_dir_all(&tests).unwrap();
     let write = |name: &str, text: &str| std::fs::write(tests.join(name), text).unwrap();
-    let commit = |branch: &str| {
-        repository::git(root, &["add", "-A"]);
-        repository::git(root, &["commit", "-q", "-m", "change"]);
-        repository::git(root, &["branch", branch]);
-    };
+    let commit = |branch: &str| branches::commit(root, branch);
     let listed = |base: Option<&str>| {
-        let mut command = shell();
-        command
-            .arg(workspace().join("scripts/pack/changed-runtime-tests"))
-            .current_dir(root)
-            .env_remove("HGL_AI_BASE_SHA");
-        if let Some(base) = base {
-            command.env("HGL_AI_BASE_SHA", base);
-        }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
+        let script = workspace().join("scripts/pack/changed-runtime-tests");
+        branches::output(shell().arg(script), root, base)
     };
     for name in ["edited_tests.cpp", "kept_tests.cpp", "removed_tests.cpp"] {
         write(name, name);
@@ -324,6 +313,153 @@ fn changed_runtime_tests_are_those_added_or_edited() {
     assert_eq!(listed(Some("base")), "edited_tests.cpp;new_tests.cpp\n");
     for base in [None, Some("none"), Some("unknown"), Some("edits")] {
         assert_eq!(listed(base), "", "{base:?}");
+    }
+}
+
+/// #5510: the comparison of the C++ before and after a change names what
+/// differs, and never fails the step, also where it cannot compare.
+#[test]
+fn compare_emit_with_base_informs_and_never_fails() {
+    let root = repository::repository().unwrap();
+    let root = root.path();
+    let other = tempfile::tempdir().unwrap();
+    // Each commit has a stand-in for the `hgl` that it builds to, and one for
+    // Cargo names the file as built.
+    let commit = |branch: &str, hgl: &str| {
+        branches::program(&root.join("hgl"), hgl);
+        branches::commit(root, branch);
+    };
+    branches::program(
+        &other.path().join("bin/cargo"),
+        r#"if grep -q 'does not build' hgl; then echo 'error: no' >&2; exit 101; fi
+printf '{"executable":null}\n{"reason":"x","executable":"%s/hgl","fresh":true}\n' "$PWD"
+"#,
+    );
+    for path in [
+        "spec/hgl_core/tests/one.hgl",
+        "spec/hgl_core/hgl/core.hgl",
+        "crates/a/fixtures/two.hgl",
+        "examples/three/main.hgl",
+    ] {
+        branches::write(root, path, "module m\n");
+    }
+    branches::stage(root, "scripts/compare-emit.sh");
+    // `hgl emit --out DIRECTORY PROGRAM`. The directory of one program stays empty.
+    let emits = r#"mkdir -p "$3"
+case $4 in */three) ;; *) seq 1 30 > "$3/main.cpp" ;; esac
+echo "wrote 1 file for m to $3"
+"#;
+    let changed = r#"case $4 in
+  *two.hgl) seq 101 130 > "$3/main.cpp" ;;
+  *one.hgl) exit 1 ;;
+  */three) rmdir "$3" ;;
+esac
+"#;
+    commit("broken", "does not build\n");
+    commit("base", emits);
+    commit("same", &format!("# Another text.\n{emits}"));
+    let run = |base: Option<&str>, seconds: &str| {
+        let mut command = shell();
+        branches::programs_first(&mut command, &other.path().join("bin"));
+        command
+            .arg(workspace().join("scripts/compare-emit-with-base.sh"))
+            .env("HGL_AI_BUILD_DIR", other.path().join("build"))
+            .env("HGL_COMPARE_SECONDS", seconds)
+            .env("HGL_EMIT_JOBS", "2");
+        branches::output(&mut command, root, base)
+    };
+    let said = run(Some("base"), "60");
+    assert!(said.contains("pr-compare-emit: no difference\n"), "{said}");
+    assert!(said.contains("programs compared: 4 "), "{said}");
+    for (base, why) in [
+        (None, "the build has no base"),
+        (Some("none"), "the build has no base"),
+        (Some("unknown"), "no merge base with unknown"),
+        (Some("broken"), "hgl of the base"),
+    ] {
+        let said = run(base, "60");
+        let why = format!("pr-compare-emit: not compared: {why}");
+        assert!(said.contains(&why), "{base:?}: {said}");
+        assert!(!said.contains("no difference"), "{base:?}: {said}");
+    }
+
+    commit("changed", &format!("{emits}{changed}"));
+    let said = run(Some("base"), "60");
+    let names = "the C++ or the output of 3 of 4 programs differs ('/' in a name is written '_'):\n  \
+                 crates_a_fixtures_two.hgl\n  dir_examples_three\n  spec_hgl_core_tests_one.hgl\n";
+    assert!(said.contains(names), "{said}");
+    let missing = "--- dir_examples_three\nonly the base has an output directory\n";
+    assert!(said.contains(missing), "{said}");
+    let (_, shown) = said.split_once("--- crates_a_fixtures_two.hgl\n").unwrap();
+    let (shown, rest) = shown.split_once("... ").unwrap();
+    assert_eq!(shown.lines().count(), 12, "{said}");
+    assert!(shown.contains("\n< 1\n"), "{said}");
+    assert!(rest.contains("more lines\n"), "{said}");
+    assert!(said.contains("> exit 1\n"), "{said}");
+
+    commit("slow", "sleep 60\n");
+    let said = run(Some("base"), "2");
+    assert!(said.contains("not compared: stopped"), "{said}");
+
+    commit("unbuilt", "does not build\n");
+    let said = run(Some("base"), "60");
+    assert!(
+        said.contains("not compared: hgl of the change was not built"),
+        "{said}"
+    );
+}
+
+/// #5510: `pr-rust-cases` runs the cases that its change selects. libtest passes a filter that
+/// fits no test, so a module that lost its last ignored test has every case run.
+#[test]
+fn a_selection_without_a_test_runs_every_rust_case() {
+    let root = repository::repository().unwrap();
+    let root = root.path();
+    let other = tempfile::tempdir().unwrap();
+    branches::program(
+        &other.path().join("bin/cargo"),
+        r#"all="$*"
+case $all in
+  *--list) printf 'tests::packs::two: test\ntests::generated::maps::one: test\n' ;;
+  *--ignored*) echo "ran:${all##*--ignored}" ;;
+esac
+"#,
+    );
+    branches::stage(root, "scripts/rust-cases-of-change");
+    branches::commit(root, "base");
+
+    let recipe = std::fs::read_to_string(workspace().join("recipe.toml")).unwrap();
+    let recipe: toml::Table = recipe.parse().unwrap();
+    let mut steps = recipe["step"].as_array().unwrap().iter();
+    let step = steps
+        .find(|step| step["name"].as_str() == Some("pr-rust-cases"))
+        .unwrap();
+    let run = |base: Option<&str>| {
+        let mut command = Command::new("/bin/sh");
+        branches::programs_first(&mut command, &other.path().join("bin"));
+        command
+            .args(["-c", step["run"].as_str().unwrap()])
+            .env("HGL_AI_BUILD_DIR", other.path());
+        branches::output(&mut command, root, base)
+    };
+    let module = |name: &str| format!("crates/hgl_rust_driver/src/tests/generated/{name}.rs");
+    branches::write(root, &module("maps"), "");
+    branches::commit(root, "maps");
+    let said = run(Some("base"));
+    assert!(said.contains("\ntests::packs::two: test\n"), "{said}");
+    assert!(
+        said.ends_with("\nran: tests::generated::maps::\n"),
+        "{said}"
+    );
+    assert_eq!(run(None), "ran:\n");
+
+    // One filter that fits no test is enough, also beside one that fits.
+    branches::write(root, &module("hooks"), "");
+    branches::commit(root, "hooks");
+    for base in ["base", "maps"] {
+        let said = run(Some(base));
+        let why = "Every case runs: no ignored test is in tests::generated::hooks::\n";
+        assert_eq!(said, format!("{why}ran:\n"), "{base}");
     }
 }
 

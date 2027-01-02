@@ -27,13 +27,15 @@ impl Writer<'_> {
     pub(super) fn keyed(&self, local: LocalId) -> Option<Keyed> {
         let local = &self.bindings[local];
         let endpoint = matches!(local.role, Role::Input | Role::Out);
-        endpoint.then(|| Keyed::of(&local.ty)).flatten()
+        endpoint
+            .then(|| Keyed::of(self.lowered.program, &local.ty))
+            .flatten()
     }
 
     /// The set, the dictionary or the growing list that the node gives.
     pub(super) fn publishes_keyed(&self) -> Option<Keyed> {
         let output = self.node.and_then(|node| node.output.as_ref());
-        output.and_then(|output| Keyed::of(&output.ty))
+        output.and_then(|output| Keyed::of(self.lowered.program, &output.ty))
     }
 
     /// The engine's own set or dictionary that `value` reads, by reference. `None`

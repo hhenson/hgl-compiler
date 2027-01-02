@@ -13,7 +13,7 @@ use hgl_diagnostics::{Among, Category, Location, Section};
 
 use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
-use super::candidates::{Given, typed_by_place};
+use super::candidates::{DependentCallback, Given, typed_by_place};
 use super::fit::whole;
 use super::inference::{Places, mentions, pack_bounds};
 use super::operands::has_ordered_block;
@@ -243,39 +243,12 @@ pub(super) fn operator_packs(
                     fault,
                 }
             })?;
-            // GEN-6f, GEN-17: options can change the reflected order and
-            // even the name a positional argument binds. Look up each key
-            // in this trial's Ps and keep the written order of As (GEN-5e).
             if let Some(reading) = &given[callback].dependent_callback
                 && template.named_pack.is_some()
             {
-                let inputs: HashMap<_, _> =
-                    bound.reflected.iter().map(|(key, ty)| (key, ty)).collect();
-                // A receiver option can take an argument out of its pack.
-                // Keep that gap when pairing the public readings with Ps.
-                let mut by_argument = vec![None; given.len()];
-                for (&position, (key, _)) in supplied.iter().zip(&bound.captured) {
-                    by_argument[position] = inputs.get(key).copied();
-                }
-                let supplied = reading
-                    .supplied
-                    .iter()
-                    .zip(&reading.inferred)
-                    .map(|(&position, ty)| {
-                        let ty = ty.as_ref()?;
-                        let input = by_argument[position]?;
-                        match input {
-                            _ if input == ty => Some(InputMatch::Exact(ty.clone())),
-                            Type::Nullable(inner) if inner.as_ref() == ty => {
-                                Some(InputMatch::Widened(ty.clone()))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect();
                 result.inferred = Some(Box::new(InferredInputs {
                     slot: index,
-                    supplied,
+                    supplied: inputs_met(reading, &supplied, given.len(), &bound),
                 }));
             }
             reflected = bound.reflected;
@@ -327,6 +300,42 @@ pub(super) fn operator_packs(
         }
     }
     Ok(result)
+}
+
+/// How each public input type that `reading` inferred meets the callback's
+/// input of the same key in `bound`, in the written order of the arguments.
+/// `supplied` holds the places of the pack's arguments among the `given` ones
+/// of the call.
+///
+/// GEN-6f, GEN-17: options can change the reflected order and even the name a
+/// positional argument binds. Look up each key in this trial's Ps and keep the
+/// written order of As (GEN-5e).
+fn inputs_met(
+    reading: &DependentCallback,
+    supplied: &[usize],
+    given: usize,
+    bound: &Bound<'_>,
+) -> Vec<Option<InputMatch>> {
+    let inputs: HashMap<_, _> = bound.reflected.iter().map(|(key, ty)| (key, ty)).collect();
+    // A receiver option can take an argument out of its pack.
+    // Keep that gap when pairing the public readings with Ps.
+    let mut by_argument = vec![None; given];
+    for (&position, (key, _)) in supplied.iter().zip(&bound.captured) {
+        by_argument[position] = inputs.get(key).copied();
+    }
+    (reading.supplied.iter().zip(&reading.inferred))
+        .map(|(&position, ty)| {
+            let ty = ty.as_ref()?;
+            let input = by_argument[position]?;
+            match input {
+                _ if input == ty => Some(InputMatch::Exact(ty.clone())),
+                Type::Nullable(inner) if inner.as_ref() == ty => {
+                    Some(InputMatch::Widened(ty.clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// FN-8b, GEN-17: the first fixed input of a callback that a call leaves out,

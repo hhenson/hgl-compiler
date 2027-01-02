@@ -64,6 +64,45 @@ fn apply_callback_inputs(public: &Signature, request: &FunctionType, given: &mut
 }
 
 impl<'a> Typer<'a> {
+    /// Judges the `requires` of `target`, a function given at `node` that fits
+    /// its `template`, where its generic arguments are settled. Returns whether
+    /// they were. `actual` is its own function type.
+    fn callback_requires_tested(
+        &mut self,
+        node: &SourceUse,
+        target: (usize, usize),
+        (template, actual): (&FunctionType, &FunctionType),
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        defaulted: &[usize],
+    ) -> bool {
+        let at = node.at();
+        if !node
+            .configuration()
+            .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
+        {
+            self.omitted_timeout(at, target, generics);
+        }
+        // GEN-3, FN-17: the callback's bindings settle once its own
+        // inputs and result do, though the template's result is
+        // still open, as `R` in `const fn(...{Ps}) -> R`.
+        if type_packs.is_empty() {
+            if template.types().all(whole) || actual.types().all(whole) {
+                self.with_defaulted(target, defaulted, |typer| {
+                    typer.given_on_requires_met(at, target, (generics, &[]), &[]);
+                });
+                return true;
+            }
+        } else if actual.types().all(whole)
+            && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
+        {
+            self.with_defaulted(target, defaulted, |typer| {
+                typer.given_on_requires_met(at, target, (generics, type_packs), &[]);
+            });
+            return true;
+        }
+        false
+    }
+
     pub(super) fn declared_target(
         &mut self,
         node: &SourceUse,
@@ -172,36 +211,14 @@ impl<'a> Typer<'a> {
         let actual = function_type(&taken, value);
         let matched = self.fits_template(template, &actual);
         let reported = self.results.diagnostics.len();
-        // Whether the callback's `requires` was tested here.
-        let mut tested = false;
-        if matched {
-            let target = (module, declaration);
-            let at = node.at();
-            if !node
-                .configuration()
-                .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
-            {
-                self.omitted_timeout(at, target, &generics);
-            }
-            // GEN-3, FN-17: the callback's bindings settle once its own
-            // inputs and result do, though the template's result is
-            // still open, as `R` in `const fn(...{Ps}) -> R`.
-            if type_packs.is_empty() {
-                if template.types().all(whole) || actual.types().all(whole) {
-                    self.with_defaulted(target, &defaulted, |typer| {
-                        typer.given_on_requires_met(at, target, (&generics, &[]), &[]);
-                    });
-                    tested = true;
-                }
-            } else if actual.types().all(whole)
-                && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
-            {
-                self.with_defaulted(target, &defaulted, |typer| {
-                    typer.given_on_requires_met(at, target, (&generics, &type_packs), &[]);
-                });
-                tested = true;
-            }
-        }
+        let tested = matched
+            && self.callback_requires_tested(
+                node,
+                target,
+                (template, &actual),
+                (&generics, &type_packs),
+                &defaulted,
+            );
         let requirements = if type_packs.is_empty() {
             self.answers(module, declaration, &generics)
         } else if tested && self.results.diagnostics.len() == reported {

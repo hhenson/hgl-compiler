@@ -1989,25 +1989,16 @@ fn materialize_operator(
     let public_arguments = super::requirements::trial_arguments(&public.generics, &request.found);
     let projected = supplied.is_empty()
         || project_requested(&mut request, public, &supplied, &public_arguments);
-    if complete || request.found.iter().all(Option::is_some) {
-        // EXPR-7: an index outside its tuple rejects whatever the condition
-        // comes to, as in a call. Only a request that writes every generic
-        // argument is judged (GEN-8a.3); an inferred argument still makes no
-        // instance a call would refuse.
-        let outside = if complete {
-            typer.skipped_index_rejects(at, target, (&public_arguments, &supplied))
-        } else {
-            typer
-                .outside_applied_tuple(at, target, (&public_arguments, &supplied))
-                .is_some()
-        };
-        if outside {
-            return Judged::default();
-        }
-        if refuses_instance(typer, target, &public_arguments, &supplied) {
-            report_no_candidate(typer, at, operator_declaration, complete);
-            return Judged::default();
-        }
+    if (complete || request.found.iter().all(Option::is_some))
+        && rejects_public_request(
+            typer,
+            at,
+            (target, operator_declaration),
+            (&public_arguments, &supplied),
+            complete,
+        )
+    {
+        return Judged::default();
     }
     let mut requests = Vec::new();
     let mut closed = Vec::new();
@@ -2116,6 +2107,32 @@ fn materialize_operator(
         closed.extend(request.closed(public, &supplied, &[]));
     }
     Judged { closed, requests }
+}
+
+/// EXPR-7, GEN-8a.3: checks whether a complete or fully bound operator
+/// `instantiate` request is already rejected before inspecting candidates.
+fn rejects_public_request(
+    typer: &mut Typer<'_>,
+    at: Location,
+    (target, operator_declaration): ((usize, usize), &Declaration),
+    (public_arguments, supplied): (&[Argument], &[hir::TypePackArgument]),
+    complete: bool,
+) -> bool {
+    let outside = if complete {
+        typer.skipped_index_rejects(at, target, (public_arguments, supplied))
+    } else {
+        typer
+            .outside_applied_tuple(at, target, (public_arguments, supplied))
+            .is_some()
+    };
+    if outside {
+        return true;
+    }
+    if refuses_instance(typer, target, public_arguments, supplied) {
+        report_no_candidate(typer, at, operator_declaration, complete);
+        return true;
+    }
+    false
 }
 
 /// GEN-16d: materializing a candidate needs the same evidence

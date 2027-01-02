@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{CallSite, Code, Diagnostic, Diagnostics, Location};
 
 use super::{Selecting, candidates::InstanceResultRead};
 use crate::TestCandidateScope;
@@ -412,6 +412,16 @@ impl<'a> Results<'a> {
     /// again after a rollback.
     pub(super) fn take_diagnostic(&mut self, index: usize) -> Diagnostic {
         self.diagnostics.remove(index)
+    }
+
+    /// [`Diagnostics::name_callee`] for the reports of this read.
+    pub(super) fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
+        self.diagnostics.name_callee(from, call, callee);
+    }
+
+    /// [`Diagnostics::name_forwarded`] for the reports of this read.
+    pub(super) fn name_forwarded(&mut self, from: usize, call: CallSite, names: Vec<String>) {
+        self.diagnostics.name_forwarded(from, call, names);
     }
 
     /// Remembers a declaration check that should survive an arm trial.
