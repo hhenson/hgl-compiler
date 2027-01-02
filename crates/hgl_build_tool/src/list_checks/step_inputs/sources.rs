@@ -516,11 +516,13 @@ impl File<'_, '_> {
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
-                        Some(name) if !place.whole => panic!(
-                            "{}: cannot tell which path join({name:?}) makes: a part before it, \
+                        name if !place.whole => panic!(
+                            "{}: cannot tell which path join({}) makes: a part before it, \
                              below `{}`, is known only when the program runs. Write that part \
                              as a literal, or join the two parts in one.",
-                            self.path, place.path
+                            self.path,
+                            name.map_or("..".to_owned(), |name| format!("{name:?}")),
+                            place.path
                         ),
                         Some(name)
                             if name == "../.."

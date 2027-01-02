@@ -1140,8 +1140,9 @@ fn record_cases(
 }
 
 /// Record the cases of the third group that failed before the limit stopped
-/// their process. The runner counts those left over, so name none of them. No
-/// process finished here, so a case that reported `ok` has not passed alone.
+/// their process. The runner counts those left over, so name none of them, also
+/// where a harness that a case started reports one under its name. No process
+/// finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     written: &[u8],
@@ -1150,14 +1151,17 @@ fn record_stopped(
 ) -> HarnessResult<runner::BatchResult> {
     let (codes, _) = batch_results(written, names, None);
     if codes.contains(&Some(101)) {
+        let failed = |event: &Value| {
+            let mut results = names.iter().zip(&codes);
+            event["type"] == "test"
+                && event["event"] == "failed"
+                && results.any(|(name, code)| *code == Some(101) && event["name"] == *name)
+        };
         ended.log.rewind()?;
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if events(&line)
-                .iter()
-                .any(|event| event["type"] == "test" && event["event"] == "failed")
-            {
+            if events(&line).iter().any(failed) {
                 out.write_all(&line)?;
                 writeln!(out)?;
             }
@@ -1518,6 +1522,8 @@ mod tests {
         let started = r#"{ "type": "test", "event": "started", "name": "late" }"#;
         let passed = r#"{ "type": "test", "event": "ok", "name": "early" }"#;
         let failed = r#"{ "type": "test", "event": "failed", "name": "early", "stdout": "why" }"#;
+        // #5984: a harness that `late` started reports a case of the same name.
+        let inner = r#"{ "type": "test", "event": "failed", "name": "late", "stdout": "inner" }"#;
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
                 let mut log = tempfile::tempfile()?;
@@ -1527,7 +1533,7 @@ mod tests {
                     let word = if code == 0 { "ok" } else { "failed" };
                     fs::write(results.path(), format!("{word} early\n"))?;
                 }
-                writeln!(log, "{started}")?;
+                writeln!(log, "{started}\n{inner}")?;
                 let harness = Harness {
                     program: &program,
                     path: PathBuf::new(),

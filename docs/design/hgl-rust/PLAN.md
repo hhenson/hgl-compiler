@@ -184,9 +184,9 @@ Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value f
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
 struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
 `not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
-list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
-result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
-call the program's; in a graph, a `format` with no connection and no `trigger`, and a dictionary whose entries are
+list, a struct and a dictionary of structs. A `convert` that can fail gives its error where the
+result is read. A `debug_print` of a type with its own `convert` stands in the program's crate (#5308).
+Reported with their place: in a graph, a `format` with no connection and no `trigger`, and a dictionary whose entries are
 or hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
 of a lifted call, as value code alone writes its text; and every zone.
 

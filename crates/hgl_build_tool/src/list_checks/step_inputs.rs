@@ -210,8 +210,11 @@ fn the_changed_tests_start_for_each_program_they_read() {
     {
         let krate = program.split_once("-lib-").unwrap().1;
         let (module, name) = test.rsplit_once("::").unwrap();
-        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
-        let text = tree.text(&file);
+        let module = format!("crates/{krate}/src/{}", module.replace("::", "/"));
+        let files = [format!("{module}.rs"), format!("{module}/mod.rs")];
+        let file = files.iter().find(|file| tree.exists(file));
+        let file = file.unwrap_or_else(|| panic!("no file of the module {module}"));
+        let text = tree.text(file);
         assert!(
             text.contains(&format!("#[test]\nfn {name}()")),
             "{file} has no plain test {name}"
@@ -936,6 +939,9 @@ fn a_path_after_a_part_that_cannot_be_told_is_refused() {
         format!("fs::read({base}.join(name).to_path_buf().join(\"in.txt\"));"),
         format!("let p = {base}.join(name); fs::read(p.join(\"in.txt\"));"),
         format!("let p = {base}.join(fixture!(\"extra/name.txt\")).join(\"in.txt\");"),
+        // Of two such parts the first can lead to another folder, and the last name a file there.
+        format!("fs::read({base}.join(\"data\").join(dir).join(file));"),
+        format!("let p = {base}.join(\"data\").join(dir); fs::read(p.join(&file));"),
         // The part itself can lead to another folder.
         format!(
             "let name = \"../../extra\"; fs::read({base}.join(\"data\").join(name).join(\"in.txt\"));"
