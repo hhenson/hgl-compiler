@@ -9,12 +9,13 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
+use super::collection::grows;
 use super::{Changes, Endless, Source, Value, Values};
 use crate::calls::{applied_field_default, field_default};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size, is_nullable};
-use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
+use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, Raise};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -30,6 +31,10 @@ pub struct Part {
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
+    /// Whether `root` is a nullable, whose V the path starts in (TYPE-9). A read fails with
+    /// `value.null` before it evaluates any step, where `root` holds a null (TIME-9). A
+    /// question asks the child, which has no value then.
+    pub nullable: bool,
     /// Whether an optional part that is not valid can be read as null (TIME-9). It is false
     /// for a read that is checked as it runs and that no guard on `all_valid` of the parent
     /// admits (TIME-1): that read fails, whatever the siblings of the part hold.
@@ -164,7 +169,8 @@ impl Values<'_> {
     /// The part of an input that `whole` reads or asks. `None` for any other
     /// expression, and where an index or a key is evaluated before what it
     /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
-    /// too, and it alone is asked when it was last published (END-6).
+    /// too. It alone is asked when it was last published, or a position of a list that
+    /// grows (END-6).
     pub(super) fn part(&self, whole: &Expr) -> Option<Part> {
         let (child, asks) = match &whole.kind {
             ExprKind::Field { .. } | ExprKind::Index { .. } => (whole, None),
@@ -206,6 +212,7 @@ impl Values<'_> {
                     root,
                     path,
                     asks,
+                    nullable: false,
                     admitted,
                 });
             }
@@ -214,20 +221,36 @@ impl Values<'_> {
         let read = self.reads.input(root)
             || is_out(self.locals, root)
             || (asks.is_none() && self.holds_parts(root));
-        if !read || path.steps.is_empty() {
+        // TYPE-9. The V of a nullable endpoint has the children of that.
+        let nullable = match path.steps.first()?.selector {
+            // No hook gives a null on as its failure.
+            Selector::Payload(Some(Raise::Return)) => return None,
+            Selector::Payload(_) => true,
+            _ => false,
+        };
+        if !read || path.steps.len() == usize::from(nullable) {
             return None;
         }
-        let steps = path.steps.into_iter().map(|step| self.step(step));
+        let steps = path.steps.into_iter().skip(usize::from(nullable));
+        let steps = steps.map(|step| self.step(step));
         let path: Vec<_> = steps.collect::<Option<_>>()?;
-        if asks == Some(EndpointOperation::LastModified)
-            && !matches!(path.as_slice(), [Step::Key(_)])
-        {
+        // An entry, or a position of a list that grows, has a stamp of its own.
+        let stamped = match path.as_slice() {
+            [Step::Key(_)] => true,
+            [Step::Position(_)] => match &self.locals[root].ty {
+                Type::Nullable(held) if nullable => grows(held),
+                ty => grows(ty),
+            },
+            _ => false,
+        };
+        if asks == Some(EndpointOperation::LastModified) && !stamped {
             return None;
         }
         Some(Part {
             root,
             path,
             asks,
+            nullable,
             admitted,
         })
     }
@@ -292,7 +315,7 @@ impl Values<'_> {
 
     /// TYPE-16c: the property `nth` of the change of an `of`, in the order that the type
     /// has them. A struct has one for each field, and after them what lost its value,
-    /// which a field named `removed` hides (TYPE-16i). `None` for `size_modified`.
+    /// which a field named `removed` hides (TYPE-16i). A list has its size last.
     fn property(&self, of: &Type, nth: usize) -> Option<Step> {
         let nth = match of {
             Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
@@ -308,6 +331,7 @@ impl Values<'_> {
         match nth {
             0 => Some(Step::Property(Changes::Given)),
             1 => Some(Step::Property(Changes::Removed)),
+            2 if matches!(of, Type::List { .. }) => Some(Step::Property(Changes::Size)),
             _ => None,
         }
     }
@@ -392,6 +416,7 @@ impl Values<'_> {
             root,
             path,
             asks: None,
+            nullable: false,
             admitted: true,
         })
     }

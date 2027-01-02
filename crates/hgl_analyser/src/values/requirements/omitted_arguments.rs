@@ -119,8 +119,9 @@ impl Typer<'_> {
                 if held.contains(&generics[index].at) {
                     return None;
                 }
-                let default = defaults.get(index)?.as_ref()?;
-                let argument = defaulted_argument(self, default.clone(), index, &own, found);
+                let default = defaults.get(index)?.clone()?;
+                let default = (default, declaration.typing_owner());
+                let argument = defaulted_argument(self, default, index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -401,7 +402,8 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
+                let argument =
+                    defaulted_argument(self, (read.constant, read.writer), index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };

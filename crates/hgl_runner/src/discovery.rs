@@ -42,8 +42,9 @@ pub struct WrittenCase {
     /// Where a run's results place it.
     pub place: Place,
     /// The lines that are the case's own, counted from 1: those of a test, of
-    /// an example's fence, or of a rejection's owner with the annotations
-    /// before it. A whole file is one case's where its header is annotated
+    /// an example's fence, or of a rejection's owner with its annotations,
+    /// their target lines, and the tail of a file that cut the final item short
+    /// (TST-12). A whole file is one case's where its header is annotated
     /// (TST-18).
     pub lines: RangeInclusive<usize>,
 }
@@ -103,19 +104,36 @@ fn named_cases(
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
     let mut omitted = HashMap::<_, HashSet<_>>::new();
+    let line_of = |expectation: &Expectation| {
+        let at = expectation.at;
+        sources.file(at.file).line_number(at.span.start)
+    };
+    // An annotation applies to `expectation.line` (counted from 0), which
+    // follows the annotation itself (TST-12).
+    let mut last_annotated: HashMap<usize, usize> = HashMap::new();
+    for (index, expectation) in &parsed.owned {
+        let end = line_of(expectation).max(expectation.line + 1);
+        last_annotated
+            .entry(*index)
+            .and_modify(|last| *last = (*last).max(end))
+            .or_insert(end);
+    }
     for (index, expectation) in &parsed.owned {
         let owner = &parsed.candidates[*index];
         // The annotations are in source order, so an owner's first comes first.
         if omitted.entry(owner.file).or_default().insert(owner.span) {
-            let source = sources.file(owner.file);
-            let annotated = source.line_number(expectation.at.span.start);
             let site = parsed.site(sources, *index);
+            // An owner's lines are counted from 0. A final item cut short by
+            // the end of the file owns every line after it to EOF (TST-12).
+            let mut end = last_annotated[index].max(owner.lines.end() + 1);
+            if owner.ends_file && parsed.cut_short.contains(&owner.file) {
+                end = end.max(sources.file(owner.file).line_count() as usize);
+            }
             let case = WrittenCase {
                 kind: CaseKind::Rejection,
                 selection: parsed.selection(*index),
                 place: site.place.clone(),
-                // An owner's lines are counted from 0.
-                lines: annotated.min(owner.lines.start() + 1)..=owner.lines.end() + 1,
+                lines: line_of(expectation).min(owner.lines.start() + 1)..=end,
             };
             cases.push((case, site));
         }
@@ -253,6 +271,9 @@ pub(crate) struct Discovery {
     owned: Vec<(usize, Expectation)>,
     /// The candidates that own a case, in source order.
     pub owning: Vec<usize>,
+    /// Files where an error at the end of the file cut the final item short
+    /// (TST-12, TST-13).
+    cut_short: HashSet<FileId>,
     /// Each file's text blocks and comments, for the line an error inside
     /// one is matched at (TST-13).
     match_regions: HashMap<FileId, Vec<MatchRegion>>,
@@ -305,7 +326,7 @@ impl Discovery {
         let end_of = |file: FileId| sources.file(file).text().len() as u32;
         // The files the end of the file cut something short in: those
         // with an error at their end (TST-12, TST-13).
-        let cut_short: Vec<FileId> = errors(front_end)
+        let cut_short: HashSet<FileId> = errors(front_end)
             .map(|diagnostic| diagnostic.primary)
             .filter(|primary| primary.span.start >= end_of(primary.file))
             .map(|primary| primary.file)
@@ -378,6 +399,7 @@ impl Discovery {
             candidates,
             owned,
             owning,
+            cut_short,
             match_regions,
             front_end_of,
             surviving_front_end,
@@ -928,7 +950,8 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{Discovery, on_threads, surviving_examples};
+    use super::{Discovery, on_threads, surviving_examples, written_cases};
+    use crate::CaseKind;
     use crate::test_support::Parsed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -973,6 +996,61 @@ mod tests {
             let places = surviving_examples(&surviving);
             assert_eq!(places.by_file.len(), indexed, "{text}");
         }
+    }
+
+    /// TST-12: a rejection case's lines cover its annotations' target lines
+    /// and, when EOF cut the final item short, every trailing line to EOF; a
+    /// non-cut-short final item ends at its own last line.
+    #[test]
+    fn written_case_lines_cover_targets_and_cut_short_tail() {
+        let lines_of = |text: &str| {
+            let parsed = Parsed::of(text);
+            let cases = written_cases(&parsed.sources, &parsed.files, &parsed.front_end);
+            let case = cases
+                .into_iter()
+                .find(|case| case.kind == CaseKind::Rejection)
+                .expect("a rejection case");
+            case.lines
+        };
+
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "test survives { assert true }\n",
+                "fn open() {\n",
+                "    # expect-error(parse, \"syntax.expected_token\")\n",
+                "# trailing\n",
+            )),
+            3..=6
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "test survives { assert true }\n",
+                "fn open() {\n",
+                "    # expect-error(parse, \"syntax.expected_token\")\n",
+                "    # expect-error(parse, \"comment.unclosed\")\n",
+                "    /* never closed\n",
+            )),
+            3..=7
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "# expect-error(type, \"type.mismatch\")\n",
+                "const fn wrong() -> i64 => true\n",
+                "# trailing\n",
+            )),
+            2..=3
+        );
+        assert_eq!(
+            lines_of(concat!(
+                "module m\n",
+                "fn ok() {}\n",
+                "# expect-error(parse, \"syntax.expected_token\")\n",
+            )),
+            2..=4
+        );
     }
 
     #[test]

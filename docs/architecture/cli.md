@@ -227,6 +227,8 @@ waits for the native tool under way, and that it waits for another command
 which uses the same workspace. Both lines are a best effort. That of the stop
 can be missing where the tool ends right after it. That of the workspace can
 come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+In the `live` form each takes the place of the line drawn, which is drawn again
+below it while the phase goes on.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
@@ -589,19 +591,23 @@ a directory searched as [above](#finding-source-files). With none, the
 none of its libraries. Each file is read on its own: no program, lock or core
 is needed.
 
-With no path, the directory of a `path` library is not searched, also where it
-is inside `source` or a link leads to it, and no link in it is followed, also
-as a step of another link. That holds for what is found below a root. Each
-directory that `source` and `tests` name is resolved first, as for every command
-(LIB-6), so one that leads nowhere or out of the project is refused, also where
-a link in a library is the cause.
+With no path, the directory of a `path` library and the library cache are not
+searched, also where one is inside `source` or a link leads to it, and no link
+in them is followed, also as a step of another link. That holds for what is
+found below a root. Each directory that `source` and `tests` name is resolved
+first, as for every command (LIB-6), so one that leads nowhere or out of the
+project is refused, also where a link in a library is the cause.
 
 To find the directories of the libraries, the manifests of the project's `path`
 libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
-is passed over. A manifest that is there and cannot be read stops the command
-before any file is changed, also for a library outside `source`: it may name one
-inside. Giving a path reads no library's manifest for this.
+is passed over, and an `hgl.toml` that is no file is none. A manifest that is
+there and cannot be read stops the command before any file is changed, also for
+a library outside `source`: it may name one inside. One at the root of a tree
+that the cache has an inventory for (LIB-11), also a damaged tree, is not read,
+as a fetched library names no directory (LIB-7), unless the project is in that
+tree too. Any other library below the cache, including one nested inside a
+fetched checkout, is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
@@ -812,7 +818,8 @@ No other command reads them.
 - A code local to this compiler is in no catalogue, and is unknown here.
 
 The exit status is 2 for an unknown rule or code. The message names the
-nearest one, if at most a third of the name differs.
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
 
 `--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
 For a code it has these keys:

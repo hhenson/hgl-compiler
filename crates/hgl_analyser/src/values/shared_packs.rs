@@ -1001,11 +1001,11 @@ impl Typer<'_> {
                         .zip(shared.values)
                         .filter(|(entry, _)| entry.slot == Some(slot))
                         .collect();
-                    // FN-8b: each value stands at the input it names.
+                    // FN-8b, GEN-17a: each value stands at the input of the
+                    // first callback that it names.
                     if let Some(reflected) = callbacks
-                        .iter()
-                        .find(|reflects| reflects.at == callback)
-                        .and_then(|reflects| reflects.reflected.as_deref())
+                        .first()
+                        .and_then(|naming| naming.reflected.as_deref())
                     {
                         let names = values.iter().map(|(entry, _)| entry.name_text());
                         let entries = entries_by_name(&reflected.keys, names);
@@ -2333,6 +2333,9 @@ impl Typer<'_> {
     ) -> Result<(), PackConflict> {
         let generics = &signature.generics;
         let mut seen: Vec<(usize, Shape)> = Vec::new();
+        // GEN-17a: the keys of the first callback of each pack, which alone
+        // gives the names.
+        let mut first_keys: HashMap<usize, Vec<PackKey>> = HashMap::new();
         let mut tuple_conflict = None;
         for (pack, reflector) in packs.into_iter().zip(reflectors) {
             let index = pack.parameter;
@@ -2372,6 +2375,7 @@ impl Typer<'_> {
             let mut pack = Cow::Owned(pack);
             let range = self.complete_reflection(&mut pack, own, key_source);
             let pack = pack.into_owned();
+            let naming = &*first_keys.entry(index).or_insert_with(|| pack.keys.clone());
             let mut shape = self.reflected_shape(&pack, range);
             shape.range = intersect(shape.range, reflected_bounds(reflects, generic));
             if shape.range.1.is_some_and(|high| high < shape.range.0) {
@@ -2391,7 +2395,7 @@ impl Typer<'_> {
                         .map(|(value, _)| value);
                     // FN-8b: each value stands at the input it names.
                     let names = values.clone().map(|value| value.key.name());
-                    let mut values: Vec<_> = (entries_by_name(&pack.keys, names).into_iter())
+                    let mut values: Vec<_> = (entries_by_name(naming, names).into_iter())
                         .zip(values)
                         .collect();
                     values.sort_by_key(|(entry, _)| *entry);
@@ -2494,7 +2498,7 @@ impl Typer<'_> {
                     .filter(|values| values.parameter == index && values.reflected.is_none())
                 {
                     let names = values.keys.iter().map(key_name);
-                    let entries = entries_by_name(&pack.keys, names);
+                    let entries = entries_by_name(naming, names);
                     for (ty, entry) in values.types.iter_mut().zip(entries) {
                         if let Some(expected) = pack.types.get(entry)
                             && whole(expected)
@@ -2509,7 +2513,7 @@ impl Typer<'_> {
                         && !seen.iter().any(|(earlier, _)| *earlier == index)
                     {
                         let names = values.keys.iter().map(key_name);
-                        let order = entries_by_name(&pack.keys, names);
+                        let order = entries_by_name(naming, names);
                         let keys = std::mem::take(&mut values.keys);
                         let types = std::mem::take(&mut values.types);
                         values.keys = in_entry_order(order.clone(), keys);
@@ -2683,19 +2687,24 @@ pub(super) fn entry_types<'p>(
 /// GEN-2, GEN-17: the type of each value given to a pack, by `names` in the
 /// order written. The first forwarding callback to fix an entry decides its
 /// type. Values supply only the remaining entries. A value given by name has
-/// the type of the input it names (FN-8b).
+/// the type of the input it names (FN-8b), and the first of those callbacks
+/// names the inputs for all (GEN-17a).
 pub(super) fn fixed_inputs<'p>(
     prefixes: &'p [TypePackArgument],
     parameter: usize,
     names: &[Option<&str>],
 ) -> Vec<Option<&'p Type>> {
     let mut types = vec![None; names.len()];
-    for pack in prefixes
+    let mut forwarding = prefixes
         .iter()
         .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
-    {
-        let entries = entries_by_name(&pack.keys, names.iter().copied());
-        for (ty, entry) in types.iter_mut().zip(entries) {
+        .peekable();
+    let Some(naming) = forwarding.peek() else {
+        return types;
+    };
+    let entries = entries_by_name(&naming.keys, names.iter().copied());
+    for pack in forwarding {
+        for (ty, &entry) in types.iter_mut().zip(&entries) {
             *ty = ty.or_else(|| pack.types.get(entry).filter(|ty| whole(ty)));
         }
     }

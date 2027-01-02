@@ -176,7 +176,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             bound_entries: type_packs
                 .iter()
-                .map(|pack| named_entries(pack, places.slots, &given.assigned))
+                .map(|pack| {
+                    // GEN-17a: the first callback names the inputs for all.
+                    let naming = type_packs
+                        .iter()
+                        .find(|first| first.parameter == pack.parameter)
+                        .unwrap_or(pack);
+                    named_entries(naming, places.slots, &given.assigned)
+                })
                 .collect(),
             places,
             settled,
