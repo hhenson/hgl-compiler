@@ -40,7 +40,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 use super::constants::own_type;
 use super::test_body::{TraceUse, timed};
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, listed, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed};
 use crate::composites::{
     self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_keyed, nullable_scalar,
     nullable_shape, or_null, together, wire_type,
@@ -346,9 +346,9 @@ impl Writer<'_> {
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
             // TYPE-9: the connection of a V is one of its `V?`, which never holds a null.
-            Wired::View { of, ty, .. } if nullable_keyed(ty).is_some() => of,
+            Wired::View { of, ty, .. } if nullable_keyed(self.lowered.program, ty).is_some() => of,
             // TYPE-14: the publications of a T as those of a `T?`, which are never null.
-            Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
+            Wired::View { of, ty, .. } if nullable_scalar(self.lowered.program, ty).is_some() => {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
             // TYPE-12: that it ticks, and no more.
@@ -390,7 +390,11 @@ impl Writer<'_> {
                     by: Follow::Key(_),
                     key,
                     ..
-                } if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) => {
+                } if matches!(
+                    Keyed::of(self.lowered.program, parent),
+                    Some(Keyed::Dict(..))
+                ) =>
+                {
                     let of = self.taken(of, at);
                     let key = self.taken(key, at);
                     return Ok(format!("wiring.select({of}, {key})"));
@@ -561,12 +565,12 @@ impl Writer<'_> {
         let ty = program.equality_field_type(&ty);
         let shape = Shape::whole(program, &ty);
         let (to, form) = atomic_type(program, &ty)
-            .or_else(|| Some((leaf_type(&ty)?, held)))
+            .or_else(|| Some((leaf_type(self.lowered.program, &ty)?, held)))
             .ok_or("this part of an `atomic`")?;
         // One connection, or one for each part.
         let apart = match (given.omission_removed(), &shape) {
             (Type::Atomic(_), _) => None,
-            (given, _) if leaf_type(given).is_some() => None,
+            (given, _) if leaf_type(self.lowered.program, given).is_some() => None,
             (_, Some(shape)) => Some(format!("{PATH}::InPlace<{}>", shape.places())),
             _ => return Err("this part of an `atomic`"),
         };
@@ -820,17 +824,7 @@ impl Writer<'_> {
         }
         match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
-            None if listed(ty).is_some() || nullable_keyed(ty).is_some() => {
-                format!("wiring.silent::<{}>()", self.port(ty, at))
-            }
-            None if let Some(keyed) = Keyed::of(ty) => {
-                format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
-            }
-            None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
-                entries_replay(&entries, "")
-            }
-            None if let Some(nested) = nested(ty) => format!("wiring.silent::<{nested}>()"),
-            None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
+            None => format!("wiring.silent::<{}>()", self.port(ty, at)),
         }
     }
 
@@ -856,18 +850,18 @@ impl Writer<'_> {
         };
         if let Operand::Value { value, .. } = value
             && let Some(member) = self.member_literal(&value.value)
-            && let Some(ty) = super::single_type(ty)
+            && let Some(ty) = super::single_type(self.lowered.program, ty)
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {member})])"));
         }
         if let Some(value) = literal.and_then(super::scalar_literal)
-            && let Some(ty) = scalar_type(ty)
+            && let Some(ty) = scalar_type(self.lowered.program, ty)
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
         // TYPE-15: a null that is written out is published.
         if let (Type::Nullable(held), true) = (ty, is_null(value)) {
-            if let Some(keyed) = Keyed::of(held) {
+            if let Some(keyed) = Keyed::of(self.lowered.program, held) {
                 let (endpoint, edit) = (keyed.endpoint(), keyed.value("Edit"));
                 return Ok(format!(
                     "wiring.replay_nullable::<{endpoint}, {edit}>(vec![(0, {NULL})])"
@@ -894,8 +888,8 @@ impl Writer<'_> {
         let given = value.fitted_literal().or_else(|| value.simple());
         // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
         if let Type::Nullable(payload) = ty
-            && nullable_scalar(ty).is_some()
-            && let Some(scalar) = super::single_type(payload)
+            && nullable_scalar(self.lowered.program, ty).is_some()
+            && let Some(scalar) = super::single_type(self.lowered.program, payload)
         {
             if is_null(value) {
                 let none = format!("::std::option::Option::<{scalar}>::None");
@@ -918,7 +912,7 @@ impl Writer<'_> {
                 _ => self.published(value, ty, silent, at).ok_or(ORDINARY),
             };
         }
-        match (scalar_type(ty), given) {
+        match (scalar_type(self.lowered.program, ty), given) {
             (Some(ty), Some(given)) if given != Simple::Null => {
                 let value = self.value(Some(given), at);
                 Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"))
@@ -1139,7 +1133,7 @@ impl Writer<'_> {
                     self.sized(&given.ty)?;
                     // EXPR-2. It is evaluated once, however many parts it has.
                     let name = self.worked_out(&given, &given.ty)?;
-                    if leaf_type(&given.ty).is_none() {
+                    if leaf_type(self.lowered.program, &given.ty).is_none() {
                         self.spread(&given.ty, name, &mut path, &mut written)?;
                         continue;
                     }
@@ -1155,7 +1149,8 @@ impl Writer<'_> {
     /// or its [`Shape`] holds it to a size. A struct can hold another twice at each of many
     /// depths, so this is asked before any part is.
     fn sized(&self, ty: &Type) -> Option<()> {
-        let sized = leaf_type(ty).is_some() || Shape::of(self.lowered.program, ty).is_some();
+        let sized = leaf_type(self.lowered.program, ty).is_some()
+            || Shape::of(self.lowered.program, ty).is_some();
         sized.then_some(())
     }
 
@@ -1178,7 +1173,7 @@ impl Writer<'_> {
         path: &mut Vec<String>,
         found: &mut Leaves,
     ) -> Option<()> {
-        if leaf_type(ty).is_some() {
+        if leaf_type(self.lowered.program, ty).is_some() {
             found.push((path.clone(), Some(format!("{way}.clone()"))));
             return Some(());
         }
@@ -1435,7 +1430,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
-            let part = if leaf_type(&ty).is_some() {
+            let part = if leaf_type(self.lowered.program, &ty).is_some() {
                 leaves.get(path)?.clone()?
             } else {
                 self.plain(&ty, path, leaves)?
@@ -1538,7 +1533,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
-            let part = if leaf_type(&ty).is_none() {
+            let part = if leaf_type(self.lowered.program, &ty).is_none() {
                 self.moved(&ty, path, leaves)
             } else if let Some(leaf) = leaves.get(path) {
                 moved_leaf(leaf.as_deref())
@@ -1611,7 +1606,7 @@ impl Writer<'_> {
     /// The names in the text of a value of `ty`, for the engine.
     fn names_of(&self, ty: &Type) -> String {
         let (kind, parts) = match ty {
-            _ if leaf_type(ty).is_some() => ("Scalar", Vec::new()),
+            _ if leaf_type(self.lowered.program, ty).is_some() => ("Scalar", Vec::new()),
             // TYPE-9. Within an ordinary value, whose text is that of what it holds.
             Type::Nullable(of) | Type::Atomic(of) => return self.names_of(of),
             Type::Tuple(_) => {
@@ -1722,13 +1717,16 @@ impl Writer<'_> {
         let structure = struct_of(ty).is_some() && !position;
         if !first.is_some_and(|(of, _)| of.starts_with(path)) {
             let shape = Shape::of(self.lowered.program, ty).filter(|_| position);
-            return if let Some(shape) = shape {
+            let silent = if let Some(shape) = shape {
                 silent_wires(&shape)
             } else if structure {
                 self.silent_struct(ty, at)
             } else {
                 self.silent(ty, at)
             };
+            // TST-5. A part of an input is a connection of its own, and not the one that the
+            // inputs left out share.
+            return silent.replace("wiring.silent::<", "wiring.silent_input::<");
         }
         let struct_type = if structure {
             self.struct_type(ty, at)
@@ -1741,7 +1739,7 @@ impl Writer<'_> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name.clone());
-            let from = if let Some(leaf) = leaf_type(&ty) {
+            let from = if let Some(leaf) = leaf_type(self.lowered.program, &ty) {
                 let column = published.get(path).map_or(&[][..], Vec::as_slice);
                 // TYPE-16i. Only a trace that takes the leaf away says so of each cell.
                 let loses = column.iter().any(|(_, given)| given.is_none());
@@ -1804,7 +1802,7 @@ fn told(program: &Program, ty: &Type) -> bool {
             kind: NamedKind::Struct,
             ..
         } => fields_of(program, ty).is_some_and(|fields| fields.iter().all(|(_, field)| of(field))),
-        ty => leaf_type(ty).is_some_and(|name| name != super::CMP),
+        ty => leaf_type(program, ty).is_some_and(|name| name != super::CMP),
     }
 }
 
@@ -1832,7 +1830,7 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(_) | Shape::Nullable(_) => {
-            format!("wiring.replay::<{}>(vec![])", shape.value())
+            format!("wiring.silent::<{}>()", shape.value())
         }
         Shape::Rolling(window, _) => format!("wiring.silent::<{}>()", window.text()),
         Shape::Members(members) => together(members.iter().map(silent_wires)),

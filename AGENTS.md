@@ -53,6 +53,15 @@
   your change, and do not wait for a test run: ask for none. In the Ready name
   the tests that the change can break. This takes the place of the test rules
   below for that time.
+- For a change of the Rust target (`runtime/rust`, `hgl_rust`,
+  `hgl_rust_driver` or `hgl_lower`), `pr-rust-cases` runs the target's Cargo
+  tests and core cases that the change can reach and names those it leaves
+  out: where it says that only the list is missing, paste its lines into
+  `runtime/rust/ci/passing_cases.toml`. For a change of `hgl_lower` or
+  `hgl_hgraph`, `pr-compare-emit` compares the C++ with the base: read its
+  result and say in the Ready why C++ differs. Both steps are paused on
+  `workflow-dispatch` during the 2 January 2027 compile-only pause (#6018)
+  and return to `pull-request` with the other pull-request test steps.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed
@@ -61,6 +70,8 @@
   unit tests and `cargo test --locked -p hgl_analyser --test PROGRAM` for
   each relevant integration program (for example `analyser_calls` for calls).
   See `crates/hgl_analyser/Cargo.toml` and `crates/hgl_analyser/tests/`.
+- Run `cargo test -p hgl_source_checks` first: it only reads source and ends in
+  seconds. Put a new check that only reads source there.
 - Also run `cargo run -p hgl_build_tool -- check-source-lists` and the cases
   named in the issue before each Ready. The source checks need no Git store.
   Report unavailable checks and unrelated failures in Ready.
@@ -69,10 +80,11 @@
   other: its `check-lists` step runs the checks of `check-source-lists`, and its
   `test` step, where it has one, the tests of each crate (#3449). Ready names
   each check, and each case named in the issue, that the run left out.
-- Before saying a change can join a train, run
-  `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
-  count or list (#2694). Name a new such check in
-  `crates/hgl_build_tool/src/list_checks.rs`.
+- Before saying a change can join a train, run both
+  `cargo test -p hgl_source_checks` and
+  `cargo run -p hgl_build_tool -- check-lists`: together every check of a
+  hand-kept count or list (#2694, #5594). Name a new such check in
+  `crates/hgl_build_tool/src/list_checks.rs` only where it runs compiler code.
 - Edit `docs/releases/` only in a release cut, which sets a new workspace version and collects the notes: put other text in the page of its rule or guide. To correct a published note, record the corrected version and reason in `docs/release-note-corrections.txt`.
 - Report the exact tests run, skipped scope, and unsupported rules. Passing
   implementation tests is not conformance.

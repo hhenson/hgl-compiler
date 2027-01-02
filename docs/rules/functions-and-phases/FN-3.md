@@ -69,6 +69,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A live map or capture keeps even unread argument producers. Their failures remain outside the child (FN-3 item 5, TIME-2 item 3, #4825).
 - Before each graph call, wiring reports `graph.depth_limit` if 512 calls are
   active, as on hgraph, or half of `Settings::host_stack_bytes`, 16 MiB by default,
   is used (RUN-4). `Wiring::on_stack` counts from a mark, `StackStart::here()`, that
@@ -103,6 +104,8 @@ hgl-rust: partial
 - Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
+- The connections of a type that are left out in one graph are one, so equal calls that leave
+  out an input are one (UNIT-8, `Wiring::silent`, #5868).
 - A resultless node stays in the plan, including through a direct graph call
   whose result is unread. Its inputs stay live. An unused result-bearing node
   has no plan record (hgl_spec#643).

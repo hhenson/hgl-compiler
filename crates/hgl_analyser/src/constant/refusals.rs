@@ -9,22 +9,25 @@
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::{Constants, Fault, Keyed, LEFT_OUT};
-use crate::body::{OwnerId, Use};
 use crate::codes;
-use crate::program::Program;
+use crate::constant_values::{Fault, Keyed, LEFT_OUT};
 
-/// Why the constant written at `used` of `owner`, which is not
-/// [`worked_out`](super::worked_out), is no compile-time constant, for a report.
-pub(crate) fn unknown_reason(
-    program: &Program,
-    used: (OwnerId, Use),
-    constants: &Constants,
-) -> &'static str {
-    if constants.reads_left_out(program, used) {
-        LEFT_OUT
-    } else {
-        "this compiler does not work out its value"
+impl Keyed {
+    /// The report of a repeated member or key at `again`, the first one
+    /// written at `first` (EXPR-9).
+    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
+        let (code, message) = match self {
+            Self::Member => (
+                codes::SET_DUPLICATE_MEMBER,
+                "this member of the set is the same constant as an earlier member",
+            ),
+            Self::Key => (
+                codes::DICT_DUPLICATE_KEY,
+                "this dictionary key is the same constant as an earlier key",
+            ),
+        };
+        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
+            .with_related(first, "first written here")
     }
 }
 
@@ -39,21 +42,6 @@ pub(crate) enum Refused {
 }
 
 impl Refused {
-    /// Why the constant read at `used`, which is not [`worked_out`](super::worked_out), is
-    /// refused. `failed` says whether evaluating it fails.
-    pub(crate) fn unvalued(
-        program: &Program,
-        used: (OwnerId, Use),
-        failed: bool,
-        constants: &Constants,
-    ) -> Self {
-        if failed {
-            Refused::Fails
-        } else {
-            Refused::NoConstant(unknown_reason(program, used, constants))
-        }
-    }
-
     /// The report of the argument at `at`, given to `place`: `` `n` ``.
     pub(crate) fn report(self, at: Location, place: &str) -> Diagnostic {
         let (code, why) = match self {
@@ -150,6 +138,17 @@ impl Repeated {
                 && related.clone().any(names_first)
                 && (names_again(report.primary) || related.any(names_again))
         })
+    }
+
+    /// Where the repeated member or key is written.
+    pub(crate) fn again(&self) -> Location {
+        self.places.1
+    }
+
+    /// The direct EXPR-9 diagnostic at the repeated member or key, with the
+    /// first occurrence as its related location ([`Keyed::report`]).
+    pub(crate) fn report_direct(&self) -> Diagnostic {
+        self.kind.report(self.places.0, self.places.1)
     }
 
     /// The code of the report, and why, after what is given to `taker`: a

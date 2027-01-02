@@ -197,9 +197,12 @@ fn dump_module(out: &mut String, program: &Program, index: usize, module: &Modul
         );
         field(out, "statements", &function.statements);
     }
+    dump_requests(out, program, module);
+}
 
-    // GEN-8: the concrete instances `instantiate` asks for, made as
-    // lowering makes them.
+/// GEN-8: the concrete instances that the `instantiate`s of `module` ask for.
+fn dump_requests(out: &mut String, program: &Program, module: &Module) {
+    // Made as lowering makes them.
     let mut requests: Vec<_> = module.instantiation_requests.iter().collect();
     requests.sort_by_key(|request| key(request.at));
     for (number, request) in requests.into_iter().enumerate() {

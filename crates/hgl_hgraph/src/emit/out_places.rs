@@ -396,6 +396,18 @@ pub(super) fn assignment(
     };
     let outer = INDENT.repeat(depth);
     let mut given = names::temporary("given", emitter.temporary());
+    // TIME-7g: a delta that gives an absent entry nothing is no write. Asked before the
+    // entry is added, and before an `invalidate` is held against the write.
+    let changes = passed.is_some() || matches!(value.ty, Type::Delta(_));
+    let asked = entry.filter(|_| changes);
+    // EXPR-3: a quiet input does not hide a position outside a fixed list.
+    if passed.is_some()
+        && let Some(Entry { checks, .. }) = &asked
+    {
+        for check in checks {
+            text.push_str(&format!("{outer}{check}\n"));
+        }
+    }
     // TIME-7: an input passed on that received nothing writes nothing, so all
     // that follows stands inside.
     let mut depth = if let Some(passed) = &passed {
@@ -417,15 +429,13 @@ pub(super) fn assignment(
         given = held;
         depth += 1;
     }
-    // TIME-7g: a delta that gives an absent entry nothing is no write. Asked before the
-    // entry is added, and before an `invalidate` is held against the write.
-    let changes = passed.is_some() || matches!(value.ty, Type::Delta(_));
-    let asked = entry.filter(|_| changes);
     let around = INDENT.repeat(depth);
     if let Some(Entry { seen, checks }) = &asked {
         // EXPR-3: a position outside a list fails, also where nothing would be written.
-        for check in checks {
-            text.push_str(&format!("{around}{check}\n"));
+        if passed.is_none() {
+            for check in checks {
+                text.push_str(&format!("{around}{check}\n"));
+            }
         }
         let at = emitter.source_location(at);
         let lib = runtime::NAMESPACE;

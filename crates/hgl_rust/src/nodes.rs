@@ -226,7 +226,7 @@ pub(crate) fn write(
     // collections also need the window itself as storage for their snapshots.
     let inline_time = window.as_ref().is_some_and(Window::timed)
         && (node.locals.iter().any(|local| local.role == Role::Out)
-            || matches!(node.output.as_ref().map(|out| &out.ty), Some(Type::RollingWindow {value, ..}) if scalar_type(value).is_none()));
+            || matches!(node.output.as_ref().map(|out| &out.ty), Some(Type::RollingWindow {value, ..}) if scalar_type(lowered.program, value).is_none()));
     // What gives the connection of a result that has parts, from its output.
     let mut joined = None;
     let (output, result, sink, follow) = match &node.output {
@@ -661,14 +661,14 @@ impl Writer<'_> {
 
     /// The form of a setting of the type `ty`, which is declined at `at` where it has none.
     fn setting(&mut self, ty: &Type, at: Location) -> Setting {
-        setting(ty).unwrap_or_else(|| {
+        setting(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline(at, format_args!("the type `{ty}` of the setting"));
             Setting::NONE
         })
     }
 
     fn scalar(&mut self, ty: &Type, at: Location, role: &str) -> &'static str {
-        scalar_type(ty).unwrap_or_else(|| {
+        scalar_type(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline(at, format_args!("the type `{ty}` of the {role}"));
             "()"
         })

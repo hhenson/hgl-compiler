@@ -16,6 +16,46 @@ fn captures_have_one_record_on_both_targets() {
     matches_its_record("captures/captures.txt");
 }
 
+/// ERR-8.5, FN-16, EXPR-9: which endpoint outside its part `.value` goes on with
+/// after the failure. The fixture holds the traces, and `fixtures::captures` of `hgl_cli`
+/// runs the same file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_ended_capture_goes_on_with_references_alone() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("endpoints.hgl", source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 5, "{record}");
+}
+
+/// ERR-8.5, TIME-10, END-4, END-10 (#5501): `.value` goes on with an entry of a dictionary
+/// that a branch in the part gives. `fixtures::captures` of `hgl_cli` runs the same file on
+/// hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_ended_capture_follows_an_entry_of_a_chosen_dictionary() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("copied_entries.hgl", source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+}
+
+/// ERR-8.5 (#5501). The program of the test before this one checks, and the target writes it.
+#[test]
+fn an_ended_capture_of_a_chosen_dictionary_is_written() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl"
+    );
+    let directory = scratch();
+    let file = directory.path().join("copied_entries.hgl");
+    fs::write(&file, source).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
 /// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
 /// `map`. The fixture holds the traces, and `fixtures::captures` of `hgl_cli` runs the same
 /// file on hgraph.
@@ -212,17 +252,8 @@ fn a_captured_composite_is_written() {
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
 
-/// The cheat sheet's file on a `switch` that matches no case, with the test that hgraph
-/// does not pass yet (#5887): the price of 8 comes after the failure.
-fn unmatched_switch() -> String {
-    let sheet = hgl_test_paths::fixture!("docs/cheat-sheet/unmatched_switch.hgl");
-    format!(
-        "{sheet}test a_later_price_goes_on {{
-    assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8]
-}}
-"
-    )
-}
+/// The cheat sheet's file on a `switch` that matches no case. hgraph runs it too.
+const UNMATCHED_SWITCH: &str = hgl_test_paths::fixture!("docs/cheat-sheet/unmatched_switch.hgl");
 
 /// ERR-8.5, CTRL-6: `.value` follows the outside price that the last case returned, after
 /// `switch.unmatched` has ended the part.
@@ -230,9 +261,11 @@ fn unmatched_switch() -> String {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_cheat_sheets_unmatched_switch_keeps_the_outside_price() {
     let directory = scratch();
-    let source = unmatched_switch();
-    let record = record(directory.path(), &[("unmatched_switch.hgl", &source)]);
-    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+    let record = record(
+        directory.path(),
+        &[("unmatched_switch.hgl", UNMATCHED_SWITCH)],
+    );
+    assert_eq!(record.matches("\npassed\n").count(), 1, "{record}");
 }
 
 /// ERR-8.5, CTRL-6. The program of the test before this one checks, and the target writes it.
@@ -240,7 +273,7 @@ fn the_cheat_sheets_unmatched_switch_keeps_the_outside_price() {
 fn the_cheat_sheets_unmatched_switch_is_written() {
     let directory = scratch();
     let file = directory.path().join("unmatched_switch.hgl");
-    fs::write(&file, unmatched_switch()).unwrap();
+    fs::write(&file, UNMATCHED_SWITCH).unwrap();
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
 

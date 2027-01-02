@@ -109,6 +109,9 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
             let now = clock.max(earliest);
             match hint {
                 Some(hint) if hint <= clock => Next::Cycle(hint),
+                // CRUN-2, CRUN-5. Exhausting legal cycle times does not
+                // advance the wall clock to an explicit end.
+                _ if now >= limit && clock < end && end != FOREVER => Next::Wait(end),
                 _ if now >= limit => Next::End,
                 _ if arrival && now <= clock => Next::Cycle(now),
                 _ if arrival => Next::Wait(now),
@@ -589,15 +592,26 @@ mod tests {
     #[test]
     fn real_time_ends_at_its_end() {
         for arrival in [false, true] {
+            assert_eq!(
+                choose(real_time(10, arrival), None, 100, 100),
+                Next::Wait(100)
+            );
+            assert_eq!(
+                choose(real_time(110, arrival), Some(99), 90, 100),
+                Next::Cycle(99)
+            );
             assert_eq!(choose(real_time(100, arrival), None, 11, 100), Next::End);
             assert_eq!(
                 choose(real_time(100, arrival), Some(100), 11, 100),
                 Next::End
             );
-            assert_eq!(choose(real_time(99, arrival), None, 100, 100), Next::End);
+            assert_eq!(
+                choose(real_time(99, arrival), None, 100, 100),
+                Next::Wait(100)
+            );
             assert_eq!(
                 choose(real_time(99, arrival), Some(100), 100, 100),
-                Next::End
+                Next::Wait(100)
             );
         }
         assert_eq!(choose(real_time(99, true), None, 11, 100), Next::Cycle(99));

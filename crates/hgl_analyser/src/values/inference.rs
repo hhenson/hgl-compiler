@@ -528,48 +528,12 @@ impl<'a> Typer<'a> {
                 };
                 match fitted {
                     Some(Ok(value)) => {
-                        // EXPR-9: the brackets of a `const x: T` are a set
-                        // where the call makes `T` one.
-                        self.warn_constant_brackets(default.view(), Some(&expected));
-                        // The default as a value of the type the call
-                        // resolves (EXPR-5): the `f64` 2 where `T` is one.
-                        let constant = Constant {
-                            text: constant_text(&default),
+                        changed |= self.apply_fitted_default(
+                            (at, declaration, generics, &own),
+                            (index, &default, declared, &expected),
                             value,
-                        };
-                        let places = (declared, &expected);
-                        let given = (generics, &*found);
-                        let failure =
-                            self.fitted_default_failure(&default, places, &constant, given);
-                        if let Some(failure) = failure {
-                            found[index] =
-                                Some(self.refused_default(&generic.name, &default, failure, at));
-                            changed = true;
-                            continue;
-                        }
-                        if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self, (constant, default.owner), index, &own, found)
-                        {
-                            // GEN-2d.7: a settled default must give a compile-time
-                            // constant before the call's requirement is tested.
-                            if self.has_no_value(&constant.value, default.owner)
-                                && !crate::constant::has_deferred_type_query(&constant.value)
-                                && self.default_inputs_settled(&default, declared, &own, found)
-                            {
-                                let unvalued = (index, constant.text.as_str());
-                                self.report_unvalued_default(
-                                    at,
-                                    declaration,
-                                    generics,
-                                    unvalued,
-                                    found,
-                                );
-                                constant.value = ConstantValue::Unknown;
-                            }
-                            self.normalize_default(&default, &mut constant, &expected);
-                            found[index] = Some(Argument::Constant(constant));
-                            changed = true;
-                        }
+                            found,
+                        );
                     }
                     Some(Err(Misfit::Repeats(repeated))) => {
                         let failure = NoDefault::Repeats(repeated);
@@ -595,6 +559,64 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == before_reports {
             self.check_default_operators(at, declaration, generics, defaulted, found);
         }
+    }
+
+    /// EXPR-5, GEN-2d.7: records a fitted generic value default in `found`,
+    /// reporting evaluation failures, unvalued settled defaults, or duplicate
+    /// collection members. Returns whether `found[index]` was updated.
+    fn apply_fitted_default(
+        &mut self,
+        (at, declaration, generics, own): (
+            Location,
+            &Declaration,
+            &[GenericParameter],
+            &[Location],
+        ),
+        (index, default, declared, expected): (usize, &SourceUse, &Type, &Type),
+        value: ConstantValue,
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        let generic = &generics[index];
+        // EXPR-9: the brackets of a `const x: T` are a set
+        // where the call makes `T` one.
+        self.warn_constant_brackets(default.view(), Some(expected));
+        // The default as a value of the type the call
+        // resolves (EXPR-5): the `f64` 2 where `T` is one.
+        let constant = Constant {
+            text: constant_text(default),
+            value,
+        };
+        let places = (declared, expected);
+        let given = (generics, &*found);
+        let failure = self.fitted_default_failure(default, places, &constant, given);
+        if let Some(failure) = failure {
+            found[index] = Some(self.refused_default(&generic.name, default, failure, at));
+            return true;
+        }
+        let Some(Argument::Constant(mut constant)) =
+            defaulted_argument(self, (constant, default.owner), index, own, found)
+        else {
+            return false;
+        };
+        // GEN-2d.7: a settled default must give a compile-time
+        // constant before the call's requirement is tested.
+        if self.has_no_value(&constant.value, default.owner)
+            && !crate::constant::has_deferred_type_query(&constant.value)
+            && self.default_inputs_settled(default, declared, own, found)
+        {
+            let unvalued = (index, constant.text.as_str());
+            self.report_unvalued_default(at, declaration, generics, unvalued, found);
+            constant.value = ConstantValue::Unknown;
+        }
+        let repeats = self.normalize_default(default, &mut constant, expected);
+        if !repeats.is_empty() && names_parameter(declared) {
+            for repeated in repeats {
+                let failure = NoDefault::Repeats(repeated);
+                let _ = self.refused_default(&generic.name, default, failure, at);
+            }
+        }
+        found[index] = Some(Argument::Constant(constant));
+        true
     }
 
     /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time
@@ -1456,7 +1478,7 @@ impl<'a> Typer<'a> {
                 rejected = true;
             }
         }
-        self.give_struct_fields(generics, &mut found);
+        faulty |= self.give_struct_fields_reporting(generics, &mut found);
         (!rejected).then_some((found, faulty))
     }
 
@@ -1495,10 +1517,16 @@ impl<'a> Typer<'a> {
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
     /// name its fields, where its parameter is of a struct type with what
     /// `found` has for the other parameters: the `s` of `<T, const s: T>`.
+    /// When `repeats` is `Some`, any EXPR-9 duplicate member or key revealed
+    /// by folding is recorded there and the offending constant becomes
+    /// [`ConstantValue::Unknown`]. When `repeats` is `None` (speculative
+    /// candidate trials), a constant with repeats is left untouched so its
+    /// entry origins survive until final reporting.
     pub(super) fn give_struct_fields(
         &self,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
+        mut repeats: Option<&mut Vec<crate::constant::Repeated>>,
     ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         for (index, generic) in generics.iter().enumerate() {
@@ -1507,20 +1535,44 @@ impl<'a> Typer<'a> {
             else {
                 continue;
             };
-            if !matches!(constant.value, ConstantValue::Named { .. }) {
+            if !crate::constant::holds_name(&constant.value) {
                 continue;
             }
-            let fields = crate::constant::struct_argument(
+            let folded = crate::constant::fold_struct_argument(
                 &constant.value,
                 &generic_value_place(declared, &own, found),
                 self.env.program,
                 &self.constants,
             );
-            if let (Some(fields), Some(Argument::Constant(constant))) = (fields, &mut found[index])
+            if !folded.repeats.is_empty() {
+                if let Some(out) = repeats.as_mut() {
+                    out.extend(folded.repeats);
+                    if let Some(Argument::Constant(constant)) = &mut found[index] {
+                        constant.value = ConstantValue::Unknown;
+                    }
+                }
+            } else if let (Some(fields), Some(Argument::Constant(constant))) =
+                (folded.value, &mut found[index])
             {
                 constant.value = fields;
             }
         }
+    }
+
+    /// [`Self::give_struct_fields`], emitting any EXPR-9 repeats it found.
+    /// Returns whether any repeat was reported.
+    pub(super) fn give_struct_fields_reporting(
+        &mut self,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        let mut repeats = Vec::new();
+        self.give_struct_fields(generics, found, Some(&mut repeats));
+        if repeats.is_empty() {
+            return false;
+        }
+        self.emit_struct_repeats(&repeats);
+        true
     }
 
     /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
@@ -1858,18 +1910,7 @@ impl<'a> Typer<'a> {
             places.generics,
         ));
         if self.modes.defer_parts() {
-            // FN-17, CTRL-12: this reading, kept while part checks wait,
-            // keeps no callback its packs rejected, so that a kept
-            // lambda's replay does not check it, while another reading,
-            // as a field loop's for another field, keeps its own
-            // ([`Typer::check_selected_callback`], #1786).
-            for position in unchecked {
-                if let Some(argument) = &mut placed.arguments[position]
-                    && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
-                {
-                    argument.value.kind = hir::ExprKind::Unread;
-                }
-            }
+            unread_rejected(&mut placed.arguments, &unchecked);
         }
         let unknown = given
             .assigned
@@ -2382,15 +2423,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-2 and GEN-12: an earlier unresolved input gets the first
         // opportunity to bind its parameter, in declared order.
-        let withheld: Vec<Location> = generics
-            .iter()
-            .filter(|generic| {
-                learned.late.contains(&generic.at)
-                    && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
-                    && !given.reads_at_source(generic.at)
-            })
-            .map(|generic| generic.at)
-            .collect();
+        let withheld = given.withheld(generics, &learned.late);
         // GEN-2, GEN-7: a literal can echo an unresolved size from
         // its provisional place. A parameter in the caller's scope,
         // including a recursive call's own N, is genuine evidence.
@@ -3791,6 +3824,20 @@ struct GivenArguments<'s> {
 }
 
 impl GivenArguments<'_> {
+    /// GEN-2, GEN-12: where the type and pack parameters are declared that
+    /// are left to an earlier input in `late`, one the instance settles.
+    fn withheld(&self, generics: &[GenericParameter], late: &HashSet<Location>) -> Vec<Location> {
+        generics
+            .iter()
+            .filter(|generic| {
+                late.contains(&generic.at)
+                    && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
+                    && !self.reads_at_source(generic.at)
+            })
+            .map(|generic| generic.at)
+            .collect()
+    }
+
     /// Whether the source pass reads a place that names the parameter
     /// declared at `at`, which is then not left for the instance to decide.
     fn reads_at_source(&self, at: Location) -> bool {
@@ -4162,6 +4209,21 @@ struct PlacedArguments {
     checked: super::arguments::CheckedArguments,
     contextual: Vec<hir::ContextualArgument>,
     missing_pack_context: Vec<usize>,
+}
+
+/// FN-17, CTRL-12: a reading kept while part checks wait keeps no
+/// callback its packs rejected, one of the positions `rejected`, so that
+/// a kept lambda's replay does not check it, while another reading, as a
+/// field loop's for another field, keeps its own
+/// ([`Typer::check_selected_callback`], #1786).
+fn unread_rejected(arguments: &mut [Option<hir::Argument>], rejected: &[usize]) {
+    for &position in rejected {
+        if let Some(argument) = &mut arguments[position]
+            && matches!(argument.value.kind, hir::ExprKind::StaticCallable(_))
+        {
+            argument.value.kind = hir::ExprKind::Unread;
+        }
+    }
 }
 
 /// Where each generic parameter that nothing is `found` for is declared.

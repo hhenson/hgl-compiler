@@ -57,6 +57,8 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+  So do a comparison, a lifted call and a tuple, a list or a struct that is put together
+  (CTRL-14, `graphs::rebinds`, #5868). Tested in `an_operand_is_read_before_the_next_rebinds_it`.
 - A graph call works out each ordinary argument in the order written, and reads a `var` in
   its turn where another argument is worked out. One that is written before a connection is
   worked out before what wires that: lowering says how many producers come before it
@@ -329,6 +331,7 @@ analyser: partial
 - Left: the passes of a loop form do not supply one another with the type of a generic call whose result alone is open, `empty()` in `[empty(), [x]]`. Beside an entry that waits for the graph instance, a tuple, a collection or a construction that holds such a call and a block that declares or assigns is not kept for the instance (GEN-7, GEN-8, CTRL-10, #5295).
 - An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Where the callee's `requires` gives the list its type by an equality, that type is the context (GEN-3c). Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). A list that waits for the graph instance reports the same code, and leaves a position that the instance can still settle to it (GEN-7, #5237). So does one where the sibling is typed already and only the null's own tuple waits. Where a later argument decides the pack, a nullable position accepts the null and another reports `type.mismatch` (GEN-2b, #5380). Tested in `analyser_values` and `analyser_generic_instances`.
 - A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
+- Comparisons of nested constants memoize only unordered collection and type pairs (`set`, `dict`, `Type`). A failed search among distinct scalar set members or dictionary entries retains no per-pair answers, avoiding quadratic memory growth (#6032).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
 - In explicit, named and configured generic arguments, duplicate checks follow the selected arm, including guards that read block locals. An unconfigured `&&` or `||` skips the same operand during these checks as during evaluation (CTRL-10, GEN-8c, GEN-7l, EXPR-6, EXPR-20). Resolved byte strings retain their identity after a local dictionary key repeats. Projected defaults compare nested constructors like explicit fields (TYPE-25, `constant_identity`, `constant_values`).
 - Duplicate checks compare plain keys and members computed by direct value calls on constants (UNIT-13, GEN-8c, #4867). A named struct comparison can decide a conditional key in an instance (GEN-7l, #5085).
@@ -464,6 +467,7 @@ analyser: done
 
 - A range binds one `i64` in each pass. In composition a bound is any ordinary value fixed when the graph is built, a local or a `const` parameter among them, in a statement and in a loop form (#2605). A live connection cannot supply a bound (`connection.as_constant`).
 - In composition, where both bounds are compile-time constants, the name is a constant in each pass (CTRL-16, #1277).
+- One question decides the kind of a bound, the size of the list and the passes (`Typer::bound_value`, #2944). An operator of the program's own, or a function with a loop, is run on constants as the typed bound selects it (GEN-8c). A bound that needs the offset the run's provider finds is no compile-time constant (LEX-12). Left: an operator of the program's own on a generic value parameter or the name of a pass. Tests: `range_passes`.
 
 lowering: done
 
@@ -481,7 +485,7 @@ parser: done
 
 analyser: partial
 
-- A range bound computed by a direct value call on constants supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
+- A range bound computed by a value call or an operator on constants, whoever declares it, supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
 - A loop passed to a function or operator with a `list<T, N>` input supplies `N` from its constant pass count. A fixed iterable can forward its generic size. A runtime bound supplies no count. Written lists inside a loop entry or a connected list supply their own counts independently (GEN-2, GEN-5d, #2466, #2087).
 - Types each entry in the iteration scope. A fixed result gets the range's constant length or its fixed iterable's extent, which must agree with the destination after selection.
 - When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution. When the entry is missing, the iterable is read in the enclosing scope, so `[for item in item: ]` has no `item` there.
@@ -520,7 +524,8 @@ hgl-rust: partial
 
 - A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
 - One in value code walks as a `for` does (`hgl_lower::code::Comprehension`), also in a graph
-  where no part of it is a connection (#5306).
+  where no part of it is a connection (#5306). A hook returns a fixed list of scalars, structs,
+  tuples or fixed lists made this way, with each entry written in the engine's form.
 - Left: one in a graph over a collection or a connection that gives connections, and one of
   connections whose count only wiring knows.
 

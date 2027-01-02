@@ -55,7 +55,10 @@ impl Writer<'_> {
         admit: &Admits,
         (slot, at): (usize, Location),
     ) -> Option<Whole> {
-        if scalar_type(ty).is_some() || admit.input != *ty || admit.fallback.is_some() {
+        if scalar_type(self.lowered.program, ty).is_some()
+            || admit.input != *ty
+            || admit.fallback.is_some()
+        {
             return None;
         }
         let ordinary = nodes::ordinary_type(self.lowered.program, ty)?;

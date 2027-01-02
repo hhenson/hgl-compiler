@@ -23,7 +23,8 @@ use crate::store_keys::KeyTypes;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
-    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    selections, services, signatures, store_keys, test_candidates, trace_order, typed_constants,
+    values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
@@ -409,6 +410,7 @@ fn resolve_store(
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     program.comparisons.compare = Some(values::part_equalities::compare_constants);
     program.comparisons.has_order = Some(values::part_orders::has_order);
+    program.comparisons.evaluate = Some(typed_constants::of_bound);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -547,7 +549,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> V
     // after initial members are in place and before later checks use them.
     let resolved = values::resolve_declared_type_queries(program, diagnostics);
     // UNIT-13: a struct constant named in a type is its fields, as at a call.
-    if read::normalize_struct_arguments(program) || resolved {
+    if read::normalize_struct_arguments(program, diagnostics) || resolved {
         declared::refresh_members(program);
     }
     // OPS-2, UNIT-13: each type whose argument compares two struct constants,
@@ -573,6 +575,32 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> V
     set_blocks
 }
 
+/// [`prepare_signatures`] of `program`, as `resolve` gives it. UNIT-13: a
+/// constant whose value only its typed expression tells has it before any type
+/// is read, so where there is one, the signatures are read again with its value.
+/// A constant that depends on another can need one more reading. Each has one
+/// more value, so there are at most as many as there are such constants.
+fn prepare_with_constants(
+    resolve: &dyn Fn() -> Program,
+    mut program: Program,
+    diagnostics: &mut Diagnostics,
+) -> (Program, Vec<read::SetBlock>) {
+    let (reported, warned) = (diagnostics.len(), diagnostics.warning_mark());
+    loop {
+        let set_blocks = prepare_signatures(&mut program, diagnostics);
+        let found = typed_constants::of_open_constants(&program);
+        if found.is_empty() {
+            return (program, set_blocks);
+        }
+        let mut known = program.constant_values;
+        known.extend(found);
+        diagnostics.truncate(reported);
+        diagnostics.restore_warnings(warned);
+        program = resolve();
+        program.constant_values = known;
+    }
+}
+
 /// The semantic passes take only builder output, including TST-13 omissions
 /// and TST-20 file-owner flags. Gives the types of each store key too (TIME-12).
 fn analyse_store(
@@ -586,11 +614,15 @@ fn analyse_store(
     let unbound = store;
     let view = asked.view;
     let tests = view != View::Production;
-    let (mut program, before_bodies) =
+    let (program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
+    let resolve = || {
+        let mut repeated = Diagnostics::new();
+        resolve_store(store, omitted, rejection_owners, core, &mut repeated).0
+    };
+    let (mut program, mut set_blocks) = prepare_with_constants(&resolve, program, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    let mut set_blocks = prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }
@@ -608,6 +640,9 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, &mut set_blocks, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
+    // Every body and default is now typed: evaluate closed bounds directly
+    // with `expected_calls::Calls` without copying the program.
+    program.comparisons.evaluate = Some(expected_calls::evaluated_bound);
     // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
     for (site, told, message) in values::hint_set_blocks(&program, &set_blocks, diagnostics) {
         program.amend_pack_branch_report(site, &told, |mut report| {
@@ -643,6 +678,11 @@ fn analyse_store(
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
+    // UNIT-13: what a target is told of a struct constant still held by its
+    // name. Only a struct that takes one can hold it.
+    if program.struct_constants.is_some() {
+        program.read_struct_constants = crate::constant::read_struct_constants(&program);
+    }
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -678,7 +718,7 @@ pub(crate) fn check_values_with_limits(source: &str, limits: crate::limits::Limi
 /// Use the ordinary signature passes and search every eligible pair.
 #[test]
 fn embedded_core_has_no_ties() {
-    use hgl_driver::source::CoreBase;
+    use hgl_inputs::source::CoreBase;
 
     let mut sources = hgl_source::SourceMap::new();
     let files = CoreBase::shared().unwrap().attach(&mut sources);
@@ -699,7 +739,7 @@ fn embedded_core_has_no_ties() {
 /// in the public requirements of schedule or convert.
 #[test]
 fn unrelated_enum_preserves_core_set_bounds() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let text = b"module m\nenum Side { buy, sell }\n";
     let inputs = ProgramSources {
@@ -722,7 +762,7 @@ fn unrelated_enum_preserves_core_set_bounds() {
 /// alone would also pass if every check took the fallback.
 #[test]
 fn resolved_core_requires_all_unchanged_inputs() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![("m.hgl".into(), b"module m\nfn one() -> i64 => 1\n".to_vec())],
@@ -784,7 +824,7 @@ fn three_source_tie_fixture(
     first: (&str, Vec<u8>),
     second: (&str, Vec<u8>),
 ) -> (ResolvedCore, Arc<body::BodyStore>) {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![
@@ -915,7 +955,7 @@ fn core_ties_follow_witnesses_and_requirements() {
 /// `ordinary_inputs`, so committing the chosen role queues `Quote` once.
 #[test]
 fn paired_instantiate_queues_ordinary_input_once() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![

@@ -273,8 +273,8 @@ fn a_comparison_with_no_value_is_reported_at_the_argument() {
     }
 }
 
-/// UNIT-13, GEN-8c: an operation on a constant that a generic call computes has
-/// no value here, and is made when the program runs. A comparison of one is
+/// UNIT-13, GEN-8c: an operation on a constant whose value takes more steps than
+/// a read may has no value here, and is made when the program runs. A comparison of one is
 /// reported where a `compare_` decides it: one of its struct, or one that the
 /// module's tests declare for its type.
 #[test]
@@ -283,8 +283,13 @@ fn an_operation_on_a_constant_with_no_value_here_is_held() {
         "{SHARED}{UNREAD}{}",
         r#"
 const fn kept<T>(value: T) -> T => value
+const fn slow(value: i64) -> i64 {
+    var last = value
+    for i in 0..<100_000 { last = value }
+    return last
+}
 const fn counted<const n: i64>() -> i64 => n
-const N: i64 = kept(2)
+const N: i64 = slow(2)
 const XS: list<i64> = kept([1, 2])
 const K: M = kept(M(at: @2026-01-01T00:00Z))
 "#
@@ -509,9 +514,13 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         let text = format!(
             r#"
 struct Tag<const n: i64> {{ v: i64 }}
-const fn missing_value<T>() -> T? => null
-const LEFT_NUMBER: i64? = missing_value<i64>()
-const RIGHT_TEXT: str? = missing_value<str>()
+const fn slow<T>(value: T?) -> T? {{
+    var last = value
+    for i in 0..<100_000 {{ last = value }}
+    return last
+}}
+const LEFT_NUMBER: i64? = slow<i64>(null)
+const RIGHT_TEXT: str? = slow<str>(null)
 const LEFT: any? = LEFT_NUMBER
 const RIGHT: any? = RIGHT_TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
@@ -565,7 +574,11 @@ fn an_equality_of_optional_boxes_decides_no_comparison_of_required_ones() {
     ] {
         let text = format!(
             r#"
-const fn given<T>(value: T) -> T => value
+const fn given<T>(value: T) -> T {{
+    var last = value
+    for i in 0..<100_000 {{ last = value }}
+    return last
+}}
 const NUMBER: i64 = given<i64>(1)
 const TEXT: str = given<str>("a")
 const LEFT: any = NUMBER
@@ -1366,6 +1379,311 @@ const fn number() -> W<i64, 3> => any_of<i64, 3>()
     }
 }
 
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): so it is wherever a struct can stand: for
+/// a nullable parameter, a constant declared nullable, a field and its
+/// default, an atomic field that can be null (TYPE-9), and the entries of a
+/// list, a tuple, a set or a dictionary.
+#[test]
+fn a_struct_constant_below_another_type_names_one_type() {
+    let shared = r#"
+struct S {
+    a: i64
+    b: f64
+}
+struct Hold { p: S? = C }
+struct Maybe<const s: S?> { q: i64 }
+struct Listed<const s: list<S?>> { q: i64 }
+struct Sized<const s: list<S, 2>> { q: i64 }
+struct Paired<const s: tuple<S?, i64>> { q: i64 }
+struct Keyed<const s: dict<str, S>> { q: i64 }
+struct Held<const s: Hold> { q: i64 }
+struct Open<T, const s: T> { q: i64 }
+struct Around<T> { w: Open<T, C> }
+struct Need<const s: S> { q: i64 }
+struct Whole { p: atomic<S>? }
+struct Kept<const s: Whole> { q: i64 }
+struct Plain { p: atomic<S> }
+struct Shown<const s: Plain> { q: i64 }
+const V: Plain = Plain(p: C)
+struct K { n: i64 }
+struct Tagged { k: K? }
+struct Bag<const s: set<K>> { q: i64 }
+struct Group<const s: set<Tagged>> { q: i64 }
+const K1: K = K(n: 1)
+const K2: K = K(n: 2)
+const KS: set<K> = {K1, K(n: 2)}
+const W: Whole = Whole(p: C)
+const C: S = S(a: 1, b: 2.0)
+const D: S = S(a: 1, b: 3.0)
+const A: S? = C
+const B: S? = S(a: 1, b: 2.0)
+const N: S? = null
+const XS: list<S?> = [C, null]
+const TWO: list<S> = [C, D]
+const PAIR: tuple<S?, i64> = (A, 1)
+const BOOK: dict<str, S> = {"k": C}
+const H: Hold = Hold()
+const fn mk<const s: S?>() -> Maybe<s> => Maybe<s>(q: 1)
+const fn by_default<const s: S? = C>() -> Maybe<s> => Maybe<s>(q: 1)
+const fn pick<const n: i64>() -> Maybe<XS[n]> => Maybe<XS[n]>(q: 1)
+const fn around() -> Around<S?> => Around<S?>(w: Open<S?, S(a: 1, b: 2.0)>(q: 1))
+const fn null_named(x: Maybe<N>) -> Maybe<null> => x
+const fn made() -> Maybe<S(a: 1, b: 2.0)> => mk<C>()
+const fn made_nullable() -> Maybe<C> => mk<A>()
+const fn named() -> Maybe<B> => mk(s: C)
+const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
+"#;
+    let text = |name: &str, types: [&str; 2]| {
+        let [from, to] = types;
+        format!("{shared}const fn {name}(x: {from}) -> {to} => x\n")
+    };
+    let checked = module(shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for types in [
+        ["Maybe<C>", "Maybe<S(a: 1, b: 2.0)>"],
+        ["Maybe<A>", "Maybe<S(a: 1, b: 2.0)>"],
+        ["Maybe<B>", "Maybe<A>"],
+        ["Listed<XS>", "Listed<[S(a: 1, b: 2.0), null]>"],
+        ["Listed<[C, null]>", "Listed<[S(a: 1, b: 2.0), null]>"],
+        ["Sized<TWO>", "Sized<[C, S(a: 1, b: 3.0)]>"],
+        ["Paired<PAIR>", "Paired<(S(a: 1, b: 2.0), 1)>"],
+        ["Paired<(C, 1)>", "Paired<PAIR>"],
+        ["Keyed<BOOK>", "Keyed<{\"k\": S(a: 1, b: 2.0)}>"],
+        ["Held<H>", "Held<Hold(p: S(a: 1, b: 2.0))>"],
+        ["Held<Hold(p: C)>", "Held<H>"],
+        ["Open<S?, C>", "Open<S?, S(a: 1, b: 2.0)>"],
+        ["Kept<Whole(p: C)>", "Kept<Whole(p: S(a: 1, b: 2.0))>"],
+        ["Kept<Whole(p: A)>", "Kept<W>"],
+        ["Kept<Whole(p: null)>", "Kept<Whole(p: N)>"],
+        ["Shown<Plain(p: C)>", "Shown<Plain(p: S(a: 1, b: 2.0))>"],
+        ["Shown<Plain(p: C)>", "Shown<V>"],
+        ["Bag<{K1, K2}>", "Bag<{K(n: 2), K(n: 1)}>"],
+        ["Bag<KS>", "Bag<{K2, K1}>"],
+        ["Group<{Tagged(k: K1),}>", "Group<{Tagged(k: K(n: 1)),}>"],
+    ] {
+        let checked = module(&text("same", types));
+        assert_eq!(checked.summary(), NONE, "{types:?}: {}", checked.report);
+    }
+    for types in [
+        ["Maybe<C>", "Maybe<D>"],
+        ["Maybe<C>", "Maybe<null>"],
+        ["Listed<XS>", "Listed<[D, null]>"],
+        ["Held<H>", "Held<Hold(p: null)>"],
+        ["Kept<W>", "Kept<Whole(p: D)>"],
+        ["Bag<{K1,}>", "Bag<{K2,}>"],
+        ["Group<{Tagged(k: K1),}>", "Group<{Tagged(k: null),}>"],
+        // TYPE-14: a constant declared nullable is no value of an `S`.
+        ["Need<A>", "Need<A>"],
+    ] {
+        let found = codes(&text("other", types));
+        assert!(
+            !found.is_empty() && found.iter().all(|code| code == "type/type.mismatch"),
+            "{types:?}: {found:?}"
+        );
+    }
+    let picked = format!("{shared}const fn picked() -> Maybe<C> => pick<0>()\n");
+    let checked = module(&picked);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-9, UNIT-13 (#5962): folding a named struct constant inside a set or a
+/// dictionary can make two entries the same constant. Both entry origins are
+/// preserved so `set.duplicate_member` or `dict.duplicate_key` is reported
+/// with the first occurrence, without discarding the diagnostic into an
+/// unevaluated fallback.
+#[test]
+fn folding_struct_constants_in_braces_reports_duplicates_with_both_origins() {
+    let shared = r#"
+struct K { n: i64 }
+struct Hold { p: K? }
+const K1: K = K(n: 1)
+struct Bag<const s: set<K>> { q: i64 }
+struct Book<const d: dict<K, i64>> { q: i64 }
+const fn use_bag<const s: set<K>>() -> i64 => 1
+const fn use_book<const d: dict<K, i64>>() -> i64 => 1
+const fn use_hold<const s: set<Hold>>() -> i64 => 1
+"#;
+    for (tail, expected) in [
+        (
+            "const fn f(x: Bag<{K1, K(n: 1)}>) -> i64 => x.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f(x: Book<{K1: 1, K(n: 1): 2}>) -> i64 => x.q\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_bag<{K1, K(n: 1)}>()\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f() -> i64 => use_book<{K1: 1, K(n: 1): 2}>()\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_bag(s: {K1, K(n: 1)})\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn f() -> i64 => use_book(d: {K1: 1, K(n: 1): 2})\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "const fn f() -> i64 => use_hold<{Hold(p: K1), Hold(p: K(n: 1))}>()\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "struct DefaultBag<const s: set<K> = {K1, K(n: 1)}> { q: i64 }\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const fn def_bag<const s: set<K> = {K1, K(n: 1)}>() -> i64 => 1\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "instantiate use_bag<{K1, K(n: 1)}>\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const KS: set<K> = {K1, K(n: 1)}\nconst fn f(x: Bag<KS>) -> i64 => x.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const KD: dict<K, i64> = {K1: 1, K(n: 1): 2}\nconst fn f(x: Book<KD>) -> i64 => x.q\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "struct OpenBag<T, const s: set<T>> { q: i64 }\n\
+             struct Holder<T> { b: OpenBag<T, {K1, K(n: 1)}> }\n\
+             const fn f(x: Holder<K>) -> i64 => x.b.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "struct OpenBag<T, const s: set<T>> { q: i64 }\n\
+             const fn wrap<T>(x: OpenBag<T, {K1, K(n: 1)}>) -> i64 => x.q\n\
+             const fn f(x: OpenBag<K, {K1,}>) -> i64 => wrap<K>(x)\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "operator pick<const s: set<T>, T>(x: T) -> i64\n\
+             impl const fn pick<const s: set<T>, T>(x: T) -> i64 => 1\n\
+             const fn f() -> i64 => pick<{K1, K(n: 1)}>(K(n: 1))\n",
+            "type/set.duplicate_member",
+        ),
+    ] {
+        let checked = module(&format!("{shared}{tail}"));
+        let found: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(found, [expected], "{tail}:\n{}", checked.report);
+        assert!(
+            checked.report.contains("first written here"),
+            "{tail}:\n{}",
+            checked.report
+        );
+        assert!(
+            checked.report.contains("EXPR-9"),
+            "{tail}:\n{}",
+            checked.report
+        );
+    }
+    // EXPR-9: a named aggregate with two independently duplicated children
+    // reports both repeats rather than stopping at the first.
+    let two_sets = format!("{shared}const K2: K = K(n: 2)\n");
+    for tail in [
+        "struct TwoSets<const p: tuple<set<K>, set<K>>> { q: i64 }\n\
+         const PAIR: tuple<set<K>, set<K>> = ({K1, K(n: 1)}, {K2, K(n: 2)})\n\
+         const fn f(x: TwoSets<PAIR>) -> i64 => x.q\n",
+        "struct ListSets<const xs: list<set<K>>> { q: i64 }\n\
+         const LIST: list<set<K>> = [{K1, K(n: 1)}, {K2, K(n: 2)}]\n\
+         const fn f(x: ListSets<LIST>) -> i64 => x.q\n",
+        "struct StructSets {\n    a: set<K>\n    b: set<K>\n}\n\
+         struct HeldSets<const s: StructSets> { q: i64 }\n\
+         const HELD: StructSets = StructSets(a: {K1, K(n: 1)}, b: {K2, K(n: 2)})\n\
+         const fn f(x: HeldSets<HELD>) -> i64 => x.q\n",
+    ] {
+        let checked = module(&format!("{two_sets}{tail}"));
+        let found: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            found, ["type/set.duplicate_member"; 2],
+            "{tail}:\n{}",
+            checked.report
+        );
+    }
+    // EXPR-9: an invalid dictionary value does not hide a repeated outer key
+    // in the same named dictionary.
+    let nested_dict = format!(
+        "{two_sets}\
+         struct DictOfSets<const d: dict<K, set<K>>> {{ q: i64 }}\n\
+         const NESTED: dict<K, set<K>> = {{K1: {{K1, K(n: 1)}}, K(n: 1): {{K(n: 2),}}}}\n\
+         const fn f(x: DictOfSets<NESTED>) -> i64 => x.q\n"
+    );
+    let checked = module(&nested_dict);
+    let mut found: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        ["type/dict.duplicate_key", "type/set.duplicate_member"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-13 (#5962): expanding named struct constants within one argument shares
+/// the per-argument step budget so repeated references in a collection cannot
+/// multiply the bound. Exhausting the budget on a later sibling still preserves
+/// EXPR-9 duplicate diagnostics discovered earlier in the same argument.
+#[test]
+fn struct_constant_materialization_is_bounded_per_argument() {
+    let text = "a".repeat(2500);
+    let shared = format!(
+        r#"
+struct Tag {{ text: str }}
+struct K {{ n: i64 }}
+struct Maybe<const s: Tag?> {{ q: i64 }}
+struct Listed<const xs: list<Tag>> {{ q: i64 }}
+struct Both<const p: tuple<set<K>, list<Tag>>> {{ q: i64 }}
+const BIG: Tag = Tag(text: "{text}")
+const K1: K = K(n: 1)
+const fn single(x: Maybe<BIG>) -> Maybe<Tag(text: "{text}")> => x
+"#
+    );
+    let checked = module(&shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // Two copies exceed the 4096-step shared budget, so the list is not expanded
+    // to two 2500-char copies and retains its named references.
+    let over = format!(
+        "{shared}const fn pair(x: Listed<[BIG, BIG]>) -> Listed<[Tag(text: \"{text}\"), Tag(text: \"{text}\")]> => x\n"
+    );
+    assert_eq!(codes(&over), ["type/type.mismatch"]);
+    // EXPR-9: a duplicate set member found before a later sibling exhausts the
+    // materialization budget is still reported with both entry origins.
+    let mixed =
+        format!("{shared}const fn mixed(x: Both<({{K1, K(n: 1)}}, [BIG, BIG])>) -> i64 => x.q\n");
+    let checked = module(&mixed);
+    let found: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(found, ["type/set.duplicate_member"], "{}", checked.report);
+    assert!(
+        checked.report.contains("first written here"),
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the
 /// default that is written, or null where none is (#5750). One that needs its
 /// typed body, here for the `expect` line, has no value before the module's
@@ -1428,47 +1746,27 @@ const ONE: Ranked = Ranked(rank: 1)
     }
 }
 
-/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
-/// list, a tuple or another struct, by the candidate that `==` selects, and by
-/// their fields where the program declares none (#5750).
-#[test]
-fn a_requirement_compares_structs_by_the_declared_candidate() {
-    let declarations = r#"
+const QUOTE_FIXTURE: &str = r#"
 struct Quote {
     venue: str
     price: i64
 }
-struct Held { quote: Quote }
 const NORTH: Quote = Quote(venue: "north", price: 150)
 const SOUTH: Quote = Quote(venue: "south", price: 150)
 const DEAR: Quote = Quote(venue: "north", price: 151)
-const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
-const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
-const fn south<const a: Quote>() -> bool requires a == SOUTH => true
-const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
-const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
-const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
 "#;
-    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
-                    lhs.price <=> rhs.price\n";
-    let alike = [
-        "same<NORTH, SOUTH>()",
-        "south<NORTH>()",
-        "lists<[NORTH], [SOUTH]>()",
-        "pairs<(NORTH, 1), (SOUTH, 1)>()",
-        "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
-    ];
-    let cases = (alike.iter().map(|call| (*call, true))).chain([
-        ("apart<NORTH, SOUTH>()", false),
-        ("apart<NORTH, DEAR>()", true),
-        ("same<NORTH, DEAR>()", false),
-        ("same<NORTH, NORTH>()", true),
-    ]);
-    for (call, scoped) in cases {
-        // By the fields, only `NORTH` beside itself is equal.
-        let fields = call.starts_with("apart") || call == "same<NORTH, NORTH>()";
-        for (declared, held) in [(by_price, scoped), ("", fields)] {
-            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
+
+const QUOTE_BY_PRICE: &str =
+    "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price\n";
+
+fn assert_quote_guards<'a>(
+    guards: &str,
+    cases: impl IntoIterator<Item = (&'a str, bool, bool)>,
+    wrap: impl Fn(&str) -> String,
+) {
+    for (call, by_fields, scoped) in cases {
+        for (declared, held) in [(QUOTE_BY_PRICE, scoped), ("", by_fields)] {
+            let text = format!("{QUOTE_FIXTURE}{guards}{declared}{}", wrap(call));
             let expected = match held {
                 true => &NONE[..],
                 false => &["constraint/requires.unmet"][..],
@@ -1476,6 +1774,40 @@ const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
             assert_eq!(codes(&text), expected, "{text}");
         }
     }
+}
+
+/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
+/// list, a tuple or another struct, by the candidate that `==` selects, and by
+/// their fields where the program declares none (#5750).
+#[test]
+fn a_requirement_compares_structs_by_the_declared_candidate() {
+    let guards = r#"
+struct Held { quote: Quote }
+const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn south<const a: Quote>() -> bool requires a == SOUTH => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
+const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
+"#;
+    let cases = [
+        ("same<NORTH, SOUTH>()", false, true),
+        ("south<NORTH>()", false, true),
+        ("lists<[NORTH], [SOUTH]>()", false, true),
+        ("pairs<(NORTH, 1), (SOUTH, 1)>()", false, true),
+        (
+            "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
+            false,
+            true,
+        ),
+        ("apart<NORTH, SOUTH>()", true, false),
+        ("apart<NORTH, DEAR>()", true, true),
+        ("same<NORTH, DEAR>()", false, false),
+        ("same<NORTH, NORTH>()", true, true),
+    ];
+    assert_quote_guards(guards, cases, |call| {
+        format!("const fn calls() -> bool => {call}\n")
+    });
 }
 
 /// GEN-3, OPS-12: a collection held by its name, and one that is a field of a
@@ -1582,4 +1914,146 @@ const fn calls() -> i64 => flag<(KEY == KEY)>().value
 "#
     ));
     assert!(!checked.report.contains("panicked"), "{}", checked.report);
+}
+
+/// Shared `ne_` matrix for a collection type: checks `a != b` (literals and
+/// named constants), `<one_in_guard> != a`, `a != a`, and `a == b` without a
+/// candidate, with an unrelated `ne_`, and with a matching `ne_` (#5926).
+fn assert_declared_ne_guards(
+    collection: &str,
+    other_collection: &str,
+    one: &str,
+    two: &str,
+    one_in_guard: &str,
+) {
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = format!(
+        r#"
+const ONE: {collection} = {one}
+const TWO: {collection} = {two}
+const fn apart<const a: {collection}, const b: {collection}>() -> i64 requires a != b => 1
+const fn from_one<const a: {collection}>() -> i64 requires {one_in_guard} != a => 1
+const fn same<const a: {collection}, const b: {collection}>() -> i64 requires a == b => 1
+"#
+    );
+    let matching =
+        format!("impl const fn ne_(lhs: {collection}, rhs: {collection}) -> bool => false\n");
+    let unrelated = format!(
+        "impl const fn ne_(lhs: {other_collection}, rhs: {other_collection}) -> bool => false\n"
+    );
+    for (call, by_core, declared) in [
+        (format!("apart<{one}, {two}>()"), &NONE[..], unmet),
+        ("apart<ONE, TWO>()".to_string(), &NONE[..], unmet),
+        (format!("from_one<{two}>()"), &NONE[..], unmet),
+        (format!("apart<{one}, {one}>()"), unmet, unmet),
+        // `==` selects no `ne_`.
+        (format!("same<{one}, {one}>()"), &NONE[..], &NONE[..]),
+        (format!("same<{one}, {two}>()"), unmet, unmet),
+    ] {
+        for (candidate, expected) in [
+            ("", by_core),
+            (unrelated.as_str(), by_core),
+            (matching.as_str(), declared),
+        ] {
+            let text =
+                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, OPS-12: a `!=` in a `requires` is the complement of `==` by core's `ne_`
+/// alone. One that the program declares has no value here, so the guard that
+/// selects it is not taken to hold (#5926).
+#[test]
+fn a_requirement_asks_the_declared_ne() {
+    assert_declared_ne_guards("list<i64>", "list<str>", "[1]", "[2]", "[1]");
+}
+
+/// GEN-3, UNIT-13: a membership in a `requires`, and its negation, use the
+/// equality that `==` uses: of two structs by the declared `compare_`, and by
+/// their fields where there is none (#5926).
+#[test]
+fn a_requirement_membership_uses_the_declared_equality() {
+    let guards = r#"
+const fn outside<const a: Quote, const b: Quote>() -> i64 requires !(a in {b,}) => 1
+const fn within<const a: Quote, const b: Quote>() -> i64 requires a in {DEAR, b} => 1
+const fn listed<const a: list<Quote>, const b: list<Quote>>() -> i64 requires a in {b,} => 1
+"#;
+    let cases = [
+        ("outside<NORTH, SOUTH>()", true, false),
+        ("outside<NORTH, DEAR>()", true, true),
+        ("outside<NORTH, NORTH>()", false, false),
+        ("within<NORTH, SOUTH>()", false, true),
+        ("within<DEAR, SOUTH>()", true, true),
+        ("listed<[NORTH], [SOUTH]>()", false, true),
+        ("listed<[NORTH], [DEAR]>()", false, false),
+    ];
+    assert_quote_guards(guards, cases, |call| {
+        format!("test guard {{\n    assert {call} == 1\n}}\n")
+    });
+}
+
+/// GEN-3, OPS-12, UNIT-13: whole-set `ne_` and `compare_` candidates are
+/// selected for `!=` and membership in a `requires`, for literal and named
+/// `set<i64>` and `set<str>` constants alike (#5926).
+#[test]
+fn a_requirement_asks_a_whole_set_candidate() {
+    assert_declared_ne_guards("set<i64>", "set<str>", "{1,}", "{2,}", "({1,})");
+    assert_declared_ne_guards("set<str>", "set<i64>", "{\"a\",}", "{\"b\",}", "({\"a\",})");
+
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = r#"
+const ONE: set<i64> = {1,}
+const TWO: set<i64> = {2,}
+const fn outside<const a: set<i64>, const b: set<i64>>() -> i64 requires !(a in {b,}) => 1
+const fn within<const a: set<i64>, const b: set<i64>>() -> i64 requires a in {b,} => 1
+"#;
+    let alike_ints =
+        "impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n";
+    for (call, by_core, scoped) in [
+        ("outside<{1,}, {2,}>()", &NONE[..], unmet),
+        ("outside<ONE, TWO>()", &NONE[..], unmet),
+        ("within<{1,}, {2,}>()", unmet, &NONE[..]),
+        ("within<ONE, TWO>()", unmet, &NONE[..]),
+    ] {
+        for (candidate, expected) in [("", by_core), (alike_ints, scoped)] {
+            let text =
+                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, EXPR-5: a candidate for another type changes no guard: a literal
+/// beside a parameter is still read as a value of the parameter's type (#5926).
+#[test]
+fn a_requirement_reads_a_literal_as_its_parameter_beside_a_candidate() {
+    let declarations = r#"
+struct Other { n: i64 }
+enum Mode { fast, slow }
+const fn weights<const w: list<f64>>() -> i64 requires w in {[1, 2], [3]} => 1
+const fn exact<const w: list<f64>>() -> i64 requires w == [1, 2] => 1
+const fn paced<const m: Mode>() -> i64 requires m in {.slow,} => 1
+const fn counted<const n: i64>() -> i64 requires n in {1, 2} && n != 2 => 1
+"#;
+    let other = "impl const fn compare_(lhs: Other, rhs: Other) -> CmpResult => .less\n";
+    for declared in ["", other] {
+        for (call, held) in [
+            ("weights<[1.0, 2.0]>()", true),
+            ("weights<[1.0, 3.0]>()", false),
+            ("exact<[1.0, 2.0]>()", true),
+            ("paced<Mode.slow>()", true),
+            ("paced<Mode.fast>()", false),
+            ("counted<1>()", true),
+            ("counted<2>()", false),
+        ] {
+            let text = format!("{declarations}{declared}const fn calls() -> i64 => {call}\n");
+            let expected = match held {
+                true => &NONE[..],
+                false => &["constraint/requires.unmet"][..],
+            };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
 }

@@ -25,7 +25,7 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
+use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::selection::{Output, Selection};
 use hgl_lower::wire::{
@@ -47,9 +47,9 @@ use crate::windows::Window;
 const CAPTURED: &str = "::hgl_engine::Captured";
 
 /// Whether `reads` are of a connection of an `error` or a `result`.
-pub(super) fn reads_failure(reads: &[Read]) -> bool {
+pub(super) fn reads_failure(program: &Program, reads: &[Read]) -> bool {
     let first = reads.first();
-    first.is_some_and(|read| failure_type(&read.input).is_some())
+    first.is_some_and(|read| failure_type(program, &read.input).is_some())
 }
 
 impl Writer<'_> {
@@ -226,11 +226,11 @@ impl Writer<'_> {
             [Output::Returned(ty)] => ty,
             _ => return Err("a `capture` of a call with this result".into()),
         };
-        let held = single_type(ty).is_some()
-            || Keyed::of(ty).is_some()
+        let held = single_type(self.lowered.program, ty).is_some()
+            || Keyed::of(self.lowered.program, ty).is_some()
             || Shape::whole(self.lowered.program, ty).is_some()
-            || nullable_scalar(ty).is_some()
-            || failure_type(ty).is_some();
+            || nullable_scalar(self.lowered.program, ty).is_some()
+            || failure_type(self.lowered.program, ty).is_some();
         if held {
             Ok(Some(ty.clone()))
         } else {
@@ -244,7 +244,7 @@ impl Writer<'_> {
         let program = self.lowered.program;
         !holds_window(program, ty)
             && (struct_of(ty).is_some()
-                || single_type(ty).is_some()
+                || single_type(self.lowered.program, ty).is_some()
                 || Shape::of(program, ty).is_some()
                 || (port_type(program, ty).is_some() && Window::of(program, ty).is_none()))
     }

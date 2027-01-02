@@ -89,7 +89,7 @@ writer reads the time, value and publication kind of `hir::Cell` and
 delegates literal decoding to `simple`. The boundary check looks for
 zero `ExprKind::` and `Callee::` paths in the emitter sources.
 N3 (#3563) introduced lowered values for the written node hooks below.
-[Rust emitter boundary test](../../crates/hgl_rust/tests/boundary.rs)
+[Rust emitter boundary test](../../crates/hgl_source_checks/src/tests/rust_boundary.rs)
 
 ## Written nodes
 

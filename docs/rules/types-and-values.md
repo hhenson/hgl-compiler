@@ -195,6 +195,8 @@ hgl-rust: partial
   Tested in `every_other_struct_form_is_named` and `a_struct_is_held_as_a_whole`.
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
+  The engine indexes fixed-list positions by the number of leaves per element
+  when linking a result or following a dictionary field (#4825).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
 - A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
@@ -203,8 +205,12 @@ hgl-rust: partial
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
 - A construction in value code can leave a field out: it has its default, lowered in a scope
-  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). One that
-  takes more than 1024 defaults inside one another is refused.
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). Supplied
+  positions are marked in one pass, so a complete construction does no quadratic search for
+  omissions (#6032). A call
+  that gives a fixed list supplies a field default, with its ordinary value converted to the
+  engine's rows, also where lists lie in lists or tuples. One outermost field default can take at most 1024 written-out defaults,
+  including itself and every expansion of a nested default; siblings count too.
 - Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
   in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.
@@ -318,7 +324,8 @@ hgl-rust: partial
 - A member converts from and to its number, and to its name, in value code and lifted
   (OPS-6, OPS-7). A lifted function takes a member as a setting.
 - A construction from a number or a name is written in value code, and fails with
-  `enum.no_member` (#5306).
+  `enum.no_member` (#5306). Only the `CmpResult` declared in core uses the comparison's Rust
+  enum; a user's enum of that name uses the ordinary member representation.
 - Left: a member as a key, and as a `const` argument of a node or a
   graph.
 
@@ -437,7 +444,7 @@ analyser: partial
 
 - An atomic payload is an ordinary value type
 - A node publishes a V to a result of `atomic<V>`
-- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
+- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept). A raw `atomic(delta(window))` has the same identity and spelling as the form the constructors give, including `i64` for an `i64` window (TYPE-16, TYPE-18, #6032).
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - A null guard on an immutable graph binding of `atomic<T?>` preserves the atomic boundary for a composite T. A lifted helper receives the held T (ERR-12, FN-12, #3815).
@@ -870,7 +877,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts. It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
+- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts, and as one of them is lost while another has a value (END-3, END-4, #5868). It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
 - Left: a `ref` parameter or result of a written node.
 
 ## TYPE-13
@@ -1052,7 +1059,7 @@ hgraph: partial
 analyser: partial
 
 - A constant change of fixed size reports `delta.size_mismatch`, including a reduction. A position error in the same phase takes precedence (TYPE-16e, ERR-18).
-- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
+- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`). A raw `atomic` over a `delta` reduces the inner delta first, so window and atomic deltas cannot leave two identities for one type (#6032).
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)
@@ -1266,7 +1273,20 @@ analyser: partial
 - A pack that a struct passes on, `Inner<...Ts>`, gives each entry to the parameter that takes it: the entry keeps its parts where that parameter stands in a key (condition 8, GEN-10, GEN-17, #4614). An entry that `Ts[k]` does not select loses them where `k` is a literal, a parameter given a known integer, a constant that is one, or the minus of these. Left: where a struct passes on any other index, as the `k + 1` of `Indexed<k + 1, ...Ts>`, each entry that it could select keeps its parts, also one that reaches no key. Tests: `types::key_parts_follow_each_entry_of_a_forwarded_pack`, `types::key_parts_follow_a_pack_given_whole_inside_a_pattern`, `types::key_parts_follow_the_selected_entry_of_a_pack`, `types::key_parts_wait_for_a_pack_yet_to_be_expanded`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
+lowering: done
+
+- Resolves the parts of a key to the places of their fields, through a tuple, a list, a nullable, a dictionary and a `result` (`hgl_lower::types::key_by`). A literal whose keys go by parts has no known number of members.
+
 hgraph: partial
 
+- A key with parts is the whole value, compared and hashed by those parts alone (`hglrt::keyed`, `key_parts.h`). The `==` of the struct does not change. A loop, a callback's key and a client's argument have the plain value.
+- A key with parts that selects an entry of a temporal dictionary, to read or to write it, is asked for an `f64` in those parts before it is looked up, also in an empty dictionary (condition 3).
+- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it, and of a key that it did not hold the value that last brought it (condition 5). So it is of a key without parts of its own that has such keys inside, a set of them, a struct with a field `items: set<Option with key {.id}>`, or an abstract struct that is such a struct (TYPE-1, TYPE-3). A value written whole leaves the value held of each key that is there and in it, whatever wrote it before (TIME-7, condition 4). A trace's change that sets no part of an absent entry brings no key. Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- A joined map takes the key of a child from the first split argument that has it as the child starts (core's MAP-5). Clients of a `subscribe` share a stream by the parts (SVC-5). Tests: `examples.key_parts`, `examples.key_places` and `demo.selected_keys` of the fixtures, `key_parts_tests.cpp`.
 - Reflected text puts `type` first, then fields in declaration order at each level, including specialized fields (condition 6, TYPE-18).
-- Comparison and hashing by selected parts, retention of the first value, and their use in deltas, traces and subscriptions remain open (#3966).
+- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written.
+
+hgl-rust: partial
+
+- The engine's table keeps the value that brought a key whose equality leaves some of it out, as conditions 4 and 5 say.
+- Left: emission. The target writes no set or dictionary with a key that goes by chosen fields. It refuses such a program at build time with its ordinary message, until the slice of `docs/design/hgl-rust/PLAN.md` that brings the parts of keys.

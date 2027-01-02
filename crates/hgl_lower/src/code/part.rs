@@ -476,9 +476,10 @@ impl Values<'_> {
             return None;
         };
         let mut omitted = Vec::new();
-        let fields = fields_of(self.program, &whole.ty)?.into_iter();
-        for (place, (field, ty)) in fields.enumerate() {
-            if written.iter().any(|(given, _)| *given == place) {
+        let fields = fields_of(self.program, &whole.ty)?;
+        let supplied = supplied_positions(fields.len(), written.iter().map(|(place, _)| *place));
+        for (place, (field, ty)) in fields.into_iter().enumerate() {
+            if supplied[place] {
                 continue;
             }
             let declared = field
@@ -544,4 +545,43 @@ impl Values<'_> {
 /// Whether `ty` is a struct itself, and not a nullable or an `atomic` one.
 fn is_struct(ty: &Type) -> bool {
     matches!(ty, Type::Named { kind, .. } if *kind == NamedKind::Struct)
+}
+
+/// The positions supplied to a constructor, marked in one pass over its arguments.
+fn supplied_positions(fields: usize, written: impl Iterator<Item = usize>) -> Vec<bool> {
+    let mut supplied = vec![false; fields];
+    for place in written {
+        #[cfg(test)]
+        tests::mark_position();
+        if let Some(supplied) = supplied.get_mut(place) {
+            *supplied = true;
+        }
+    }
+    supplied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static POSITION_MARKS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn mark_position() {
+        POSITION_MARKS.with(|marks| marks.set(marks.get() + 1));
+    }
+
+    /// TYPE-5 (#5306): a complete construction marks each written field once,
+    /// and a partial one still finds exactly the omitted positions.
+    #[test]
+    fn supplied_positions_are_marked_once() {
+        POSITION_MARKS.set(0);
+        let complete = supplied_positions(1_000, 0..1_000);
+        assert!(complete.into_iter().all(|supplied| supplied));
+        assert_eq!(POSITION_MARKS.get(), 1_000);
+
+        let partial = supplied_positions(3, [2, 0].into_iter());
+        assert_eq!(partial, [true, false, true]);
+    }
 }

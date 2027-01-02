@@ -132,7 +132,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::{TupleCheck, equal_operands, outside_tuple, requirement_tuple_index};
+use super::constants::{TupleCheck, outside_tuple, related_operands, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::inference::{fixed, mentions, unsaid};
@@ -143,7 +143,7 @@ use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::{OutsideTuple, requirement_connective};
 use crate::declared::{names_parameter, same_type, substitute_within};
-use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
+use crate::hir::{self, BinaryOperator, Callee, Expr, ExprKind, ValueCategory};
 use crate::instance_set::InstanceKey;
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::pack_types::type_pack_bounds;
@@ -454,6 +454,7 @@ impl<'a> Typer<'a> {
         check_requires: bool,
     ) {
         for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
+            self.check_struct_argument_repeats(*struct_, arguments, widths.as_deref());
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {
@@ -1411,8 +1412,11 @@ impl<'a> Typer<'a> {
         let constant = |node: &SourceUse, ty: Option<&Type>| {
             self.requirement_constant(node, ty, generics, &map)
         };
-        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
-            equal_operands((left, right), generics, given, (program, &self.constants))
+        let compares = |operator: BinaryOperator,
+                        operands: (&SourceUse, &SourceUse),
+                        given: &[(Location, &Argument)]| {
+            let read = (program, &self.constants);
+            related_operands(operator, operands, generics, given, read)
         };
         let caller_pack = |pack: Location| self.stated_pack(pack);
         let unvalued = Cell::new(None);
@@ -1433,7 +1437,7 @@ impl<'a> Typer<'a> {
                 used_value_type: None,
                 options: &[],
                 constant: &constant,
-                equal: &equal,
+                compares: &compares,
                 callable: &|_| None,
                 quantified: &|_, _, _| None,
                 field_category: &|_, _| None,

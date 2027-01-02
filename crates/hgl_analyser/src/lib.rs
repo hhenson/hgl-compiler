@@ -112,7 +112,9 @@ mod channel_sites;
 mod channels;
 mod const_inputs;
 mod constant;
+mod constant_scalars;
 mod constant_terms;
+mod constant_values;
 pub mod core_base;
 mod cycles;
 mod declared;
@@ -153,6 +155,7 @@ mod tests;
 mod trace_order;
 mod type_parts;
 mod type_values;
+mod typed_constants;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{

@@ -383,7 +383,7 @@ version = "2026.12.18"
 dependencies = [
  "easy-ext",
  "hgl_diagnostics",
- "hgl_driver",
+ "hgl_inputs",
  "hgl_lexer",
  "hgl_parser",
  "hgl_program",
@@ -412,6 +412,7 @@ dependencies = [
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "hgl_source_checks",
  "hgl_stamp_and_path",
  "hgl_test_host",
  "hgl_test_paths",
@@ -496,12 +497,12 @@ dependencies = [
  "blake3",
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_inputs",
  "hgl_lexer",
  "hgl_lower",
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
- "hgl_stamp_and_path",
  "hgl_test_paths",
  "nix",
  "same-file",
@@ -542,7 +543,6 @@ dependencies = [
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
- "toml",
  "walkdir",
 ]
 
@@ -598,6 +598,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_inputs"
+version = "2026.12.18"
+dependencies = [
+ "hgl_analyser",
+ "hgl_diagnostics",
+ "hgl_parser",
+ "hgl_runner",
+ "hgl_source",
+ "hgl_stamp_and_path",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "hgl_io"
 version = "2026.12.18"
 dependencies = [
@@ -646,9 +660,6 @@ name = "hgl_net"
 version = "2026.12.18"
 dependencies = [
  "hgl_alloc_count",
- "hgl_test_paths",
- "proc-macro2",
- "syn",
 ]
 
 [[package]]
@@ -716,7 +727,7 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
- "hgl_driver",
+ "hgl_inputs",
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
@@ -737,7 +748,6 @@ dependencies = [
  "hgl_test_paths",
  "hgl_value_rules",
  "petgraph",
- "proc-macro2",
  "toml",
 ]
 
@@ -770,6 +780,18 @@ dependencies = [
 [[package]]
 name = "hgl_source"
 version = "2026.12.18"
+
+[[package]]
+name = "hgl_source_checks"
+version = "2026.12.18"
+dependencies = [
+ "hgl_test_paths",
+ "petgraph",
+ "proc-macro2",
+ "syn",
+ "toml",
+ "walkdir",
+]
 
 [[package]]
 name = "hgl_stamp_and_path"

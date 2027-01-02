@@ -364,13 +364,23 @@ fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> b
 /// for as long as the comparison borrows the constants.
 type Pairs = RefCell<HashMap<(*const ConstantValue, *const ConstantValue), bool>>;
 
+/// Whether comparing this form can repeat work from both sides of a collection.
+fn worth_keeping(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::Set(..) | ConstantValue::Dict(..) | ConstantValue::Type(_)
+    )
+}
+
 /// [`constants_may_meet`] of their values. TYPE-18, GEN-13: a type in a
 /// constant is compared as one by itself is, so a pack that an identity leaves
 /// out (GEN-17) opens the place where it stands and no other.
 ///
 /// The members of two collections are asked of from both sides, so what is said
-/// of two values is kept in `pairs`: each level of nested ones would double the
-/// work.
+/// of two unordered collections or types is kept in `pairs`: each level of
+/// nested ones would double the work. Scalars and entry tuples are judged again
+/// instead, so a large set or dictionary of distinct scalars retains no failed
+/// pairings.
 fn values_may_meet(
     left: &ConstantValue,
     right: &ConstantValue,
@@ -378,14 +388,17 @@ fn values_may_meet(
     pairs: &Pairs,
 ) -> bool {
     let meet = |left: &ConstantValue, right: &ConstantValue| {
+        if !(worth_keeping(left) && worth_keeping(right)) {
+            return values_may_meet(left, right, facts, pairs);
+        }
         let (one, other) = (std::ptr::from_ref(left), std::ptr::from_ref(right));
         let pair = (one.min(other), one.max(other));
-        let said = pairs.borrow().get(&pair).copied();
-        said.unwrap_or_else(|| {
-            let answer = values_may_meet(left, right, facts, pairs);
-            pairs.borrow_mut().insert(pair, answer);
-            answer
-        })
+        if let Some(answer) = pairs.borrow().get(&pair).copied() {
+            return answer;
+        }
+        let answer = values_may_meet(left, right, facts, pairs);
+        pairs.borrow_mut().insert(pair, answer);
+        answer
     };
     let types_meet = |left: &Type, right: &Type| descriptors(left, right, facts) != Same::No;
     match (left, right) {
@@ -1510,6 +1523,34 @@ mod tests {
                 assert_eq!(same_constant(left, right, &Facts::default()), answer);
             }
         }
+    }
+
+    /// EXPR-9: a failed search among scalar set members or dictionary entries
+    /// retains no pair answers.
+    #[test]
+    fn a_search_of_distinct_scalars_keeps_no_pairs() {
+        let members = |last| {
+            let mut values: Vec<_> = (0..1_000).map(ConstantValue::Int).collect();
+            *values.last_mut().unwrap() = ConstantValue::Int(last);
+            ConstantValue::Set(values, Vec::new())
+        };
+        let (left, right) = (members(-1), members(-2));
+        let pairs = Pairs::default();
+        assert!(!values_may_meet(&left, &right, &Facts::default(), &pairs));
+        assert!(pairs.borrow().is_empty());
+
+        let entries = |last| {
+            let mut values: Vec<_> = (0..1_000)
+                .map(|i| ConstantValue::Tuple(vec![ConstantValue::Int(i), ConstantValue::Int(i)]))
+                .collect();
+            *values.last_mut().unwrap() =
+                ConstantValue::Tuple(vec![ConstantValue::Int(last), ConstantValue::Int(last)]);
+            ConstantValue::Dict(values, Vec::new())
+        };
+        let (left, right) = (entries(-1), entries(-2));
+        let pairs = Pairs::default();
+        assert!(!values_may_meet(&left, &right, &Facts::default(), &pairs));
+        assert!(pairs.borrow().is_empty());
     }
 
     /// ERR-9: a size that is not known is not equal to itself, and a type that
