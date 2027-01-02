@@ -21,7 +21,7 @@ use super::changed::{self, Hunk};
 const PLAN: &str = "target/debug/changed-document-tests.json";
 /// The cheat sheet, by its path in the workspace.
 pub(super) const CHEAT_SHEET: &str = "docs/cheat-sheet.md";
-const CHEAT_SHEET_SOURCES: &str = "docs/cheat-sheet";
+pub(super) const CHEAT_SHEET_SOURCES: &str = "docs/cheat-sheet";
 
 /// Each document with cases to run, by its path in the workspace, and those
 /// cases. The file of a case's place is its path in the document's folder.
