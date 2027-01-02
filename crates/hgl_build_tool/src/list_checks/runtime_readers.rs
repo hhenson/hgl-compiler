@@ -43,7 +43,11 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
     ),
     (
         "hgl_hgraph-test-emit",
-        &["runtime/hgraph/include/**", "runtime/hgraph/src/made.cpp"],
+        &[
+            "runtime/hgraph/include/**",
+            "runtime/hgraph/src/made.cpp",
+            "runtime/hgraph/tests/lent_outputs.inc",
+        ],
     ),
     (
         "hgl_hgraph-test-generic_fields",
@@ -95,6 +99,10 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "hgl_source_checks-lib-hgl_source_checks",
+        &["runtime/rust/net/src/**"],
+    ),
+    (
         "hgl_value_rules-lib-hgl_value_rules",
         &[
             "runtime/hgraph/tests/bytes_cases.inc",
@@ -106,7 +114,6 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
         ],
     ),
     ("io-lib-hgl_io", &["runtime/rust/io/src/**.rs"]),
-    ("net-test-layers", &["runtime/rust/net/src/**"]),
     ("rust-lib-hgl_engine", &["runtime/rust/src/**.rs"]),
     ("rust-test-graph", &["runtime/rust/tests/baseline/keys.hgl"]),
     ("rust-test-types", &["runtime/hgraph/tests/value_cases.inc"]),

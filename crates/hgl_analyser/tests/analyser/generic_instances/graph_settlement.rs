@@ -318,11 +318,11 @@ fn graph_instances_propagate_settled_atomic_wrappers() {
     assert_eq!(value.ty, instance.locals[2].ty);
 }
 
-/// ERR-15 and EXPR-7: a result can take its struct type from a
-/// deferred call. The member keeps the implicit success read.
+/// ERR-15 and EXPR-7: a result connection can take its struct type from
+/// a deferred call, but no spelling reads it as that struct.
 #[test]
-fn graph_instances_read_members_of_settled_results() {
-    // EXPR-1/2, IDX-1, GEN-19b/e: each spelling reads Item.text.
+fn graph_instances_reject_members_of_settled_result_connections() {
+    // EXPR-1/2, IDX-1, GEN-19b/e: each spelling asks for Item.text.
     for read in [
         "outcome.text",
         r#"getattr_(outcome, "text")"#,
@@ -330,35 +330,22 @@ fn graph_instances_read_members_of_settled_results() {
         r#"getattr_((outcome), "text")"#,
         r#"getattr_(name: "text", value: (outcome))"#,
     ] {
-        let checked = module(
-            &concat!(
-                "operator predicate<T>(input: T) -> bool\n",
-                "impl const fn predicate<T>(input: T) -> bool => true\n",
-                "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
-                "struct Item { text: str }\n",
-                "const fn boxed<U>(value: U) -> result<U, error> => ok(value)\n",
-                "fn wrapper<T>(const input: T) -> str {\n",
-                "    let chosen = if predicate(input) { Item(text: \"text\") }\n",
-                "    let outcome = boxed(chosen)\n",
-                "    return READ\n",
-                "}\n",
-                "fn admitted() -> str => wrapper(1)\n",
-            )
-            .replace("READ", read),
-        );
-        assert_eq!(checked.summary(), NONE, "{}", checked.report);
-        let instance = instance_called_by(&checked, body(&checked, "admitted"));
-        let Some(Stmt::Return {
-            value: Some(value), ..
-        }) = instance.statements.last()
-        else {
-            panic!("the graph returns the projected field");
-        };
-        let ExprKind::Field { base, .. } = &value.kind else {
-            panic!("the projection survives settlement: {:?}", value.kind);
-        };
-        assert!(matches!(&base.kind, ExprKind::Raised { .. }));
-        assert_eq!(value.ty.to_string(), "str");
+        let source = concat!(
+            "module m\n",
+            "operator predicate<T>(input: T) -> bool\n",
+            "impl const fn predicate<T>(input: T) -> bool => true\n",
+            "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+            "struct Item { text: str }\n",
+            "const fn boxed<U>(value: U) -> result<U, error> => ok(value)\n",
+            "fn wrapper<T>(const input: T) -> str {\n",
+            "    let chosen = if predicate(input) { Item(text: \"text\") }\n",
+            "    let outcome = boxed(chosen)\n",
+            "    return READ\n",
+            "}\n",
+            "fn refused() -> str => wrapper(1) #! type/type.mismatch ERR-15\n",
+        )
+        .replace("READ", read);
+        common::marked(&[("m.hgl", &source)]);
     }
 }
 
@@ -2543,8 +2530,7 @@ fn graph_instances_reject_a_settled_read_only_place() {
             "m.hgl:15:5 name/binding.immutable EXPR-3",
             // The settled place is reported where the instance is called.
             "m.hgl:24:37 name/binding.immutable GEN-20",
-            // The root is still a `var` through the implicit read of
-            // the settled result (ERR-15).
+            // The root is still a `var` through the settled result.
             "m.hgl:26:26 name/binding.immutable ERR-4",
         ],
         "{}",

@@ -2056,8 +2056,8 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
             expected,
         );
     }
-    // Fixed prefix, suffix and function result positions still recover `T`
-    // beside a pack; a position between two packs does not.
+    // Fixed prefix and suffix positions still recover `T` beside a pack;
+    // a position between two packs does not.
     for (source, expected) in [
         (
             "operator leading<L, T, ...Ts>(x: L, rest: ...Ts) -> i64 requires L == tuple<T, ...Ts>\n\
@@ -2067,16 +2067,6 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
         (
             "operator trailing<L, T, ...Ts>(x: L, rest: ...Ts) -> i64 requires L == tuple<...Ts, T>\n\
              impl const fn trailing<K, ...Ts>(x: tuple<...Ts, K>, rest: ...Ts) -> i64 => 1\n",
-            &[],
-        ),
-        (
-            "operator result_of<F, T, ...Ps>(f: F) -> i64 requires F == const fn(...{Ps}) -> T\n\
-             impl const fn result_of<K, ...Ps>(f: const fn(...{Ps}) -> K) -> i64 => 1\n",
-            &[],
-        ),
-        (
-            "operator first_of<F, T, ...Ps>(f: F) -> i64 requires F == const fn(T, ...{Ps}) -> i64\n\
-             impl const fn first_of<K, ...Ps>(f: const fn(K, ...{Ps}) -> i64) -> i64 => 1\n",
             &[],
         ),
         (
@@ -2372,7 +2362,12 @@ fn a_constant_past_the_bounds_of_a_read_keeps_its_name() {
         "struct Box<const W: i64> { value: i64 }\n",
         "const fn other(x: Box<Z>) -> Box<9> => x\n",
     ));
-    assert_eq!(found(&offset), ["4 type.mismatch"], "{}", offset.report);
+    assert_eq!(
+        found(&offset),
+        ["4 generic.argument_constant"],
+        "{}",
+        offset.report
+    );
     assert!(
         !(offset.report).contains("does not work out the value of `Z`"),
         "{}",

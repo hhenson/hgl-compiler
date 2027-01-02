@@ -15,7 +15,7 @@ struct Ticket {
 }
 
 fn limit_or_market(order: Order?) -> i64 {
-    when order != null {
+    when all_valid(order) && order != null {
         if order.limit != null { return order.limit }
         return -1
     }

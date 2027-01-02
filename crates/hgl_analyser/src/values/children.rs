@@ -1862,6 +1862,23 @@ impl<'a> Typer<'a> {
         Some(has_child.then_some(child))
     }
 
+    /// FN-15, END-11: `invalidate` writes its `var` endpoint parameter, and a
+    /// temporal input is read-only, including a child of one.
+    pub(super) fn invalidate_input(&mut self, at: Location) {
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::BINDING_IMMUTABLE,
+                at,
+                "the `var` parameter `input` of `invalidate` is written, and a temporal input is \
+                 read-only"
+                    .to_string(),
+                "FN-15",
+            )
+            .with_note("it takes the node's own `out`, or a place in it"),
+        );
+    }
+
     /// The operation `operation`, written at `at`, on the child `given`
     /// names (TIME-9, END-8): "A child of a collection is an endpoint
     /// whether or not it is valid: `valid`, `modified`, `delta_value`
@@ -1878,7 +1895,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let ty = match operation {
             EndpointOperation::LastModified => nullable(Type::Scalar(Scalar::Datetime)),
-            EndpointOperation::DeltaValue => Type::Unknown,
+            EndpointOperation::DeltaValue | EndpointOperation::Invalidate => Type::Unknown,
             _ => BOOL,
         };
         let Some(child) = found else {
@@ -1903,6 +1920,12 @@ impl<'a> Typer<'a> {
             }
             return (ExprKind::Unread, ty);
         };
+        // FN-15, END-11: invalidation writes the endpoint it is given. A
+        // child of an input is as read-only as the input itself, in any hook.
+        if operation == EndpointOperation::Invalidate {
+            self.invalidate_input(given.at());
+            return (ExprKind::Unread, Type::Unknown);
+        }
         self.child_in_start(at, &child);
         // TIME-5: a rejected read has no delta for TYPE-11 to check.
         if operation == EndpointOperation::DeltaValue && self.modes.hook() == Some(Hook::Start) {

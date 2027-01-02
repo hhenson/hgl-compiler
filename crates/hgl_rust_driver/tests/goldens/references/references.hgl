@@ -1,4 +1,5 @@
 module demo.references
+# eval-run: golden, 9 tests: Rust emission and execution for reference inputs and results
 
 /** FN-16, TIME-10: a `ref` parameter is sampled, and an ordinary one is followed. */
 fn pick(first: bool, ref a: i64, b: i64) -> ref i64 {
@@ -129,7 +130,6 @@ test a_part_is_named {
     eval sided(buy: [true, _, false], quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3), _])
 }
 
-# eval-run: golden, 9 tests: Rust emission and execution for reference inputs and results
 test a_timer_names_an_input {
     eval named_later(first: [true, _, false, _], a: [1, _, _, 3], b: [10, _, _, 11])
 }

@@ -31,7 +31,7 @@ fn late(on: bool, quote: Quote?) -> Quote? {
 fn own(on: bool, quote: Quote?) -> Quote? {
     when valid(on) {
         if !on { return Quote(bid: 1.0, ask: 2.0) }
-        return quote
+        if valid(quote) { return quote }
     }
 }
 # The read fails where the null stands beside a bid.

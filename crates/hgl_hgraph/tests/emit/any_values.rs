@@ -1350,13 +1350,14 @@ fn a_null_only_block_or_if_is_refused_as_an_any() {
     assert_eq!(emitted.reported, Vec::<String>::new());
 }
 
-/// GEN-8, TYPE-8, TYPE-14, EXPR-6 (#4510): a generic call leaves both boxes
-/// to the run, so the instance compares them, by the box's own `==`.
+/// GEN-8, TYPE-8, TYPE-14, EXPR-6 (#4510): a call past the compile-time depth
+/// limit leaves both boxes to the run, so the instance compares them, by the
+/// box's own `==`.
 #[test]
 fn a_compile_time_argument_compares_two_nullable_boxes() {
     let unit = module(concat!(
         "module m\n",
-        "const fn missing<T>() -> T? => null\n",
+        "const fn missing<T>(n: i64 = 70) -> T? => if n == 0 { null } else { missing<T>(n - 1) }\n",
         "const NUMBER: i64? = missing<i64>()\n",
         "const TEXT: str? = missing<str>()\n",
         "const LEFT: any? = NUMBER\n",
@@ -1407,10 +1408,10 @@ fn a_compile_time_argument_boxes_no_struct_with_declared_equality() {
     assert_eq!(errors_of(source), unvalued_at(source, "(LEFT == RIGHT)"));
 }
 
-/// Two boxes whose values a generic call leaves to the run, and an instance
-/// that compares them.
+/// Two boxes whose values a call past the compile-time depth limit leaves to
+/// the run, and an instance that compares them.
 const ARGUMENT_BOXES: &str = "\
-const fn missing<T>() -> T? => null
+const fn missing<T>(n: i64 = 70) -> T? => if n == 0 { null } else { missing<T>(n - 1) }
 const NUMBER: i64? = missing<i64>()
 const TEXT: str? = missing<str>()
 const LEFT: any? = NUMBER
@@ -1434,10 +1435,12 @@ fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
     }
 }
 
-/// Two required boxes whose values a generic call leaves to the run, and
-/// optional boxes of the same two values.
+/// Two required boxes whose values a call past the compile-time depth limit
+/// leaves to the run, and optional boxes of the same two values. TST-1, TST-26:
+/// `optional` and `required` are test helpers so their generic value arguments
+/// see a test's `eq_`.
 const REQUIRED_BOXES: &str = "\
-const fn given<T>(value: T) -> T => value
+const fn given<T>(value: T, n: i64 = 70) -> T => if n == 0 { value } else { given<T>(value, n - 1) }
 const NUMBER: i64 = given<i64>(1)
 const TEXT: str = given<str>(\"a\")
 const LEFT: any = NUMBER
@@ -1445,8 +1448,10 @@ const RIGHT: any = TEXT
 const LEFT_OPTIONAL: any? = NUMBER
 const RIGHT_OPTIONAL: any? = TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
-const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
-const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+test {
+    const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
+    const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+}
 ";
 
 /// A module that makes `compared` in the test that declares an equality of two
@@ -1516,23 +1521,28 @@ fn an_equality_of_nullable_boxes_leaves_required_boxes_comparable() {
     }
 }
 
-/// TST-1, TYPE-8, GEN-8 (#4510, #5384): a test's own equality reaches the
-/// comparison through an ordinary helper, and the analyser refuses the test's
-/// call of it. A test that does not call it has no error.
+/// TST-1, TST-26, TYPE-8, GEN-8 (#4510, #5384): a module helper's generic
+/// value argument keeps its production candidates when called from a test
+/// (TST-26), while a test helper's generic value argument sees the test's own
+/// equality (TST-1) and is refused.
 #[test]
 fn a_test_equality_reaches_boxes_compared_in_an_argument() {
     for ty in ["any", "any?"] {
-        let source = format!(
-            "module m\n{ARGUMENT_BOXES}\
-             const fn same() -> bool => flag<(LEFT == RIGHT)>()\n\
-             test scoped {{\n    \
-             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
-             assert !same()\n}}\n\
-             test plain {{ assert true }}\n"
-        );
-        // Only the call ends its line with `same()`.
-        let call = unvalued_at(&source, "same()\n");
-        assert_eq!(errors_of(&source), call, "{ty}");
+        let source = |same: &str| {
+            format!(
+                "module m\n{ARGUMENT_BOXES}{same}\n\
+                 test scoped {{\n    \
+                 impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
+                 assert !same()\n}}\n\
+                 test plain {{ assert true }}\n"
+            )
+        };
+        let ordinary = source("const fn same() -> bool => flag<(LEFT == RIGHT)>()");
+        assert_eq!(errors_of(&ordinary), Vec::<String>::new(), "module {ty}");
+
+        let helper = source("test {\n    const fn same() -> bool => flag<(LEFT == RIGHT)>()\n}");
+        let expected = unvalued_at(&helper, "(LEFT == RIGHT)");
+        assert_eq!(errors_of(&helper), expected, "test {ty}");
     }
 }
 

@@ -2255,11 +2255,10 @@ fn has_offset_left_out(value: &ConstantValue) -> bool {
     })
 }
 
-/// Whether any part of `value` is [`ConstantValue::Unevaluated`].
+/// Whether any part of `value` is unvalued (`Unevaluated`, `Binary`, `Unary`).
 fn has_unevaluated(value: &ConstantValue) -> bool {
-    contains_part(value, &|_| false, &|part| {
-        matches!(part, ConstantValue::Unevaluated)
-    })
+    use ConstantValue::{Binary, Unary, Unevaluated};
+    computed::copied_parts(value).any(|part| matches!(part, Unevaluated | Binary(..) | Unary(..)))
 }
 
 /// UNIT-13: what to say beside two types that differ where one of `types` holds
