@@ -223,7 +223,7 @@ impl Writer<'_> {
                 let (name, number) = (&followed.name, nth + 1);
                 let _ = writeln!(
                     text,
-                    "            if self.{FOLLOWS} == {number} && {PATH}::Seen::changed(&{name}) \
+                    "            if self.{FOLLOWS} == {number} \
                      {{ temp0.name({name}.get()); }}"
                 );
             }
