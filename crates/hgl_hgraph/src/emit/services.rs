@@ -788,8 +788,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// The generic adaptor `adaptor`, called with no generic argument: what
-    /// the defaults of an unused binding are read with. In a test they select
-    /// among the candidates of the module's tests too (TST-1).
+    /// the defaults of an unused binding are read with. In a test those of an
+    /// adaptor that a test declares select among the candidates of tests (TST-1).
     fn unapplied(&self, (module, declaration): (usize, usize)) -> Callee {
         Callee::Function {
             module,

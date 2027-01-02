@@ -1416,7 +1416,7 @@ impl<'a> Typer<'a> {
         tried: &BoundCandidate<'_, 'a>,
         generic: &GenericParameter,
         found: &[Option<Argument>],
-    ) -> Option<(Constant, bool)> {
+    ) -> Option<defaults::BoundDefault> {
         let signature = tried.signature;
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
         let unstated = std::cell::Cell::new(false);
@@ -1430,7 +1430,7 @@ impl<'a> Typer<'a> {
             )
         {
             // GEN-18b.5: an unstated law cannot supply the default.
-            return (!unstated.get()).then_some((value, false));
+            return (!unstated.get()).then_some((value, false, default.owner));
         }
         // What the call gives the operator, with what is known of the
         // candidate's own parameters.
@@ -1448,7 +1448,7 @@ impl<'a> Typer<'a> {
             self.candidate_default_constant(tried.implementation(reading), generic, found, &asked)?;
         let known = (self.env.program, &self.constants);
         let fails = read.fails(&own, found, known);
-        Some((read.constant, fails))
+        Some((read.constant, fails, read.writer))
     }
 
     /// Resolves the packs that the callbacks given reflect (GEN-17), and

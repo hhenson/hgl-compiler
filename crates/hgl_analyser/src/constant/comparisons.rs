@@ -35,7 +35,7 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
 /// GEN-5, OPS-12: whether a comparison in `value` waits for its candidate, one
 /// of two scalars or of two collections ([`ConstantValue::Compared`]).
 fn awaits_selection(value: &ConstantValue) -> bool {
-    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
+    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(..)))
 }
 
 /// GEN-3, OPS-12: whether `==` of the known constant `value` is for the scope to
@@ -117,7 +117,7 @@ pub(crate) fn scalars_compared(
 /// ordinary one selects for the module's own code, and what a test declares
 /// changes no type of that. Each comparison of two collections that a test
 /// wrote is settled with the candidates of tests, beside any that the module
-/// wrote: an inherited field's type can hold both. `None` for a constant with
+/// wrote: an inherited field's type can hold both. So is one of two scalars. `None` for a constant with
 /// no such comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
@@ -144,7 +144,7 @@ fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue>
         {
             // The mark of a comparison of scalars is no part of its operand.
             Some(match &**left {
-                ConstantValue::Compared(left) => left,
+                ConstantValue::Compared(left, _) => left,
                 left => left,
             })
         }
@@ -318,7 +318,7 @@ fn unvalued_operand(
     match operand {
         ConstantValue::BoxRead(_, value)
         | ConstantValue::Boxed(_, value, _)
-        | ConstantValue::Compared(value)
+        | ConstantValue::Compared(value, _)
         | ConstantValue::Unary(_, value) => of(value),
         ConstantValue::Binary(operator, left, right) if !operator.is_comparison() => {
             Some(of(left)? | of(right)?)

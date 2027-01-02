@@ -2,6 +2,7 @@ module sheet.scoped_comparisons
 
 enum Marker { ready }
 const fn flag<const enabled: bool>() -> bool => enabled
+const fn small<const N: i64>() -> bool => flag<(N < 3)>()
 
 enum Pool { north, south }
 impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
@@ -21,6 +22,8 @@ test scoped_constant_comparison {
     impl const fn compare_(a: str, b: str) -> CmpResult => .equivalent
     assert !flag<(1 < 2)>()
     assert flag<(1 == 1)>()
+    # TST-26: the module writes this one, and the test's candidate does not count.
+    assert small<2>()
     # OPS-2: each position has its own equality.
     assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
     assert flag<([("a", null)] == [("b", null)])>()

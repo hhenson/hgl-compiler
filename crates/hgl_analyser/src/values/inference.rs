@@ -19,7 +19,7 @@ pub(super) use super::unification::{
     settle_tuple_inputs, tuple_pack_bindings,
 };
 use crate::body::terms::{Aggregate, CoreName, Head, Operand};
-use crate::body::{Term, TokenSite};
+use crate::body::{OwnerId, Term, TokenSite};
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -547,11 +547,11 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self, constant, index, &own, found)
+                            defaulted_argument(self, (constant, default.owner), index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
-                            if self.has_no_value(&constant.value)
+                            if self.has_no_value(&constant.value, default.owner)
                                 && !crate::constant::has_deferred_type_query(&constant.value)
                                 && self.default_inputs_settled(&default, declared, &own, found)
                             {
@@ -598,10 +598,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time
     /// constant: it is not worked out, or holds a comparison whose candidate
-    /// this compiler does not evaluate.
-    fn has_no_value(&self, value: &ConstantValue) -> bool {
+    /// this compiler does not evaluate. `writer` is what writes the default.
+    fn has_no_value(&self, value: &ConstantValue, writer: OwnerId) -> bool {
+        let program = self.env.program;
+        let constants = self.constants.of_writer(program, writer);
         !crate::constant::worked_out(value)
-            || crate::constant::unsettled_comparison(value, self.env.program, &self.constants)
+            || crate::constant::unsettled_comparison(value, program, constants)
     }
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`
@@ -625,7 +627,7 @@ impl<'a> Typer<'a> {
             return Some(NoDefault::Fails);
         }
         let given = crate::constant::given_to(&own, found);
-        let known = (self.env.program, &self.constants);
+        let known = (self.env.program, self.constants_of(default.view()));
         crate::constant::default_failure(
             &constant.value,
             &given,
@@ -1369,11 +1371,24 @@ impl<'a> Typer<'a> {
                                 Argument::Type(self.membership_type(ty))
                             }
                             Argument::Constant(constant) => {
+                                // TST-26: by the candidates of what writes it.
+                                let constants = match sources[position] {
+                                    Some(node) => self.constants_of(node),
+                                    None => self.own_constants(),
+                                };
                                 let read = crate::constant::compared_read(
                                     crate::constant::Typed::of(constant.value.clone(), None),
                                     self.env.program,
-                                    &self.constants,
+                                    constants,
                                     super::part_equalities::compare_constants,
+                                );
+                                // GEN-8c, OPS-12: core's answer would be a guess.
+                                // Every `compare_` that can be evaluated here is
+                                // typed by now (`comparison_helpers`).
+                                let unsettled = crate::constant::unsettled_comparison(
+                                    &read.value,
+                                    self.env.program,
+                                    constants,
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
@@ -1383,14 +1398,6 @@ impl<'a> Typer<'a> {
                                         self.results.diagnostics.emit(why.report(*at, &place));
                                     }
                                 }
-                                // GEN-8c, OPS-12: core's answer would be a guess.
-                                // Every `compare_` that can be evaluated here is
-                                // typed by now (`comparison_helpers`).
-                                let unsettled = crate::constant::unsettled_comparison(
-                                    &read.value,
-                                    self.env.program,
-                                    &self.constants,
-                                );
                                 if unsettled {
                                     faulty = true;
                                     let why = crate::constant::Refused::NoConstant(
@@ -1469,7 +1476,7 @@ impl<'a> Typer<'a> {
         let reports = self.results.diagnostics.as_slice();
         crate::constant::fails_beside_repeats(
             value,
-            (self.env.program, &self.constants),
+            (self.env.program, self.own_constants()),
             Some(super::part_equalities::compare_constants),
             &|repeated| repeated.reported_in(reports, at),
         )
@@ -4818,10 +4825,12 @@ pub(super) fn unsaid() -> Constant {
 /// parameter before its own, `<const N: i64 = 1, const M: i64 = N>`, is
 /// of what the call gives that one. `None` for one that names its own,
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
-/// call rejects when it leaves a generic parameter unresolved".
+/// call rejects when it leaves a generic parameter unresolved". A comparison
+/// in it is worked out by the candidates that `writer`, the declaration that
+/// writes the default, sees (TST-26).
 pub(super) fn defaulted_argument(
     typer: &Typer<'_>,
-    mut constant: Constant,
+    (mut constant, writer): (Constant, OwnerId),
     index: usize,
     own: &[Location],
     found: &[Option<Argument>],
@@ -4845,7 +4854,7 @@ pub(super) fn defaulted_argument(
         .collect();
     constant.value = typer.env.program.specialize_constant(
         Some(crate::values::part_equalities::compare_constants),
-        &typer.constants,
+        typer.constants.of_writer(typer.env.program, writer),
         &constant.value,
         &map,
     );

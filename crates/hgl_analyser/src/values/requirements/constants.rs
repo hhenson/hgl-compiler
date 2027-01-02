@@ -116,7 +116,7 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         // OPS-12: one still held waits for the candidate that it selects.
         ConstantValue::Binary(crate::hir::BinaryOperator::Compare, _, _) => true,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

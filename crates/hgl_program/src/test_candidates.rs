@@ -78,6 +78,24 @@ impl TestCandidateScope {
         })
     }
 
+    /// TST-1, TST-26: the view in which a default or a const expression that
+    /// `declared` of `module` writes is worked out for a reader in the view
+    /// `scope`. What a module writes has its own, "also where a call that a
+    /// test makes leaves the argument out"; what a test writes has the tests'.
+    pub fn of_writer(
+        program: &Program,
+        scope: Option<Self>,
+        module: &Module,
+        declared: &Declaration,
+    ) -> Option<Self> {
+        match scope {
+            Some(view) if view.is_tests() && !declared.test_only => {
+                Self::of(program, module, false)
+            }
+            scope => scope,
+        }
+    }
+
     /// The views of the program's applications but the first, whose types the
     /// ordinary view has.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {

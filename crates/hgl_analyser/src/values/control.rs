@@ -1739,7 +1739,7 @@ impl<'a> Typer<'a> {
         {
             return Some(selected);
         }
-        match self.source_constant(condition, Some(&BOOL)) {
+        match self.guard_constant(condition) {
             Ok(ConstantValue::Bool(value)) => Some(value),
             _ => None,
         }
@@ -2639,8 +2639,12 @@ impl<'a> Typer<'a> {
                         }
                     } else {
                         // FN-7: a direct call in a label is no composition.
-                        self.with_position(Modes::COMPILE_TIME, true, |typer| {
-                            typer.expression(&written, Some(&of))
+                        // TST-1: a label of a module has its value without
+                        // the candidates of tests.
+                        self.as_written(|typer| {
+                            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                                typer.expression(&written, Some(&of))
+                            })
                         })
                     };
                     let label = self.fit(label, &of, "the selector");
@@ -2683,7 +2687,7 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && (self.constants)
+                        && (self.constants_of(written.view()))
                             .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime

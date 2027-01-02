@@ -1244,7 +1244,9 @@ pub enum ConstantValue {
     /// [`ConstantValue::Binary`] and nowhere else. The comparison then waits
     /// for the selection in the scope that reads it, where core's order
     /// would be a guess. `ConstantValue::compared_operand` makes one.
-    Compared(Box<ConstantValue>),
+    /// TST-1: with the position of the module whose test wrote it, if one did.
+    /// In a type an instance settles it far from that test.
+    Compared(Box<ConstantValue>, Option<usize>),
     /// An `if` whose guard names a generic value parameter: the guard, the
     /// value where it holds and the value where it does not. An instance
     /// gives the guard its value and takes the one that selects (GEN-7,

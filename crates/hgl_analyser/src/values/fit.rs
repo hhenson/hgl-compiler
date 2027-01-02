@@ -3054,7 +3054,7 @@ fn close_constant(value: &mut ConstantValue) {
             }
         }
         V::BoxRead(_, operand)
-        | V::Compared(operand)
+        | V::Compared(operand, _)
         | V::Unary(_, operand)
         | V::Field(operand, _, _)
         | V::PackKeyMembership { key: operand, .. }

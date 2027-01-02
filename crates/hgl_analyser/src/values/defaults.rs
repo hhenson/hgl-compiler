@@ -587,7 +587,7 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
-        /// The view of a test that calls the function (TST-1).
+        /// The view of the tests, where one of them writes the default (TST-1).
         test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
@@ -599,7 +599,8 @@ pub(crate) enum ParameterDefaultRead<'a> {
 /// TST-1, GEN-2d: the default of the generic value parameter at `slot` of a
 /// function, with the generic arguments and the type packs that a call gives
 /// the function in place, and each call in it selected among the candidates of
-/// `view`. `None` where it has none, or does not read there.
+/// `view`, where a test writes it, or else among the module's (TST-26). `None`
+/// where it has none, or does not read there.
 pub(crate) fn reread_generic_default(
     program: &Program,
     owner: (usize, usize),
@@ -611,11 +612,9 @@ pub(crate) fn reread_generic_default(
     let Some(Detail::Callable(read)) = unit.details.get(owner.1) else {
         return None;
     };
-    let written = written_generic_default(
-        program,
-        &unit.declarations[owner.1],
-        read.generics.get(slot)?,
-    )?;
+    let declared = &unit.declarations[owner.1];
+    let view = crate::TestCandidateScope::of_writer(program, view, unit, declared);
+    let written = written_generic_default(program, declared, read.generics.get(slot)?)?;
     let map: Vec<_> = (read.generics.iter().map(|generic| generic.at))
         .zip(arguments)
         .collect();

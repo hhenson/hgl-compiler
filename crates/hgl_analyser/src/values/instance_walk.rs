@@ -1547,9 +1547,18 @@ impl InstanceWalk<'_> {
         let mut exhausted = false;
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
-            // TST-1, UNIT-14: use the same candidates for folding and selection.
+            // TST-1, UNIT-14: the call selects among the candidates that its
+            // caller sees. TST-26: its generic arguments are the body's own.
             let test_candidates = call.test_candidates.or(made.test_candidates);
-            self.module_constants.see(test_candidates);
+            let unit = &program.modules[made.callee.0];
+            let declaration = &unit.declarations[made.callee.1];
+            self.module_constants
+                .see(crate::TestCandidateScope::of_writer(
+                    program,
+                    test_candidates,
+                    unit,
+                    declaration,
+                ));
             let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with

@@ -1,14 +1,14 @@
 //! Defaults that depend on themselves with a test's candidates (UNIT-8,
 //! TST-1).
 //!
-//! A default is part of the function that a test calls, so its calls select
-//! among the candidates of the module's tests too. Such a candidate may leave
-//! out the same default:
+//! A default that a test declares selects among the candidates of the module's
+//! tests, and such a candidate may leave out the same default. A module's own
+//! default selects none of them (TST-26).
 //!
 //! ```text
-//! const fn taken(k: i64 = kind(7)) -> i64 => k
 //! test t {
 //!     impl const fn kind(value: i64) -> i64 => taken()
+//!     const fn taken(k: i64 = kind(7)) -> i64 => k
 //!     assert taken() == 1
 //! }
 //! ```
