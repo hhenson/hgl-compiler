@@ -1001,11 +1001,11 @@ impl Typer<'_> {
                         .zip(shared.values)
                         .filter(|(entry, _)| entry.slot == Some(slot))
                         .collect();
-                    // FN-8b: each value stands at the input it names.
+                    // FN-8b, GEN-17a: each value stands at the input of the
+                    // first callback that it names.
                     if let Some(reflected) = callbacks
-                        .iter()
-                        .find(|reflects| reflects.at == callback)
-                        .and_then(|reflects| reflects.reflected.as_deref())
+                        .first()
+                        .and_then(|naming| naming.reflected.as_deref())
                     {
                         let names = values.iter().map(|(entry, _)| entry.name_text());
                         let entries = entries_by_name(&reflected.keys, names);
@@ -1423,7 +1423,7 @@ impl Typer<'_> {
     fn stated_tuple_packs(&self, sources: &[Location]) -> Vec<TypePackArgument> {
         let enclosing = &self.env.signature.generics;
         let mut packs = Vec::new();
-        if let Some(condition) = self.env.declaration.written_condition(self.env.program) {
+        if let Some(condition) = self.env.declaration.stated_condition(self.env.program) {
             let mut equalities = Vec::new();
             super::requirements::conjoined_terms(
                 &condition,
@@ -2333,6 +2333,9 @@ impl Typer<'_> {
     ) -> Result<(), PackConflict> {
         let generics = &signature.generics;
         let mut seen: Vec<(usize, Shape)> = Vec::new();
+        // GEN-17a: the keys of the first callback of each pack, which alone
+        // gives the names.
+        let mut first_keys: HashMap<usize, Vec<PackKey>> = HashMap::new();
         let mut tuple_conflict = None;
         for (pack, reflector) in packs.into_iter().zip(reflectors) {
             let index = pack.parameter;
@@ -2372,6 +2375,7 @@ impl Typer<'_> {
             let mut pack = Cow::Owned(pack);
             let range = self.complete_reflection(&mut pack, own, key_source);
             let pack = pack.into_owned();
+            let naming = &*first_keys.entry(index).or_insert_with(|| pack.keys.clone());
             let mut shape = self.reflected_shape(&pack, range);
             shape.range = intersect(shape.range, reflected_bounds(reflects, generic));
             if shape.range.1.is_some_and(|high| high < shape.range.0) {
@@ -2391,7 +2395,7 @@ impl Typer<'_> {
                         .map(|(value, _)| value);
                     // FN-8b: each value stands at the input it names.
                     let names = values.clone().map(|value| value.key.name());
-                    let mut values: Vec<_> = (entries_by_name(&pack.keys, names).into_iter())
+                    let mut values: Vec<_> = (entries_by_name(naming, names).into_iter())
                         .zip(values)
                         .collect();
                     values.sort_by_key(|(entry, _)| *entry);
@@ -2494,13 +2498,26 @@ impl Typer<'_> {
                     .filter(|values| values.parameter == index && values.reflected.is_none())
                 {
                     let names = values.keys.iter().map(key_name);
-                    let entries = entries_by_name(&pack.keys, names);
+                    let entries = entries_by_name(naming, names);
                     for (ty, entry) in values.types.iter_mut().zip(entries) {
                         if let Some(expected) = pack.types.get(entry)
                             && whole(expected)
                         {
                             *ty = expected.clone();
                         }
+                    }
+                    // FN-8b, GEN-17: the first callback gives the pack the
+                    // order of its inputs, as it does in a function call. Keys
+                    // beside a splice do not count its types one by one.
+                    if values.keys.len() == values.types.len()
+                        && !seen.iter().any(|(earlier, _)| *earlier == index)
+                    {
+                        let names = values.keys.iter().map(key_name);
+                        let order = entries_by_name(naming, names);
+                        let keys = std::mem::take(&mut values.keys);
+                        let types = std::mem::take(&mut values.types);
+                        values.keys = in_entry_order(order.clone(), keys);
+                        values.types = in_entry_order(order, types);
                     }
                 }
             }
@@ -2547,6 +2564,8 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 /// as it was accepted until the rule of hgl_spec#748 is pinned, which admits
 /// the callback's own names alone. A pack declared `for` the callback has
 /// rejected such names before (`argument.unknown`, FN-8b).
+/// A call that leaves out a fixed input of a forwarding callback has been
+/// rejected too (`argument.missing`, FN-8b).
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,
@@ -2668,19 +2687,24 @@ pub(super) fn entry_types<'p>(
 /// GEN-2, GEN-17: the type of each value given to a pack, by `names` in the
 /// order written. The first forwarding callback to fix an entry decides its
 /// type. Values supply only the remaining entries. A value given by name has
-/// the type of the input it names (FN-8b).
+/// the type of the input it names (FN-8b), and the first of those callbacks
+/// names the inputs for all (GEN-17a).
 pub(super) fn fixed_inputs<'p>(
     prefixes: &'p [TypePackArgument],
     parameter: usize,
     names: &[Option<&str>],
 ) -> Vec<Option<&'p Type>> {
     let mut types = vec![None; names.len()];
-    for pack in prefixes
+    let mut forwarding = prefixes
         .iter()
         .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
-    {
-        let entries = entries_by_name(&pack.keys, names.iter().copied());
-        for (ty, entry) in types.iter_mut().zip(entries) {
+        .peekable();
+    let Some(naming) = forwarding.peek() else {
+        return types;
+    };
+    let entries = entries_by_name(&naming.keys, names.iter().copied());
+    for pack in forwarding {
+        for (ty, &entry) in types.iter_mut().zip(&entries) {
             *ty = ty.or_else(|| pack.types.get(entry).filter(|ty| whole(ty)));
         }
     }
@@ -3121,22 +3145,8 @@ pub(super) fn packed_value_pattern(
     packs: &[TypePackArgument],
 ) -> Type {
     let mut sequences = Vec::new();
-    for (index, generic) in generics.iter().enumerate() {
-        let at = generic.at;
-        if !matches!(generic.kind, GenericKind::Pack { .. })
-            || !(mentions(pattern, &[at])
-                || pattern.any_part(
-                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
-                    &|_| false,
-                ))
-        {
-            continue;
-        }
-        let Some(pack) = packs.iter().find(|pack| {
-            pack.parameter == index
-                && !pack.infer_from_arguments
-                && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
-        }) else {
+    for (at, pack) in named_packs(pattern, generics, packs) {
+        let Some(pack) = pack else {
             return Type::Unknown;
         };
         sequences.push((at, pack.types.clone()));
@@ -3146,6 +3156,36 @@ pub(super) fn packed_value_pattern(
     } else {
         with_written_packs(pattern, &[], &sequences)
     }
+}
+
+/// GEN-10, GEN-13: each pack of `generics` that `pattern` names, by where it
+/// is declared, with what the call has decided for it. `None` for one that is
+/// still undecided.
+pub(super) fn named_packs<'p>(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &'p [TypePackArgument],
+) -> impl Iterator<Item = (Location, Option<&'p TypePackArgument>)> {
+    generics
+        .iter()
+        .enumerate()
+        .filter(move |(_, generic)| {
+            let at = generic.at;
+            matches!(generic.kind, GenericKind::Pack { .. })
+                && (mentions(pattern, &[at])
+                    || pattern.any_part(
+                        &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
+                        &|_| false,
+                    ))
+        })
+        .map(move |(index, generic)| {
+            let decided = packs.iter().find(|pack| {
+                pack.parameter == index
+                    && !pack.infer_from_arguments
+                    && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
+            });
+            (generic.at, decided)
+        })
 }
 
 /// A `ty` with the arguments of `map` in place, and each
@@ -3480,35 +3520,81 @@ pub(super) fn null_beside_typed_sibling(
     let (open, typed): (Vec<_>, Vec<_>) =
         (written.iter().zip(read)).partition(|(entry, _)| branch_needs_context(entry));
     let typed: Vec<&Type> = typed.into_iter().map(|(_, entry)| &entry.ty).collect();
-    !typed.is_empty()
-        && typed.iter().all(|ty| whole(ty))
-        && open.iter().any(|(entry, _)| {
-            !branch_has_tail(entry, |tail| tail.view().null()) && null_without_place(entry, &typed)
-        })
+    if typed.is_empty() || !typed.iter().all(|ty| whole(ty)) {
+        return false;
+    }
+    let mut siblings = TypedSiblings::new(typed);
+    open.iter().any(|(entry, _)| {
+        !branch_has_tail(entry, |tail| tail.view().null())
+            && null_without_place(entry, &mut siblings, &mut Vec::new())
+    })
 }
 
-/// EXPR-9, TYPE-14: true where `part` ends in a `null`, at any depth of a
-/// tuple, and each of `types`, those its siblings have there, admits none. A
-/// generic parameter of the caller's can stand for a type that does.
-fn null_without_place(part: &SourceUse, types: &[&Type]) -> bool {
+/// The typed siblings of a tuple in a list, asked only for the positions where
+/// a `null` is written.
+struct TypedSiblings<'t> {
+    types: Vec<&'t Type>,
+    /// The answer of [`Self::lack_place`] for each position asked before, so
+    /// that many nulls at one position read the siblings once.
+    known: HashMap<Vec<TuplePosition>, bool>,
+}
+
+/// A position in a tuple, and how many parts that tuple has.
+type TuplePosition = (usize, usize);
+
+impl<'t> TypedSiblings<'t> {
+    fn new(types: Vec<&'t Type>) -> Self {
+        Self {
+            types,
+            known: HashMap::new(),
+        }
+    }
+
+    /// EXPR-9, TYPE-14: true where each sibling has the position that `path`
+    /// leads to, from the outer tuple inwards, and none admits a null there. A
+    /// generic parameter of the caller's can stand for a type that does.
+    fn lack_place(&mut self, path: &[TuplePosition]) -> bool {
+        if let Some(known) = self.known.get(path) {
+            return *known;
+        }
+        let lack = self.types.iter().all(|sibling| {
+            #[cfg(test)]
+            tests::SIBLING_VISITS.set(tests::SIBLING_VISITS.get() + 1);
+            let place = path
+                .iter()
+                .try_fold(*sibling, |ty, &(position, width)| match ty {
+                    Type::Tuple(types) if types.len() == width => types.get(position),
+                    _ => None,
+                });
+            place.is_some_and(|ty| !matches!(ty, Type::Nullable(_) | Type::Parameter { .. }))
+        });
+        self.known.insert(path.to_vec(), lack);
+        lack
+    }
+}
+
+/// EXPR-9, TYPE-14: true where `part`, which `path` leads to, ends in a
+/// `null`, at any depth of a tuple, for which the `siblings` have no place.
+/// The siblings are read only once a `null` is found. `path` is left as given.
+fn null_without_place(
+    part: &SourceUse,
+    siblings: &mut TypedSiblings<'_>,
+    path: &mut Vec<TuplePosition>,
+) -> bool {
     branch_needs_context(part)
         && branch_has_tail(part, |tail| {
             if tail.view().null() {
-                return (types.iter())
-                    .all(|ty| !matches!(ty, Type::Nullable(_) | Type::Parameter { .. }));
+                return siblings.lack_place(path);
             }
             if tail.view().aggregate() != Some(Aggregate::Product) {
                 return false;
             }
             let parts = written_entries(tail);
             parts.iter().enumerate().any(|(position, part)| {
-                let siblings: Option<Vec<&Type>> = (types.iter())
-                    .map(|ty| match ty {
-                        Type::Tuple(types) if types.len() == parts.len() => types.get(position),
-                        _ => None,
-                    })
-                    .collect();
-                siblings.is_some_and(|types| null_without_place(part, &types))
+                path.push((position, parts.len()));
+                let found = null_without_place(part, siblings, path);
+                path.pop();
+                found
             })
         })
 }
@@ -5270,6 +5356,68 @@ pub(super) fn forwards_caller_pack(
 mod tests {
     use super::*;
     use crate::types::Scalar;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Sibling types read while looking for the place of a null.
+        pub(super) static SIBLING_VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// EXPR-9, GEN-2b (#5810): 1,000 typed tuples beside 1,000 that need
+    /// context read no sibling type without a null. A null reads each once.
+    #[test]
+    fn a_list_of_tuples_reads_its_siblings_only_for_a_null() {
+        const PAIRS: usize = 1000;
+        let visits = |last: &str| {
+            let typed = "(1, [1]), ".repeat(PAIRS);
+            let open = "(1, []), ".repeat(PAIRS - 1);
+            let body = format!(
+                "operator predicate<T>(input: T) -> bool\n\
+                 impl const fn predicate<T>(input: T) -> bool => true\n\
+                 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+                 const fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true\n\
+                 fn wrapper<T>(const input: T) -> bool {{\n\
+                     let chosen = if predicate(input) {{ 1 }}\n\
+                     return f([{typed}{open}{last}])\n\
+                 }}\n\
+                 fn run_it() -> bool => wrapper(1)\n"
+            );
+            crate::tests::analyse_with_core(
+                &body,
+                || SIBLING_VISITS.set(0),
+                || SIBLING_VISITS.get(),
+            )
+        };
+        for last in ["(1, [])", "(chosen, [])"] {
+            let (diagnostics, count) = visits(last);
+            assert!(diagnostics.is_empty(), "{last}: {diagnostics:?}");
+            assert_eq!(count, 0, "{last}");
+        }
+        // The null is found, in each of the few readings of the call.
+        let (diagnostics, count) = visits("(chosen, null)");
+        assert!(!diagnostics.is_empty());
+        assert!((PAIRS..=10 * PAIRS).contains(&count), "{count} visits");
+    }
+
+    /// EXPR-9, TYPE-14 (#5810): many nulls at one position read the siblings
+    /// once, also where only the last sibling admits a null.
+    #[test]
+    fn nulls_at_one_position_share_the_reading_of_the_siblings() {
+        let integer = Type::Scalar(Scalar::I64);
+        let pair = |second: Type| Type::Tuple(vec![integer.clone(), second]);
+        let mut types = vec![pair(integer.clone()); 999];
+        types.push(pair(Type::Nullable(Box::new(integer.clone()))));
+        let mut siblings = TypedSiblings::new(types.iter().collect());
+        SIBLING_VISITS.set(0);
+        for _ in 0..1000 {
+            assert!(!siblings.lack_place(&[(1, 2)]));
+        }
+        assert_eq!(SIBLING_VISITS.get(), 1000);
+        assert!(siblings.lack_place(&[(0, 2)]));
+        // No sibling has a third part, or a tuple at the first.
+        assert!(!siblings.lack_place(&[(2, 3)]));
+        assert!(!siblings.lack_place(&[(0, 2), (0, 2)]));
+    }
 
     fn name(text: &str) -> PackKey {
         PackKey::Name(text.to_string())

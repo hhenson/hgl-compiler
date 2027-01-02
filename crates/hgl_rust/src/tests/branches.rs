@@ -191,6 +191,7 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     holds(
         copied,
         &[
+            "wiring.switch_in_order(const {",
             "if !wiring.continues(1) { return ",
             "if !wiring.continues(2) { return ",
         ],
@@ -377,8 +378,8 @@ fn beside(on: bool, x: i64, y: dict<i64, f64>) -> f64 {
 }
 fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }
 fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
-fn rows(on: bool, xs: list<i64>) -> list<i64> => if on { xs }
-fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
+fn rows(on: bool, xs: list<Quote>) -> list<Quote> => if on { xs }
+fn held(on: bool) -> list<Quote>? => if on { null }
 ",
     );
     assert_eq!(
@@ -387,8 +388,8 @@ fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
             "16: an `if` that gives more than one connection, one of them of `dict<i64, f64>`",
             "20: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
             "21: an `if` that gives a connection of `rolling_window<i64, 3>`",
-            "22: an `if` that gives a connection of `list<i64>`",
-            "23: an `if` that gives a connection of `Quote?`",
+            "22: the type `list<Quote>`",
+            "23: the type `list<Quote>?`",
         ]
     );
 }

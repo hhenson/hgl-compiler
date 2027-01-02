@@ -4,6 +4,7 @@
 //! including reads inside short-circuiting conditions and branch blocks.
 
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
@@ -35,8 +36,6 @@ pub(super) enum Uncalled {
     Unlowered,
     /// It does not take what the call gives it. The caller declines.
     Unfit,
-    /// `may_call` has declined the call already.
-    Declined,
 }
 
 impl<'a> Writer<'a> {
@@ -108,6 +107,9 @@ impl<'a> Writer<'a> {
         let intrinsic = self.repr(&value.ty);
         let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
+        if composite && let Some(made) = self.row_by_loop(value, depth) {
+            return made;
+        }
         if composite && !self.composes(value) {
             return self.missing_for(at, &reasons::VALUE_HERE, Some(&value.ty.to_string()));
         }
@@ -133,6 +135,7 @@ impl<'a> Writer<'a> {
                 self.part(of, value, composite, depth)
             }
             _ if let Some(of) = value.collection() => self.collection(of, value, depth),
+            _ if let Some(from) = value.enum_from() => self.member_from(from, value, depth),
             _ if let Some(of) = value.member() => self.member(of, value, depth),
             _ if let Some(of) = value.compare() => self.compare(of, value, depth),
             _ if let Some(make) = value.make() => {
@@ -303,7 +306,7 @@ impl<'a> Writer<'a> {
         if written.is_none_or(|ty| self.repr(ty).is_none()) {
             return self.missing_for(at, &reasons::COMPUTED_CONSTANT, None);
         }
-        self.piece.uses((id.0, id.1, None), at, self.names.core);
+        self.piece.uses((id.0, id.1, None), at);
         let path = self.names.path(self.module, id, None);
         if !borrow && matches!(written, Some(Type::List { .. })) {
             format!("{path}()?.clone()")
@@ -318,9 +321,7 @@ impl<'a> Writer<'a> {
         let at = call.site;
         let program = self.lowered.program;
         let (module, declaration) = match &call.target {
-            Ok(Target::Anonymous(_)) => {
-                return self.missing_for(at, &reasons::ANONYMOUS_CALL, None);
-            }
+            Ok(Target::Anonymous(_)) => return self.anonymous(call, depth),
             Err(open) => {
                 let open = format!("{open:?}");
                 return self.missing_for(at, &reasons::UNRESOLVED_CALL, Some(&open));
@@ -338,15 +339,7 @@ impl<'a> Writer<'a> {
         {
             return self.change_place(call, mutation, name, depth);
         }
-        for argument in &call.arguments {
-            let reason = match argument.pass {
-                Pass::Place { .. } => &reasons::PASS_PLACE,
-                Pass::CopyBack => &reasons::PASS_COPY_BACK,
-                Pass::Endpoint(_) => &reasons::PASS_ENDPOINT,
-                // TYPE-10. In a local a fixed list has the form of any other.
-                Pass::Entries if !self.entries_of_local(&argument.value) => &reasons::PASS_ENTRIES,
-                _ => continue,
-            };
+        if let Some(reason) = self.ungiven(call) {
             return self.missing_for(at, reason, Some(name));
         }
         if let Some((_, _, stop)) = &call.stop {
@@ -426,16 +419,43 @@ impl<'a> Writer<'a> {
         self.operation(call, signature, native, at, depth)
     }
 
-    /// UNIT-7. A default has its own local IDs and can call other functions.
+    /// The refusal of how the callee takes the first argument of `call` that is not written,
+    /// if one is not. Its text has a place for the callee.
+    fn ungiven(&self, call: &Call) -> Option<&'static Reason> {
+        call.arguments.iter().find_map(|argument| {
+            Some(match argument.pass {
+                Pass::Place { .. } => &reasons::PASS_PLACE,
+                Pass::CopyBack => &reasons::PASS_COPY_BACK,
+                Pass::Endpoint(_) => &reasons::PASS_ENDPOINT,
+                // TYPE-10. In a local a fixed list has the form of any other.
+                Pass::Entries if !self.entries_of_local(&argument.value) => &reasons::PASS_ENTRIES,
+                _ => return None,
+            })
+        })
+    }
+
+    /// An argument of a call, as one of the form `repr`.
     pub(super) fn argument(
         &mut self,
         argument: &hgl_lower::code::Argument,
         repr: &Repr,
         depth: usize,
     ) -> String {
-        if let Source::Default(scope) = &argument.source {
+        self.sourced((&argument.value, &argument.source), repr, depth)
+    }
+
+    /// UNIT-7, TYPE-5. The value of an argument or of a field, which comes from `source`. A
+    /// default has its own local IDs and can call other functions.
+    pub(super) fn sourced(
+        &mut self,
+        (value, source): (&Value, &Source),
+        repr: &Repr,
+        depth: usize,
+    ) -> String {
+        if let Source::Default(scope) = source {
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
+            nested.defaults = Rc::clone(&self.defaults);
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
             // targets would disagree.
@@ -445,22 +465,11 @@ impl<'a> Writer<'a> {
             {
                 return self.missing_for(read.at, &reasons::RAISING_DEFAULT, None);
             }
-            nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
+            nested.piece.text = nested.fitted(value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
-            self.fitted(&argument.value, Some(repr), depth)
+            self.fitted(value, Some(repr), depth)
         }
-    }
-
-    /// GEN-16: see [`Piece::calls`](crate::graphs::Piece::calls). `false` where the call is
-    /// declined here.
-    pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let noted = self
-            .piece
-            .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted
-            .map_err(|reason| self.decline_for(at, reason, None))
-            .is_ok()
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
@@ -480,17 +489,11 @@ impl<'a> Writer<'a> {
         let Some(function) = lowered.functions.get(id, suffix) else {
             return Err(Uncalled::Unlowered);
         };
-        if !self.may_call(id.0, at) {
-            return Err(Uncalled::Declined);
-        }
         if !fits(self, function) {
             return Err(Uncalled::Unfit);
         }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
+        self.piece
+            .uses((id.0, id.1, function.of.instance.clone()), at);
         let path = self.names.path(self.module, id, instance);
         Ok((path, function))
     }
@@ -510,40 +513,112 @@ impl<'a> Writer<'a> {
             let name = &self.lowered.program.modules[id.0].declarations[id.1].name;
             return self.missing_for(call.site, &reasons::UNLOWERED_CALL, Some(name));
         };
-        if !self.may_call(id.0, call.site) {
+        let get = self.gets(id) && call.order.len() == 3;
+        let taken = (&*function.locals, function.parameters);
+        let Some((before, args)) = self.bound(call, taken, function.result.as_ref(), get, depth)
+        else {
             return String::new();
+        };
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            &call.generics,
+        ) {
+            let body =
+                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result = self.piece.expression(body);
+            return format!("{{ {before}{result} }}");
         }
+        if get {
+            return format!("{{ {before}{PATH}::get({args}) }}");
+        }
+        let path = self.names.path(self.module, id, instance);
+        self.piece
+            .uses((id.0, id.1, function.of.instance.clone()), call.site);
+        let placed = self.placed_call(function, call.site);
+        format!("{{ {before}{path}({args}){placed}? }}")
+    }
+
+    /// FN-14, FN-17, EXPR-2. The call of a value function written in place, which stands
+    /// there as a Rust closure. What it captures is given to it with its arguments, so the
+    /// closure names nothing of the function around it.
+    fn anonymous(&mut self, call: &Call, depth: usize) -> String {
+        let at = call.site;
+        let Some(function) = call.anonymous(self.lowered) else {
+            return self.missing_for(at, &reasons::ANONYMOUS_WIRES, None);
+        };
+        if let Some((_, _, stop)) = &call.stop {
+            let called = format!("an anonymous function ({stop:?})");
+            return self.missing_for(at, &reasons::STOPPED_CALL, Some(&called));
+        }
+        if let Some(reason) = self.ungiven(call) {
+            return self.missing_for(at, reason, Some("fn(..)"));
+        }
+        let taken = (&*function.locals, function.parameters);
+        let Some((before, args)) = self.bound(call, taken, function.result.as_ref(), false, depth)
+        else {
+            return String::new();
+        };
+        let closure = super::functions::anonymous(
+            self.lowered,
+            self.names,
+            self.module,
+            &function,
+            &self.defaults,
+            depth,
+        );
+        let closure = self.piece.expression(closure);
+        format!("{{ {before}({closure})({args})? }}")
+    }
+
+    /// EXPR-2. What `call` gives a function that takes the first of `locals`, as many as
+    /// the number beside them, and that gives a `result`: the statements that evaluate the
+    /// arguments in the order written, and then the arguments in the order of the
+    /// parameters. `get` is true for the `get` of a dictionary. `None` where a part is not
+    /// written, which is declined.
+    fn bound(
+        &mut self,
+        call: &Call,
+        (locals, parameters): (&[hgl_lower::nodes::Local], usize),
+        result: Option<&Type>,
+        get: bool,
+        depth: usize,
+    ) -> Option<(String, String)> {
         // A `Vec` that the function gives, where this node has the engine's row.
-        if let Some(ty) = &function.result
+        if let Some(ty) = result
             && self.repr(ty).is_none()
             && Repr::of(self.lowered.program, ty).is_some()
         {
             let ty = ty.to_string();
-            return self.missing_for(call.site, &reasons::FUNCTION_RESULT, Some(&ty));
+            self.decline_for(call.site, &reasons::FUNCTION_RESULT, Some(&ty));
+            return None;
         }
-        if function.parameters != call.order.len() {
-            return self.missing_for(call.site, &reasons::INCOMPLETE_CALL, None);
+        if parameters != call.order.len() {
+            self.decline_for(call.site, &reasons::INCOMPLETE_CALL, None);
+            return None;
         }
         let mut before = String::new();
         let mut lent = Vec::new();
         let mut lends_timer = false;
-        let get = self.gets(id) && call.order.len() == 3;
         for (index, argument) in evaluation(call) {
-            let Some(parameter) = function.locals.get(argument.parameter) else {
-                return self.missing_for(call.site, &reasons::INCOMPLETE_CALL, None);
+            let Some(parameter) = locals.get(argument.parameter) else {
+                self.decline_for(call.site, &reasons::INCOMPLETE_CALL, None);
+                return None;
             };
             // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
             if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
                 // A node has one timer, and Rust lends it once at a time.
                 if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
-                    return self.missing_for(argument.value.at, &reasons::TIMER_TWICE, None);
+                    self.decline_for(argument.value.at, &reasons::TIMER_TWICE, None);
+                    return None;
                 }
                 lent.push((index, self.lent(kind, &argument.value)));
                 continue;
             }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let ty = parameter.ty.to_string();
-                return self.missing_for(call.site, &reasons::FUNCTION_ARGUMENT, Some(&ty));
+                self.decline_for(call.site, &reasons::FUNCTION_ARGUMENT, Some(&ty));
+                return None;
             };
             // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
             if get && argument.parameter == 0 {
@@ -577,27 +652,7 @@ impl<'a> Writer<'a> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if natives::boolean_equality(
-            self.names.core == Some(id.0),
-            &self.lowered.program.modules[id.0].declarations[id.1],
-            &call.generics,
-        ) {
-            let body =
-                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
-            let result = self.piece.expression(body);
-            return format!("{{ {before}{result} }}");
-        }
-        if get {
-            return format!("{{ {before}{PATH}::get({args}) }}");
-        }
-        let path = self.names.path(self.module, id, instance);
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            call.site,
-            self.names.core,
-        );
-        let placed = self.placed_call(function, call.site);
-        format!("{{ {before}{path}({args}){placed}? }}")
+        Some((before, args))
     }
 
     /// ERR-17.3. What follows a call at `at` of `function`, for the place of an `expect`
@@ -656,7 +711,8 @@ impl<'a> Writer<'a> {
                 let _ = write!(before, "let {temporary}: {rust_ty} = {operand}; ");
                 operand = temporary;
             }
-            parameters[index] = format!("{}: {rust_ty}", parameter.name);
+            let name = native.operand(argument.parameter, &parameter.name);
+            parameters[index] = format!("{name}: {rust_ty}");
             values[index] = operand;
         }
         let ordered = |parts: &[String]| {
@@ -804,6 +860,9 @@ impl<'a> Writer<'a> {
                 if let Some(read) = self.whole_entries(local, at) {
                     return format!("{PATH}::dict({read})");
                 }
+                if let Some(read) = self.read_nullable(local, at) {
+                    return read;
+                }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
@@ -864,6 +923,10 @@ impl<'a> Writer<'a> {
     fn test_null(&mut self, value: &Value, equal: bool, tested: Tested, depth: usize) -> String {
         let test = if equal { "is_none" } else { "is_some" };
         match tested {
+            // TIME-9. No need to read the whole of a composite.
+            Tested::Binding(local) if let Some(null) = self.tested_null(local, value.at) => {
+                if equal { null } else { format!("(!{null})") }
+            }
             Tested::Binding(local) => format!("({}).{test}()", self.read(local, value.at)),
             Tested::Optional => format!("({}).{test}()", self.value(value, depth)),
             Tested::Null | Tested::Present => {

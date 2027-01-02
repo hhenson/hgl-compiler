@@ -12,12 +12,13 @@ use super::fit::{
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
+use crate::near_names::{among_call, among_given};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location, Section};
 
 use super::call_terms::{
     CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
@@ -870,16 +871,8 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        argument.value.at,
-                        format!(
-                            "`{}` has no parameter named `{unknown}`",
-                            name.text.as_ref()
-                        ),
-                        "EXPR-2",
-                    ));
+                    let at = argument.value.at;
+                    self.unknown_input(name, operator, &given, (unknown, at));
                     return None;
                 }
             }
@@ -892,6 +885,37 @@ impl<'a> Typer<'a> {
             .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
+    }
+
+    /// Reports the input `unknown` of a function type, at `at`, that the
+    /// operator `name` given for it has not (EXPR-2). `given` are all of them.
+    fn unknown_input(
+        &mut self,
+        name: &TokenSite,
+        operator: OperatorRef,
+        given: &[Given],
+        (unknown, at): (&str, Location),
+    ) {
+        let named = given.iter().filter_map(|one| one.key.name());
+        let taken: Vec<String> = named.map(String::from).collect();
+        let positions = given.len() - taken.len();
+        let near = among_given(
+            &format!("`{}`", name.text),
+            (operator.module, operator.declaration),
+            self.env.declaration.typing_owner(),
+            Section::Reference,
+            (taken, positions),
+        );
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::ARGUMENT_UNKNOWN,
+                at,
+                format!("`{}` has no parameter named `{unknown}`", name.text),
+                "EXPR-2",
+            )
+            .seeking(unknown, near),
+        );
     }
 
     /// FN-17, GEN-5: the report of the operator `name`, given at `at` as a
@@ -1578,26 +1602,40 @@ impl<'a> Typer<'a> {
             if let Some(given) = given
                 && !names(given.text.as_ref())
             {
-                self.results.diagnostics.emit(unknown(
-                    given.text.as_ref(),
-                    Location::new(self.env.file, given.span),
-                ));
+                let at = Location::new(self.env.file, given.span);
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(given.text.as_ref(), at);
+                self.results
+                    .diagnostics
+                    .emit(report.seeking(&given.text, near));
             }
         }
         if self.results.diagnostics.len() != before {
+            // The entries are not read: the call has its report (ERR-9).
+            if let Some(names) = self.forwarded_names(list) {
+                self.note_forwarded(before, list, names);
+            }
             return (ExprKind::Unread, Type::Unknown);
         }
-        if template.named_pack.is_none()
-            && let Some((key, at)) = self
-                .forwarded_arguments(list)
-                .into_iter()
-                .find_map(|given| match given.key {
-                    crate::hir::PackKey::Name(key) if !names(&key) => Some((key, given.value.at)),
-                    _ => None,
+        if template.named_pack.is_none() {
+            let entries = self.forwarded_arguments(list).into_iter();
+            let keys: Vec<(String, Location)> = entries
+                .filter_map(|given| match given.key {
+                    crate::hir::PackKey::Name(key) => Some((key, given.value.at)),
+                    crate::hir::PackKey::Position(_) => None,
                 })
-        {
-            self.results.diagnostics.emit(unknown(&key, at));
-            return (ExprKind::Unread, Type::Unknown);
+                .collect();
+            if let Some((key, at)) = keys.iter().find(|(key, _)| !names(key)) {
+                let from = self.results.diagnostics.len();
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(key, *at).seeking(key, near);
+                self.results.diagnostics.emit(report);
+                let names = keys.into_iter().map(|(key, _)| key).collect();
+                self.note_forwarded(from, list, names);
+                return (ExprKind::Unread, Type::Unknown);
+            }
         }
         let program = self.env.program;
         let (signature, value) = if let Some((module, declaration)) = target.declaration() {
@@ -2078,70 +2116,72 @@ fn reflected_arguments<'a>(
     let result_shapes: Vec<_> = inputs
         .known_result_shapes(template, node.bare_function() || written_shape.is_some())
         .collect();
-    let choices: Vec<_> = supplied
-        .iter()
-        .zip(&parameters)
-        .map(|((key, value), parameter)| {
-            let unchanged = || vec![MemberReading::unchanged(&value.ty)];
-            let Some(evidence) = evidence else {
-                return unchanged();
-            };
-            let slot = key.public_parameter(public);
-            let name = key
-                .name()
-                .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
-            let position = match key {
-                Key::Position(position) => position.checked_sub(fixed),
-                _ => None,
-            };
-            let fixed_type = slot.and_then(|slot| {
-                let before = public.parameters[..slot]
-                    .iter()
-                    .filter(|parameter| !parameter.configuration)
-                    .count();
-                template
-                    .ordinary_parameters()
-                    .nth(before)
-                    .map(FunctionParameter::ty)
-                    .filter(|ty| whole(ty))
+    let mut choices = Vec::with_capacity(supplied.len());
+    for ((key, value), parameter) in supplied.iter().zip(&parameters) {
+        let unchanged = || vec![MemberReading::unchanged(&value.ty)];
+        let Some(evidence) = evidence else {
+            choices.push(unchanged());
+            continue;
+        };
+        let slot = key.public_parameter(public);
+        let name = key
+            .name()
+            .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
+        let position = match key {
+            Key::Position(position) => position.checked_sub(fixed),
+            _ => None,
+        };
+        let fixed_type = slot.and_then(|slot| {
+            let before = public.parameters[..slot]
+                .iter()
+                .filter(|parameter| !parameter.configuration)
+                .count();
+            template
+                .ordinary_parameters()
+                .nth(before)
+                .map(FunctionParameter::ty)
+                .filter(|ty| whole(ty))
+        });
+        // FN-17: an operator already declares a whole input
+        // when its public parameter has the actual argument type.
+        let fixed_type = fixed_type.or_else(|| {
+            let ty = &public.parameters[slot?].ty;
+            (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
+        });
+        if declared_shape.is_some() && parameter.is_none() {
+            choices.push(unchanged());
+            continue;
+        }
+        // A fixed callback input still determines shared generics
+        // of the enclosing call, such as a keyed map's K (GEN-3).
+        let mut readings = evidence
+            .readings(name, position, &value.ty, &mut || typer.may_reread())
+            .map_err(|_| ())?;
+        if let Some(fixed) = fixed_type {
+            readings.retain(|reading| {
+                reading
+                    .evidence_type()
+                    .is_none_or(|ty| same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty))
             });
-            // FN-17: an operator already declares a whole input
-            // when its public parameter has the actual argument type.
-            let fixed_type = fixed_type.or_else(|| {
-                let ty = &public.parameters[slot?].ty;
-                (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
+        }
+        if let Some((shape, parameter)) = shape.zip(*parameter) {
+            readings.retain(|reading| {
+                reading.evidence_type().is_none_or(|actual| {
+                    shape.fits(
+                        typer,
+                        public,
+                        std::iter::once((parameter, actual)),
+                        result_shapes.iter().copied(),
+                    )
+                })
             });
-            if declared_shape.is_some() && parameter.is_none() {
-                return unchanged();
-            }
-            // A fixed callback input still determines shared generics
-            // of the enclosing call, such as a keyed map's K (GEN-3).
-            let mut readings = evidence.readings(name, position, &value.ty);
-            if let Some(fixed) = fixed_type {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|ty| {
-                        same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty)
-                    })
-                });
-            }
-            if let Some((shape, parameter)) = shape.zip(*parameter) {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|actual| {
-                        shape.fits(
-                            typer,
-                            public,
-                            std::iter::once((parameter, actual)),
-                            result_shapes.iter().copied(),
-                        )
-                    })
-                });
-            }
-            if readings.is_empty() {
-                return unchanged();
-            }
+        }
+        choices.push(if readings.is_empty() {
+            unchanged()
+        } else {
             readings
-        })
-        .collect();
+        });
+    }
     // Even one reading of the inputs can leave several results of a
     // partially written operator. Check the complete candidate (FN-17).
     let operator_trial = match target {
@@ -2158,7 +2198,11 @@ fn reflected_arguments<'a>(
     };
     let at = node.at();
     let mut select = |check| {
-        select_readings(&choices, |trial, complete| {
+        let mut stopped = false;
+        let selected = select_readings(&choices, |trial, step| {
+            if stopped {
+                return false;
+            }
             let trial_result = evidence.map_or_else(
                 || Ok(ReflectedResultEvidence::default()),
                 |evidence| {
@@ -2193,12 +2237,18 @@ fn reflected_arguments<'a>(
             let Some((operator, candidates, written)) =
                 operator_trial.filter(|_| check != ReflectedTrial::TypesOnly)
             else {
-                return true;
+                // EXPR-5: with no candidate to try, a step costs something
+                // only once the search goes back.
+                stopped = step.again && !typer.may_reread();
+                return !stopped;
             };
+            // EXPR-5: an operator search whose allowance runs out stops as
+            // `ReadingFailure::Limit` instead of falling back to types alone.
             if !typer.may_reread() {
+                stopped = true;
                 return false;
             }
-            if !complete {
+            if !step.whole_call {
                 return true;
             }
             let (mut given, _) = reflected_operands(
@@ -2231,7 +2281,12 @@ fn reflected_arguments<'a>(
                             unknown || !matches.is_empty()
                         }
                     });
-                return typer.take_back(mark, false) && possible;
+                let clean = typer.take_back(mark, false);
+                if (!clean || !possible) && typer.rereads == 0 {
+                    stopped = true;
+                    return false;
+                }
+                return clean && possible;
             }
             let place = inputs.requested_result(node, template, &shapes);
             let open_result = open_result(template, place);
@@ -2275,9 +2330,16 @@ fn reflected_arguments<'a>(
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);
+            if !possible && typer.rereads == 0 {
+                stopped = true;
+                return false;
+            }
             possible
-        })
-        .map(|readings| (readings, check == ReflectedTrial::Proven))
+        });
+        if stopped {
+            return Err(ReadingFailure::Limit);
+        }
+        selected.map(|readings| (readings, check == ReflectedTrial::Proven))
     };
     let mut readings = if include_requirements && operator_trial.is_some() {
         select(ReflectedTrial::Proven)
@@ -2300,7 +2362,11 @@ fn reflected_arguments<'a>(
         }
         result => result,
     }
-    .map_err(|_| {
+    .map_err(|failure| {
+        // EXPR-5: a search that did not end says nothing of the types.
+        if matches!(failure, ReadingFailure::Limit) {
+            return;
+        }
         let reference = if node.bare_function() {
             "the bare function"
         } else {

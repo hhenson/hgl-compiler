@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
@@ -181,26 +182,6 @@ pub fn stack_size(limits: hgl_parser::Limits) -> usize {
 }
 
 impl body::BodyStore {
-    /// Leaves `owner` out of the program, as `ParsedFile::omit` does for a
-    /// declaration or a test. Its position stays.
-    pub fn omit(&mut self, owner: body::OwnerId) {
-        // Arc::make_mut copies only this body, sharing all others.
-        let body = Arc::make_mut(&mut self.owners[owner.index()]);
-        body.declaration.omitted = true;
-    }
-
-    /// UNIT-14: takes every application out of the program but the one whose
-    /// header is at `kept`. File and owner positions stay as they are,
-    /// including those of omission lists: assembly skips a file without a
-    /// header (UNIT-1).
-    pub fn keep_application(&mut self, kept: Option<usize>) {
-        for (index, file) in self.files.iter_mut().enumerate() {
-            if Some(index) != kept && file.module.as_ref().is_some_and(|line| line.application) {
-                file.module = None;
-            }
-        }
-    }
-
     /// The position of `file` among the store's file headers.
     pub fn file_index(&self, file: FileId) -> Option<usize> {
         self.files.iter().position(|header| header.file == file)
@@ -225,6 +206,24 @@ impl body::BodyStore {
         }
         store
     }
+}
+
+/// The tests that `files` declare, documentation examples among them (SDOC-9):
+/// the path of each one's module, its name and its place. Names alone are
+/// read, so a program with errors gives its tests too.
+pub fn declared_tests(files: &[ParsedFile]) -> Vec<(String, String, Location)> {
+    let store = body::build(files);
+    let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
+    // What is wrong with the program is for its analysis to report.
+    let mut unreported = Diagnostics::new();
+    let program = crate::assemble::assemble(&store, &[], &mut unreported);
+    let mut found = Vec::new();
+    for mut module in program.modules {
+        crate::declare::declare(&mut module, &store, &omitted, &mut unreported);
+        let tests = module.tests.iter();
+        found.extend(tests.map(|test| (module.path.clone(), test.name.clone(), test.at)));
+    }
+    found
 }
 
 /// Test instrumentation: the body tree of `files` as text (#1437). The

@@ -115,3 +115,34 @@ cell 0 true
 cell 1 false
 ended
 passed
+test demo.composite_deltas::a_nullable_field
+eval 183
+cell 0 delta<demo.composite_deltas::Row>(count: delta<i64?>(value: 3), seen: 1), holding demo.composite_deltas::Row(count: 3, seen: 1)
+cell 1 delta<demo.composite_deltas::Row>(seen: 2), holding demo.composite_deltas::Row(count: 3, seen: 2)
+cell 2 delta<demo.composite_deltas::Row>(count: delta<i64?>(value: 5), seen: 3), holding demo.composite_deltas::Row(count: 5, seen: 3)
+ended
+passed
+test demo.composite_deltas::a_compared_change
+passed
+test demo.composite_deltas::nothing_for_an_absent_entry
+eval 220
+cell 0 delta<dict<str, demo.composite_deltas::Quote>>(updated: {"a": delta<demo.composite_deltas::Quote>(bid: 1, ask: 3)}), holding {"a": demo.composite_deltas::Quote(bid: 1, ask: 3)}
+ended
+eval 221
+cell 0 delta<dict<str, demo.composite_deltas::Quote>>(updated: {"a": delta<demo.composite_deltas::Quote>(bid: 1, ask: 3)}), holding {"a": demo.composite_deltas::Quote(bid: 1, ask: 3)}
+ended
+eval 222
+cell 1 false
+ended
+eval 223
+cell 1 false
+ended
+eval 224
+cell 1 false
+cell 2 true
+ended
+eval 225
+cell 1 false
+cell 2 true
+ended
+passed

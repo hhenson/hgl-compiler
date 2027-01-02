@@ -20,7 +20,10 @@ use std::sync::Arc;
 use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
+use crate::keep::After;
+use crate::memory::{
+    Called, FrameMut, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time,
+};
 use crate::numbers::ByNumber;
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
@@ -45,6 +48,9 @@ pub struct Plan {
     /// `stop`, its designation stamp or dropped wakes. By `seq`, rising.
     pub(crate) starts: Box<[u32]>,
     pub(crate) stops: Box<[u32]>,
+    /// What follows the reference that a node here gives, by `seq`, rising. Where the
+    /// graph is in another and fails, `graph::settle` runs them (ERR-8).
+    pub(crate) follows: Box<[u32]>,
     /// The nodes that are due when an instance starts, by `seq`, rising.
     pub(crate) begins: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
@@ -53,7 +59,6 @@ pub struct Plan {
     /// (MAP-10), each with the `seq` of that node, rising. Most nodes have none.
     splitters: Box<[(u32, usize)]>,
     result: Option<AnyLink>,
-    pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
     pub(crate) ports: Box<[Hearers]>,
     /// The node that holds a member's key, if one reads it.
@@ -205,6 +210,13 @@ impl Plan {
         found.map_or(0, |at| self.splitters[at].1)
     }
 
+    /// The `seq` of the node that holds the output at `offset`. It looks through
+    /// them all: the host of a mesh asks once, as it is made.
+    pub(crate) fn holder(&self, offset: u32) -> u32 {
+        let seq = self.records.number(self.layout.number(offset));
+        seq.expect("every record has its place in the order") as u32
+    }
+
     /// A mesh result may instead be a designation of another member.
     pub(crate) fn result_is<T: Stored>(&self) -> bool {
         self.result
@@ -276,7 +288,7 @@ impl<P: Piece> Record<P> {
         resolution: Option<(Link<()>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
-        let (mut changed, mut keyed, mut phase) = (false, false, Phase::Run);
+        let mut phase = Phase::Run;
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
@@ -304,50 +316,7 @@ impl<P: Piece> Record<P> {
                 }
                 done
             }
-            Job::Run(frame, cx) => {
-                // END-6, TIME-10. The resolver runs later. Read its previous
-                // stamp before splitting the frame for this evaluation.
-                let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
-                cx.says = Says::of::<P>();
-                let (lower, Node { out, own }) = frame.split(*at);
-                #[cfg(test)]
-                let by_hand = cx.woken_by_hand();
-                let reader = Reader::new(&lower, cx);
-                let inputs = P::In::view(links, reader);
-                if let Some(timer) = own.timer() {
-                    timer.before(cx.now());
-                }
-                #[cfg(test)]
-                crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
-                    let active = crate::activity::initial::<P>();
-                    P::In::woke(links, &inputs, reader, active) || is_due(own)
-                });
-                if let Some(activity) = own.activity() {
-                    let input_woke = P::In::woke(links, &inputs, reader, activity.active());
-                    activity.before(input_woke);
-                    // A tick of a passive input alone (TIME-3). Nothing has changed: a
-                    // wake that is pending has its hint still.
-                    if !input_woke && !is_due(own) {
-                        cx.count(|work| work.filtered += 1);
-                        return Flow::Idle;
-                    }
-                }
-                let mut out = Evaluation::new(out, cx.now());
-                out.mesh_result(&lower, at.link());
-                if let Some(stamp) = resolved {
-                    out.last = stamp;
-                }
-                let done = own.run(consts, inputs, &mut out, cx);
-                changed = out.changed();
-                keyed = !changed && out.keyed;
-                if changed {
-                    cx.record(at.link(), News::Value);
-                } else if keyed {
-                    cx.record(at.link(), News::Keys);
-                }
-                after(own, &done, cx.now() + 1, cx);
-                done
-            }
+            Job::Run(frame, cx) => return self.run(readers, (frame, cx), resolution, None),
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
                 // ERR-5, END-6. The resolver prepared this stamp before the hook.
@@ -390,6 +359,10 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Keep(frame, cx, kept) => {
+                let then = kept.after(at.link());
+                return self.run(readers, (frame, cx), resolution, then.as_ref());
+            }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Beyond(frame, _, into) => {
                 frame.split(*at).1.own.beyond(consts, links, into);
@@ -402,6 +375,62 @@ impl<P: Piece> Record<P> {
         };
         match done {
             Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, phase))),
+            Ok(()) => Flow::Idle,
+        }
+    }
+
+    /// Evaluates the node. Only for a [`Job::Keep`] there is a `then`.
+    #[inline]
+    fn run<'p>(
+        &'p self,
+        readers: &'p [u32],
+        (frame, cx): (FrameMut<'_>, &mut Cx<'_>),
+        resolution: Option<(Link<()>, Link<()>)>,
+        then: Option<&After<'_, P::Out>>,
+    ) -> Flow<'p> {
+        let Record { at, links, consts } = self;
+        // END-6, TIME-10. The resolver runs later. Read its previous
+        // stamp before splitting the frame for this evaluation.
+        let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
+        cx.says = Says::of::<P>();
+        let (lower, Node { out, own }) = frame.split(*at);
+        #[cfg(test)]
+        let by_hand = cx.woken_by_hand();
+        let reader = Reader::new(&lower, cx);
+        let inputs = P::In::view(links, reader);
+        if let Some(timer) = own.timer() {
+            timer.before(cx.now());
+        }
+        #[cfg(test)]
+        crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
+            let active = crate::activity::initial::<P>();
+            P::In::woke(links, &inputs, reader, active) || is_due(own)
+        });
+        if let Some(activity) = own.activity() {
+            let input_woke = P::In::woke(links, &inputs, reader, activity.active());
+            activity.before(input_woke);
+            // A tick of a passive input alone (TIME-3). Nothing has changed: a
+            // wake that is pending has its hint still.
+            if !input_woke && !is_due(own) {
+                cx.count(|work| work.filtered += 1);
+                return Flow::Idle;
+            }
+        }
+        let mut out = Evaluation::with(out, cx.now(), then);
+        if let Some(stamp) = resolved {
+            out.last = stamp;
+        }
+        let done = own.run(consts, inputs, &mut out, cx);
+        let changed = out.changed();
+        let keyed = !changed && out.keyed;
+        if changed {
+            cx.record(at.link(), News::Value);
+        } else if keyed {
+            cx.record(at.link(), News::Keys);
+        }
+        after(own, &done, cx.now() + 1, cx);
+        match done {
+            Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, Phase::Run))),
             Ok(()) if changed => Flow::Ran(readers),
             Ok(()) if keyed => Flow::Keyed(readers),
             Ok(()) => Flow::Idle,
@@ -465,7 +494,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         Storage::Wired => numbers(&used).collect(),
     };
 
-    let (mut starts, mut stops) = (Vec::new(), Vec::new());
+    let (mut starts, mut stops, mut follows) = (Vec::new(), Vec::new(), Vec::new());
     let mut room = Room::default();
     let levels = Levels::new(count);
     layout.begin(levels.words() + graph.retired_words(&used, count), count);
@@ -475,6 +504,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
             .of(node)
             .map_or_else(|| readers.woken(node).count(), <[u32]>::len);
         let hooks = kinds.place(wired, woken, &mut layout, &mut room);
+        let resolver = graph.resolver(node).filter(|node| used[*node as usize]);
+        let resolver = resolver.map(|node| seqs[node as usize]);
+        follows.extend(resolver);
         if hooks.starts {
             starts.push(seq);
         }
@@ -482,11 +514,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
             stops.push(seq);
             // ERR-5, TIME-10. Stops run in reverse rank order, so a live
             // resolver can prepare the producer's final designation first.
-            if let Some(resolver) = graph.resolver(node)
-                && used[resolver as usize]
-            {
-                stops.push(seqs[resolver as usize]);
-            }
+            stops.extend(resolver);
         }
     }
 
@@ -510,10 +538,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
 
     starts.sort_unstable();
     stops.sort_unstable();
-    let mesh_alias = result
-        .as_ref()
-        .and_then(|r| r.nodes.first())
-        .is_some_and(|node| wiring.mesh_aliases.contains(node));
+    follows.sort_unstable();
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
@@ -538,9 +563,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         levels,
         starts: starts.into(),
         stops: stops.into(),
+        follows: follows.into(),
         seqs: seqs.into(),
         splitters: splitters.into(),
-        mesh_alias,
         result,
         ports,
         key,

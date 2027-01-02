@@ -106,6 +106,13 @@ test a_skipped_reading_stays_out_of_the_average {
     assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 
+/** A mean that no short decimal gives exactly is compared within a tolerance (TST-4, NUM-4). */
+test a_mean_is_close_to_its_rounded_value {
+    let means = eval accepted_mean([1.0, 2.0, 2.0], [true, true, true])
+    let close = means =={abs: 0.01} [1.0, 1.5, 1.67]
+    assert close && means != [1.0, 1.5, 1.67]
+}
+
 # TIME-7, TYPE-11. The same for a window by itself.
 fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
     when { if take { return readings } }
@@ -215,6 +222,21 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 
 /** Each reading as it leaves the last three. */
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
+
+/** The reading that arrives as `ask` ticks, or null where none does (END-3, ERR-14). */
+fn arrived(ask: bool, readings: rolling_window<f64, 3, 2>) -> f64? {
+    when modified(ask) && valid(readings) {
+        let fresh: result<f64?, error> = delta_value(readings)
+        if is_ok(fresh) { return fresh.value }
+        return null
+    }
+}
+
+fn asked(ask: bool, reading: f64) -> f64? => arrived(ask, last_three(reading))
+
+test an_answer_is_the_new_reading_or_null {
+    assert eval asked(ask: [true, _, true, true], reading: [1.0, 2.0, 3.0, _]) == [1.0, _, 3.0, null]
+}
 
 /** How far the newest of the last three readings is above the oldest. */
 export fn trend(reading: f64) -> f64 {

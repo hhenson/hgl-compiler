@@ -417,13 +417,22 @@ test t {
         .filter(|finding| finding.code == "type/generic.unresolved" && finding.rule == "GEN-8")
         .map(|finding| finding.message.as_str())
         .collect();
-    assert_eq!(checked.findings.len(), 3, "{}", checked.report);
+    assert_eq!(checked.findings.len(), 4, "{}", checked.report);
     assert!(
         unresolved.iter().any(|m| m.contains("`T`, `Ks`"))
             && unresolved.iter().any(|m| m.contains("`N`, `Ks`"))
             && unresolved
                 .iter()
                 .any(|m| m.contains("leaves `Ks` unresolved")),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.code == "operator/impl.parameter"
+                && finding.rule == "GEN-6"
+                && finding.message.contains("type parameter `T`")
+        }),
         "{}",
         checked.report
     );

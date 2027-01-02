@@ -10,7 +10,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `use curves.points::{basis_points, flat, points_of}`, `assert points_of(flat()) == 300` | A module of the [library](curves/hgl.toml) `curves`, which the manifest names by its `path`. A library's modules begin with its name, and a project adds none to those of a library it uses. A file has a `use` only of [libraries its own manifest names](../architecture/cli.md#project-roots). `curves` brings the library [`units`](units/hgl.toml), and `flat` gives a type of it: that needs no entry, and a `use units.rate::{Rate}` here would be `import.undeclared_library`. A build fetches a missing `git` library at its locked commit unless `--offline` is given. [`hgl libraries`](../architecture/cli.md#listing-libraries) lists them | LIB-7, LIB-11, LIB-12, LIB-16 |
 | `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](../architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
 | `var lots: list<i64> = [1, 2]`<br>`lots[0] += 4`<br>`var total = 0`<br>`for size in lots { total += size }`<br>`order.size = 3`<br>`order.size += 1`<br>`bounds[1] = total` | `lots` is `[5, 2]` and `total` is `7`. Of `var order = Order(item: "tea", size: 1)` and `var bounds = (1, 2)`, `order.size` is then `4` and `bounds` is `(1, 7)`. A test takes `let`, `var`, assignments, `if`, `for`, `while` and `switch`, on hgraph and `hgl-rust` | [TST-3][tst], [EXPR-3][expr] |
-| `impl const fn lot_size(item: str) -> i64 => 10`, `assert filled(3) == 30` inside one test | The omitted `size: i64 = lot_size("tea")` takes the test's candidate, 10. The constant `TEA_LOT` keeps 100 | [TST-1][tst], [UNIT-8][unit] |
+| `impl const fn lot_size(item: str) -> i64 => 10`, `assert filled(3) == 300`, `assert filled(3, lot_size("tea")) == 30` inside one test | The omitted `size: i64 = lot_size("tea")` keeps the module's candidate, 100, and so does the constant `TEA_LOT`. A call that the test writes, or that its calls reach, takes the test's candidate, 10 | [TST-1][tst], [TST-26][tst], [UNIT-8][unit] |
+| `impl const fn graded<const mode: i64 = 3>(item: i64) -> i64 => mode`, and `impl const fn graded{mode: i64 = 4}(item: str) -> i64 => mode` inside one test | `impl.option_kind`: an option is one kind in all candidates that a test sees. Without its `expect-error`, this rejects every command that checks the program, plain `hgl build` and `hgl run` among them, though neither runs the test | [GEN-6][gen], [TST-24][tst] |
 | `const fn costed() -> i64 => 1`, `assert costed() == 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. The declaration alone is reported, not its uses. | [UNIT-12][unit], [TST-2][tst], [ERR-9][err] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick | [TST-6][tst] |
@@ -38,8 +39,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
 | `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
 | `eval second<i64>(1, 2.5, N: 4)` | The default value is `2.5`. With `--arg value=3` the tick is `3.0`. The inferred second type stays `f64` and the named `N` stays 4 | [RUN-2][run], [GEN-8][gen], [GEN-8c][gen] |
-| `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
-| `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
+| `eval replay{lot_size: 10}(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
+| `assert eval third(value: [1.0]) =={abs: 0.01} [0.33]`<br>`assert eval third(value: [1.0]) !={rel: 0.001} [0.33]` | Each number of the data is compared within the tolerance, `abs`, `rel` or both. Times, gaps, keys and sizes are exact. Each option is `0.0` where it is left out, and a negative or nonfinite one raises `numeric.invalid_tolerance` | [TST-4][tst], [NUM-4][num] |
+| `let close = seen =={abs: 0.01} [0.33]`<br>`assert close && seen != [0.33]` | On both targets, a comparison of traces is a `bool`. Here `seen` is the recording that `let seen = eval third(value: [1.0])` binds. Comparison is exact where no tolerance is given | [TST-3][tst], [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 | `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. No input is connected, so nothing wakes the handler and the trace is `[_]` | [TST-5][tst], [UNIT-8][unit], [TIME-3][time] |
 | `eval present_with_price<signal>(price: [_, 1], beat: null)` | The tick of `price` wakes the handler, which sees no `beat`: `[_, false]` | [TST-5][tst], [TIME-3][time] |
@@ -61,6 +63,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `Requires:` with `T == i64:`, `Properties:` with `associative:` | Use the requirement as written and a declared operator property name. Descriptions are optional. Give a field its own comment, such as `/** Best bid. */`, outside the struct’s `Args:` | [SDOC-3][sdoc] |
 | `Notes for display:` followed by an indented body | A standalone paragraph can introduce an authored heading. A continuation such as `follows:`, a list item such as `- modes:`, and a quote such as `> quote:` keep their Markdown structure. | [SDOC-3][sdoc], [SDOC-7][sdoc] |
 | `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
+| `assert matched(1, "tea") == "first"` in an example, beside a rejected `impl const fn matched<T>(a: T, b: i64) -> str => 2` | The rejected candidate is checked beside the example, and does not fit this call. It would make `matched(1, 1)` there `operator.ambiguous`, which fails its case for `hgl check`, `hgl test` and `hgl doc`. `hgl emit`, `hgl build` and `hgl run` report no error of an example | [TST-24][tst], [SDOC-6][sdoc] |
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 | `` /** Uses `double_lots`. */ `` | In HTML documentation, the code span links to both the value and temporal functions named `double_lots`. | [SDOC-8][sdoc], [FN-4][fn] |
 
@@ -75,11 +78,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[num]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[c718]: https://github.com/hhenson/hgl_core/issues/718
 [ceval]: https://github.com/hhenson/hgl_core/blob/main/spec/testing-and-eval.md
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

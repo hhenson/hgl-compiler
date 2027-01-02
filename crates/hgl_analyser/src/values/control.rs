@@ -374,6 +374,9 @@ impl<'a> Typer<'a> {
                         } else {
                             fit.input_type(&value, expected)
                         };
+                        // EXPR-9: `{a}` is a block, and `{a,}` the set of one member.
+                        let meant = crate::brackets::one_member(node.view(), expected)
+                            .filter(|(_, member)| self.admits(member, &value.ty));
                         let value = self.with_input_fit_report(fit, |typer| {
                             typer.fit_input(
                                 value,
@@ -381,6 +384,21 @@ impl<'a> Typer<'a> {
                                 "the value of this block",
                             )
                         });
+                        // GEN-8: a constant's place takes a set of constants. That is
+                        // evaluated only for a report: it can follow calls.
+                        if let Some((sole, member)) = meant
+                            && self.results.diagnostics.len() == reported + 1
+                            && (!self.modes.compile_time() || self.constant_member(sole, member))
+                        {
+                            let sole = sole.text();
+                            let report = self.results.diagnostics.as_slice()[reported].clone();
+                            self.results.drop_diagnostics(reported);
+                            self.results.diagnostics.emit(
+                                report.with_note(format!(
+                                    "write `{{{sole},}}` for a set of one member"
+                                )),
+                            );
+                        }
                         let ty = if self.results.diagnostics.len() == reported {
                             value.ty.clone()
                         } else {
@@ -1721,7 +1739,7 @@ impl<'a> Typer<'a> {
         {
             return Some(selected);
         }
-        match self.source_constant(condition, Some(&BOOL)) {
+        match self.guard_constant(condition) {
             Ok(ConstantValue::Bool(value)) => Some(value),
             _ => None,
         }
@@ -2621,8 +2639,12 @@ impl<'a> Typer<'a> {
                         }
                     } else {
                         // FN-7: a direct call in a label is no composition.
-                        self.with_position(Modes::COMPILE_TIME, true, |typer| {
-                            typer.expression(&written, Some(&of))
+                        // TST-1: a label of a module has its value without
+                        // the candidates of tests.
+                        self.as_written(|typer| {
+                            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                                typer.expression(&written, Some(&of))
+                            })
                         })
                     };
                     let label = self.fit(label, &of, "the selector");
@@ -2665,7 +2687,7 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && (self.constants)
+                        && (self.constants_at(written.view()))
                             .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime

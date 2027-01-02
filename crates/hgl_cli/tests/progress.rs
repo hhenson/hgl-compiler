@@ -5,6 +5,9 @@
 //! `hgraph/progress.rs`.
 
 mod common;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "common/stub_tools.rs"]
+mod stub_tools;
 
 use common::{PROGRESS, hgl_with, scratch, text, write};
 
@@ -378,4 +381,66 @@ fn the_no_application_assertion_allows_only_updates_inside_their_phase() {
     ] {
         assert!(!no_application_error_is_ordered(&lines.join("\n")));
     }
+}
+
+/// The first stop of a build takes the place of the live line, which has no line
+/// end, and does not go on from it (#5733). Ninja is a stub, held until the stop is
+/// counted.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_first_stop_takes_the_place_of_the_live_line() {
+    use common::heard::wait_until;
+    use std::fs::{self, File};
+    use std::process::Command;
+
+    const REDRAW: &str = "\r\x1b[2K";
+    const STOPPING: &str = "hgl: stopping when the native tool has ended";
+
+    let root = scratch("live_stop");
+    stub_tools::tools(&root);
+    write(&root, "src/a.hgl", "module a\ntest holds { assert true }\n");
+    let (held, stderr) = (root.join("ninja"), root.join("stderr"));
+    let stdout = root.join("stdout");
+    let mut hgl = stub_tools::command(&root)
+        .env(PROGRESS, "live")
+        .env("NINJA_HELD", &held)
+        .env_remove("NINJA_STATUS")
+        .stdout(File::create(&stdout).unwrap())
+        .stderr(File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let said = || fs::read_to_string(&stderr).unwrap();
+    // A line drawn in place ends with its time, and has no line end yet.
+    let drawn = |said: &str| {
+        let last = said.rsplit('\n').next().unwrap();
+        last.contains(&format!("{REDRAW}hgl: ")) && last.ends_with("s)")
+    };
+    let started = wait_until(|| held.is_file() || hgl.try_wait().unwrap().is_some());
+    let live = started && held.is_file() && wait_until(|| drawn(&said()));
+    let sent = live
+        && Command::new("kill")
+            .args(["-INT", &hgl.id().to_string()])
+            .status()
+            .unwrap()
+            .success();
+    let counted = sent && wait_until(|| said().contains(STOPPING));
+    // Before the checks, so that a failure leaves nothing held.
+    fs::write(held.with_extension("release"), "").unwrap();
+    let ended = wait_until(|| hgl.try_wait().unwrap().is_some());
+    if !ended {
+        let _ = hgl.kill();
+    }
+    let status = hgl.wait().unwrap();
+    let said = said();
+    // Why a build did not get as far as Ninja is in the results.
+    let results = fs::read_to_string(&stdout).unwrap();
+    assert!(
+        live,
+        "a live line is drawn while Ninja runs: {said:?}\n{results}"
+    );
+    assert!(counted, "hgl counted the stop: {said:?}");
+    assert!(ended && !status.success(), "{status}: {said:?}");
+    let (before, _) = said.split_once(STOPPING).unwrap();
+    let before = before.strip_suffix(REDRAW);
+    assert!(before.is_some_and(drawn), "{said:?}");
 }

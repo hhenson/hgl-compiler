@@ -38,6 +38,8 @@ impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As f
 const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, args: ...{As for f}) -> i64 => 1
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
+# FN-17, GEN-34: the argument gives `n` its type.
+const fn one_more_by_argument(lots: i64) -> i64 => applied(fn(n) => n + 1, lots)
 
 # GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
 operator mark_missing<T>(value: T?) -> i64
@@ -100,6 +102,7 @@ test a_function_written_in_place {
     # With the result open, transform(fn(n) => ([], n), lots) rejects at [].
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4
+    assert one_more_by_argument(3) == 4
 }
 
 # FN-1, FN-17: a callback holds no `state`, `cache` or hook, of either kind.
@@ -123,6 +126,80 @@ const fn read_units(f: const fn(f64) -> i64) -> i64 => f(1.0)
 test written_value {
     assert count_units<4>(1.0) == 1
     assert read_units(count_units<4>) == 1
+}
+
+# GEN-6b: what a candidate's requires states is the type of its generic value.
+operator tagged_lots<const tag: tuple<i64, str>>(lots: i64) -> i64
+impl const fn tagged_lots<const tag: tuple<...Ts>, ...Ts>(lots: i64) -> i64 requires tuple<...Ts> == tuple<i64, str> => lots
+operator capped_lots<const N: i64>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn capped_lots<N>(lots: i64) -> i64 requires type(N) == str => lots
+
+# GEN-6, GEN-8d: no parameter and no result names Level, so only a call says
+# what it is, and a candidate takes it by its name.
+struct Client { level: i64 }
+struct Premium<const top: bool> { lots: i64 = 0 }
+const GOLD: Client = Client(level: 1)
+const ALSO_GOLD: Client = Client(level: 1)
+const SILVER: Client = Client(level: 2)
+operator fee_lots<Level>(lots: i64) -> i64
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires !(Level == Premium<true>) => lots
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires Level == Premium<true> => lots + 1
+instantiate fee_lots<Premium<(GOLD == SILVER)>>
+test written_type {
+    assert fee_lots<Premium<true>>(1) == 2
+    # OPS-2, UNIT-13: the comparison of two struct constants gives the argument.
+    assert fee_lots<Premium<(GOLD == SILVER)>>(1) == 1
+    assert fee_lots<Premium<(GOLD == ALSO_GOLD)>>(1) == 2
+}
+
+# UNIT-13, GEN-8: a struct constant and its fields written out are one argument.
+const fn client_level<const c: Client>() -> i64 => c.level
+instantiate client_level<GOLD>, client_level<Client(level: 1)>
+
+# GEN-6f.3, GEN-10b.1: the operator does not declare n, so an `any` tests its default.
+operator has_row<...Ts>(rows: ...Ts) -> bool
+impl const fn has_row<const n: i64 = 3, ...Ts>(rows: ...Ts) -> bool
+    requires any T in types(Ts) { T == list<i64, n> } => true
+const fn has_three(row: list<i64, 3>) -> bool => has_row(row)
+const fn has_two(row: list<i64, 2>) -> bool => has_row{n: 2}(row)
+# expect-error(operator, "operator.no_candidate")
+const fn has_two_by_default(row: list<i64, 2>) -> bool => has_row(row)
+test an_option_keeps_its_default {
+    assert has_three([1, 2, 3])
+    assert has_two([1, 2])
+}
+
+operator desk_lots<Desk>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn desk_lots<Other>(lots: i64) -> i64 => lots
+
+# GEN-8d, GEN-3c: an i64 says nothing of Unit, so what the call writes goes to
+# the candidate. A list says what Unit is.
+operator unit_lots<Unit, T>(lots: T) -> i64 requires T in {i64, list<Unit>}
+impl const fn unit_lots<Unit>(lots: i64) -> i64 requires Unit == str => lots
+impl const fn unit_lots<Unit>(lots: list<Unit>) -> i64 => 2
+instantiate unit_lots<str, i64>
+# expect-error(operator, "operator.no_candidate")
+instantiate unit_lots<bool, i64>
+# expect-error(operator, "operator.no_candidate")
+const fn flagged_lots() -> i64 => unit_lots<bool>(3)
+test a_type_that_an_alternative_leaves {
+    assert unit_lots<str, i64>(3) == 3
+    assert unit_lots<bool>([true, false]) == 2
+}
+
+# GEN-6, GEN-8d, GEN-3c: `U in {T, list<T>}` leaves a choice for every input, so
+# each candidate declares `U` by name and takes what the call writes.
+operator shape_lots<U, T>(lots: T) -> str requires U in {T, list<T>}
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == T => "one"
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == list<T> => "list"
+operator missed_shape<U, T>(lots: T) -> str requires U in {T, list<T>}
+# expect-error(operator, "impl.parameter")
+impl const fn missed_shape<T>(lots: T) -> str => "one"
+test a_type_that_an_input_leaves_open {
+    assert shape_lots<i64, i64>(7) == "one"
+    assert shape_lots<list<i64>, i64>(7) == "list"
 }
 
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
@@ -169,6 +246,11 @@ test an_operator_takes_a_place {
     raise_twice(n, 2)
     assert n == 9
 }
+
+# LEX-9, GEN-16: before settings and a call, `const` is a name and no modifier.
+operator const<T>{by: i64}(value: T) -> T
+# expect-error(constraint, "requirement.operand")
+const fn raise_by_call<T>(by: T) -> i64 requires raise_by(const{by: 1}(1), T) => 1
 
 # EXPR-2, FN-15. The next operand reads the updated local.
 test a_call_in_an_expression {
@@ -247,6 +329,21 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}
+
+# GEN-10c, UNIT-8: a call that leaves the default out counts the pack in it.
+struct QuotePair<A, B> {
+    bid: A
+    ask: B
+}
+const fn count_kind<T>() -> i64 => 1
+const fn quote_kinds<...Ts>(row: tuple<...Ts>, n: i64 = count_kind<QuotePair<...Ts>>()) -> i64 => n
+# expect-error(type, "generic.argument_count")
+const fn short_quote() -> i64 => quote_kinds((1,))
+
+test a_pack_in_a_default {
+    assert quote_kinds((1, 2.0)) == 1
+    assert quote_kinds((1,), 7) == 7
 }
 
 # GEN-10, GEN-13a, EXPR-5: the point supplies the pack for a forwarded constant.
@@ -638,6 +735,38 @@ fn pack_from_branch<T>(const input: T) -> bool {
 }
 # expect-error(type, "type.mismatch")
 fn incompatible_pack_branch() -> bool => pack_from_branch(1)
+
+# EXPR-9, GEN-2b. The later tuple decides the pack, and so the null's place.
+const fn maybe_lots() -> i64? => 1
+const fn same_rows<...Ps>(rows: list<tuple<...Ps>>, last: tuple<...Ps>) -> bool => true
+fn rows_from_branch<T>(const input: T) -> bool {
+    let chosen = if pack_condition(input) { 1 }
+    return same_rows([(1, 1), (chosen, null)], (1, maybe_lots()))
+}
+fn nullable_rows() -> bool => rows_from_branch(1)
+test a_later_tuple_gives_a_null_its_place {
+    assert eval nullable_rows() == [true]
+}
+
+# EXPR-7, GEN-7e. Each instance reads the call with the type of its element.
+operator parts_of<T, C>(value: T) -> C
+impl const fn parts_of(value: i64) -> list<i64, 2> => [value, value]
+impl const fn parts_of<T>(value: T) -> list<i64, 3> => [7, 8, 9]
+const fn first_of<T>(value: T) -> i64 => parts_of(value)[0]
+const fn from_index<T>(values: T) -> i64
+    requires T in {list<i64>, list<str>} => first_of(values[0])
+test a_call_on_an_element_of_a_generic_base {
+    assert from_index([5]) == 5
+    assert from_index(["east"]) == 7
+}
+
+# FN-8, GEN-17. The callback supplies the keys of an ordinary shared pack.
+const fn take_fill(price: i64, size: i64) -> bool => true
+const fn label_fill<...Ks>(f: const fn(...{Ks}) -> bool, labels: ...{Ks}) -> bool
+    requires "price" in arg_keys(Ks) => true
+test names_of_its_own_for_a_shared_pack {
+    assert label_fill(take_fill, lots: 1, desk: 2)
+}
 
 # GEN-4, GEN-5. A candidate for connections is a node or a graph.
 operator filled_lots<T>(fill: T) -> i64

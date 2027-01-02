@@ -28,6 +28,7 @@ use super::values::Uncalled;
 use crate::collections::PATH as COLLECTIONS;
 use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
+use crate::natives;
 
 impl Writer<'_> {
     /// EXPR-8, EXPR-9. A struct, a tuple or a list put together as an ordinary value.
@@ -75,6 +76,19 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Scalar(_)))
+                if let Some(read) = natives::property(&of.of.ty, *place, "temp3") =>
+            {
+                // IDX-8, TYPE-24. `is_contiguous` needs no look at the octets, but what gives
+                // them is evaluated.
+                let held = self.held_value(&of.of, depth);
+                let name = if of.of.ty == Type::Scalar(Scalar::Bytes) {
+                    "_"
+                } else {
+                    "temp3"
+                };
+                return format!("{{ let {name} = &{held}; {read} }}");
             }
             (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
                 return self.moved_field(&of.of, *place, depth);
@@ -203,18 +217,24 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, OPS-2. `==` or `!=` where one operand is a `T?` and the other a `T` or a
-    /// `T?`.
+    /// `T?`. Beside a `delta<T?>?` each of these is taken as one: a null is no change, and
+    /// not the change that publishes a null (TYPE-16g).
     pub(super) fn compare(&mut self, of: &Compare, value: &Value, depth: usize) -> String {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
-        let ty = if nullable(&of.left.ty) {
-            &of.left.ty
+        let change = |ty: &Type| matches!(ty, Type::Nullable(of) if matches!(**of, Type::Delta(_)));
+        let (left, right) = (&of.left.ty, &of.right.ty);
+        let ty = if change(left) || (nullable(left) && !change(right)) {
+            left
         } else {
-            &of.right.ty
+            right
         };
         let payload = self.repr(unwidened(ty));
-        let alike = [&of.left, &of.right]
-            .iter()
-            .all(|side| side.null_only || self.repr(unwidened(&side.ty)) == payload);
+        let alike = [&of.left, &of.right].iter().all(|side| {
+            let held = self.repr(unwidened(&side.ty));
+            side.null_only
+                || held == payload
+                || matches!((&payload, &held), (Some(Repr::Published(of)), Some(held)) if **of == *held)
+        });
         let repr = self.repr(ty).filter(|_| nullable(ty) && alike);
         let Some(repr) = repr else {
             let what = format!(
@@ -315,7 +335,6 @@ impl Writer<'_> {
         });
         let (path, function) = match selected {
             Ok(selected) => selected,
-            Err(Uncalled::Declined) => return String::new(),
             Err(Uncalled::Unlowered) => {
                 return self.missing(at, format!("the `{name}` of a part"));
             }

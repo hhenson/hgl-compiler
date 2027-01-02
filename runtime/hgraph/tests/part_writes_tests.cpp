@@ -16,7 +16,11 @@
 #include <cstddef>
 #include <optional>
 #include <ostream>
+#include <set>
+#include <source_location>
+#include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -167,6 +171,107 @@ TEST_CASE("the writes before a failure are given once, and it is passed on (ERR-
     CHECK_THROWS_AS(of.run(fails), Failed);
     CHECK(of.first.writes == 1);
     CHECK(of.second.writes == 0);
+}
+
+TEST_CASE("a lent call that fails or returns gives no invalidated part a held write (TIME-7, END-11, FN-15)") {
+    struct Failed {};
+    Counted of;
+    of.first.present = true;
+    of.second.present = true;
+    hglrt::Invalidation invalidated;
+    SUBCASE("one part, and the call fails") {
+        const auto fails = [&](auto& out) {
+            invalidated.part(out, {0});
+            invalidated.lend(out, [&] {
+                hglrt::publish(out, std::tuple<i64, i64>{8, 9});
+                throw Failed{};
+            });
+        };
+        CHECK_THROWS_AS(of.run(fails), Failed);
+        CHECK(of.first.writes == 0);
+        CHECK(of.first.clears == 1);
+        // The other part was not invalidated, so its write stays (ERR-8).
+        CHECK(of.second.writes == 1);
+        CHECK(of.second.present);
+    }
+    SUBCASE("the whole, and the call fails") {
+        const auto fails = [&](auto& out) {
+            invalidated.mark();
+            hglrt::fn_invalidate(out);
+            invalidated.lend(out, [&] {
+                hglrt::publish(out, std::tuple<i64, i64>{8, 9});
+                throw Failed{};
+            });
+        };
+        CHECK_THROWS_AS(of.run(fails), Failed);
+        CHECK(of.first.writes + of.second.writes == 0);
+        CHECK_FALSE(of.output.valid());
+    }
+    SUBCASE("both parts, and the call returns") {
+        const auto restores = [&](auto& out) {
+            invalidated.part(out, {0});
+            invalidated.part(out, {1});
+            invalidated.lend(out, [&] { hglrt::publish(out, std::tuple<i64, i64>{8, 9}); });
+        };
+        CHECK(hglrt_test::code_raised([&] { of.run(restores); }) == hglrt::codes::write_after_invalidate);
+        CHECK(of.first.writes + of.second.writes == 0);
+        CHECK_FALSE(of.output.valid());
+    }
+}
+
+/// The schema of an output of two scalars, by position, for the test below.
+struct Halves {};
+
+/// An output of two scalars that can be cleared alone, and fails where it is cleared whole.
+struct StuckPair {
+    using schema = Halves;
+    Tally* first;
+    Tally* second;
+
+    [[nodiscard]] bool valid() const { return first->present || second->present; }
+    [[nodiscard]] int evaluation_time() const { return 0; }
+    [[nodiscard]] const StuckPair& begin_mutation(int) const { return *this; }
+    void invalidate() const { throw std::logic_error("the clearing failed"); }
+};
+
+} // namespace
+
+/// How the parts of a `Halves` are reached.
+template <>
+struct hglrt::detail::parts<Halves> {
+    static constexpr bool by_position = true;
+
+    template <class F>
+    static void at(const StuckPair& view, i64 index, std::source_location, F act) {
+        act(index, hglrt::Child<CountedLeaf>{CountedLeaf{index == 0 ? view.first : view.second}});
+    }
+    static void emptied(const StuckPair&) {}
+};
+
+namespace {
+
+TEST_CASE("a part marked alone is cleared also where the whole cannot be (TIME-7, END-11, FN-15, ERR-8)") {
+    struct Failed {};
+    Tally first{.present = true};
+    Tally second{.present = true};
+    const StuckPair out{&first, &second};
+    hglrt::Invalidation invalidated;
+    invalidated.part(out, {0});
+    invalidated.mark();
+    CHECK(first.clears == 1);
+    SUBCASE("the call fails") {
+        const auto fails = [&] {
+            CountedLeaf{&first}.set(8);
+            throw Failed{};
+        };
+        CHECK_THROWS_AS(invalidated.lend(out, fails), Failed);
+    }
+    SUBCASE("the call returns") {
+        CHECK_THROWS_AS(invalidated.lend(out, [&] { CountedLeaf{&first}.set(8); }), std::logic_error);
+    }
+    CHECK(first.clears == 2);
+    CHECK_FALSE(first.present);
+    CHECK(second.clears == 0);
 }
 
 // ---- A list that grows, and a window in one ---------------------------------
@@ -350,6 +455,91 @@ TEST_CASE("a window in a list takes one arrival, and starts again where it was d
                                      {start + 1us, true, PricesDelta{.updated = {{0, 1}}}},
                                      {start + 2us, true, PricesDelta{.updated = {{0, 2}}}},
                                      {start + 5us, true, PricesDelta{}}});
+}
+
+using GrowingShelf = hgraph::TSL<Prices>;
+using FixedShelf = hgraph::TSL<Prices, 2>;
+
+/// A tuple of one list of two rows, each a list that grows and holds one window.
+template <class Rows>
+using Shelf = hgraph::UnNamedTSB<hgraph::Field<"0", Rows>>;
+
+/// Gives row 1 a value at the steps 0 and 1, and row 0 one at the step 1. The step 2
+/// takes the only window of row 0 away. Each write goes to the window itself, as that
+/// of a row with a writer of its own does, so the list has no record of it.
+template <class Rows>
+struct WriteShelf {
+    static constexpr auto name = "test::write_shelf";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Shelf<Rows>> out) {
+        auto rows = out.template field<"0">();
+        if (step.value() == 0) {
+            if constexpr (std::is_same_v<Rows, GrowingShelf>) {
+                rows.resize(2);
+            }
+            rows[0].resize(1);
+            rows[1].resize(1);
+            rows[1][0].push(i64{10});
+        } else if (step.value() == 1) {
+            rows[0][0].push(i64{1});
+            rows[1][0].push(i64{11});
+        } else {
+            static_cast<void>(rows[0][0].base().begin_mutation(out.evaluation_time()).invalidate());
+        }
+    }
+};
+
+/// What the delta of the shelf says in the cycle in which 10 leaves row 1: none where
+/// it has no update of the list, and else the rows that the list lost.
+template <class Rows>
+struct WatchShelf {
+    static constexpr auto name = "test::watch_shelf";
+    static inline std::vector<std::optional<std::set<i64>>> seen;
+
+    static void eval(hgraph::In<"shelf", Shelf<Rows>> shelf, hgraph::DateTime now) {
+        using namespace std::chrono_literals;
+        if (now != hglrt_test::start + 3us) {
+            return;
+        }
+        const auto rows = hglrt::child<0>(shelf);
+        const auto& view = hglrt::detail::viewed(rows);
+        CHECK(hglrt::fn_valid(rows));
+        CHECK(hglrt::detail::held(view[1][0]) == hglrt::list<i64>{11});
+        // What makes the case: hgraph names row 1 alone, and the library has no record.
+        for (const std::size_t index : view.removed_positions()) {
+            CHECK(index != 0);
+        }
+        for (const auto& [index, row] : view.modified_items()) {
+            static_cast<void>(row);
+            CHECK(index == 1);
+        }
+        CHECK(hglrt::detail::position_values(view.base().data_view(), now) == nullptr);
+
+        const auto change = hglrt::fn_delta_value(shelf);
+        CHECK(change.removed.empty());
+        const auto& update = std::get<0>(change.updated);
+        seen.push_back(update ? std::optional{update->removed} : std::nullopt);
+        if (update) {
+            CHECK(update->updated.empty());
+        }
+    }
+};
+
+TEST_CASE_TEMPLATE("a row that loses its last window beside a departure is in the delta (TIME-7, END-5, TYPE-16)",
+                   Rows, GrowingShelf, FixedShelf) {
+    using Steps = hglrt::testing::Dense<i64>;
+    using Seen = std::vector<std::optional<std::set<i64>>>;
+    const auto seen_of = [](const Steps& steps) {
+        WatchShelf<Rows>::seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+            hgraph::wire<WatchShelf<Rows>>(
+                wiring, hgraph::wire<WriteShelf<Rows>>(wiring, hglrt_test::replayed(wiring, steps)));
+        });
+        return WatchShelf<Rows>::seen;
+    };
+    // The control: a departure alone is no update of the list.
+    CHECK(seen_of(Steps{0, 1}) == Seen{std::nullopt});
+    CHECK(seen_of(Steps{0, 1, std::nullopt, 2}) == Seen{std::set<i64>{0}});
 }
 
 } // namespace

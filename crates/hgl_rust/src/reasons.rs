@@ -3,18 +3,20 @@
 //! A site refuses with one of them through `Writer::decline_for`, and the report carries the
 //! name with the text ([`hgl_lower::reasons::Reason::report`]). `graphs.rs`,
 //! `graphs/loops.rs`, `graphs/test_body.rs`, `nodes/capabilities.rs`, `nodes/parts.rs` and
-//! `nodes/values.rs` refuse so. The other files still give free text.
+//! `nodes/values.rs` refuse so, and `program.rs` what no crate can hold. The other files still
+//! give free text.
 
 // A text has one `{}` at most, which the site's detail fills (`Reason::form`).
 hgl_lower::refusal_catalogue! {
     pub(crate) ALL:
-    ANONYMOUS_CALL = "a `Target::Anonymous` call", Some("FN-14"), None;
+    ANONYMOUS_WIRES = "a call in value code of an anonymous function that wires", Some("FN-17"), None;
     ARGUMENT_PARAMETER = "an argument of no parameter", Some("FN-6"), None;
     ARGUMENT_TYPE = "the argument type {}", Some("NATIVE-7"), None;
     ATOMIC_PART = "this part of an `atomic`", Some("TYPE-9"), None;
     ATOMIC_QUESTION = "a question of a part of an `atomic`", Some("TYPE-9"), None;
     ATOMIC_TYPE = "a part of an `atomic<{}>`", Some("TYPE-9"), None;
     BOXED_NULLABLE = "a boxed nullable", Some("TYPE-8"), None;
+    CALLS_BACK = "a specialization that calls back into a crate that uses its own", Some("GEN-16"), None;
     CALL_READ = "a call that reads what its connections hold", Some("FN-3"), None;
     CAPABILITY = "the capability `{}`", Some("CAP-1"), None;
     CAPABILITY_ALIAS = "a capability under another name", Some("CAP-1"), None;
@@ -25,15 +27,15 @@ hgl_lower::refusal_catalogue! {
     CELL_IS_ACTIVE = "`is_active` in the first value of a cell", Some("TIME-5"), None;
     CELL_SCHEDULED = "`scheduled()` in the first value of a cell", Some("TIME-5"), None;
     CELL_SWITCH = "a switched input in the first value of a cell", Some("TIME-5"), None;
-    COMPARED_RECORDINGS = "a comparison of two recordings that are not of one scalar", Some("TST-16"), None;
+    COMPARED_RECORDINGS = "a comparison of two recordings with results of different types", Some("TST-16"), None;
     COMPARED_TRACES = "a comparison of two traces that are written out", Some("TST-4"), None;
     COMPARED_UNKEPT = "a comparison of a trace that no single `eval` gave", Some("TST-16"), None;
     COMPREHENSION_COLLECTION = "a list comprehension over a collection in a graph", Some("EXPR-17"), None;
     COMPUTED_CONSTANT = "a computed named constant", Some("UNIT-13"), None;
     CONVERSION = "a conversion to the type `{}`", Some("EXPR-5"), None;
-    CORE_CALLS_BACK = "a core specialization that calls back into the program", Some("GEN-16"), None;
     ENDPOINT_QUESTION = "the `{}` endpoint question", Some("TIME-9"), None;
     ENUM_ARGUMENT = "an enum argument without a native representation", Some("NATIVE-7"), None;
+    ENUM_FROM = "a member of `{}` made from a value", Some("TYPE-7"), None;
     EVAL_ARGUMENT = "an unrecognized `eval` argument form", Some("CEVAL-1"), None;
     EVAL_PLAN = "an `eval` without a run plan", Some("CEVAL-1"), None;
     EXPANDED_ARGUMENT = "an expanded native argument", Some("NATIVE-7"), None;
@@ -66,6 +68,7 @@ hgl_lower::refusal_catalogue! {
     MADE_TYPE = "a value of the type `{}`", Some("EXPR-8"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     MISSING_INSTANCE = "a missing value function instance", Some("GEN-2"), None;
+    NESTED_DEFAULTS = "a construction that takes more than 1024 defaults inside one another", Some("TYPE-5"), None;
     NULLABLE_PAYLOAD = "a nullable with an unsupported payload type", Some("TYPE-14"), None;
     NULL_ARGUMENT = "an omitted nullable argument supplied as `null`", Some("UNIT-8"), None;
     NULL_VALUE = "a `null` value", Some("TYPE-14"), None;
@@ -90,6 +93,7 @@ hgl_lower::refusal_catalogue! {
     RAISING_DEFAULT = "a default that can raise a failure, where a function that gives a `result` is called or calls", Some("ERR-5"), None;
     RANGE_BINDING = "a range `for` loop without a single binding", Some("CTRL-15"), None;
     RECORD_TYPE = "the record of a result of type `{}`", Some("CEVAL-1"), None;
+    RECURSIVE_DEFAULT = "a field default that makes a struct with the same default", Some("TYPE-5"), None;
     RESULT_INPUT_PART = "a part of an input as the result", Some("TIME-7"), None;
     // ERR-14, ERR-15, TYPE-14: the rule is that of the value that is read.
     RESULT_PAYLOAD = "a result or child payload", None, None;
@@ -97,6 +101,7 @@ hgl_lower::refusal_catalogue! {
     RESULT_TYPE = "the result type {}", Some("NATIVE-7"), None;
     RESULT_VALUE_TYPE = "a value of the type `{}` as the result", Some("TIME-9a"), None;
     RUN_BOUND = "a bound of a run that is no value of the test", Some("RUN-6"), None;
+    RUN_GIVEN = "{} in what another run is given", Some("TST-3"), None;
     RUN_INPUT = "a run input without a supplied argument", None, None;
     RUN_SERVICE = "a run that reaches a service", Some("SVC-11"), None;
     SCHEDULED_TIMER = "`scheduled()` without a timer", Some("TIME-9"), None;
@@ -117,7 +122,6 @@ hgl_lower::refusal_catalogue! {
     TRACE_CHANGE = "a change in a trace that is not written out", Some("TST-5"), None;
     TRACE_DELTA = "a delta in a trace", Some("TST-5"), None;
     TRACE_KEPT = "a kept trace as an input of the type `{}`", Some("TST-16"), None;
-    TRACE_REAL_TIME = "a trace that is worked out beside a `run` in real time", Some("RUN-3"), None;
     TRACE_TIME = "a nonliteral time of a trace", Some("TST-7"), None;
     TRACE_TIME_PAST = "a time of a trace past the year 9999", Some("TYPE-2"), None;
     TRACE_TYPE = "a trace of the type `{}`", Some("TST-5"), None;

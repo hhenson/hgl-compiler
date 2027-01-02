@@ -7,7 +7,7 @@ use std::cell::Ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostic, Location};
+use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
 use crate::apart::Table;
@@ -17,7 +17,7 @@ use crate::instance_set::InstanceSet;
 use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
+    Argument, CallArguments, ConstantValue, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
@@ -106,14 +106,23 @@ impl ReportedParts {
 #[cfg(any(test, feature = "test_hooks"))]
 thread_local! {
     /// Lower [`Limit::WitnessPaths`] for a single test thread.
-    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    pub static TEST_WITNESS_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// GEN-10b: what is left of the witness paths that one call may try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitnessPaths {
+    /// This many more may start. At zero the allowance is used exactly.
+    Left(u64),
+    /// A path beyond the allowance was refused.
+    PastLimit,
 }
 
 /// Nested calls have their own allowance. Restore the enclosing search
 /// even when a tentative read exits early.
 pub struct WitnessAllowance<'a> {
     program: &'a Program,
-    outer: Option<usize>,
+    outer: Option<WitnessPaths>,
 }
 
 impl<'a> WitnessAllowance<'a> {
@@ -121,12 +130,12 @@ impl<'a> WitnessAllowance<'a> {
     /// Its limit does not depend on the number of declarations instantiated
     /// (GEN-13), and all GEN-10b witness groups share it.
     pub fn enter(program: &'a Program) -> Self {
-        let limit = program.limits.of(Limit::WitnessPaths);
+        let limit = program.limits.value(Limit::WitnessPaths);
         #[cfg(any(test, feature = "test_hooks"))]
         let limit = limit.min(TEST_WITNESS_LIMIT.get());
-        // None means outside a call. Reserve zero to distinguish an
-        // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit.saturating_add(1)));
+        // None means outside a call.
+        let allowed = WitnessPaths::Left(limit);
+        let outer = program.witness_paths.replace(Some(allowed));
         Self { program, outer }
     }
 }
@@ -138,6 +147,44 @@ impl Drop for WitnessAllowance<'_> {
 }
 
 impl Program {
+    /// GEN-13: the most instances of one generic declaration that one call is
+    /// followed to in this program ([`crate::INSTANCES`]).
+    pub fn most_instances(&self) -> usize {
+        self.limits.of(Limit::Instances)
+    }
+
+    /// GEN-7b, condition 2, GEN-7c, condition 2: reads `side` in place of the
+    /// `requires` of its owner, or the whole `requires` again for `None`. The
+    /// caller puts that back when the side has been judged.
+    pub fn assume_side(&self, side: Option<crate::program_tables::SourceUse>) {
+        self.requirement_side.replace(side);
+    }
+
+    /// The side by which the body of `owner` is judged, where one is
+    /// ([`Program::assume_side`]).
+    pub fn assumed_side(
+        &self,
+        owner: crate::body::OwnerId,
+    ) -> Option<crate::program_tables::SourceUse> {
+        let side = self.requirement_side.borrow();
+        side.as_ref().filter(|side| side.owner == owner).cloned()
+    }
+
+    /// GEN-10: has the entries of `given` there while a requirement of them is
+    /// read, each by its pack and its key. Gives what
+    /// [`Self::take_entries_back`] takes.
+    pub fn give_entries(&self, given: Vec<(Location, crate::types::ConstantValue)>) -> usize {
+        let mut entries = self.given_entries.borrow_mut();
+        let outer = entries.len();
+        entries.extend(given);
+        outer
+    }
+
+    /// Takes back what [`Self::give_entries`] gave.
+    pub fn take_entries_back(&self, outer: usize) {
+        self.given_entries.borrow_mut().truncate(outer);
+    }
+
     /// GEN-17: whether the operator being read is given the entry of `pack` at
     /// `key` ([`Program::given_entries`]).
     pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
@@ -147,10 +194,14 @@ impl Program {
 
     /// Reserve one GEN-10b path before constructing its trial.
     pub fn start_witness_path(&self) -> bool {
-        let left = self.witness_paths.get().expect("a scoped witness search");
-        let left = left.saturating_sub(1);
-        self.witness_paths.set(Some(left));
-        left != 0
+        let now = self.witness_paths.get().expect("a scoped witness search");
+        let next = match now {
+            WitnessPaths::Left(left) => left.checked_sub(1).map(WitnessPaths::Left),
+            WitnessPaths::PastLimit => None,
+        };
+        self.witness_paths
+            .set(Some(next.unwrap_or(WitnessPaths::PastLimit)));
+        next.is_some()
     }
 }
 
@@ -299,19 +350,12 @@ pub struct Program {
     pub tuning: Tuning,
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
-    /// UNIT-13, UNIT-14: independent typed programs in application path order
-    /// when a module value selects differently. Where it does so for the
-    /// modules' own tests, the modules with no application come first, and
-    /// those tests are in that one alone. The outer program retains
-    /// the complete source inventory for tools. Each view owns its indices,
-    /// including the signatures and instances that depend on that value.
-    pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: counter of the current call's witness searches, read as
     /// [`Program::witness_paths`] says.
     /// Type-only callback probes also read the program by shared reference.
-    pub witness_paths: std::cell::Cell<Option<usize>>,
+    pub witness_paths: std::cell::Cell<Option<WitnessPaths>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
     pub has_dependent_type_queries: bool,
     /// Generic bodies whose fit accepted an unresolved TYPE-18 identity.
@@ -322,6 +366,11 @@ pub struct Program {
     pub graph_sources: HashMap<OwnerId, crate::program_tables::ReadSources>,
     /// TYPE-18: sources of deferred constants and the queries they contain.
     pub(crate) query_sources: Table<HashMap<Location, Site>>,
+    /// GEN-2d.8: what the default of a struct's generic parameter comes to where
+    /// the struct is named bare, with the other arguments in it and the struct's
+    /// owner, by where the parameter is declared
+    /// ([`Program::keep_bare_default`]).
+    pub(crate) bare_defaults: Table<HashMap<Location, (OwnerId, ConstantValue)>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
@@ -384,7 +433,7 @@ pub struct Program {
     /// FMT-3: append in reading order so a trial can discard its own suffix.
     pub(crate) unplanned_module_patterns: std::cell::RefCell<Vec<(PatternKey, PendingPattern)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
-    pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
+    pub(crate) pack_branch_reports: HashMap<Site, hgl_diagnostics::Diagnostics>,
     /// The instances of generic declarations, each made once by its key
     /// (`Program::make_instance`). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).
@@ -396,6 +445,10 @@ pub struct Program {
     /// being read is given. An instance that reads the operator has them, so
     /// what an `each` over the pack states holds of them in that reading.
     pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
+    /// GEN-7b, GEN-7c: the one side of an `||` by which the body being read is
+    /// judged, as a `requires` of its declaration that states that side alone
+    /// ([`Program::assume_side`]). `None` where the whole `requires` is read.
+    pub(crate) requirement_side: std::cell::RefCell<Option<crate::program_tables::SourceUse>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses: Table<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
@@ -419,11 +472,6 @@ pub struct Program {
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
     /// program by shared reference, record one.
     pub equalities: Table<Vec<Equality>>,
-    /// The declarations that call an operator which an application or a
-    /// test has a candidate of, recorded as the call collects its
-    /// candidates: what they select can differ between the views of the
-    /// program (UNIT-14, TST-1, GEN-5).
-    pub private_operator_uses: Table<HashSet<OwnerId>>,
     /// The part types, by declaration and by the comparison site in its
     /// body, that a structural `==` compared where the declaration was
     /// read was reported to have no one `==` (OPS-2, GEN-5). An instance
@@ -452,6 +500,10 @@ pub struct Program {
     /// rejection case that cannot change what they say (TST-13). Each has no
     /// typed body. Empty for every other program.
     pub left_out: HashSet<OwnerId>,
+    /// The generic parameters written with no type of which nothing was
+    /// reported where they are declared, by that place. A call's argument can
+    /// say what such a value is of (GEN-13b), unless a struct placement does.
+    pub argument_typed: HashSet<Location>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -535,6 +587,9 @@ pub struct RejectedInstance {
     /// that give it the same generic arguments, as a field loop's for each
     /// field (CTRL-12). `None` where its generic arguments decide it.
     pub arguments: Option<Vec<Type>>,
+    /// True where the error that rejects it is reported in the callee's own
+    /// `requires`, and none at `at` (ERR-9).
+    pub reported_in_callee: bool,
 }
 
 impl Program {
@@ -623,6 +678,20 @@ impl Program {
         debug_assert_eq!(*saved, site);
     }
 
+    /// GEN-2d.8, TST-1: keeps `value`, the default of the parameter declared at
+    /// `at` of the struct `owner`, until the constants it compares can be read.
+    /// Its type holds `at` alone, as a deferred query does. A bare struct is
+    /// given no argument, so the value is one for every use.
+    pub fn keep_bare_default(&self, at: Location, owner: OwnerId, value: ConstantValue) {
+        self.note_entry(|program| &program.bare_defaults, &at);
+        self.bare_defaults.borrow_mut().insert(at, (owner, value));
+    }
+
+    /// The default kept for the parameter at `at`, with the struct's owner.
+    pub fn bare_default(&self, at: Location) -> Option<(OwnerId, ConstantValue)> {
+        self.bare_defaults.borrow().get(&at).cloned()
+    }
+
     /// The retained site of a deferred value (TYPE-18).
     pub fn retained_operand(&self, at: Location) -> Option<Site> {
         self.query_sources.borrow().get(&at).copied()
@@ -699,14 +768,6 @@ impl Program {
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub fn record_reported_part(&self, part: ReportedPart) {
         self.reported_parts.borrow_mut().record(part);
-    }
-
-    /// Records that `caller` calls an operator which an application or a
-    /// test has a candidate of ([`Program::private_operator_uses`]).
-    pub fn record_private_operator_use(&self, caller: &Declaration) {
-        if let Some(owner) = caller.owner {
-            self.add_to(|program| &program.private_operator_uses, owner);
-        }
     }
 
     /// GEN-16i: discard the uses a tentative read added for this declaration.
@@ -1199,6 +1260,7 @@ const _: fn(&Program, &Module) = |program, module| {
         has_dependent_type_queries: _,
         struct_constants: _,
         rejected_recursive_fields: _,
+        argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
         float_key_storage: _,
@@ -1209,9 +1271,9 @@ const _: fn(&Program, &Module) = |program, module| {
         // where a declaration is read and where a body is typed.
         modules: _,
         query_sources: _,
+        bare_defaults: _,
         // The typing.
         journal: _,
-        application_views: _,
         dispatch_tables: _,
         witness_paths: _,
         deferred_type_fits: _,
@@ -1237,12 +1299,12 @@ const _: fn(&Program, &Module) = |program, module| {
         instance_set: _,
         deferred_uses: _,
         given_entries: _,
+        requirement_side: _,
         requirement_uses: _,
         cold_pool_reads: _,
         rejected_instances: _,
         instance_call_fits: _,
         equalities: _,
-        private_operator_uses: _,
         reported_parts: _,
         declared_tests: _,
         deferred_keys: _,
@@ -1319,9 +1381,19 @@ const _: fn(&Program, &Module) = |program, module| {
 /// The typing, read. A field that only this crate sees is read by a method for its
 /// question, such as [`Program::declared_test`] or [`Program::retained_operand`].
 impl Program {
-    /// UNIT-14: the program as each application reads it, where they differ.
-    pub fn application_views(&self) -> &[Program] {
-        &self.application_views
+    /// True where an adaptor that serves the interface `declaration` of `module`
+    /// assigns an output for it: a channel with no result type has none (SVC-9
+    /// item 6), and neither has a `publish` (SVC-50 item 3).
+    pub fn has_output(&self, (module, declaration): (usize, usize)) -> bool {
+        let module = &self.modules[module];
+        match module.declarations[declaration].kind.interface() {
+            Some(InterfaceKind::Channel) => matches!(
+                module.details.get(declaration),
+                Some(Detail::Callable(signature)) if signature.result.is_some()
+            ),
+            Some(InterfaceKind::Publish) => false,
+            _ => true,
+        }
     }
 
     /// GEN-39: the choices of each dispatch reached.
@@ -1329,10 +1401,9 @@ impl Program {
         &self.dispatch_tables
     }
 
-    /// GEN-10b: the counter of the current call's witness allowance, `None` outside a
-    /// call. It is one more than the paths that may still start: `Some(1)` says that the
-    /// allowance is used exactly, and `Some(0)` that a path beyond it was refused.
-    pub fn witness_paths(&self) -> Option<usize> {
+    /// GEN-10b: what is left of the current call's witness allowance, `None`
+    /// outside a call.
+    pub fn witness_paths(&self) -> Option<WitnessPaths> {
         self.witness_paths.get()
     }
 
@@ -1442,11 +1513,6 @@ impl Program {
     /// OPS-2: what `==` selects for each part that a structural `==` compares.
     pub fn equalities(&self) -> Ref<'_, Vec<Equality>> {
         self.equalities.borrow()
-    }
-
-    /// UNIT-14, TST-1: the declarations whose selections can differ between views.
-    pub fn private_operator_uses(&self) -> Ref<'_, HashSet<OwnerId>> {
-        self.private_operator_uses.borrow()
     }
 
     /// OPS-2: the parts reported to have no one `==`.
@@ -2048,6 +2114,12 @@ impl DeclarationKind {
         )
     }
 
+    /// True for what an `instantiate` item can name (GEN-8): an operator, or a
+    /// function that binds its name. An interface has no candidates.
+    pub fn instantiates(self) -> bool {
+        self == Self::Operator || self.binding_role().is_some() && self.interface().is_none()
+    }
+
     /// The declaration's role, when it is a function that binds its
     /// name, or an interface, which is called as a temporal function
     /// (SVC-3).
@@ -2551,12 +2623,11 @@ mod tests {
             comparisons, const_demands, changing_store_slots,
             generic_store_bodies, generic_payload_bodies
         );
-        reads!(program, slice: application_views, dispatch_tables, instance_sites);
+        reads!(program, slice: dispatch_tables, instance_sites);
         reads!(program, cell:
             selected_store_routes, store_input_contexts, selected_const_demands,
             instance_set, given_entries, requirement_uses, rejected_instances,
-            equalities, private_operator_uses, reported_parts, judged_branches,
-            skipped_branches
+            equalities, reported_parts, judged_branches, skipped_branches
         );
         // Its name is taken by a method of the analyser.
         let deferred = program.all_deferred_uses();
@@ -2564,20 +2635,20 @@ mod tests {
         assert_eq!(program.witness_paths(), None);
     }
 
-    /// GEN-10b: the counter is one more than the paths left, and zero once a path
-    /// beyond the allowance was refused.
+    /// GEN-10b: an allowance used exactly differs from one that a path beyond
+    /// it was asked of.
     #[test]
     fn the_witness_counter_tells_a_used_allowance_from_an_overrun() {
         let program = Program::default();
         let limit = TEST_WITNESS_LIMIT.replace(2);
         {
             let _allowance = WitnessAllowance::enter(&program);
-            assert_eq!(program.witness_paths(), Some(3));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(2)));
             assert!(program.start_witness_path());
             assert!(program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(1));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(0)));
             assert!(!program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(0));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::PastLimit));
         }
         assert_eq!(program.witness_paths(), None);
         TEST_WITNESS_LIMIT.set(limit);

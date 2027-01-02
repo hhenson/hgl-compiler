@@ -7,12 +7,12 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
 use crate::check::{self, Rule};
-use crate::code::{Statement as Action, StatementKind, Step as PartStep};
+use crate::code::{ResultOp, Statement as Action, StatementKind, Step as PartStep};
 use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
-use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
+use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, Tolerance, TraceKind};
 use crate::selection::Step;
 use crate::wire::readers::Collector;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
@@ -435,7 +435,7 @@ test values {
     let printed = crate::print::lowered(&lowered);
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
-    let runs = super::golden::name_core_declarations(&program, &printed[start..end]);
+    let runs = super::support::names::name_core_declarations(&program, &printed[start..end]);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
@@ -499,8 +499,8 @@ integration_test nested {
     assert!(matches!(found.as_slice(), [
         _, _,
         TestStatement::Let { local, value: Some(Side::Eval(_)) },
-        TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
-    ] if local == read));
+        TestStatement::Compare { left: Side::Local(read), within, right: Side::Cells { .. }, negated: false }
+    ] if local == read && within.is_empty()));
 }
 
 /// TST-3, EXPR-3: each ordinary statement of a test, in a `raises` too, has the
@@ -545,6 +545,47 @@ test ordinary {
     };
     assert!(matches!(code(body[0]).kind, StatementKind::Let { .. }));
     assert!(matches!(code(body[1]).kind, StatementKind::Do { .. }));
+}
+
+/// TST-4, EXPR-13: a comparison that is a value has its sides and its options beside the
+/// typed form. One of a trace that a branch chooses stays typed alone (#5388).
+#[test]
+fn a_comparison_as_a_value_has_its_parts() {
+    let source = "module m
+fn pass(x: f64) -> f64 => x
+test values {
+    let seen = eval pass([1.0])
+    let close = seen !={rel: 0.5} [1.5]
+    let chosen = (if close { seen } else { seen }) == [1.0]
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "values");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let bound = |at| match plan.statement(at) {
+        Some(TestStatement::Code(block)) => match &block.statements[0].kind {
+            StatementKind::Let { value, .. } => value.result_op(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let &[_, close, chosen] = plan.statements.as_slice() else {
+        panic!("three statements");
+    };
+    let Some(ResultOp::Compared(compared)) = bound(close) else {
+        panic!("a comparison");
+    };
+    assert!(matches!(
+        (&compared.left, &compared.right, compared.negated),
+        (Side::Local(_), Side::Cells { .. }, true)
+    ));
+    assert!(matches!(
+        compared.within.as_slice(),
+        [(Tolerance::Relative, _)]
+    ));
+    assert!(bound(chosen).is_none());
 }
 
 /// CTRL-10, TST-16: the conditional supplies a trace through value code.

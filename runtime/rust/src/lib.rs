@@ -94,6 +94,7 @@ mod graph;
 mod hints;
 mod host;
 mod instance;
+mod keep;
 mod layouts;
 mod log;
 #[allow(
@@ -126,6 +127,7 @@ mod store;
 mod stored;
 #[doc(hidden)]
 pub mod table;
+mod tolerance;
 #[cfg(test)]
 mod trial;
 pub mod types;
@@ -140,7 +142,7 @@ mod work;
 pub use activity::Activity;
 pub use alarm::Alarm;
 pub use branch::{BranchResult, BranchWires};
-pub use config::{Bounds, RunConfig, Settings};
+pub use config::{Bounds, RunConfig, Settings, StackStart};
 pub use error::{CapturedError, Outcome};
 pub use failure::{Detail, Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
@@ -161,6 +163,7 @@ pub use source::{Late, Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Exits, Key};
 pub use table::set::Set;
+pub use tolerance::Tolerance;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::Captured;

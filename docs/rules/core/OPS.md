@@ -26,6 +26,7 @@ hgl-rust: partial
 analyser: partial
 
 - A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`. Nor have two dictionaries where one entry differs and the comparison of another fails, as a dictionary has no order (CTRL-12).
+- A constant `==` or `!=` of two lists, tuples or dictionaries whose type a `null` or an empty list leaves open asks each part's own equality, as one of a known type does (#5485, #5703). So does such a one in a `requires` (GEN-3), and one where only a test declares the `compare_` of a part that an instance then selects (TST-1). Left: where a declared comparison in view may take the whole of an open type, there is no value, and an argument reports `generic.argument_constant`; so too where an empty list leaves it open whether the whole has an order and the view has a `compare_` of a number at a position (OPS-12, OPS-14). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5686).
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -74,8 +75,12 @@ hgraph: partial
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
 - Compares two boxes that a compile-time argument leaves to the run by the box's own
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
-  Declines it for each test or application that sees a declared equality for `any`, or
-  for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+  A comparison that a declared candidate may take, or that holds a struct, does not get
+  here: the analyser reports `generic.argument_constant` (TYPE-8, GEN-8, TST-1, #4510,
+  #4580, #5384).
+- Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
+  argument, and the program compares the two by core's equality when it runs (TYPE-8,
+  GEN-5l, #5766).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -91,6 +96,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
+- A `T?` and a `delta<T?>?`, on either side, are compared as the latter, `==` and `!=` alike.
+  A null `T?` equals no change, and differs from a published null (TYPE-16g, #5732,
+  `a_nullable_is_compared_with_a_change_as_one`, `a_compared_change` in `deltas.hgl`).
 - The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
   declares an `==` of the payload (#5311).
 - Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
@@ -231,7 +239,8 @@ hgraph: done
 hgl-rust: partial
 
 - Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
-- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
+- One over an operation that the program declares is written in the program's crate (GEN-16, #5308). Tests, of an atomic struct and an atomic list: `identity_arithmetic_of_atomic_structs`, `identity_arithmetic_reads_a_literal_beside_an_atomic`.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307).
 
 ## OPS-10
 
@@ -272,12 +281,10 @@ analyser: partial
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
-- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
-- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703).
-- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
-- Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
-- Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
-- Left: a `requires` that compares two collections, `requires [N] == ["a"]`, compares their values and selects no declared candidate (GEN-3, #5769).
+- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c), also where it comes through another parameter or a default (GEN-2d, #5734). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
+- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part, its type, or the whole operand (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703, #5880).
+- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One that a test's own declaration writes is settled with the candidates of tests (#5825). Left: `<=>` of two scalars there. Tests: `scalar_comparisons`.
+- A comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, keeps the ordinary value where a test calls the function that holds it (TST-26, proposed, #5706). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons`.
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
@@ -321,7 +328,7 @@ hgl-rust: partial
 analyser: partial
 
 - `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
-- Core can ask whether the `compare_` that a type selects is its own (#5378). It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
+- Core can ask whether the `compare_` that a type selects is its own (#5378). The code and tests cite OPS-18 for it, core's rule of `==` with a tolerance (hgl_core#718), which the pin does not have yet: when it does, this line moves to an entry of its own. Core declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
 - Left: core declares and uses it for `==` with a tolerance (hgl_core#718), and that `==` of two values typed as one abstract struct (#5378).
 - Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 

@@ -38,8 +38,11 @@ pub(crate) struct Native {
     pub(crate) result: &'static str,
     /// The policy this Rust body implements.
     pub(crate) policy: Policy<'static>,
-    /// The Rust expression, over the parameters by their names in core.
+    /// The Rust expression, over the parameters by their names in core, or by [`Self::operands`].
     pub(crate) rust: &'static str,
+    /// What `rust` calls its operands, in the order of the parameters. Empty where that is
+    /// their names in the pinned core. A body ahead of the pin has its own (NATIVE-7).
+    pub(crate) operands: &'static [&'static str],
     /// True when the Rust expression can raise an execution failure.
     pub(crate) fails: bool,
 }
@@ -58,8 +61,20 @@ impl Native {
             result,
             policy: Policy::None,
             rust,
+            operands: &[],
             fails: false,
         }
+    }
+
+    /// A body whose Rust calls its operands by these names, whatever core calls them.
+    const fn over(mut self, operands: &'static [&'static str]) -> Self {
+        self.operands = operands;
+        self
+    }
+
+    /// What `rust` calls the parameter at `slot`, which is `declared` in core.
+    pub(crate) fn operand<'a>(&self, slot: usize, declared: &'a str) -> &'a str {
+        self.operands.get(slot).copied().unwrap_or(declared)
     }
 
     /// A body for the given member of a policy enumeration.
@@ -102,6 +117,7 @@ const WRITTEN: &[&[Native]] = &[
     temporal::WRITTEN,
     tenors::WRITTEN,
     later::WRITTEN,
+    temporal::AHEAD,
 ];
 
 /// An unwritten declaration's signature and why it waits.
@@ -119,7 +135,8 @@ pub(crate) const ENGINE: [&str; 8] = [
 
 /// One operand of a lifted call.
 pub(crate) struct Given<'a> {
-    /// The parameter's name in core.
+    /// The name that the Rust body uses for it ([`Native::operand`]): the
+    /// parameter's in core, or the body's own, as `since` for `elapsed`.
     pub(crate) name: &'a str,
     /// Its Rust type.
     pub(crate) ty: &'static str,

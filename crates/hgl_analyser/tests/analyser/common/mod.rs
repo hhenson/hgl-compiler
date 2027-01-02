@@ -54,6 +54,23 @@ pub fn with_core(
     parsed
 }
 
+/// Parses `text`, which starts `module m`, once and analyses it twice into one
+/// sink (ERR-9). After each reading the report with `code` is the only one,
+/// and `check` is given module `m` and the number of the reading.
+pub fn read_twice(text: &str, code: &str, mut check: impl FnMut(&hgl_analyser::Module, usize)) {
+    let mut diagnostics = Diagnostics::new();
+    let parsed = with_core(&mut SourceMap::new(), text, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for read in 1..=2 {
+        let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+        let codes: Vec<&str> = (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "read {read}: {text}");
+        check(program.module("m").expect("the module exists"), read);
+    }
+}
+
 /// [`with_core`] for a program of several files, each a name and its text,
 /// which parses. Core's files are marked as the compiler's own.
 pub fn files_with_core(
@@ -774,7 +791,26 @@ pub fn visit_selected(
     function: &str,
     mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
 ) {
-    walk_statement_nodes(&body(checked, function).statements, &mut |node| {
+    visit_selected_of(&checked.program, body(checked, function), &mut visit);
+}
+
+/// The same for the body of each instance of `function` of module `m`.
+pub fn visit_selected_in_instances(
+    checked: &Checked,
+    function: &str,
+    mut visit: impl FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    each_instance_body(checked, function, &mut |program, body| {
+        visit_selected_of(program, body, &mut visit);
+    });
+}
+
+fn visit_selected_of(
+    program: &Program,
+    body: &Body,
+    visit: &mut dyn FnMut(&hgl_analyser::Declaration, &hgl_analyser::Signature, bool),
+) {
+    walk_statement_nodes(&body.statements, &mut |node| {
         let Node::Expression(Expr {
             kind:
                 ExprKind::Call {
@@ -792,7 +828,7 @@ pub fn visit_selected(
         else {
             return;
         };
-        let unit = &checked.program.modules[*module];
+        let unit = &program.modules[*module];
         let Detail::Callable(signature) = &unit.details[*declaration] else {
             return;
         };

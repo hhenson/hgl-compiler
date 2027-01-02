@@ -44,10 +44,7 @@ fn publish(output: &mut Output, name: &str) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.txt"),
-    );
+    matches_its_record("maps.txt");
 }
 
 /// The other places of one: an input that a member gives on as it is (MAP-10), the key
@@ -150,10 +147,7 @@ test failures {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn map_forms_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.txt"),
-    );
+    matches_its_record("map_forms.txt");
 }
 
 /// MAP-6, MAP-7, MAP-9, MAP-10, TYPE-16: over lists that grow and shrink, with state by
@@ -162,10 +156,16 @@ fn map_forms_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_over_lists_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.txt"),
-    );
+    matches_its_record("map_lists.txt");
+}
+
+/// TYPE-10, TYPE-16e, TYPE-16f, TIME-1, TIME-7, FN-12, CTRL-13: a list that grows as the
+/// input and the result of a node, in a lifted call and from a branch. The test
+/// `lists_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn lists_have_one_record_on_both_targets() {
+    matches_its_record("lists.txt");
 }
 
 /// The other places of these forms: what a member gives on as it is, a captured struct and
@@ -283,11 +283,13 @@ fn an_ordinary_let_in_a_graph_is_written() {
 }
 
 /// The tests of the pricing example that its README says run on both targets.
-const PRICED: [&str; 4] = [
+const PRICED: [&str; 6] = [
     "one_skew_moves_every_instrument",
     "an_instrument_without_a_skew_keeps_its_mid",
     "each_request_has_the_next_number",
     "a_zero_price_gives_no_count",
+    "the_displayed_depth_is_given_as_it_changes",
+    "the_opening_price_follows_its_venue",
 ];
 
 /// The pricing example checks, and the target writes those tests. This needs no Cargo, so it
@@ -305,7 +307,8 @@ fn the_pricing_example_is_written_as_its_readme_says() {
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
-/// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
+/// a source that counts (SOURCE-1), a division that `capture` takes (ERR-7), the change of a
+/// list that grows (TYPE-16e) and a price that a node names (FN-16).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_pricing_example_runs_what_its_readme_says() {

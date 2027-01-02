@@ -81,6 +81,7 @@ impl Lifted {
                 callee => {
                     let declaration = callee.declaration().expect("a named lift");
                     hgl_analyser::instance_set::bounded_instance_key(
+                        &program.limits,
                         declaration,
                         callee.generics(),
                         callee.type_packs(),

@@ -4,17 +4,20 @@
 
 use std::fmt::Write as _;
 
-use super::{changed, dict_literal, holding, same_entries, same_members, set_literal};
+use super::{
+    changed, close_entries, dict_literal, holding, same_entries, same_members, set_literal,
+};
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::Dict;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out};
 
 /// `delta<list<V>>`, for a V that publishes whole (TYPE-16e).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ListDelta<V> {
     /// The positions that were published, each with its value.
     pub updated: Vec<(i64, V)>,
@@ -27,6 +30,15 @@ pub struct ListDelta<V> {
 
 registered! {
     [V: 'static + Send + Sync] ListDelta<V> { Self { updated, removed, size_modified } }
+}
+
+/// OPS-2. Neither the positions that came nor those that left have an order.
+impl<V: PartialEq> PartialEq for ListDelta<V> {
+    fn eq(&self, other: &Self) -> bool {
+        same_entries(&self.updated, &other.updated)
+            && same_members(&self.removed, &other.removed)
+            && self.size_modified == other.size_modified
+    }
 }
 
 impl<V> Default for ListDelta<V> {
@@ -53,9 +65,14 @@ registered! {
 }
 
 impl<V: Stored + Clone> Publishes<Dict<i64, V>> for ListEdit<V> {
-    fn publish(&self, out: &mut Out<'_, Dict<i64, V>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<i64, V>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
-            Self::Whole(elements) => out.replace((0..).zip(elements.iter().cloned()).collect(), at),
+            Self::Whole(elements) => out.replace_positions(elements.clone(), at),
             Self::Delta(delta) => out.apply_positions(delta.clone(), at),
         }
     }
@@ -85,45 +102,64 @@ impl<V> Default for ListRecord<V> {
 impl<V: Stored + Clone> ListRecord<V> {
     /// The record of what `input` published in this cycle, if it did.
     pub(crate) fn observe(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
-        let delta = input.delta()?;
-        let (updated, mut removed) = (delta.updated, delta.removed);
-        removed.sort_unstable();
-        let (before, size) = input.sizes();
-        // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
-        let lost = removed.partition_point(|position| *position < size);
-        if size < before {
-            removed.truncate(lost);
-            removed.extend(size..before);
-        }
+        let change = input.position_delta()?;
+        let list = input.value().filter(|_| held);
         Some(Self {
-            change: ListDelta {
-                updated,
-                removed,
-                size_modified: (before != size).then_some(size),
-            },
-            held: held.then(|| input.elements()).flatten(),
+            change,
+            held: list.and_then(|list| list.listed(None)),
         })
     }
 }
 
 impl<V: Value + PartialEq> ListRecord<V> {
     /// Whether it is what `cell` expects: a whole value is held to what the list holds,
-    /// and a change to its change (TST-5).
-    pub fn meets(&self, cell: &ListEdit<V>) -> bool {
+    /// and a change to its change (TST-5). Each number of an element is held to the
+    /// one expected `within` the tolerance, and a position and a size exactly (TST-4).
+    pub fn meets(&self, cell: &ListEdit<V>, within: &mut Tolerance) -> bool {
         match cell {
-            ListEdit::Whole(elements) => self.held.as_ref() == Some(elements),
-            ListEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
-                    && same_members(&self.change.removed, &delta.removed)
-                    && self.change.size_modified == delta.size_modified
+            ListEdit::Whole(elements) => {
+                let held = self.held.as_ref();
+                held.is_some_and(|held| held.close(elements, within))
             }
+            ListEdit::Delta(delta) => self.changed_by(delta, within),
         }
+    }
+
+    /// The record without what is held, as [`Record`](super::Record) has it.
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of an
+    /// element `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within)
+    }
+
+    fn changed_by(&self, delta: &ListDelta<V>, within: &mut Tolerance) -> bool {
+        let (seen, expected) = (&self.change.updated, &delta.updated);
+        self.change.size_modified == delta.size_modified
+            && same_members(&self.change.removed, &delta.removed)
+            && close_entries(seen, expected, within, |position| *position, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(Value::literal);
-        holding(self.change.to_text(), held)
+        let (change, held) = self.texts();
+        holding(change, held)
+    }
+}
+
+impl<V: Value> ListRecord<V> {
+    /// The text of the change, and that of what the list holds.
+    pub(super) fn texts(&self) -> (String, Option<String>) {
+        (
+            self.change.to_text(),
+            self.held.as_ref().map(Value::literal),
+        )
     }
 }
 
@@ -179,7 +215,8 @@ mod tests {
     };
 
     fn cycle(list: &mut Stamped<Dict<i64, i64>>, now: Time, edit: &ListEdit<i64>) -> String {
-        edit.publish(&mut Evaluation::new(list, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(list, now), AT, &mut Cx::ending(now))
+            .unwrap();
         let record = ListRecord::observe(In::new(list, now), true);
         record.map_or_else(String::new, |record| record.to_text())
     }
@@ -224,5 +261,23 @@ mod tests {
             cycle(&mut list, 4, &sized(vec![], 1)),
             "delta<list<i64>>(removed: {1, 2, 3}, size_modified: 1), holding [5]"
         );
+    }
+
+    /// END-5, END-11, TYPE-16e: a position that has no value is invalidated after a change of
+    /// the size in the same evaluation, which still ticks.
+    #[test]
+    fn an_invalidated_position_keeps_the_change_of_size() {
+        let mut list = Stamped::never(Dict::default());
+        cycle(&mut list, 1, &ListEdit::Whole(vec![5]));
+        let mut out = Evaluation::new(&mut list, 2);
+        let grown = ListDelta {
+            size_modified: Some(3),
+            ..ListDelta::default()
+        };
+        out.apply_positions(grown, AT).unwrap();
+        out.invalidate_position(2);
+        drop(out);
+        let record = ListRecord::observe(In::new(&list, 2), true).unwrap();
+        assert_eq!(record.to_text(), "delta<list<i64>>(size_modified: 3)");
     }
 }

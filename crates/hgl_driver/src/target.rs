@@ -23,8 +23,8 @@ pub struct LimitArgs {
     pub nesting_limit: usize,
     /// Maximum syntax tree depth.
     pub tree_depth_limit: usize,
-    /// How much lowering writes out (FN-17, CTRL-5). No option sets it yet.
-    /// Each driver lowers under it.
+    /// How much lowering writes out (FN-17, CTRL-5), from the command's
+    /// options. Each driver lowers under it.
     pub lowering: hgl_lower::Limits,
 }
 
@@ -165,18 +165,6 @@ pub struct TestArgs {
 /// The target operations used by the CLI. Each driver reports its command's
 /// result and returns the exit status.
 pub trait TargetDriver {
-    /// The default limits for instancing static function arguments (FN-17), for
-    /// the commands that do not pass their own yet. No target has others.
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        hgl_lower::Limits::default().callable
-    }
-
-    /// The default number of passes of a graph's loops that return (CTRL-5),
-    /// for the same commands.
-    fn returning_passes(&self) -> usize {
-        hgl_lower::Limits::default().returning_passes
-    }
-
     /// Transpiles the checked program, lowered under the command's `limits`
     /// (FN-17, CTRL-5), and writes the emitted files.
     /// `trees` gives the tree of each file of `sources`.

@@ -338,7 +338,7 @@ fn deep(x: i64) -> {ty} {{
 }
 
 /// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
-/// is not written, and the key of an entry is evaluated once for a nullable part of it.
+/// is no update, and the key of an entry is evaluated once for a nullable part of it.
 #[test]
 fn a_nullable_field_evaluates_what_it_is_given_once() {
     let (text, said) = module(
@@ -360,21 +360,18 @@ fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
 ",
     );
     assert_eq!(said, [""; 0]);
-    let (_, read) = text.split_once("let temp100 = book.parts(").unwrap();
-    let (key, read) = read
-        .split_once("::optional(&temp100, temp100.rest.first)")
-        .unwrap();
-    assert!(
-        !key.contains("temp100.") && !read.contains("book.parts("),
-        "{text}"
-    );
+    // TIME-1: no guard admits the read, so it does not ask the parent.
+    let (_, read) = text.split_once("book.parts(").unwrap();
+    assert!(read.contains(").rest.first.value().cloned()"), "{text}");
+    assert!(!text.contains("::optional("), "{text}");
     assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
-    let (_, said) = module(
+    let (text, said) = module(
         "module m
 struct Noted {
     bid: i64
     note: str?
 }
+fn given(x: i64, note: str?) -> Noted { when { return delta<Noted>(bid: x, note: note) } }
 fn counted(x: i64) -> Noted {
     state seen: i64 = 0
     when {
@@ -386,7 +383,76 @@ fn counted(x: i64) -> Noted {
 }
 ",
     );
-    assert_eq!(said, ["9: this change of a nullable field"]);
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<\
+                ::std::option::Option<::hgl_engine::types::Str>>::from(";
+    assert_eq!(text.matches(part).count(), 2, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
+}
+
+/// TIME-1, TIME-9, ERR-14, GEN-7: a nullable element at an index known as the node runs asks
+/// its parent only under `all_valid` of that.
+#[test]
+fn only_a_guard_makes_a_null_of_an_unset_element() {
+    let (text, said) = module(
+        "module m
+fn guarded(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) { return xs[i] == null }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("::optional(").count(), 1, "{text}");
+    let (text, said) = module(
+        "module m
+fn plain(xs: list<i64?, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn is_null<T>(xs: list<T, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn generic(xs: list<i64?, 2>, i: i64) -> bool => is_null(xs, i)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(!text.contains("::optional("), "{text}");
+    assert!(text.contains(".value().cloned()"), "{text}");
+}
+
+/// TIME-1b, ERR-14, GEN-7: a row at an index known as the node runs is read whole by its own
+/// parts, and no guard of its parent is asked for.
+#[test]
+fn a_generic_node_reads_a_whole_row() {
+    let (text, said) = module(
+        "module m
+struct Row<T> {
+    bid: i64
+    note: T
+}
+fn whole<T>(rows: list<Row<T>, 2>, i: i64) -> T {
+    when {
+        var row = rows[i]
+        return row.note
+    }
+}
+fn noted(rows: list<Row<i64?>, 2>, i: i64) -> i64? => whole(rows, i)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("::read(&"), "{text}");
+    assert!(text.contains("value.unset_read"), "{text}");
+    assert!(!text.contains("::optional("), "{text}");
+}
+
+/// TYPE-16g: an `i64?` given to a nullable field of a change is written. Its null is no update.
+#[test]
+fn a_nullable_field_takes_a_value_that_can_be_null() {
+    let (text, said) = module(
+        "module m
+struct Row { count: i64? }
+fn counted(x: i64?) -> Row { when { return delta<Row>(count: x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<::std::option::Option<i64>>::from(";
+    assert_eq!(text.matches(part).count(), 1, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
 }
 
 /// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
@@ -651,6 +717,103 @@ test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book
     assert!(!text.contains("fn empty_child_case("));
 }
 
+/// TYPE-9, TYPE-14, TIME-7, TIME-9, ERR-12: a nullable struct has a leaf for its null, in a
+/// node, from a branch and in a trace.
+#[test]
+fn a_nullable_struct_has_a_leaf_for_its_null() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn same(quote: Quote?) -> Quote? { when { return quote } }
+fn taken(quote: Quote) -> Quote? { when { return quote } }
+fn made(bid: f64, on: bool) -> Quote? {
+    when {
+        if !on { return null }
+        if bid < 0.0 { return delta<Quote>(bid: bid) }
+        return Quote(bid: bid, ask: bid)
+    }
+}
+fn spread(quote: Quote?) -> f64 {
+    when all_valid(quote) {
+        if quote == null { return 0.0 } else { return quote.ask - quote.bid }
+    }
+}
+fn either(on: bool, quote: Quote?) -> Quote? => if on { quote } else { null }
+test records { eval same([Quote(bid: 1.0, ask: 2.0), null, delta<Quote?>(value: delta<Quote>(bid: 3.0))]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let places = "::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, \
+                  ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, ()>>";
+    let parts = [
+        format!(
+            "type Out = ::hgl_engine::composite::InPlace<::hgl_engine::composite::OrNull<{places}>>;"
+        ),
+        format!(
+            "type In = (::hgl_engine::composite::Group<::hgl_engine::composite::OrNull<{places}>>,);"
+        ),
+        "first: whole.null_or_silent(wiring), rest: ".into(),
+        "[quote.first.node(), quote.rest.first.node(), quote.rest.rest.first.node()]".into(),
+        "temp0.edit_parts::<3>(temp2)".into(),
+        "::hgl_engine::composite::forwarded_or_null::<".into(),
+        "::hgl_engine::composite::present_forwarded::<".into(),
+        "::hgl_engine::composite::given_or_null::<".into(),
+        "::hgl_engine::composite::present::<".into(),
+        "::hgl_engine::composite::all_valid_or_null(&quote)".into(),
+        "::hgl_engine::composite::is_null(&quote)".into(),
+        "quote.rest.rest.first.value().cloned()".into(),
+        ".with_null(temp0.first)".into(),
+        "wiring.replay(vec![(0, true)])".into(),
+        format!("wiring.replay_parts::<::hgl_engine::composite::OrNull<{places}>>(vec![(0, "),
+        format!("(1, ::hgl_engine::composite::null::<{places}>())"),
+        "::hgl_engine::composite::PartsOrNull<".into(),
+    ];
+    for part in parts {
+        assert!(text.contains(&part), "no `{part}` in\n{text}");
+    }
+}
+
+/// TYPE-9, TYPE-10, TYPE-14: a struct that holds a list has another form in value code, and so
+/// has its nullable, which is read and given whole. A nullable field is null where the quote
+/// has none (TIME-9).
+#[test]
+fn a_nullable_struct_can_hold_a_list_and_a_nullable() {
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/book.hgl");
+    let (text, said) = module(source);
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "::hgl_engine::composite::engine::<::std::option::Option<::hgl_engine::composite::Both<\
+         ::hgl_engine::composite::Row<i64, 2>, ",
+        "::hgl_engine::composite::ordinary::<::std::option::Option<::hgl_engine::composite::Both<\
+         ::hgl_engine::composite::Row<i64, 2>, ",
+        "let temp100 = book.rest; ::hgl_engine::composite::optional(&temp100, temp100.rest.first)",
+    ];
+    for part in parts {
+        assert!(text.contains(part), "no `{part}` in\n{text}");
+    }
+}
+
+/// TYPE-9: the null of a nullable counts as a leaf of its own, so a struct with as many as
+/// the engine takes has a connection, and its nullable has none.
+#[test]
+fn a_nullable_struct_has_room_for_its_null() {
+    let mut source = "module m\nstruct S0 {\n    a: i64\n    b: i64\n}\n".to_owned();
+    for level in 1..10 {
+        let below = level - 1;
+        source.push_str(&format!(
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}\n"
+        ));
+    }
+    source.push_str("fn whole(s: S9) -> bool { when { return valid(s) } }\n");
+    source.push_str("fn half(s: S8?) -> bool { when all_valid(s) { return s == null } }\n");
+    source.push_str("fn full(s: S9?) -> bool { when all_valid(s) { return s == null } }\n");
+    let (_, said) = module(&source);
+    assert_eq!(said, ["44: the type `S9?` of the input `s`"]);
+}
+
 /// TST-5, TYPE-16i: only the leaf that a trace takes away is replayed by what becomes of it.
 /// A loss inside a part is not compared, as the cell does not say what else that part holds.
 #[test]
@@ -812,6 +975,29 @@ fn wider(x: i64) -> bool {
         ],
     );
     assert!(!text.contains(".flatten()"), "{text}");
+}
+
+/// OPS-2, TYPE-16g: a `T?` beside a `delta<T?>?` is compared as one, on either side.
+#[test]
+fn a_nullable_is_compared_with_a_change_as_one() {
+    let (text, said) = module(
+        "module m
+const fn same(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c != d
+const fn plain(c: i64, d: delta<i64?>?) -> bool => c == d
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let change = "::std::option::Option<::std::option::Option<i64>>";
+    let widened = "(c).map(|temp3| Some(temp3))";
+    holds(
+        &text,
+        &[
+            &format!("let temp3: {change} = d; let temp4: {change} = {widened}; "),
+            &format!("let temp3: {change} = {widened}; let temp4: {change} = d; !("),
+            &format!("let temp3: {change} = Some(Some(c)); let temp4: {change} = d; "),
+        ],
+    );
 }
 
 /// TYPE-16d, TYPE-16f, EXPR-2: the values of a change are evaluated in the order written, and

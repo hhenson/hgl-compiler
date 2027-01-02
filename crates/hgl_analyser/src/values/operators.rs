@@ -39,7 +39,7 @@ use crate::body::{TokenSite, terms::CoreName};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
-use super::callback_evidence::{CallbackEvidence, CallbackInputs};
+use super::callback_evidence::{CallbackEvidence, CallbackInputs, arguments_reach_unwritten};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
@@ -771,7 +771,7 @@ impl<'a> Typer<'a> {
                 && self.env.call_of(argument.owner, argument.used).is_none()
                 && matches!(
                     self.env.written_of(argument.owner, argument.used),
-                    Some(Type::Unknown)
+                    Some(Type::Unknown | Type::Hole)
                 )
         })
     }

@@ -9,7 +9,7 @@ use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::publications::{Publications, Report};
 use crate::views::News;
 use crate::wakes::Found;
-use crate::{Cx, Failure, In, InstanceId, Plan, Stored, Time};
+use crate::{Cx, Failure, In, InstanceId, Phase, Plan, Stored, Time};
 
 /// A fresh graph is on walk zero even if its parent has already walked
 /// at this time. Its stops must see the same walk as its runs (END-4).
@@ -39,9 +39,6 @@ pub(crate) fn up<'a>(
         valid: 0,
         started: if later { -started } else { started },
         stops,
-        mesh: None,
-        step: (cx.node, 0),
-        others: None,
     }
 }
 
@@ -175,6 +172,13 @@ impl Whole<'_> {
         let mut frame = region.write().inside(&up);
         let walked = graph::walk(plan, &mut frame, &mut child);
         *walking = matches!(walked, Ok(Walked::Waits));
+        // A panic or a failed hook leaves every `capture`, and nobody reads the result.
+        if let Err(failure) = &walked
+            && failure.phase == Phase::Run
+            && failure.code != Failure::PANIC
+        {
+            graph::settle(plan, &mut frame, &mut child);
+        }
         // ERR-8. Completed writes also stand on the failing walk.
         if !*walking {
             retain(&Gave {

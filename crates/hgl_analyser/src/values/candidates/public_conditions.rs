@@ -287,9 +287,55 @@ impl<'a> Typer<'a> {
         bind_own: &dyn Fn(&mut [Option<Argument>]),
     ) {
         let places = (packs, bound);
+        self.bind_names_by_operator(candidate, signature, places, (given, wanted), found);
         bind_own(found);
         while self.bind_by_operator(candidate, signature, places, (given, wanted), found) {
             bind_own(found);
+        }
+    }
+
+    /// GEN-3c, GEN-8d (hgl_spec#754): a type parameter that a candidate takes
+    /// by its name, and that the call leaves to an equality of the operator's
+    /// `requires`, as `g()` does with `operator g<T>() requires T == i64`. It
+    /// stands before what the candidate's own `requires` binds, as a type that
+    /// the call writes does ([`listed::bind_written_types`]).
+    fn bind_names_by_operator(
+        &self,
+        candidate: &Declaration,
+        signature: &Signature,
+        places: PackPlaces<'_>,
+        (given, wanted): (&[Given], &Wanted),
+        found: &mut [Option<Argument>],
+    ) {
+        let program = self.env.program;
+        let Some((_, Some(operator))) = candidate.kind.candidate() else {
+            return;
+        };
+        let unit = &program.modules[operator.module];
+        let Some(Detail::Callable(public)) = unit.details.get(operator.declaration) else {
+            return;
+        };
+        let declared = &unit.declarations[operator.declaration];
+        let mut named = listed::slots_by_name(program, (declared, public), signature);
+        named.retain(|(index, _)| {
+            let said = wanted.said.and_then(|said| said.get(*index));
+            said.is_none_or(Option::is_none)
+        });
+        if named.is_empty() {
+            return;
+        }
+        let Some(trial) = self.public_trial(candidate, signature, places, (given, wanted), found)
+        else {
+            return;
+        };
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        for (index, slot) in named {
+            if let Some(Argument::Type(ty)) = &trial.bound[index]
+                && !incomplete(ty)
+                && !mentions(ty, &own)
+            {
+                found[slot] = Some(Argument::Type(ty.clone()));
+            }
         }
     }
 

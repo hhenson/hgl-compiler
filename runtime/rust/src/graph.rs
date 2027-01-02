@@ -8,6 +8,7 @@ use std::any::Any;
 
 use crate::failure::{Failure, Failures, Phase, caught};
 use crate::flow::{Flow, Job};
+use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
@@ -128,6 +129,37 @@ pub(crate) fn walk(
     frame: &mut FrameMut<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        plan.records.call(seq, Job::Run(frame, cx))
+    })
+}
+
+/// The same for a member of a mesh whose result `node` gives: `kept` gets the
+/// value that goes (CTRL-13). A walk of its own, so that no other one asks.
+pub(crate) fn walk_keeping(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'_>,
+    (node, kept): (u32, &Kept),
+) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        let job = if seq == node {
+            Job::Keep(frame, cx, kept)
+        } else {
+            Job::Run(frame, cx)
+        };
+        plan.records.call(seq, job)
+    })
+}
+
+/// The walk, with what evaluates a node. Each caller gets code of its own.
+#[inline]
+fn walk_by<'p, 'r>(
+    plan: &'p Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'r>,
+    run: impl for<'a> Fn(u32, FrameMut<'a>, &'a mut Cx<'r>) -> Flow<'p>,
+) -> Result<Walked, Box<Failure>> {
     let walked = caught(|| {
         while let Some(seq) = plan.levels.take(frame.due()) {
             // For a hint that the node needs, and for the report of a panic.
@@ -139,7 +171,7 @@ pub(crate) fn walk(
             }
             cx.count(|work| work.evaluated += 1);
             cx.parts = None;
-            match plan.records.call(seq, Job::Run(frame.again(), cx)) {
+            match run(seq, frame.again(), &mut *cx) {
                 Flow::Idle => {}
                 Flow::Ran(readers) => {
                     let due = frame.due();
@@ -164,6 +196,24 @@ pub(crate) fn walk(
         Ok(Walked::Done)
     });
     walked.unwrap_or_else(|said| Err(panicked(plan, said, cx.node, Phase::Run)))
+}
+
+/// ERR-8, TIME-10. What a node wrote before a failure stands, and so does what it named. But
+/// whoever follows a reference runs after the node that gives it, which the walk that failed
+/// did not come to. So these run now, for the result that a `capture` goes on with. No reader
+/// is woken. A run that fails has no such result, and its graph is left as it is.
+///
+/// One that ran already, or whose node named nothing, finds what it had. `d[key]` in a graph
+/// is no reference that a node gave, so a key that the walk did not come to selects nothing.
+#[cold]
+pub(crate) fn settle(plan: &Plan, frame: &mut FrameMut<'_>, cx: &mut Cx<'_>) {
+    let failed = cx.node;
+    for &seq in &plan.follows {
+        cx.node = seq;
+        // It cannot fail, and the failure of the walk is the one to report.
+        plan.records.call(seq, Job::Run(frame.again(), cx));
+    }
+    cx.node = failed;
 }
 
 /// Ends a graph: nothing in it is due any more, and the nodes that started,

@@ -630,7 +630,7 @@ impl<'a> Typer<'a> {
                 inputs.iter().any(|(key, node, ready)| {
                     key.public_parameter(public) == Some(slot)
                         && ready.is_none()
-                        && node.ungrouped().reference()
+                        && (node.ungrouped().reference() || node.ungrouped().lambda())
                         && !(candidate_evidence && self.uses_callback_evidence(node))
                 })
             })
@@ -647,6 +647,10 @@ impl<'a> Typer<'a> {
         // GEN-8, FN-19: the place in the operator's pack of each entry that a
         // spread gives it, after the arguments written out for it.
         let forwarded_places = forwarded_places(inputs.iter().map(|(key, _, _)| key), fixed);
+        let entry_names: Vec<_> = dependent_positions
+            .iter()
+            .map(|&index| inputs[index].0.name().map(str::to_string))
+            .collect();
         inputs
             .into_iter()
             .enumerate()
@@ -686,11 +690,22 @@ impl<'a> Typer<'a> {
                     })
                 };
                 // A reflected pack needs its public reading to establish
-                // the arguments the operator admits (GEN-17).
+                // the arguments the operator admits (GEN-17). One whose
+                // inputs a candidate's memberships resolve is read under
+                // each candidate instead (GEN-34).
+                let resolves_inputs = || {
+                    matches!(public_type, Some(Type::Function(template))
+                        if arguments_reach_unwritten(
+                            &node.ungrouped(),
+                            template.parameters.len(),
+                            &excluded,
+                            entry_names.iter().map(Option::as_deref),
+                        ))
+                };
                 let dependent_callback = (candidate_evidence
                     && dependent_function
                     && ready.is_none()
-                    && self.uses_callback_evidence(&node))
+                    && (self.uses_callback_evidence(&node) || resolves_inputs()))
                 .then(|| match substitute_within(public_type?, &map) {
                     Type::Function(template) => Some(Box::new(DependentCallback {
                         template: *template,

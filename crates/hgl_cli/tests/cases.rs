@@ -106,6 +106,28 @@ fn a_rejection_only_run_that_passes_exits_zero() {
     }
 }
 
+/// TST-15: a result at the place of a case, under another module or name, is not
+/// the result of that case (#5984).
+#[test]
+fn a_result_under_another_name_is_not_accepted() {
+    use cases::{Suite, check_results};
+
+    let root = scratch("misnamed_result");
+    write(&root, "cases.hgl", PASSING);
+    check_rejections(&root);
+    let report = std::fs::read(root.join("results.json")).unwrap();
+    for field in ["module", "name"] {
+        let mut rows: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        rows[0][field] = "another".into();
+        let changed = root.join(format!("{field}.json"));
+        std::fs::write(&changed, rows.to_string()).unwrap();
+        let check = || check_results(&root, &changed, Suite::Rejections, &[]).len();
+        let refused = std::panic::catch_unwind(check).unwrap_err();
+        let said = refused.downcast_ref::<String>().unwrap();
+        assert!(said.contains("misnamed case"), "{field}: {said}");
+    }
+}
+
 /// TST-15: "Success requires every selected executable and required
 /// rejection case to pass." A test is run on a target, so a run that
 /// selects one and names no target does not succeed: status 2, the
@@ -199,6 +221,43 @@ fn a_dropped_call_is_warned_of_by_a_test_run() {
         );
         assert!(stderr.contains("dropped.hgl:6:5"), "{target:?}: {stderr}");
     }
+}
+
+/// FN-17, MESH-10: `hgl test` with no target asks lowering for its warnings
+/// under the command's limits. Where `asked` has no instance, what the
+/// application calls through it is not known, so nothing is told of the mesh.
+#[test]
+fn a_test_run_warns_under_the_limits_of_the_command() {
+    let root = scratch("limited_warning");
+    write(
+        &root,
+        "prices.hgl",
+        concat!(
+            "module prices\n",
+            "export mesh price(id: str) -> result<f64, error> => ok(1.0)\n",
+        ),
+    );
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "application app\n",
+            "use prices::{price}\n",
+            "const fn same(id: str) -> str => id\n",
+            "fn asked(f: const fn(str) -> str, id: str) -> result<f64, error> => price(f(id))\n",
+            "fn entry() -> result<f64, error> => asked(same, \"a\")\n",
+            "eval entry()\n",
+        ),
+    );
+    let root = argument(&root);
+    let warned = |limit: &[&str]| {
+        let output = hgl(&[&["test", root.as_str()], limit].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{limit:?}: {stderr}");
+        stderr.contains("mesh.no_ask")
+    };
+    assert!(warned(&[]));
+    assert!(!warned(&["--instance-size-limit", "1"]));
 }
 
 /// GEN-7 and TST-13: the making call owns its instance rejection.

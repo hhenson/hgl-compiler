@@ -10,6 +10,7 @@ use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
 use super::part_equalities::compare_constants;
 use crate::hir;
+use crate::near_names::among_unwritten;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
@@ -142,7 +143,7 @@ impl<'a> Typer<'a> {
         // EXPR-9: infer the member type only for an unresolved set.
         // An explicit `set<any>` still gives its entries their type.
         let read_as = match context {
-            Some(Type::Set(element)) if element.is_untold() => Some(&Type::Unknown),
+            Some(Type::Set(element)) if element.is_untold() => Some(&**element),
             other => other,
         };
         let mark = self.in_composition().then(|| self.mark());
@@ -626,7 +627,10 @@ impl<'a> Typer<'a> {
             return matches!(expected, Type::Nullable(_));
         }
         self.holds_as_listed([expected, expected], |ty, _| {
-            matches!(ty.omission_removed(), Type::Nullable(_))
+            matches!(
+                super::held::omission_removed(self.env.program, ty),
+                Type::Nullable(_)
+            )
         })
     }
 
@@ -2134,7 +2138,10 @@ impl<'a> Typer<'a> {
                     );
                 }
             }
-            return (ExprKind::Unread, Type::Unknown);
+            // Nothing was reported at a hole, so it stays one.
+            let open = matches!(expected, Some(Type::Hole));
+            let ty = if open { Type::Hole } else { Type::Unknown };
+            return (ExprKind::Unread, ty);
         }
         // A sequence is no `null`: of a `set<i64>?` expected, the set.
         let place = not_null(expected);
@@ -2322,7 +2329,7 @@ impl<'a> Typer<'a> {
         if read.iter().all(Option::is_none) {
             // No other entry gives a type, so the arms of such a conditional do.
             // An `any` is no place for their `null` (TYPE-8).
-            let place = of_entry.filter(|ty| **ty == Type::Unknown);
+            let place = of_entry.filter(|ty| ty.is_untold());
             for (position, item) in items.iter().enumerate() {
                 if waits(item) && !needs_context(item) {
                     let entry = self.first_reading(item, place, (may_defer[position], ordered));
@@ -2900,7 +2907,16 @@ impl<'a> Typer<'a> {
                             format!("`{ty}` has no property `{}`", name.text.as_ref()),
                             "TYPE-16",
                         )
-                        .with_note(format!("it has {}", listed(&properties))),
+                        .with_note(format!("it has {}", listed(&properties)))
+                        .seeking(
+                            &name.text,
+                            among_unwritten(
+                                format!("`{ty}`"),
+                                "a property",
+                                properties.iter().map(|(property, _)| property),
+                                (node.owner, node.used),
+                            ),
+                        ),
                     );
                 }
                 arguments.push(hir::Argument {

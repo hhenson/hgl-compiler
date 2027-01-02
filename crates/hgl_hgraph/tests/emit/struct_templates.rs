@@ -1,6 +1,7 @@
 //! The C++ template of a generic struct: a type pack (GEN-10) and what it
-//! works out from a value parameter (TYPE-10); and an instance whose value
-//! parameter is a struct (GEN-2).
+//! works out from a value parameter (TYPE-10); one whose value parameter is a
+//! struct or has the type of another parameter (GEN-8, GEN-13a); and an
+//! instance whose value parameter is a struct (GEN-2).
 
 use super::{emit, emit_with, module};
 
@@ -144,9 +145,8 @@ fn named_constants_supply_nullable_generic_values() {
 /// parameter, one declared after the pack among them (#2368). Such a struct
 /// has parents and is one, and passes its pack on inside a parent's own
 /// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
-/// on past its parent's own pack, or one indexed by a generic value or nested
-/// inside a type argument (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
-/// and none is held as a temporal bundle.
+/// on past its parent's own pack, or one nested inside a type argument
+/// (`Box<tuple<...Ts>>`) is still reported.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
     let emitted = emit_with(
@@ -258,7 +258,6 @@ test concrete {
         concat!(
             "module m\n",
             "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
             "struct Token<const K: Type> { n: i64 }\n",
             "const fn empty<T>() -> list<T> => []\n",
             "struct Queried<T, ...Ts> {\n",
@@ -282,13 +281,58 @@ test concrete {
         refused.reported,
         [
             format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
+            format!("m.hgl:5:8 {kind}"),
             // `Split`, whose pack can give `Ended` its `T`.
-            "m.hgl:12:35 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:15:8 {kind}"),
+            "m.hgl:11:35 the hgraph target does not write the type `_` yet".to_string(),
+            format!("m.hgl:14:8 {kind}"),
         ]
     );
+}
+
+/// GEN-10, GEN-17, TYPE-9, TYPE-14 (#5956, #5988, #6026): a struct with a
+/// generic value beside a type pack indexes the pack by that value and
+/// forwards the pack to another struct, with a nominal bundle schema. `Given`
+/// omits on bare `null`, while `Own` holds a nullable struct with an atomic
+/// list field and takes `[null]`.
+#[test]
+fn a_value_and_pack_struct_supports_omission_and_nullable_atomic_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Nth<const k: i64, ...Us> { value: Us[k] }\n",
+                "struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }\n",
+                "struct Own<T> { held: Led<0, T> }\n",
+                "struct Given<T> { held: Led<1, T> }\n",
+                "fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }\n",
+                "fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }\n",
+                "test own_null {\n",
+                "    assert eval own_is_null(xs: [null]) == [true]\n",
+                "}\n",
+                "test given_omitted {\n",
+                "    assert eval given_arrives(xs: null) == []\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    emitted.writes(&[
+        "::hglrt::member_t<k_p_, Us_p_...> value_hgl;",
+        "::hglrt::nominal_struct_name<\"Nth\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+        "::hgraph::BundleArguments<::hglrt::bundle_value<Us_p_>...>",
+        "Nth_hgl<k_p_, ::hglrt::list<::hgraph::Int>, Us_p_...> inner_hgl;",
+        "::hglrt::nominal_struct_name<\"Led\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Given_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hglrt::null_or<",
+        "::hglrt::never<",
+        "::hglrt::testing::Dense<::std::optional<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>>, ::hglrt::nullable_delta<",
+    ]);
 }
 
 /// GEN-1a, GEN-17, TYPE-16 (#5241): a window given to a struct that has the
@@ -372,5 +416,100 @@ fn a_window_the_template_does_not_say_is_reported() {
             "m.hgl:7:17 the hgraph target does not write the type `Listed<rolling_window<i64, 3>>?` yet",
             "m.hgl:10:4 the hgraph target does not write a temporal value of `Slot<rolling_window<i64, 3>>` yet",
         ]
+    );
+}
+
+/// GEN-8, GEN-13, UNIT-13 (#5353): a struct given to a struct's value
+/// parameter is a tag of its type and fields. A constant's name and the fields
+/// written out give one C++ type, another value gives another, and a template
+/// passes its own on.
+#[test]
+fn a_struct_value_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Kept<const s: Pair> { q: i64 }\n",
+                "struct Maybe<const s: Pair?> { q: i64 }\n",
+                "struct Around<const s: Pair> { inner: Kept<s> }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const fn named(x: Kept<C>) -> Kept<Pair(a: 1, b: 2.0)> => x\n",
+                "test t {\n",
+                "    assert named(Kept<C>(q: 3)).q == 3\n",
+                "    assert Kept<Pair(a: 2, b: 2.0)>(q: 4).q == 4\n",
+                "    assert Maybe<null>(q: 5).q == 5\n",
+                "    assert Around<C>(inner: Kept<C>(q: 6)).inner.q == 6\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <auto s_p_>\nstruct Kept_hgl",
+        "template <auto s_p_>\nstruct Maybe_hgl",
+        "Kept_hgl<s_p_> inner_hgl;",
+        "Kept_hgl<::hglrt::type_tag{\"m::Pair(a: 2, b: 2.0)\", \"Pair(a: 2, b: 2.0)\"}>",
+        "Maybe_hgl<::hglrt::type_tag{\"null\", \"null\"}>",
+    ]);
+    // Each place that names the type of `C` has the tag of its fields.
+    let tag = "Kept_hgl<::hglrt::type_tag{\"m::Pair(a: 1, b: 2.0)\", \"Pair(a: 1, b: 2.0)\"}>";
+    let unit = emitted.module_cpp("m");
+    assert!(unit.matches(tag).count() > 1, "{unit}");
+    assert!(!unit.contains("type_tag{\"m::C\""), "{unit}");
+}
+
+/// GEN-2, GEN-13a, EXPR-5 (#5835): a value whose type is another parameter is
+/// taken as it comes, so the argument has that type: the `1` of a `Rated<f64,
+/// 1>` is `1.0`. A literal in a template that leaves the type open is reported.
+#[test]
+fn a_value_typed_by_another_parameter_has_the_type_it_is_given() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Rated<T, const rate: T> { lots: T }\n",
+                "struct Around<T, const rate: T> { inner: Rated<T, rate> }\n",
+                "operator rated<N>(lots: f64) -> Rated<f64, N>\n",
+                "impl const fn rated<N>(lots: f64) -> Rated<f64, N> => Rated<f64, N>(lots: lots)\n",
+                "test t {\n",
+                "    assert rated<1>(2.5) == Rated<f64, 1.0>(lots: 2.5)\n",
+                "    assert Rated<f64, 1>(lots: 2.5).lots == 2.5\n",
+                "    assert Rated<i64, 1>(lots: 2).lots == 2\n",
+                "    assert Around<str, \"x\">(inner: Rated<str, \"x\">(lots: \"y\")).inner.lots == \"y\"\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <class T_p_, auto rate_p_>\nstruct Rated_hgl",
+        "Rated_hgl<T_p_, rate_p_> inner_hgl;",
+        "Rated_hgl<::hgraph::Float, (1.0)>",
+        "Rated_hgl<::hgraph::Int, static_cast<::hgraph::Int>(1)>",
+        "Rated_hgl<::hgraph::Str, ::hglrt::type_tag{\"\\\"x\\\"\", \"\\\"x\\\"\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    assert!(
+        !unit.contains("Rated_hgl<::hgraph::Float, static_cast<::hgraph::Int>"),
+        "{unit}"
+    );
+
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Rated<T, const rate: T> { lots: T }\n",
+            "struct One<T> requires T in {i64, f64} { inner: Rated<T, 1> }\n",
+            "test t { assert One<i64>(inner: Rated<i64, 1>(lots: 2)).inner.lots == 2 }\n",
+        ),
+    )]);
+    assert_eq!(
+        refused.reported.first().map(String::as_str),
+        Some("m.hgl:3:42 the hgraph target does not write the type `Rated<T, 1>` yet")
     );
 }

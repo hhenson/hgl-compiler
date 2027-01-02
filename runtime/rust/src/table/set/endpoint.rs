@@ -6,7 +6,8 @@
 //! the body on every way out of it (ERR-5).
 
 use super::{KeyChange, Set};
-use crate::collections::SetDelta;
+use crate::collections::{Nullable, SetDelta};
+use crate::keep::After;
 use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::endpoint::{Dict, Key};
@@ -39,12 +40,16 @@ impl<K: Key> Set<K> {
 impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
     /// The set, in an evaluation that the first call begins.
     pub(super) fn edit(&mut self) -> &mut Set<K> {
-        if self.finish.is_none() {
+        if !self.edits() {
             let now = self.now();
             self.inside().begin(now);
-            self.finish = Some(|set| {
-                set.finish();
-            });
+            self.after = Some(
+                const {
+                    &After::Finish(|set: &mut Set<K>| {
+                        set.finish();
+                    })
+                },
+            );
         }
         self.inside()
     }
@@ -54,7 +59,9 @@ impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
     fn settle(&mut self) {
         let was = self.was_valid();
         let table = &self.inside().table;
-        let (valid, changed) = (!table.invalidated, table.so_far().1);
+        let (valid, changed, null) = (!table.invalidated, table.so_far().1, table.null);
+        // TYPE-9. An empty set in place of a null is a change, and has no new member.
+        let changed = changed || self.null_changed(null);
         if valid && (changed || !was) {
             self.publish();
         } else if !valid && was {
@@ -62,6 +69,21 @@ impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
         } else {
             self.take_back();
         }
+    }
+}
+
+impl<K: Key> Nullable for Set<K> {
+    fn is_null(&self) -> bool {
+        self.table.null
+    }
+
+    fn empty(out: &mut Out<'_, Self>, at: Place) -> Result<(), Fault> {
+        let emptied = out.edit().replace(std::iter::empty());
+        emptied.map_err(|code| Fault::new(code, at))
+    }
+
+    fn mark(out: &mut Out<'_, Self>, null: bool) {
+        out.edit().table.null = null;
     }
 }
 

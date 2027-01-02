@@ -16,6 +16,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Barrier, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use hgl_analyser::core_base::supply_core;
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
@@ -77,9 +78,27 @@ struct Checked {
 
 impl Checked {
     fn prepare(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
+        Self::prepare_parsed(Self::parse(arguments))
+    }
+
+    /// The same for a program with a part of core of its own, which stands beside the
+    /// pinned core here. The driver takes a file of `module core` for the whole of core and
+    /// supplies none (UNIT-11). An operator has no declaration then, and no test can run.
+    fn prepare_beside_core(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
+        let mut parsed = Self::parse(arguments);
+        assert_eq!(parsed.supplied, 0, "the program has no part of core");
+        let core = supply_core(&mut parsed.sources, &mut parsed.diagnostics);
+        parsed.files.extend(core.unwrap());
+        Self::prepare_parsed(parsed)
+    }
+
+    fn parse(arguments: &TestArgs) -> Parsed {
         let limits = hgl_parser::Limits::default();
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
-        let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
+        parse_sources(&inputs, limits, None, true).ok().unwrap()
+    }
+
+    fn prepare_parsed(parsed: Parsed) -> (SourceMap, hgl_runner::PreparedRun) {
         let sources = parsed.sources;
         let prepared = hgl_runner::prepare_all(
             &sources,
@@ -317,19 +336,7 @@ fn said(outcome: &CaseOutcome) -> &str {
 #[test]
 fn the_commands_limits_reach_lowering() {
     let directory = scratch();
-    let source = "module m
-fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
-fn copied(ended: bool, x: i64) -> i64 {
-    var last = x
-    if ended {
-        last = doubled(x)
-        if ended { return x }
-    } else { last = doubled(last) }
-    let twice = doubled(last)
-    return twice
-}
-test picks { assert eval copied([true], [1]) == [1] }
-";
+    let source = include_str!("../../hgl_cli/tests/fixtures/demo.copied_continuation.hgl");
     let mut checked = Checked::from_source(directory.path(), source);
     let text = hgl_lower::reasons::CONTINUATION_LIMIT.text;
     let blocked = &checked.output.tests[0].blocked;

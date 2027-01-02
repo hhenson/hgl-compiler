@@ -61,6 +61,84 @@ fn a_lifted_input_names_its_recursive_admission() {
     assert!(!dump.contains(" all_valid"), "{dump}");
 }
 
+/// CTRL-5: a graph whose loop returns is written out up to the command's
+/// limit, which may be raised past the default.
+#[test]
+fn the_limit_of_returning_passes_is_the_commands() {
+    let root = scratch("lowered-passes");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "fn found(key: bool) -> i64 {\n",
+            "    for item in 0..<300 { if key { return item } }\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let refused = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-lowered", root.as_str()], limit].concat());
+        assert_eq!(text(&dumped.stderr), "");
+        assert_eq!(dumped.status.code(), Some(0));
+        text(&dumped.stdout).contains("unwritten(PASS_EXPANSION_LIMIT")
+    };
+    assert!(refused(&[]));
+    assert!(refused(&["--returning-passes-limit", "299"]));
+    assert!(!refused(&["--returning-passes-limit", "300"]));
+}
+
+/// FN-17, CTRL-5: the cheat sheet's source is within the default limits, and
+/// past the ones that its comments and its rows say it is past.
+#[test]
+fn the_cheat_sheets_limits_are_as_it_says() {
+    let sheet = common::workspace().join("docs/cheat-sheet/limits.hgl");
+    let source = std::fs::read_to_string(&sheet).unwrap();
+    let sheet = argument(&sheet);
+    let dump = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-lowered", sheet.as_str()], limit].concat());
+        assert_eq!(dumped.status.code(), Some(0), "{}", text(&dumped.stderr));
+        text(&dumped.stdout)
+    };
+    let usual = dump(&[]);
+    assert!(!usual.contains("unwritten(PASS_EXPANSION_LIMIT"), "{usual}");
+    let (option, past) = ("--returning-passes-limit", "2");
+    assert!(source.contains(&format!("hgl check {option} {past}")));
+    let passes = dump(&[option, past]);
+    assert!(
+        passes.contains("unwritten(PASS_EXPANSION_LIMIT"),
+        "{passes}"
+    );
+    // One node is too few for any instance, and for all of them.
+    for option in ["--instance-size-limit", "--instance-total-limit"] {
+        assert!(source.contains(&format!("hgl check {option} 1")));
+        assert_ne!(dump(&[option, "1"]), usual, "{option}");
+    }
+    // FN-17: the first request is past this, and the later one still fits.
+    let (option, total) = ("--instance-total-limit", "10");
+    assert!(source.contains(&format!("hgl check {option} {total}")));
+    let made = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-typed-bodies", sheet.as_str()], limit].concat());
+        assert_eq!(dumped.status.code(), Some(0), "{}", text(&dumped.stderr));
+        let dumped = text(&dumped.stdout);
+        ["applied_four_times", "applied"].map(|name| {
+            (dumped.lines()).any(|line| {
+                line.starts_with("--- sheet.limits concrete ")
+                    && line.contains(&format!(" `{name}` @"))
+            })
+        })
+    };
+    assert_eq!(made(&[]), [true, true]);
+    assert_eq!(made(&[option, total]), [false, true]);
+    // The program has no instance near these.
+    for option in ["--instance-depth-limit 512", "--instance-growth-limit 64"] {
+        assert!(source.contains(&format!("hgl check {option}")));
+        let option: Vec<_> = option.split(' ').collect();
+        assert_eq!(dump(&option), usual, "{option:?}");
+    }
+}
+
 /// A program with errors is not lowered: the dump is empty and the
 /// command exits as `hgl check` does.
 #[test]

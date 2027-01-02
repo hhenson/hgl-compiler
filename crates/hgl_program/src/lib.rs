@@ -28,6 +28,7 @@
 pub mod apart;
 pub mod assemble;
 pub mod body;
+pub mod candidate_options;
 pub mod canonical;
 pub mod capability;
 pub mod declare;
@@ -37,6 +38,7 @@ pub mod imports;
 pub mod instance_set;
 pub mod limits;
 pub mod lookup;
+pub mod near_names;
 pub mod octets;
 pub mod program;
 pub mod program_tables;
@@ -83,10 +85,18 @@ pub use types::{
 /// the generic arguments of no more; a target makes no more from one call
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
+///
+/// This is the default. A check that counts the instances of one declaration
+/// reads what the program has, [`Program::most_instances`]. The bounds of
+/// `hgl_analyser` on other work, such as trials, passes, entries and walks over
+/// several declarations, take this number until each has its row.
 pub const INSTANCES: usize = Limits::DEFAULT.of(Limit::Instances);
 
 /// The most a type may weigh once arguments stand for its parameters
 /// (GEN-13). A type weighs one for itself and for each type inside it.
+///
+/// This is the default, and every check still reads it. What is passed over
+/// here has to be what the analyser refuses, so they move together.
 pub const WEIGHT: usize = Limits::DEFAULT.of(Limit::TypeWeight);
 
 /// The time limit of an integration test that writes none: one minute.
@@ -358,6 +368,12 @@ pub mod codes {
     /// store, or that follows the run statement or precedes a
     /// declaration; and either of those in a module (UNIT-14).
     pub const APPLICATION_STATEMENT: &str = "application.statement";
+    /// A candidate of an operator, a dispatch or a mesh is declared in an
+    /// application's file (UNIT-14, UNIT-16).
+    pub const APPLICATION_IMPLEMENTATION: &str = "application.implementation";
+    /// An application's file declares an operator, a dispatch or a mesh
+    /// (UNIT-17).
+    pub const APPLICATION_OPERATOR: &str = "application.operator";
     /// An application's path is a module's or another application's
     /// (UNIT-14).
     pub const APPLICATION_DUPLICATE_PATH: &str = "application.duplicate_path";
@@ -746,8 +762,8 @@ pub mod codes {
         /// written with (SVC-43).
         pub const ADAPTOR_HIDES_SERVED: &str = "adaptor.hides_served";
 
-        /// A node-only construct or a `return` in an adaptor's body
-        /// (SVC-10).
+        /// A `return` or a `yield` in an adaptor's body (SVC-10). A node-only
+        /// construct there is `node.in_composition`.
         pub const ADAPTOR_BODY: &str = "adaptor.body";
 
         /// The output of a served interface assigned other than once, by
@@ -796,12 +812,8 @@ pub mod codes {
         /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
-        /// A trace comparison requests a tolerance this compiler cannot apply (TST-4).
-        pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 30] = [
-            TRACE_TOLERANCE_UNSUPPORTED,
+        pub const ALL: [&str; 29] = [
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,

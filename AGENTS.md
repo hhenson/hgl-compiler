@@ -45,24 +45,14 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
-- **Until the open changes are in** (owner, 31 December 2026 and 1 January
-  2027): the build of a single change checks the format, compiles all code and
-  tests with clippy, and runs the tests and fixtures that the change adds or
-  edits. Review goes on beside it. So add or edit the test that shows your
-  change. The build of a landing group only checks the format and runs clippy.
-  Those tests run only at a Ready. A build of your own has no comparison with
-  main, so a test run on it is refused ("no matching test plan"): hand in the
-  Ready and read its answer. Ask for no other test run.
-  A Ready that changes the Rust target (`runtime/rust`, `hgl_rust`,
-  `hgl_rust_driver` or `hgl_lower`) also runs the target's Cargo tests and core
-  cases that the change can reach (`pr-rust-cases`), and names those it leaves
-  out: where it says that only the list is missing, paste its lines into
-  `runtime/rust/ci/passing_cases.toml`. One that changes
-  `hgl_lower` or `hgl_hgraph` compares the C++ with the base
-  (`pr-compare-emit`): read its result and say in the Ready why C++ differs.
-  In the Ready name tests
-  outside the change that it can break: the full set runs on main afterwards. This takes the place of
-  the test rules below for that time.
+- **Until the open changes are in** (owner, 2 January 2027): the build of a
+  single change and of a landing group only checks the format and compiles all
+  code and tests with clippy. What compiles and is reviewed joins the next
+  group. Each landed group is then tested in full on one fixed main, and what
+  it breaks is mended in the next group. Still add or edit the test that shows
+  your change, and do not wait for a test run: ask for none. In the Ready name
+  the tests that the change can break. This takes the place of the test rules
+  below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed

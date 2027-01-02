@@ -780,13 +780,20 @@ impl<'a> Reader<'a> {
                 ExprKind::Literal(Value::Int(parts.property(*property).ok_or_else(unread)?))
             }
             ExprKind::Field { base, member } => {
-                let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
+                let ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = self.read(base, next, generics)?.kind
                 else {
                     return Err(unread());
                 };
+                let slot = held_member(self.program, &base.ty, (module, declaration), *member)
+                    .ok_or_else(unread)?;
                 arguments
                     .into_iter()
-                    .find(|argument| argument.parameter == Some(*member))
+                    .find(|argument| argument.parameter == Some(slot))
                     .ok_or_else(unread)?
                     .value
                     .kind
@@ -834,6 +841,10 @@ impl<'a> Reader<'a> {
                 let mut payload = self.read(inner, next, generics)?;
                 payload.ty = inner.ty.clone();
                 ExprKind::Widen(Box::new(payload))
+            }
+            // TYPE-3: a child in the place of its parent is still itself.
+            ExprKind::Widen(inner) if matches!(expression.ty, Type::Named { .. }) => {
+                return self.read(inner, next, generics);
             }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
@@ -1442,9 +1453,9 @@ impl<'a> Reader<'a> {
             return Err(unread());
         }
         let calculated = if value.ty == Type::Scalar(Scalar::Str)
-            && matches!(value.kind.binary(), Some((BinaryOperator::Add, _, _)))
+            && let Some((BinaryOperator::Add, left, right)) = value.kind.binary()
         {
-            ConstantValue::Str(self.concatenation(value, depth, generics)?)
+            ConstantValue::Str(self.concatenation([left, right], depth, generics)?)
         } else if self.frame.is_some()
             && let Some((
                 operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
@@ -1540,15 +1551,17 @@ impl<'a> Reader<'a> {
         Ok(result)
     }
 
-    /// The components of one joined pattern share the same depth budget.
+    /// The components of one joined pattern share the same depth budget. The
+    /// read of the outermost addition, of `operands`, has spent its step, so
+    /// only each addition inside it spends one here (UNIT-13).
     fn concatenation(
         &mut self,
-        value: &Expr,
+        [left, right]: [&Expr; 2],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<String, Outcome> {
         let mut text = String::new();
-        let mut pending = vec![value];
+        let mut pending = vec![right, left];
         while let Some(piece) = pending.pop() {
             if piece.ty == Type::Scalar(Scalar::Str)
                 && builtin_operation(self.program, piece)
@@ -1564,6 +1577,30 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(text)
+    }
+}
+
+/// TYPE-3: the position, in the struct `held` that a value of type `ty` holds,
+/// of the field that is `member` of `ty`. A child of several parents may have
+/// it at another.
+fn held_member(program: &Program, ty: &Type, held: (usize, usize), member: usize) -> Option<usize> {
+    let members = |(module, declaration): (usize, usize)| match program.modules[module]
+        .details
+        .get(declaration)?
+    {
+        Detail::Struct(read) => Some(&read.members),
+        _ => None,
+    };
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } if (*module, *declaration) != held => {
+            let name = &members((*module, *declaration))?.get(member)?.name;
+            members(held)?.iter().position(|field| field.name == *name)
+        }
+        _ => Some(member),
     }
 }
 
@@ -2279,6 +2316,42 @@ mod tests {
                 panic!("{steps} steps are too few");
             };
             assert_eq!((counter, written(at).as_str()), (Counter::Steps, place));
+        }
+    }
+
+    /// UNIT-13: each addition of a joined text spends one step, the outermost
+    /// too, and each text it joins another.
+    #[test]
+    fn a_joined_text_spends_one_step_for_each_expression() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                "module m\nconst TWO: str = \"a\" + \"b\"\nconst THREE: str = \"a\" + \"b\" + \"c\"\n",
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        for (name, joined, needed, last) in
+            [("TWO", "ab", 3, "\"b\""), ("THREE", "abc", 5, "\"c\"")]
+        {
+            let value = &unit.constants[unit.scope[name][0]].as_ref().unwrap().value;
+            let read = |steps| {
+                let limits = Limits {
+                    steps,
+                    ..Limits::default()
+                };
+                Reader::with_limits(&program, limits).read(value, INPUT_DEPTH, &[])
+            };
+            let kind = read(needed).map(|read| read.kind);
+            assert_eq!(kind, Ok(ExprKind::Literal(Value::Str(joined.to_owned()))));
+            let Err(Outcome::Limit { counter, at, .. }) = read(needed - 1) else {
+                panic!("{name} takes {needed} steps");
+            };
+            let written = sources.file(file).slice(at.span);
+            assert_eq!((counter, written), (Counter::Steps, last));
         }
     }
 

@@ -3,16 +3,21 @@
 # program that the step `test-programs` built and packed (#5593). Nothing of this workspace is
 # compiled here. What the tests generate is, by the Cargo that they start.
 # With `pack-engine` it runs only the test that has the engine crates built, and writes them to
-# kept-engine.tar. Without, the tests take them from that archive (#5596).
+# kept-engine.tar. Without, it runs the others, which take them from that archive (#5596).
 set -eu
 jobs=${CARGO_BUILD_JOBS:-1}
 root=$PWD
-work="$HGL_AI_BUILD_DIR/rust-driver-tests"
+# A relative build directory is one of this folder, which the script leaves below.
+case $HGL_AI_BUILD_DIR in
+  /*) build=$HGL_AI_BUILD_DIR ;;
+  *) build=$root/$HGL_AI_BUILD_DIR ;;
+esac
+work="$build/rust-driver-tests"
 program=tree/target/debug/tests/hgl_rust_driver-lib-hgl_rust_driver
 # No program of an earlier build is run.
 rm -rf "$work"
 mkdir -p "$work"
-tar -xzf "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -C "$work" "$program"
+tar -xzf "$build/test-programs.tar.gz" -C "$work" "$program"
 # The tests build offline. The first build in a new Cargo home has nothing to read then. On
 # macOS the builder has fetched already, and Cargo needs no network to see that.
 cargo fetch --locked
@@ -21,9 +26,9 @@ cargo fetch --locked
 PATH="$(rustc --print sysroot)/bin:$PATH"
 export PATH CARGO_MANIFEST_DIR="$root/crates/hgl_rust_driver"
 cd "$CARGO_MANIFEST_DIR"
+only=tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo
 if [ "${1:-}" = pack-engine ]; then
-  rm -f "$HGL_AI_BUILD_DIR/kept-engine.tar"
-  only=tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo
+  rm -f "$build/kept-engine.tar"
   "$work/$program" --list --ignored --exact "$only" | grep -q ': test$' || {
     echo "run-rust-driver-tests: the packed program has no test $only" >&2
     exit 1
@@ -34,18 +39,19 @@ if [ "${1:-}" = pack-engine ]; then
   HGL_KEPT_ENGINE="$target/kept-engine" "$work/$program" --ignored --exact "$only"
   # Cargo compares the times of files. The format `pax` keeps them whole, and the variable keeps
   # files of its own out of a Mac's archive.
-  COPYFILE_DISABLE=1 tar --format=pax -cf "$HGL_AI_BUILD_DIR/kept-engine.tar" -C "$target" kept-engine
+  COPYFILE_DISABLE=1 tar --format=pax -cf "$build/kept-engine.tar" -C "$target" kept-engine
   rm -rf "$work"
   exit 0
 fi
-tar -xf "$HGL_AI_BUILD_DIR/kept-engine.tar" -C "$work"
+tar -xf "$build/kept-engine.tar" -C "$work"
 export HGL_KEPT_ENGINE="$work/kept-engine"
-# A test program that selects no test passes. Here that is a failure (#5285).
-count=$("$work/$program" --list --ignored | grep -c ': test$') || {
-  echo "run-rust-driver-tests: the packed program lists no ignored test" >&2
+# A test program that selects no test passes. Here that is a failure (#5285). The test that
+# packs the crates ran in its own step, and does not count (#5874).
+count=$("$work/$program" --list --ignored --skip "$only" | grep -c ': test$') || {
+  echo "run-rust-driver-tests: the packed program lists no ignored test but the packing one" >&2
   exit 1
 }
 echo "run-rust-driver-tests: $count tests"
 # Each test's Cargo has one job.
-CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs "$work/$program" --ignored
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs "$work/$program" --ignored --skip "$only"
 rm -rf "$work"

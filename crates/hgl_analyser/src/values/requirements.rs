@@ -42,7 +42,9 @@ mod pack_keys;
 mod pack_predicates;
 mod part_reads;
 mod reflected_types;
+mod refused_field;
 mod rejections;
+mod sides;
 mod solving;
 mod stated;
 mod stated_types;
@@ -72,7 +74,7 @@ pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
-use pack_keys::StatedPack;
+use pack_keys::{OutsideIndex, StatedPack};
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
@@ -93,17 +95,20 @@ pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
-    emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
-    past_the_limit, rejected_instance, report_instance_result_uses, unmet_within,
+    emit_instance_report, emit_omission_report, extend_with_omissions, made_forwarded_callee,
+    naming_instances, passes_value_on, past_pack_growth_limit, rejected_instance,
+    report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+    past_the_limit,
 };
 use instances::{
     fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
     passes_on, reflects,
 };
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
+pub(in crate::values) use sides::BySides;
 use solving::TrialFacts;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -127,7 +132,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::{equal_operands, outside_tuple, requirement_tuple_index};
+use super::constants::{TupleCheck, equal_operands, outside_tuple, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::inference::{fixed, mentions, unsaid};
@@ -136,11 +141,11 @@ pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
 use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
-use crate::constant::requirement_connective;
+use crate::constant::{OutsideTuple, requirement_connective};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
+use crate::instance_set::InstanceKey;
 pub(super) use crate::instance_set::bounded_instance_key;
-use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
@@ -157,7 +162,7 @@ pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_s
 use holds::{
     AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
     constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds, with_open_values,
+    required_of_body, requires_holds, with_open_values,
 };
 pub(super) use holds::{
     CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
@@ -185,6 +190,17 @@ fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool>
     let answers = stated.iter().filter(|(at, _)| *at == site);
     // `true` is the greater of the two.
     answers.map(|(_, held)| *held).max()
+}
+
+/// The conditions that `condition` joins by `&&`, or itself alone.
+fn conjuncts_of(condition: &SourceUse) -> Vec<SourceUse> {
+    let mut terms = Vec::new();
+    conjoined_terms(
+        condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    terms
 }
 
 /// The parts at `sites` as ones that hold.
@@ -385,7 +401,7 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key) {
+            if let Some(ty) = self.env.applied_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {
@@ -496,7 +512,7 @@ impl<'a> Typer<'a> {
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
     pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
         let mut relations = Vec::new();
@@ -605,7 +621,7 @@ impl<'a> Typer<'a> {
         if self.flow.nothing_left() {
             return None;
         }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
+        let condition = self.env.declaration.stated_condition(self.env.program)?;
         let own = self.env.generic_locations();
         let related =
             self.related_parameters(&condition, &self.env.signature.generics, [parameter]);
@@ -795,7 +811,7 @@ impl<'a> Typer<'a> {
         }
         match held {
             Some(false) => {
-                let mut report = unmet(program, callee, at, &condition);
+                let mut report = self.unmet_with_field(callee, at, &condition, (generics, &[]));
                 // GEN-16: the test that began at this call's requirement
                 // left a candidate out as a repeat: the report names the
                 // candidate and the requirement that came back to it.
@@ -871,7 +887,7 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if let Some(report) = self.outside_applied_tuple(at, callee, (generics, &[])) {
+        if let Some(report) = self.outside_tuple_rejects(at, callee, (generics, &[])) {
             return report;
         }
         if let Some(why) = unvalued
@@ -894,35 +910,51 @@ impl<'a> Typer<'a> {
 
     /// EXPR-7: a tuple's index selects a type, also in an operand that the
     /// evaluation of a `requires` skips, `m == 2 || (4, 5)[m] == 5`. Rejects
-    /// the call or application of `callee` at `at` whose condition is told
-    /// without such an index. True where there is one.
-    fn skipped_index_rejects(
+    /// the call, the application or the `instantiate` request (GEN-8a.3) of
+    /// `callee` at `at` that gives such an index. True where there is one.
+    pub(super) fn skipped_index_rejects(
         &mut self,
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> bool {
-        let Some(report) = self.outside_applied_tuple(at, callee, (generics, type_packs)) else {
+        let Some(report) = self.outside_tuple_rejects(at, callee, (generics, type_packs)) else {
             return false;
         };
-        // One that names no parameter is reported where it is written (ERR-9).
         if let Some(report) = report {
             self.reject(report, callee, generics, type_packs);
         }
         true
     }
 
+    /// [`Typer::outside_applied_tuple`], for a caller that reports the
+    /// rejection it returns. An index that names no parameter has its report
+    /// where it is written (ERR-9), so the rejection is only recorded here: no
+    /// instance is made of the application (GEN-3).
+    fn outside_tuple_rejects(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+    ) -> Option<Option<Diagnostic>> {
+        let report = self.outside_applied_tuple(at, callee, given)?;
+        if report.is_none() {
+            self.record_rejected_in_callee(at, callee, given);
+        }
+        Some(report)
+    }
+
     /// [`Typer::outside_written_tuple`] with what a whole call or application
     /// gives. GEN-10c: a struct's application can write its pack's types among
     /// its arguments, so each is first placed at its parameter.
-    fn outside_applied_tuple(
+    pub(super) fn outside_applied_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
-        let (slots, _) = arguments_by_slot(program, callee, given);
+        let (slots, packs) = arguments_by_slot(program, callee, given);
         let parameters = holds::condition_parameters(program, callee)
             .filter(|parameters| parameters.len() == slots.len())?;
         let given: Vec<_> = slots
@@ -931,31 +963,40 @@ impl<'a> Typer<'a> {
                 (!matches!(slot, Argument::Type(Type::Unknown | Type::Hole))).then(|| slot.clone())
             })
             .collect();
-        self.outside_written_tuple(at, callee, parameters, &given)
+        self.outside_written_tuple(at, callee, parameters, (&given, &packs))
     }
 
     /// EXPR-7: whether an index in the `requires` of `callee` is outside the
     /// tuple written before it, with what the call or application at `at` has
-    /// `found`. It holds the rejection, or `None` where the index names no
-    /// parameter and is rejected where it is written (ERR-9).
+    /// `found` and the types it gives each pack. It holds the rejection, or
+    /// `None` where the index names no parameter and is rejected where it is
+    /// written (ERR-9). The rejection is GEN-13's where a limit leaves it
+    /// untold whether the index is read.
     pub(super) fn outside_written_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
         generics: &[GenericParameter],
-        found: &[Option<Argument>],
+        (found, packs): (&[Option<Argument>], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
         let condition =
             program.modules[callee.0].declarations[callee.1].written_condition(program)?;
-        let outside = |given: &[(Location, &Argument)]| {
-            requirement_tuple_index(&condition, generics, given, (program, &self.constants))
-        };
+        let constants = (program, &self.constants);
         let arguments = solving::trial_arguments(generics, found);
         let own = generics.iter().map(|generic| generic.at);
         let given: Vec<_> = own.zip(&arguments).collect();
-        let found = outside(&given)?;
-        Some(outside(&[]).is_none().then(|| {
+        let found =
+            match pack_keys::outside_tuple_index(&condition, generics, (&given, packs), constants)?
+            {
+                OutsideIndex::Visited(found) => found,
+                OutsideIndex::PastLimit(found) => {
+                    return Some(Some(past_field_types(program, at, &found)));
+                }
+            };
+        let as_written =
+            requirement_tuple_index(&condition, generics, &[], constants, TupleCheck::Condition);
+        Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
                 found.at,
@@ -1177,7 +1218,7 @@ impl<'a> Typer<'a> {
                 && !law_unknown(laws)
                 && !self.passes_own_on(generics, type_packs)
                 && let Some(Some(report)) =
-                    self.outside_applied_tuple(at, callee, (generics, type_packs))
+                    self.outside_tuple_rejects(at, callee, (generics, type_packs))
             {
                 self.reject_beside_unmet(report, callee, (generics, type_packs));
             }
@@ -1203,7 +1244,10 @@ impl<'a> Typer<'a> {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
+            Some(false) => {
+                let report = self.unmet_with_field(callee, at, &condition, given);
+                rejected(self, report)
+            }
             None if self.passes_own_on(generics, type_packs) => {
                 return self.check_stated_requirements(
                     at,
@@ -1225,7 +1269,7 @@ impl<'a> Typer<'a> {
             // EXPR-7: one that names no parameter is reported where it is
             // written.
             None if let Some(report) =
-                self.outside_applied_tuple(at, callee, (generics, type_packs)) =>
+                self.outside_tuple_rejects(at, callee, (generics, type_packs)) =>
             {
                 match report {
                     Some(report) => report,
@@ -1313,8 +1357,7 @@ impl<'a> Typer<'a> {
             // A repeat is not reported, but is rejected all the same.
             self.record_rejected(at, callee, &generics, type_packs);
         } else {
-            let report = unmet(self.env.program, callee, at, &condition);
-            self.reject(report, callee, &generics, type_packs);
+            self.reject_unmet(at, callee, (&generics, type_packs), &condition);
         }
         true
     }
@@ -1667,7 +1710,7 @@ impl<'a> Typer<'a> {
             return;
         }
         if refused {
-            let report = unmet(program, callee, at, &condition);
+            let report = self.unmet_with_field(callee, at, &condition, given);
             self.reject(report, callee, generics, type_packs);
             return;
         }
@@ -1713,9 +1756,13 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             let file = module.files[declaration.file].file;
             // EXPR-7: an index that names no parameter is judged here.
             let constants = crate::constant::Constants::default();
-            if let Some(found) =
-                requirement_tuple_index(&clause, generics, &[], (program, &constants))
-            {
+            if let Some(found) = requirement_tuple_index(
+                &clause,
+                generics,
+                &[],
+                (program, &constants),
+                TupleCheck::Condition,
+            ) {
                 diagnostics.emit(outside_tuple(found.at, Some(found.length)));
             }
             let uncallable = |name: &TokenSite, rule| {
@@ -1931,6 +1978,30 @@ enum AnswersFound {
 /// GEN-7c.2: no proof when the search cannot cover the admitted choices.
 pub(super) const TRIAL_LIMIT: &str =
     "the analyser's limit on combinations of stated requirements was reached";
+
+/// GEN-13: the rejection of a call or an application at `at` that puts an
+/// index outside its tuple, `found`, where whether the quantifiers around it
+/// make a pass is past a limit.
+fn past_field_types(program: &Program, at: Location, found: &OutsideTuple) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::INSTANCE_LIMIT,
+        at,
+        format!(
+            "finding the struct fields that the quantifiers of this `requires` visit takes more \
+             than {} instances of one struct, or one past the compiler's type-size bound",
+            program.limits.value(crate::limits::Limit::Instances)
+        ),
+        "GEN-13",
+    )
+    .with_related(
+        found.at,
+        format!(
+            "the index is {}, outside its tuple, with the arguments given here",
+            found.index
+        ),
+    )
+}
 
 /// The rejection of a call of a function, or an application of a
 /// struct, at `at`, whose `requires`, `condition`, does not hold

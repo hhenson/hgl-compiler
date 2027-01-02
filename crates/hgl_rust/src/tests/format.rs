@@ -221,6 +221,8 @@ const fn listed(x: list<Lot>) -> str => convert<str>(x)
         assert!(text.contains(&expected), "{expected}\n{text}");
     }
     assert_eq!(text.matches("called_at").count(), 2, "{text}");
+    // UNIT-11: nor is an instance of core here that nothing calls.
+    assert!(!text.contains("fn core_"), "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
@@ -315,6 +317,21 @@ fn names(held: set<str>) { debug_print("{}", held) }
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+}
+
+/// FMT-8, FMT-9: core's candidate for a call with no argument and no trigger is a node too,
+/// and its handler names the time of the cycle.
+#[test]
+fn a_text_at_the_start_has_the_time_of_its_cycle() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+fn opened() -> str => format{sample: 1}(\"open {engine_time:%H:%M}\")
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    assert!(text.contains("let cycle_now = temp2.now();"), "{text}");
 }
 
 /// FMT-6, FMT-8, DBG-2, GEN-5: a graph's `format` and `debug_print` over scalars are
@@ -432,19 +449,27 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
     }
 }
 
-/// DBG-2, DBG-3, UNIT-11: core's `debug_print` cannot call a `convert` of the program's, so
-/// it is refused at its call. A `write` of the text is not.
+/// DBG-2, DBG-3, GEN-16: a `debug_print` of core that calls a `convert` of the program's
+/// stands in the program's crate. So does a `write` of the text, which is of the graph.
 #[test]
-fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
-    let (_, said) = module(
+fn a_line_of_a_type_of_the_programs_is_written_in_its_crate() {
+    let (text, said) = module(
         r#"module m
 struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
 const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
+fn one(lot: Lot) { debug_print("{}", lot) }
+fn handler(lot: Lot) { when all_valid(lot) { debug_print("{}", lot) } }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#,
     );
-    let refused = "a core specialization that calls back into the program";
-    assert_eq!(said, [format!("4: {refused}"), format!("5: {refused}")]);
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "fn core_debug_print_",
+        "crate::core_debug_print_",
+        "crate::convert(",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

@@ -12,6 +12,9 @@ analyser: partial
   includes direct anonymous calls with the enclosing instance's payload
   types (FN-7, #4729) and anonymous functions in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
+- Each application is a program of its own (UNIT-14): the uses of two
+  applications may differ, and those of a module or its tests are compared
+  with each application's (#5575, `application_candidates`).
 - A key read from a `str?` is as known as its value (ERR-12), and a constant
   that `map` hands to a named callback fixes that callback's `const` parameter
   (MAP-2). Left: a callback with a pack of its own, and a `const` of the
@@ -29,5 +32,5 @@ lowering: partial
 - `store::Keys::of` expresses keys fixed by a node's or source's configuration
   for the proposed attachment check (CAP-6, TIME-8). It follows helper
   arguments through instances and leaves keys that change around a cycle
-  to the operation. Tested in `crates/hgl_lower/src/tests/store.rs`.
+  to the operation. Tested in `crates/hgl_lower/tests/lower/store.rs`.
 - Left: the walk skips helper `expect` conditions (FN-20, #3440).

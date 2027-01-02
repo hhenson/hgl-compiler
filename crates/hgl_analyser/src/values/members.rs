@@ -4,9 +4,10 @@
 //! ERR-6, ERR-12). Part of the typing pass ([`super`]).
 
 use crate::declared::MemberTypes;
+use crate::near_names::{among_members, among_names};
 use crate::obligations::Need;
 use crate::substitution::{substitute_with_members, substitute_within, weight};
-use crate::values::deltas::DeltaProperties;
+use crate::values::deltas::{DeltaProperties, among_properties};
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use std::collections::HashSet;
@@ -17,7 +18,7 @@ use crate::body::{
     terms::{Aggregate, CoreName, Head, NameKey, Operand, Primitive},
     walk,
 };
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location};
 use hgl_source::Span;
 
 use super::call_terms::GivenTerms;
@@ -603,13 +604,21 @@ impl<'a> Typer<'a> {
             && matches!(resolved.0, ExprKind::Unread)
             && self.results.diagnostics.len() == reported
         {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{ty}` has no field `{name}`"),
-                "EXPR-7",
-            ));
+            let properties = match &ty {
+                Type::Delta(of) => self.env.program.delta_properties(of),
+                _ => None,
+            };
+            let near = properties.map(|properties| among_properties(&ty, &properties));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{ty}` has no field `{name}`"),
+                    "EXPR-7",
+                )
+                .seeking(name, near),
+            );
         }
         resolved
     }
@@ -1013,13 +1022,16 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let Some(member) = read.members.iter().position(|member| member.name == name) else {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{}` has no field `{name}`", base.ty),
-                "EXPR-7",
-            ));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{}` has no field `{name}`", base.ty),
+                    "EXPR-7",
+                )
+                .seeking(name, Among::Members(*module, *declaration)),
+            );
             return (ExprKind::Unread, Type::Unknown);
         };
         // The field's type, with the value's generic arguments in
@@ -1044,9 +1056,9 @@ impl<'a> Typer<'a> {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
-                Type::Unknown | Type::Hole => Type::Unknown,
+                Type::Unknown | Type::Hole => ty,
                 Type::Nullable(payload) | Type::Delta(payload) if payload.is_untold() => {
-                    Type::Unknown
+                    (**payload).clone()
                 }
                 _ => Type::atomic(ty),
             }
@@ -1073,13 +1085,16 @@ impl<'a> Typer<'a> {
             .iter()
             .position(|property| property.name == name)
         else {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{}` has no property `{name}`", base.ty),
-                "NATIVE-6",
-            ));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{}` has no property `{name}`", base.ty),
+                    "NATIVE-6",
+                )
+                .seeking(name, among_members(&base.ty)),
+            );
             return (ExprKind::Unread, Type::Unknown);
         };
         let ty = native.properties[member].ty.clone();
@@ -1103,13 +1118,18 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let Some((member, property)) = scalar.property(name) else {
             let rule = scalar.properties()[0].rule();
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{}` has no property `{name}`", scalar.as_str()),
-                rule,
-            ));
+            let names = scalar.properties().iter().map(|property| property.name());
+            let of = format!("`{}`", scalar.as_str());
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{}` has no property `{name}`", scalar.as_str()),
+                    rule,
+                )
+                .seeking(name, among_names(of, "a property", names)),
+            );
             return (ExprKind::Unread, Type::Unknown);
         };
         // An assigned property is `binding.immutable` whatever holds it.
@@ -2391,7 +2411,7 @@ fn named_key(value: &ConstantValue) -> bool {
         ConstantValue::Named { .. } => true,
         ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
-        | ConstantValue::Compared(operand) => named_key(operand),
+        | ConstantValue::Compared(operand, _) => named_key(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }

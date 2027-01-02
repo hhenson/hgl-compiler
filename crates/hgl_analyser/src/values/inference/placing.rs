@@ -146,7 +146,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> PlacedArguments {
         let generics = places.generics;
-        let unresolved = Argument::Type(Type::Unknown);
+        let unresolved = Argument::Type(Type::Hole);
         let unfound = unfound(generics, &learned.found);
         let awaited = awaited(places, given, &unfound);
         // GEN-8, EXPR-9: where the arguments have said all that the result
@@ -176,7 +176,14 @@ impl<'a> Typer<'a> {
                 .collect(),
             bound_entries: type_packs
                 .iter()
-                .map(|pack| named_entries(pack, places.slots, &given.assigned))
+                .map(|pack| {
+                    // GEN-17a: the first callback names the inputs for all.
+                    let naming = type_packs
+                        .iter()
+                        .find(|first| first.parameter == pack.parameter)
+                        .unwrap_or(pack);
+                    named_entries(naming, places.slots, &given.assigned)
+                })
                 .collect(),
             places,
             settled,
@@ -463,7 +470,7 @@ impl<'a> Typer<'a> {
                         .and_then(|position| {
                             crate::values::pack_lengths::tuple_element(program, types, position)
                         })
-                        .unwrap_or(Type::Unknown),
+                        .unwrap_or(Type::Hole),
                 )
             } else {
                 types.get(position).cloned()
@@ -517,7 +524,7 @@ impl<'a> Typer<'a> {
         let (ty, form_trace) = match (written, pattern) {
             (Some(ty), Type::Endpoint(_)) => (Type::Endpoint(Box::new(ty.clone())), false),
             (None, Type::Endpoint(_)) if type_pack.is_some() => {
-                (Type::Endpoint(Box::new(Type::Unknown)), false)
+                (Type::Endpoint(Box::new(Type::Hole)), false)
             }
             (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
             (Some(ty), _) => (ty.clone(), false),
@@ -708,7 +715,7 @@ impl<'a> Typer<'a> {
             None if defer_callback
                 && self.awaits_callback_template(node, &slot.ty, places.patterns[index]) =>
             {
-                given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
+                given(Expr::unsettled(ExprKind::Unread, Type::Hole, node.at()))
             }
             None if placeless => {
                 let value = self.read_source(node, None);
