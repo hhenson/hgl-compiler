@@ -66,6 +66,11 @@ pub(crate) const READERS: &[Reader] = &[
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
     },
+    Reader {
+        program: TARGET,
+        test: "tests::composites::a_nullable_struct_can_hold_a_list_and_a_nullable",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/book.hgl"],
+    },
 ];
 
 /// The readers of any path of this NUL-delimited diff.
@@ -105,6 +110,7 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let book = "a_nullable_struct_can_hold_a_list_and_a_nullable";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
@@ -131,6 +137,10 @@ mod tests {
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
                 &[records, "the_golden_is_what_is_written_but_for_its_nodes"],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/book.hgl\0",
+                &[records, book],
             ),
             (b"crates/hgl_rust_driver/tests/goldens.hgl\0", &[]),
             (b"", &[]),

@@ -22,7 +22,7 @@ use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseSelection, WrittenCase};
 
-use super::documents::{CHEAT_SHEET, Documents};
+use super::documents::{CHEAT_SHEET, CHEAT_SHEET_SOURCES, Documents};
 use super::{Harness, Pack, Program, Report, changed, checked, children, documents, sdk_harness};
 use crate::{
     Result,
@@ -126,6 +126,8 @@ struct Selected {
     cases: Documents,
     /// The documents that run whole.
     whole: BTreeSet<&'static Document>,
+    /// Whether to check the surviving cheat sheet for broken imports.
+    check_sheet: bool,
 }
 
 /// The documents that run whole for a changed file, also for one that is gone.
@@ -140,22 +142,25 @@ fn changed_documents(diff: &[u8]) -> BTreeSet<&'static Document> {
         .collect()
 }
 
-/// Whether the comparison removed or moved out a `.hgl` source of the cheat sheet.
-/// `documents::pack` sees only surviving files, so without an entry here a
-/// deletion-only edit would not check the surviving sheet for broken imports.
-fn removed_cheat_sheet_source(diff: &changed::ChangedPaths) -> bool {
-    let present: BTreeSet<_> = diff
-        .present
-        .split(|&byte| byte == 0)
-        .filter_map(|path| std::str::from_utf8(path).ok())
+/// Whether the comparison changes a `.hgl` source of the cheat sheet for which
+/// no case was chosen. A source with no cases can still export a name that another
+/// source imports, and a removed source has no surviving cases to choose.
+fn unchecked_cheat_sheet_source(diff: &changed::ChangedPaths, cases: &Documents) -> bool {
+    let chosen: BTreeSet<_> = cases
+        .get(Path::new(CHEAT_SHEET))
+        .into_iter()
+        .flatten()
+        .map(|case| Path::new(case.place.file.as_str()))
         .collect();
-    let Some(sheet) = document(Path::new(CHEAT_SHEET)) else {
-        return false;
-    };
     diff.all
         .split(|&byte| byte == 0)
         .filter_map(|path| std::str::from_utf8(path).ok())
-        .any(|path| path.ends_with(".hgl") && sheet.reads(path) && !present.contains(path))
+        .any(|path| {
+            path.ends_with(".hgl")
+                && Path::new(path)
+                    .strip_prefix(CHEAT_SHEET_SOURCES)
+                    .is_ok_and(|file| !chosen.contains(file))
+        })
 }
 
 /// The harness's test for one fixture or document.
@@ -301,20 +306,14 @@ fn selected(tree: &Path, landing: bool) -> Result<Selected> {
     let Some(diff) = changed::fixture_paths(tree)? else {
         return Err("no base given: the changed SDK fixtures were not run".into());
     };
+    let cases = changed_cases(tree, landing)?;
+    let check_sheet = unchecked_cheat_sheet_source(&diff, &cases);
     let mut selected = Selected {
         fixtures: changed_fixtures(tree, &diff.present),
-        cases: changed_cases(tree, landing)?,
+        cases,
         whole: changed_documents(&diff.all),
+        check_sheet,
     };
-    if removed_cheat_sheet_source(&diff) {
-        // An empty case list runs `hgl test . --rejections-only --target=hgraph`
-        // over the surviving cheat sheet, catching broken imports without
-        // compiling the whole sheet (which exceeds the Linux Ready budget).
-        selected
-            .cases
-            .entry(PathBuf::from(CHEAT_SHEET))
-            .or_default();
-    }
     if landing {
         let gate = gate_tests(tree)?;
         let Selected {
@@ -499,7 +498,12 @@ fn document_cases(
     tests: Option<&BTreeSet<String>>,
     failed: &mut Vec<String>,
 ) -> VecDeque<(Vec<PathBuf>, Vec<Case>)> {
-    let Selected { cases, whole, .. } = selected;
+    let Selected {
+        cases,
+        whole,
+        check_sheet,
+        ..
+    } = selected;
     let changed = cases
         .iter()
         .map(|(path, cases)| (path.as_path(), document(path), Some(cases.as_slice())));
@@ -507,9 +511,20 @@ fn document_cases(
         .iter()
         .map(|&row| (Path::new(row.path), Some(row), None))
         .filter(|(path, ..)| !cases.contains_key(*path));
+    // An empty case list runs `hgl test . --rejections-only --target=hgraph`
+    // over the surviving cheat sheet, catching broken imports without compiling
+    // the whole sheet (which exceeds the Linux Ready budget).
+    let fallback = (*check_sheet && !cases.get(Path::new(CHEAT_SHEET)).is_some_and(Vec::is_empty))
+        .then(|| {
+            (
+                Path::new(CHEAT_SHEET),
+                document(Path::new(CHEAT_SHEET)),
+                Some(&[][..]),
+            )
+        });
     let mut runs = VecDeque::new();
     let integration = CaseSelection::Named { integration: true };
-    for (path, row, chosen) in changed.chain(others) {
+    for (path, row, chosen) in changed.chain(others).chain(fallback) {
         let listed = |test: &str| tests.is_none_or(|tests| tests.contains(test));
         let Some(row) = row.filter(|row| listed(row.test)) else {
             failed.push(format!(
@@ -848,6 +863,7 @@ esac
             fixtures,
             cases,
             whole,
+            ..
         } = &chosen;
         assert_eq!((fixtures.len(), cases.len(), whole.len()), (1, 3, 2));
         let out = &mut Vec::<u8>::new();
@@ -1187,6 +1203,35 @@ esac
         Ok(())
     }
 
+    /// #6055: editing an export in a source with no cases can break an import
+    /// elsewhere in the sheet. The bounded surviving-sheet check runs beside any
+    /// cases chosen from other changed sources.
+    #[test]
+    fn a_case_less_sheet_source_checks_imports_in_the_surviving_sheet() -> Result<()> {
+        let (root, program) = pack(&[("calls/one.hgl", PASSES)])?;
+        let tree = root.path();
+        let other = Documents::from([(
+            PathBuf::from(CHEAT_SHEET),
+            vec![written("other.hgl", 2, false)],
+        )]);
+        for (documents, runs) in [(Documents::new(), 1), (other, 2)] {
+            compared(tree, &["docs/cheat-sheet/market.hgl"], &documents)?;
+            let chosen = selected(tree, false)?;
+            assert!(chosen.check_sheet);
+            let out = &mut Vec::new();
+            assert_eq!(run_fixtures(tree, &program, &chosen, LIMITS[0], out)?, 0);
+            assert_eq!(
+                fs::read_to_string(tree.join("ran"))?,
+                "documents::the_cheat_sheet_runs_as_shown\n".repeat(runs)
+            );
+            let given: Vec<WrittenCase> =
+                serde_json::from_slice(&fs::read(tree.join("cases.json"))?)?;
+            assert!(given.is_empty());
+            fs::remove_file(tree.join("ran"))?;
+        }
+        Ok(())
+    }
+
     /// #5379: a change of a file that a document's case reads runs that case
     /// and no other. The landing step leaves out those of the gate's lists.
     #[test]
@@ -1208,15 +1253,23 @@ esac
             assert!(names(path.as_bytes()).is_empty(), "{path}");
             assert_eq!(is_read_by_a_document(path), path.ends_with(".hgl"));
         }
-        // A removed source of the cheat sheet is detected for a bounded surviving check.
-        assert!(removed_cheat_sheet_source(&changed::ChangedPaths {
+        // A removed source, or a surviving one with no chosen case, needs the bounded check.
+        let path = b"docs/cheat-sheet/test_imports.hgl\0".to_vec();
+        let diff = changed::ChangedPaths {
             present: Vec::new(),
-            all: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
-        }));
-        assert!(!removed_cheat_sheet_source(&changed::ChangedPaths {
-            present: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
-            all: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
-        }));
+            all: path.clone(),
+        };
+        assert!(unchecked_cheat_sheet_source(&diff, &Documents::new()));
+        let diff = changed::ChangedPaths {
+            present: path.clone(),
+            all: path,
+        };
+        assert!(unchecked_cheat_sheet_source(&diff, &Documents::new()));
+        let chosen = Documents::from([(
+            PathBuf::from(CHEAT_SHEET),
+            vec![written("test_imports.hgl", 2, false)],
+        )]);
+        assert!(!unchecked_cheat_sheet_source(&diff, &chosen));
         assert_eq!(
             names(b"docs/releases/2026.12.1.md\0"),
             ["docs/releases/2026.12.1.md"]
