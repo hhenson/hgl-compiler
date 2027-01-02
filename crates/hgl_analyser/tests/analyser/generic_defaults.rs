@@ -1482,14 +1482,14 @@ fn a_tests_compare_does_not_change_a_struct_default() {
     }
 }
 
-/// TST-1, EXPR-9, ERR-9 (#5543): a generic function's argument has distinct
-/// keys where it is declared, and repeats one with the test's candidate. The
-/// instance that the test makes tells it once, whether or not the argument
-/// names a parameter of the function.
+/// TST-1, TST-26, EXPR-9, ERR-9 (#5543): a module function's generic value
+/// argument keeps its module candidate when called from a test (TST-26). A
+/// test's own generic function sees the test's candidate (TST-1) and reports
+/// the repeated key once, whether or not the argument names a parameter.
 #[test]
 fn a_tests_compare_repeats_a_key_in_a_called_function() {
     for entry in ["1", "N"] {
-        for (compare, findings) in [
+        for (compare, test_findings) in [
             ("", &[][..]),
             (
                 "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent",
@@ -1508,7 +1508,31 @@ fn a_tests_compare_repeats_a_key_in_a_called_function() {
             let codes: Vec<_> = (checked.findings.iter())
                 .map(|finding| finding.code.as_str())
                 .collect();
-            assert_eq!(codes, findings, "{entry} {compare}\n{}", checked.report);
+            assert_eq!(
+                codes,
+                &[][..],
+                "module {entry} {compare}\n{}",
+                checked.report
+            );
+
+            let checked = module(&format!(
+                "struct T {{ x: i64 }}\n\
+                 const A: T = T(x: 1)\n\
+                 const B: T = T(x: 2)\n\
+                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                 test t {{\n    {compare}\n    \
+                 const fn relay<const N: i64>() -> i64 => \
+                 N + flags<{{(A == B): {entry}, true: 2}}>()\n    \
+                 assert relay<1>() == 3\n}}\n"
+            ));
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(
+                codes, test_findings,
+                "test {entry} {compare}\n{}",
+                checked.report
+            );
         }
     }
 }
@@ -1555,11 +1579,37 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
         assert_eq!(count, 2, "{call}\n{report}");
         names(&report, ["relay<true>", "relay<false>"]);
     }
+    // TST-26: a module function keeps its ordinary candidates when called from
+    // a test; a test's own declarations see the test's candidate (TST-1).
     let same = ("i64", "(A == B): N, true: 2", "X + 1");
     let (count, report) = told(same, &tested(compare, "1"));
+    assert_eq!(count, 0, "{report}");
+    let (count, report) = told(same, &tested("", "1"));
+    assert_eq!(count, 0, "{report}");
+    let told_in_test = |compare: &str| {
+        let checked = module(&format!(
+            "struct T {{ x: i64 }}\n\
+             const A: T = T(x: 1)\n\
+             const B: T = T(x: 2)\n\
+             const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+             test t {{\n    {compare}\n    \
+             const fn relay<const N: i64>() -> i64 => flags<{{(A == B): 1, (N > 0): 2}}>()\n    \
+             const fn both<const X: i64>() -> i64 => relay<X>() + relay<(X + 1)>()\n    \
+             assert both<1>() > 0\n}}\n"
+        ));
+        for finding in &checked.findings {
+            assert_eq!(
+                finding.code, "type/dict.duplicate_key",
+                "{}",
+                checked.report
+            );
+        }
+        (checked.findings.len(), checked.report)
+    };
+    let (count, report) = told_in_test(compare);
     assert_eq!(count, 1, "{report}");
     names(&report, ["relay<1>", "relay<2>"]);
-    let (count, report) = told(same, &tested("", "1"));
+    let (count, report) = told_in_test("");
     assert_eq!(count, 0, "{report}");
     // No test reads the body again here: the call with the instance's
     // arguments finds the repeat.

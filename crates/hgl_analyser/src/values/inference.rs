@@ -1489,11 +1489,26 @@ impl<'a> Typer<'a> {
     /// (`argument_fails`): what puts both at that call tells it once
     /// ([`repeat_told`](crate::constant::repeat_told)).
     fn report_failures(&mut self, constant: &Constant, name: &str, at: Location) {
-        let place = format!("`{name}`");
+        self.report_failures_at(constant, &format!("`{name}`"), at, None);
+    }
+
+    /// [`Self::report_failures`] using `place` and the writer's constants
+    /// scope (TST-26).
+    fn report_failures_at(
+        &mut self,
+        constant: &Constant,
+        place: &str,
+        at: Location,
+        node: Option<Written<'_>>,
+    ) {
+        let constants = match node {
+            Some(node) => self.constants_at(node),
+            None => self.own_constants(),
+        };
         let reports = self.results.diagnostics.as_slice();
         let repeats = crate::constant::unreported_repeats(
             &constant.value,
-            (self.env.program, &self.constants),
+            (self.env.program, constants),
             Some(super::part_equalities::compare_constants),
             &|repeated| repeated.reported_in(reports, at),
         );
@@ -1510,8 +1525,38 @@ impl<'a> Typer<'a> {
         if self.fails_unreported(&constant.value, at) {
             self.results
                 .diagnostics
-                .emit(Refused::Fails.report(at, &place));
+                .emit(Refused::Fails.report(at, place));
         }
+    }
+
+    /// EXPR-9, GEN-8: if `node` failed because a set or dictionary in it
+    /// repeats a member or key after comparison folding, report that repeat
+    /// instead of a generic `constant.failure` and return `true`.
+    pub(super) fn report_repeated_argument(
+        &mut self,
+        node: Written<'_>,
+        text: &str,
+        place: &str,
+        at: Location,
+    ) -> bool {
+        let read = self.uncompared_value(node);
+        let value = read.map_or(ConstantValue::Unevaluated, |read| read.value);
+        let constants = self.constants_at(node);
+        let unvalued = crate::constant::unvalued_when_given(
+            &value,
+            &|_| None,
+            (self.env.program, constants),
+            Some(super::part_equalities::compare_constants),
+        );
+        if matches!(unvalued, Some(Unvalued::Repeats(_))) {
+            let constant = Constant {
+                text: text.to_string(),
+                value,
+            };
+            self.report_failures_at(&constant, place, at, Some(node));
+            return true;
+        }
+        false
     }
 
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
@@ -1616,20 +1661,10 @@ impl<'a> Typer<'a> {
             return;
         };
         let name = &signature.generics[slot].name;
-        if matches!(why, Refused::Fails) {
-            // A repeat is told from the operations, before they are reduced.
-            let read = self.uncompared_value(node.view());
-            let value = read.map_or(ConstantValue::Unevaluated, |read| read.value);
-            let unvalued = crate::constant::unvalued_when_given(
-                &value,
-                &|_| None,
-                (self.env.program, &self.constants),
-                Some(super::part_equalities::compare_constants),
-            );
-            if matches!(unvalued, Some(Unvalued::Repeats(_))) {
-                let text = constant.text.clone();
-                return self.report_failures(&Constant { text, value }, name, at);
-            }
+        if matches!(why, Refused::Fails)
+            && self.report_repeated_argument(node.view(), &constant.text, &format!("`{name}`"), at)
+        {
+            return;
         }
         let report = why.report(at, &format!("`{name}`"));
         self.results.diagnostics.emit(report);

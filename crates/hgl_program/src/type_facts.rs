@@ -658,7 +658,24 @@ impl ConstantValue {
                 }
                 same
             }
-            (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
+            // OPS-2, GEN-7: `constant_values::with_type` encodes a typed
+            // comparison operand as `[Type(ty), Tuple(held)]`, where `ty` may
+            // hold `Type::Unknown` for an open collection position (`null` or
+            // `[]`). Identical open operand types match without a closed
+            // `Type::identity()`.
+            (V::List(left), V::List(right)) => match (left.as_slice(), right.as_slice()) {
+                (
+                    [V::Type(left_ty), V::Tuple(left_held)],
+                    [V::Type(right_ty), V::Tuple(right_held)],
+                ) => match (left_ty.identity(), right_ty.identity()) {
+                    (Some(left), Some(right)) if left != right => Some(false),
+                    (Some(_), Some(_)) => all(left_held, right_held),
+                    _ if left_ty == right_ty => all(left_held, right_held),
+                    _ => None,
+                },
+                _ => all(left, right),
+            },
+            (V::Tuple(left), V::Tuple(right)) => all(left, right),
             (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
                 unordered(left, right, floats)
             }

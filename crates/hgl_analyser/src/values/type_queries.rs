@@ -1841,7 +1841,21 @@ impl<'a> Typer<'a> {
         };
         let report = match read {
             Ok(value) if self.settled_constant(node, &value) => return value,
-            Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
+            Ok(_) => {
+                let why = self.not_constant(&read, node, expected);
+                if matches!(why, Some(Refused::Fails))
+                    && let Some(place) = place
+                    && self.report_repeated_argument(
+                        node,
+                        &super::operands::constant_text(&node.retain()),
+                        place,
+                        expr_at,
+                    )
+                {
+                    return ConstantValue::Unknown;
+                }
+                why.and_then(refused)
+            }
             Err(Fault::NotConstant) => refused(Refused::NoConstant(
                 "it is known only when the program runs",
             )),

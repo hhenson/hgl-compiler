@@ -1435,7 +1435,9 @@ fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
 }
 
 /// Two required boxes whose values a generic call leaves to the run, and
-/// optional boxes of the same two values.
+/// optional boxes of the same two values. TST-1, TST-26: `optional` and
+/// `required` are test helpers so their generic value arguments see a test's
+/// `eq_`.
 const REQUIRED_BOXES: &str = "\
 const fn given<T>(value: T) -> T => value
 const NUMBER: i64 = given<i64>(1)
@@ -1445,8 +1447,10 @@ const RIGHT: any = TEXT
 const LEFT_OPTIONAL: any? = NUMBER
 const RIGHT_OPTIONAL: any? = TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
-const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
-const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+test {
+    const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
+    const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+}
 ";
 
 /// A module that makes `compared` in the test that declares an equality of two
@@ -1516,13 +1520,14 @@ fn an_equality_of_nullable_boxes_leaves_required_boxes_comparable() {
     }
 }
 
-/// TST-1, TYPE-8, GEN-8 (#4510, #5384): a test's own equality reaches the
-/// comparison through an ordinary helper, and the analyser refuses the test's
-/// call of it. A test that does not call it has no error.
+/// TST-1, TST-26, TYPE-8, GEN-8 (#4510, #5384): a module helper's generic
+/// value argument keeps its production candidates when called from a test
+/// (TST-26), while a test helper's generic value argument sees the test's own
+/// equality (TST-1) and is refused.
 #[test]
 fn a_test_equality_reaches_boxes_compared_in_an_argument() {
     for ty in ["any", "any?"] {
-        let source = format!(
+        let ordinary = format!(
             "module m\n{ARGUMENT_BOXES}\
              const fn same() -> bool => flag<(LEFT == RIGHT)>()\n\
              test scoped {{\n    \
@@ -1530,9 +1535,18 @@ fn a_test_equality_reaches_boxes_compared_in_an_argument() {
              assert !same()\n}}\n\
              test plain {{ assert true }}\n"
         );
-        // Only the call ends its line with `same()`.
-        let call = unvalued_at(&source, "same()\n");
-        assert_eq!(errors_of(&source), call, "{ty}");
+        assert_eq!(errors_of(&ordinary), Vec::<String>::new(), "module {ty}");
+
+        let helper = format!(
+            "module m\n{ARGUMENT_BOXES}\
+             test {{\n    const fn same() -> bool => flag<(LEFT == RIGHT)>()\n}}\n\
+             test scoped {{\n    \
+             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
+             assert !same()\n}}\n\
+             test plain {{ assert true }}\n"
+        );
+        let expected = unvalued_at(&helper, "(LEFT == RIGHT)");
+        assert_eq!(errors_of(&helper), expected, "test {ty}");
     }
 }
 
