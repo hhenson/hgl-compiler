@@ -63,8 +63,8 @@ pub(crate) struct Changed<'t> {
 impl Keyed {
     /// The one that `ty` is. `None` for any other type, and for one of a type that
     /// the engine does not keep in one.
-    pub(crate) fn of(ty: &Type) -> Option<Self> {
-        let held = |ty: &Type| scalar_type(ty).filter(|&held| held != CMP);
+    pub(crate) fn of(program: &Program, ty: &Type) -> Option<Self> {
+        let held = |ty: &Type| scalar_type(program, ty).filter(|&held| held != CMP);
         match ty {
             Type::Set(member) => held(member).map(Self::Set),
             Type::Dict { key, value } => Some(Self::Dict(held(key)?, held(value)?)),
@@ -190,8 +190,8 @@ pub(crate) fn hashed(ty: &Type) -> bool {
 
 /// TYPE-10. The Rust type of an element of `ty`, where that is a list of scalars that
 /// grows.
-pub(crate) fn listed(ty: &Type) -> Option<&'static str> {
-    match Keyed::of(ty) {
+pub(crate) fn listed(program: &Program, ty: &Type) -> Option<&'static str> {
+    match Keyed::of(program, ty) {
         Some(Keyed::List(element)) => Some(element),
         _ => None,
     }
@@ -200,18 +200,18 @@ pub(crate) fn listed(ty: &Type) -> Option<&'static str> {
 /// MAP-10. The Rust type of what a connection of `ty` carries, where only a graph has one:
 /// a dictionary of sets or of dictionaries of scalars. `None` for any other type, a
 /// dictionary of growing lists among them.
-pub(crate) fn nested(ty: &Type) -> Option<String> {
+pub(crate) fn nested(program: &Program, ty: &Type) -> Option<String> {
     let Type::Dict { key, value } = ty else {
         return None;
     };
-    let key = scalar_type(key).filter(|&key| key != CMP)?;
-    let value = entry(value)?.endpoint();
+    let key = scalar_type(program, key).filter(|&key| key != CMP)?;
+    let value = entry(program, value)?.endpoint();
     Some(format!("::hgl_engine::Dict<{key}, {value}>"))
 }
 
 /// The set or the dictionary that `ty` is, where a dictionary can have it as an entry.
-pub(crate) fn entry(ty: &Type) -> Option<Keyed> {
-    Keyed::of(ty).filter(|keyed| !matches!(keyed, Keyed::List(_)))
+pub(crate) fn entry(program: &Program, ty: &Type) -> Option<Keyed> {
+    Keyed::of(program, ty).filter(|keyed| !matches!(keyed, Keyed::List(_)))
 }
 
 /// A dictionary whose entries have parts (TYPE-9): structs, tuples, fixed lists, or windows,
@@ -231,7 +231,7 @@ impl Entries {
         let Type::Dict { key, value } = ty else {
             return None;
         };
-        let key = scalar_type(key).filter(|&key| key != CMP)?;
+        let key = scalar_type(program, key).filter(|&key| key != CMP)?;
         let shape = Shape::entry(program, value).filter(Shape::is_kept)?;
         Some(Self { key, shape })
     }

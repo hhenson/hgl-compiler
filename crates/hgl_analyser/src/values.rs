@@ -629,15 +629,10 @@ pub(crate) fn check(
 ) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
-    program.comparisons.settle();
+    start_reading(program);
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
     }
-    program.instance_sites = program
-        .modules
-        .iter()
-        .map(|module| InstanceSites::new(module, &tree))
-        .collect();
     // The signature of what has none: a test, a run statement, a
     // constant.
     let empty = Signature {
@@ -649,46 +644,26 @@ pub(crate) fn check(
     read_constants(program, &empty, diagnostics, reports);
     // CTRL-6, FMT-9: helpers may use configured switch labels, and
     // graphs may use helpers. Publish in that order, typing each body once.
-    let early = early_bodies(program);
-    let early_modules = early.iter().map(|(index, set)| (*index, Some(set)));
-    let modules = (0..program.modules.len()).map(|index| (index, None));
     let mut published = HashMap::<usize, HashSet<usize>>::new();
-    for (index, early) in early_modules.chain(modules) {
-        let positions = early.or_else(|| published.get(&index));
+    for (index, positions) in early_bodies(program) {
+        publish_bodies(program, (index, &positions), &empty, diagnostics, reports);
+        published.entry(index).or_default().extend(positions);
+    }
+    for index in 0..program.modules.len() {
+        let positions = published.get(&index);
         let selected = std::mem::take(&mut program.modules[index].selecting);
+        let ModuleOutput {
+            value: (mut declarations, mut other),
+            direct,
+            resolved_written,
+            ..
+        } = read_module(program, index, &empty, diagnostics, reports, |read| {
+            let mut declarations = read.read_declarations(false, positions, selected, &mut headers);
+            let other = read.read_other_bodies(&tree);
+            read.read_defaults(&mut declarations);
+            (declarations, other)
+        });
         let module = &program.modules[index];
-        let (written, calls) = tables(module);
-        let selecting = RefCell::new(Vec::new());
-        let direct = RefCell::new(Vec::new());
-        let resolved_written = RefCell::new(Vec::new());
-        let found = Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        };
-        let mut read = ModuleRead {
-            program,
-            module,
-            index,
-            empty: &empty,
-            found,
-            reports,
-            diagnostics,
-            direct: &direct,
-            resolved_written: &resolved_written,
-        };
-        let mut declarations =
-            read.read_declarations(early.is_some(), positions, selected, &mut headers);
-        if let Some(positions) = early {
-            declarations.publish_early(program, index, positions);
-            published.entry(index).or_default().extend(positions);
-            let module = &mut program.modules[index];
-            module.direct_anonymous.extend(direct.into_inner());
-            apply_resolved_written(module, resolved_written.into_inner());
-            continue;
-        }
-        let mut other = read.read_other_bodies(&tree);
-        read.read_defaults(&mut declarations);
         declarations.lift_bodies(program, module);
         other.lift(program);
         declarations.lift_conditions_and_defaults(program);
@@ -702,7 +677,7 @@ pub(crate) fn check(
                     std::mem::take(&mut module.expect_selecting[position]);
             }
         }
-        apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
+        apply_resolved_written(&mut program.modules[index], resolved_written);
         program.modules[index].bodies = declarations.bodies;
         program.modules[index].test_bodies = other.test_bodies;
         program.modules[index].run_body = other.run_body;
@@ -713,9 +688,7 @@ pub(crate) fn check(
         program.modules[index].selecting = declarations.selected;
         program.modules[index].expect_selecting = declarations.expect_selected;
         program.modules[index].default_selecting = declarations.default_selected;
-        program.modules[index]
-            .direct_anonymous
-            .extend(direct.into_inner());
+        program.modules[index].direct_anonymous.extend(direct);
         program.modules[index].graph_return_checks = declarations.graph_return_checks;
         program.graph_sources.extend(declarations.graph_sources);
         program
@@ -742,6 +715,163 @@ pub(crate) fn check(
     headers
 }
 
+/// What the readers of bodies find in the program before the first is read.
+fn start_reading(program: &mut Program) {
+    let tree = program.body_tree.clone();
+    program.comparisons.settle();
+    program.instance_sites = program
+        .modules
+        .iter()
+        .map(|module| InstanceSites::new(module, &tree))
+        .collect();
+}
+
+/// Side outputs collected while reading one module with [`read_module`].
+struct ModuleOutput<R> {
+    value: R,
+    selecting: Vec<Selecting>,
+    direct: Vec<DirectAnonymous>,
+    resolved_written: ResolvedWritten,
+}
+
+/// Runs `read` over module `index` with fresh per-module lookup tables and
+/// returns its value beside the collected side outputs for publication.
+fn read_module<R>(
+    program: &Program,
+    index: usize,
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+    read: impl FnOnce(&mut ModuleRead<'_>) -> R,
+) -> ModuleOutput<R> {
+    let module = &program.modules[index];
+    let (written, calls) = tables(module);
+    let selecting = RefCell::new(Vec::new());
+    let direct = RefCell::new(Vec::new());
+    let resolved_written = RefCell::new(Vec::new());
+    let mut reader = ModuleRead {
+        program,
+        module,
+        index,
+        empty,
+        found: Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        },
+        reports,
+        diagnostics,
+        direct: &direct,
+        resolved_written: &resolved_written,
+    };
+    let value = read(&mut reader);
+    ModuleOutput {
+        value,
+        selecting: selecting.into_inner(),
+        direct: direct.into_inner(),
+        resolved_written: resolved_written.into_inner(),
+    }
+}
+
+/// Types the bodies at `positions` of the module `index`, with their `expect`
+/// lines, and gives them to the program before the module's others.
+fn publish_bodies(
+    program: &mut Program,
+    (index, positions): (usize, &HashSet<usize>),
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+) {
+    let selected = std::mem::take(&mut program.modules[index].selecting);
+    let ModuleOutput {
+        value: declarations,
+        direct,
+        resolved_written,
+        ..
+    } = read_module(program, index, empty, diagnostics, reports, |read| {
+        // An early reading reads no header.
+        let mut headers = HeaderConstants::new();
+        read.read_declarations(true, Some(positions), selected, &mut headers)
+    });
+    declarations.publish_early(program, index, positions);
+    let module = &mut program.modules[index];
+    module.direct_anonymous.extend(direct);
+    apply_resolved_written(module, resolved_written);
+}
+
+/// UNIT-13: makes `program`, a copy that nothing else reads, ready for
+/// [`type_demanded`].
+pub(crate) fn start_demanded(program: &mut Program) {
+    start_reading(program);
+    // A body typed on demand asks for no other one: a bound in it can call
+    // the very function it stands in.
+    program.comparisons.evaluate = None;
+    for module in &mut program.modules {
+        let count = module.declarations.len();
+        module.constants.resize_with(count, || None);
+        module.bodies.resize_with(count, || None);
+        module.expectations.resize_with(count, Default::default);
+        module.selecting.resize_with(count, Vec::new);
+        module.expect_selecting.resize_with(count, Vec::new);
+        module.defaults.resize_with(count, Vec::new);
+        module.default_selecting.resize_with(count, Vec::new);
+    }
+}
+
+/// UNIT-13: types what the declaration `position` of the module `index` gives
+/// a value that reads it, before the other declarations: a constant's
+/// expression, or a value function's body, `expect` lines and defaults. The
+/// reports are the ordinary pass's to make. Gives whether there is an error.
+pub(crate) fn type_demanded(program: &mut Program, (index, position): (usize, usize)) -> bool {
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let mut reports = Diagnostics::new();
+    let only = HashSet::from([position]);
+    match program.modules[index].declarations[position].kind {
+        DeclarationKind::Constant => {
+            read_module_constants(program, (index, Some(&only)), &empty, &mut reports, None);
+        }
+        DeclarationKind::Function(Role::Value)
+        | DeclarationKind::Implementation(Role::Value, _) => {
+            // A body read before is replaced, with what its instances select.
+            if let Some(selecting) = program.modules[index].selecting.get_mut(position) {
+                selecting.clear();
+            }
+            publish_bodies(program, (index, &only), &empty, &mut reports, None);
+            publish_defaults(program, (index, position), &empty, &mut reports);
+        }
+        _ => publish_defaults(program, (index, position), &empty, &mut reports),
+    }
+    reports.has_errors()
+}
+
+/// Types the defaults of one declaration, and gives them to the program.
+fn publish_defaults(
+    program: &mut Program,
+    (index, position): (usize, usize),
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+) {
+    let ModuleOutput {
+        value: mut defaults,
+        selecting,
+        direct,
+        ..
+    } = read_module(program, index, empty, diagnostics, None, |read| {
+        let module = read.module;
+        read.read_default(position, &module.declarations[position])
+    });
+    lift_defaults(program, &mut defaults);
+    let module = &mut program.modules[index];
+    module.defaults[position] = defaults;
+    module.default_selecting[position] = selecting;
+    module.direct_anonymous.extend(direct);
+}
+
 fn read_constants(
     program: &mut Program,
     empty: &Signature,
@@ -753,40 +883,59 @@ fn read_constants(
     // are read before any body, which may read one as a `switch` label
     // does (CTRL-6: "compared by resolved value").
     for index in 0..program.modules.len() {
-        let module = &program.modules[index];
-        let (written, calls) = tables(module);
-        let selecting = RefCell::new(Vec::new());
-        let direct = RefCell::new(Vec::new());
-        let resolved_written = RefCell::new(Vec::new());
-        let found = Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        };
-        let constants = module
-            .declarations
-            .iter()
-            .enumerate()
-            .map(|(position, declaration)| {
-                let Some(Detail::Constant(ty)) = module.details.get(position) else {
-                    return None;
-                };
-                Typer::new(program, module, declaration, empty, found, diagnostics)
-                    .report_calls(reports, Part::Body)
-                    .record_resolved_written(&resolved_written)
-                    .record_direct_anonymous(&direct)
-                    .constant(ty)
-                    .map(|constant| {
-                        let mut body = constant.into_body();
-                        lifting::record(program, &mut body, false);
-                        hir::DefaultExpr::from_body(body)
-                    })
-            })
-            .collect();
-        apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
-        program.modules[index].constants = constants;
-        program.modules[index].direct_anonymous = direct.into_inner();
+        read_module_constants(program, (index, None), empty, diagnostics, reports);
     }
+}
+
+/// [`read_constants`] of the module `index`: of all its constants, or of
+/// those at the positions `only`.
+fn read_module_constants(
+    program: &mut Program,
+    (index, only): (usize, Option<&HashSet<usize>>),
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+) {
+    let module = &program.modules[index];
+    let (written, calls) = tables(module);
+    let selecting = RefCell::new(Vec::new());
+    let direct = RefCell::new(Vec::new());
+    let resolved_written = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let constants: Vec<_> = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| only.is_none_or(|only| only.contains(position)))
+        .map(|(position, declaration)| {
+            let Some(Detail::Constant(ty)) = module.details.get(position) else {
+                return (position, None);
+            };
+            let constant = Typer::new(program, module, declaration, empty, found, diagnostics)
+                .report_calls(reports, Part::Body)
+                .record_resolved_written(&resolved_written)
+                .record_direct_anonymous(&direct)
+                .constant(ty)
+                .map(|constant| {
+                    let mut body = constant.into_body();
+                    lifting::record(program, &mut body, false);
+                    hir::DefaultExpr::from_body(body)
+                });
+            (position, constant)
+        })
+        .collect();
+    let module = &mut program.modules[index];
+    apply_resolved_written(module, resolved_written.into_inner());
+    let count = module.declarations.len();
+    module.constants.resize_with(count, || None);
+    for (position, constant) in constants {
+        module.constants[position] = constant;
+    }
+    module.direct_anonymous.extend(direct.into_inner());
 }
 
 #[cfg(test)]
@@ -1232,62 +1381,13 @@ impl ModuleRead<'_> {
     }
 
     fn read_defaults(&mut self, results: &mut DeclarationBodies) {
-        let program = self.program;
         let module = self.module;
-        let found = self.found;
-        let reports = self.reports;
-        let diagnostics = &mut *self.diagnostics;
-        // UNIT-8: "Defaults remain required-constant/cold expressions
-        // checked against the expected type. Any parameter but a pack
-        // may have one: a value function's, const configuration, or a
-        // temporal input." Each is read as a value of its parameter's
-        // type, whatever its declaration is: a function, a candidate,
-        // an operator, or the contract of a native one.
         let mut defaults = Vec::with_capacity(module.declarations.len());
         let mut default_selected = Vec::with_capacity(module.declarations.len());
-        found.selecting.borrow_mut().clear();
+        self.found.selecting.borrow_mut().clear();
         for (position, declaration) in module.declarations.iter().enumerate() {
-            if module.has_paired_default_names() {
-                defaults::check_default_names(program, module, position, found, diagnostics);
-            }
-            let read = match module.details.get(position) {
-                Some(Detail::Callable(signature))
-                    if signature
-                        .parameters
-                        .iter()
-                        .any(|parameter| parameter.has_default) =>
-                {
-                    let mut typer =
-                        Typer::new(program, module, declaration, signature, found, diagnostics)
-                            .report_calls(reports, Part::Default)
-                            .record_direct_anonymous(self.direct);
-                    if signature.generics.is_empty() {
-                        typer = typer.record_resolved_written(self.resolved_written);
-                    }
-                    typer.defaults()
-                }
-                Some(Detail::Callable(signature)) => vec![None; signature.parameters.len()],
-                // TYPE-4: a field's default is read as a value of the
-                // field's type, as a parameter's is.
-                Some(Detail::Struct(read)) if read.fields.iter().any(|field| field.has_default) => {
-                    // A struct has no parameter and no result: what a
-                    // default may name of it is its generic parameters
-                    // (UNIT-7: "with its generic environment").
-                    let signature = Signature::of_struct(read);
-                    let mut typer =
-                        Typer::new(program, module, declaration, &signature, found, diagnostics)
-                            .report_calls(reports, Part::Default)
-                            .record_direct_anonymous(self.direct);
-                    if signature.generics.is_empty() {
-                        typer = typer.record_resolved_written(self.resolved_written);
-                    }
-                    typer.field_defaults(read)
-                }
-                Some(Detail::Struct(read)) => vec![None; read.fields.len()],
-                _ => Vec::new(),
-            };
-            defaults.push(read);
-            let calls = found.selecting.take();
+            defaults.push(self.read_default(position, declaration));
+            let calls = self.found.selecting.take();
             if declaration.kind == DeclarationKind::Operator {
                 // The operator has no body: its defaults are what it
                 // selects (UNIT-7).
@@ -1297,6 +1397,76 @@ impl ModuleRead<'_> {
         }
         results.defaults = defaults;
         results.default_selected = default_selected;
+    }
+
+    /// The defaults that the declaration at `position` writes.
+    ///
+    /// UNIT-8: "Defaults remain required-constant/cold expressions
+    /// checked against the expected type. Any parameter but a pack
+    /// may have one: a value function's, const configuration, or a
+    /// temporal input." Each is read as a value of its parameter's
+    /// type, whatever its declaration is: a function, a candidate,
+    /// an operator, or the contract of a native one.
+    fn read_default(
+        &mut self,
+        position: usize,
+        declaration: &Declaration,
+    ) -> Vec<Option<hir::DefaultExpr>> {
+        let program = self.program;
+        let module = self.module;
+        let found = self.found;
+        let reports = self.reports;
+        let diagnostics = &mut *self.diagnostics;
+        if module.has_paired_default_names() {
+            defaults::check_default_names(program, module, position, found, diagnostics);
+        }
+        match module.details.get(position) {
+            Some(Detail::Callable(signature))
+                if signature
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.has_default) =>
+            {
+                let mut typer =
+                    Typer::new(program, module, declaration, signature, found, diagnostics)
+                        .report_calls(reports, Part::Default)
+                        .record_direct_anonymous(self.direct);
+                if signature.generics.is_empty() {
+                    typer = typer.record_resolved_written(self.resolved_written);
+                }
+                typer.defaults()
+            }
+            Some(Detail::Callable(signature)) => vec![None; signature.parameters.len()],
+            // TYPE-4: a field's default is read as a value of the
+            // field's type, as a parameter's is.
+            Some(Detail::Struct(read)) if read.fields.iter().any(|field| field.has_default) => {
+                // A struct has no parameter and no result: what a
+                // default may name of it is its generic parameters
+                // (UNIT-7: "with its generic environment").
+                let signature = Signature::of_struct(read);
+                let mut typer =
+                    Typer::new(program, module, declaration, &signature, found, diagnostics)
+                        .report_calls(reports, Part::Default)
+                        .record_direct_anonymous(self.direct);
+                if signature.generics.is_empty() {
+                    typer = typer.record_resolved_written(self.resolved_written);
+                }
+                typer.field_defaults(read)
+            }
+            Some(Detail::Struct(read)) => vec![None; read.fields.len()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Finishes the calls of `defaults` as those of a body are.
+fn lift_defaults(program: &Program, defaults: &mut [Option<hir::DefaultExpr>]) {
+    for slot in defaults {
+        if let Some(default) = slot.take() {
+            let mut body = default.into_body();
+            lifting::record(program, &mut body, false);
+            *slot = Some(hir::DefaultExpr::from_body(body));
+        }
     }
 }
 
@@ -1354,12 +1524,8 @@ impl DeclarationBodies {
             lifting::record(program, &mut body, false);
             *lines = lines.with_body(body);
         }
-        for slot in self.defaults.iter_mut().flatten() {
-            if let Some(default) = slot.take() {
-                let mut body = default.into_body();
-                lifting::record(program, &mut body, false);
-                *slot = Some(hir::DefaultExpr::from_body(body));
-            }
+        for defaults in &mut self.defaults {
+            lift_defaults(program, defaults);
         }
     }
 }

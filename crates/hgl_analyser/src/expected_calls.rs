@@ -46,7 +46,7 @@ use crate::instance_set::{
 };
 use crate::known_constants::{Outcome, Reader, ValueCalls, constant_argument, null_value};
 use crate::program::{DeclarationKind, Home, LocalKind, Program, Role, Typed};
-use crate::types::{Detail, Parameter, Type};
+use crate::types::{ConstantValue, Detail, Parameter, Type};
 use crate::values::is_ordinary;
 use crate::values::{
     BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
@@ -336,6 +336,19 @@ pub(crate) fn evaluated_default(
     constant_argument(program, &Calls(program), value, Some(resolve))
 }
 
+/// GEN-8c: the `i64` that the typed `expression` comes to once every body of
+/// `program` is typed (EXPR-16). Uses the same [`Calls`] as analysis without
+/// copying the program.
+pub(crate) fn evaluated_bound(program: &Program, expression: &Expr) -> Option<ConstantValue> {
+    let Outcome::Value(value) = evaluated_default(program, expression, &|_: &Callee| None) else {
+        return None;
+    };
+    match value.kind {
+        ExprKind::Literal(Value::Int(value)) => Some(ConstantValue::Int(value)),
+        _ => None,
+    }
+}
+
 /// What the program says of the calls a constant makes.
 struct Calls<'a>(&'a Program);
 
@@ -354,7 +367,9 @@ impl ValueCalls for Calls<'_> {
 
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>> {
         let callee = called_or_referenced(call)?;
-        let varies = !callee.generics().is_empty() || callee.test_candidates().is_some();
+        let varies = !callee.generics().is_empty()
+            || !callee.type_packs().is_empty()
+            || callee.test_candidates().is_some();
         varies
             .then(|| instance_of(self.0, call))
             .flatten()

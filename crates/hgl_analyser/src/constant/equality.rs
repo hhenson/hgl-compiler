@@ -8,9 +8,10 @@
 //! [`comparisons`](super::comparisons).
 
 use super::{
-    At, Fault, Scope, Typed, at, combined, compared_in, contains_unknown, different_pack_key_kinds,
-    fit, fits, given_type, is_pack_key, operand, operand_types, read, selected_in, tests_of,
-    unknown, value, waits_for_selection, with_operand_type, worked_out,
+    At, Fault, Scope, Typed, at, bound, combined, compared_in, contains_unknown,
+    different_pack_key_kinds, fit, fits, given_type, is_pack_key, non_null, operand, operand_types,
+    read, selected_in, tests_of, unknown, value, waits_for_selection, with_operand_type,
+    worked_out,
 };
 use crate::body::terms::{Head, Operand, Predicate, Primitive};
 use crate::body::{OwnerId, Term, Use, walk};
@@ -118,13 +119,25 @@ pub(crate) fn value_offer_eligible(
         || generic_reads(program, operand).any(is_own)
 }
 
-/// GEN-3: whether two operands a `requires` compares are equal, by "the
-/// `==` a program evaluates", with the arguments `scope` gives the
-/// declaration's generic parameters. `None` where an operand is no
-/// compile-time constant, or one not worked out.
-pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
-    let operator = BinaryOperator::Equal;
-    let value = match equated_as_written((left, None), (right, None), scope)? {
+/// GEN-3: whether `left operator right` holds of two operands that a
+/// `requires` compares, by "the `==` a program evaluates", with the arguments
+/// `scope` gives the declaration's generic parameters. `operator` is `==`,
+/// which a membership asks of each member too, or `!=`. OPS-12: `!=` is the
+/// complement of `==` only by core's `ne_`, so it is asked for itself and not
+/// told from `==`. `None` where an operand is no compile-time constant, or one
+/// not worked out, and where the selected candidate has no value here.
+pub(crate) fn compares(
+    operator: BinaryOperator,
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<bool> {
+    let of_left = place_beside(left, right, scope);
+    let of_right = place_beside(right, left, scope);
+    let placed = [(left, of_left.as_ref()), (right, of_right.as_ref())];
+    let operands = read_beside(operator, placed, scope)
+        .or_else(|| read_beside(operator, [(left, None), (right, None)], scope))?;
+    let value = match operands {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one. Two collections of a known type are held with it.
         Ok((left, right))
@@ -137,23 +150,48 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
         }
         Ok((of_left, of_right)) => {
             let tests = tests_of(scope.program, left.0);
-            equal_parts(of_left, of_right, tests, scope)
+            compared_parts(operator, (of_left, of_right), tests, scope)
         }
         Err(settled) => settled.value,
     };
     match value {
-        ConstantValue::Bool(equal) => Some(equal),
+        ConstantValue::Bool(held) => Some(held),
         _ => None,
     }
 }
 
-/// GEN-3, OPS-12: [`equal`] of two operands that no scalar's candidate
+/// EXPR-5, EXPR-9: the type that the constant `used` is read with beside
+/// `other`, where that is a generic value parameter alone: `[1]` beside a
+/// `const w: list<f64>` is a list of `f64`. Two parameters have their own
+/// types, and an `any` takes its operand as [`comparison_operands`] says.
+fn place_beside(used: (OwnerId, Use), other: (OwnerId, Use), scope: &Scope) -> Option<Type> {
+    let parameter = |used| {
+        let node = at(scope.program, used).ok()?;
+        match bound(node.to(walk::ungrouped(node.body, node.used)), scope)? {
+            (
+                _,
+                Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                },
+            ) => Some(*at),
+            _ => None,
+        }
+    };
+    if parameter(used).is_some() {
+        return None;
+    }
+    (scope.parameter)(parameter(other)?)
+        .filter(|ty| !matches!(non_null(ty), Type::Scalar(Scalar::Any)))
+}
+
+/// GEN-3, OPS-12: [`compares`] of two operands that no scalar's candidate
 /// decides. A struct, or a collection that a declared candidate may take a
-/// part of, is compared by what its scope selects, as `left == right` is.
+/// part of, is compared by what its scope selects, as `left operator right` is.
 /// `tests` is the module whose test wrote the two ([`tests_of`]).
-fn equal_parts(
-    mut left: Typed,
-    mut right: Typed,
+fn compared_parts(
+    operator: BinaryOperator,
+    (mut left, mut right): (Typed, Typed),
     tests: Option<usize>,
     scope: &Scope,
 ) -> ConstantValue {
@@ -161,11 +199,11 @@ fn equal_parts(
     let ty = (left.ty.clone())
         .filter(|ty| !unknown(ty))
         .or_else(|| given_type(scope.program, &left.value));
-    if let Some([of_left, of_right]) = operand_types(BinaryOperator::Equal, &left, &right, scope) {
+    if let Some([of_left, of_right]) = operand_types(operator, &left, &right, scope) {
         left.value = with_operand_type(of_left, &left, tests);
         right.value = with_operand_type(of_right, &right, tests);
     }
-    let held = combined(BinaryOperator::Equal, &left.value, &right.value);
+    let held = combined(operator, &left.value, &right.value);
     if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {
         return held;
     }
@@ -181,6 +219,23 @@ fn equal_parts(
             .unwrap_or(ConstantValue::Unevaluated),
         _ => compared(),
     }
+}
+
+/// An operand of `==` or `!=`, and the type that its place expects where it has one.
+type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+
+/// [`equated`] of two operands of `operator` read with the types that their
+/// places expect. `None` where one is no compile-time constant.
+fn read_beside(
+    operator: BinaryOperator,
+    [left, right]: [Expecting<'_>; 2],
+    scope: &Scope,
+) -> Option<Result<(Typed, Typed), Box<Typed>>> {
+    let read = |(used, expected): Expecting<'_>| {
+        let node = at(scope.program, used).ok()?;
+        Some((node, value(node, expected, scope).ok()?))
+    };
+    Some(equated(operator, read(left)?, read(right)?, scope))
 }
 
 /// An operand of `==`, and what it reads as where it has been read already.
@@ -222,7 +277,7 @@ fn equated_as_written(
     ))
 }
 
-/// GEN-3: the values that [`equal`] compares, known but for the generic
+/// GEN-3: the values that [`compares`] compares, known but for the generic
 /// parameters in them. `None` where either is not, and where no `==` takes the
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
@@ -283,7 +338,11 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
                 let right = child(Operand::Right)?;
                 let left = (left.0, walk::ungrouped(node.body, left.1));
                 let right = (right.0, walk::ungrouped(node.body, right.1));
-                Some(equal(left, right, scope)? == (*predicate == Predicate::Equal))
+                let operator = match predicate {
+                    Predicate::Equal => BinaryOperator::Equal,
+                    _ => BinaryOperator::NotEqual,
+                };
+                compares(operator, left, right, scope)
             }
             _ => None,
         },

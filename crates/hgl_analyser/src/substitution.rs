@@ -16,7 +16,7 @@
 //! instance's arguments (TYPE-18): `Program::instance_query_type`, a door of
 //! the layers, answers it.
 
-use crate::constant::{
+use crate::constant_values::{
     ConstantParts, ConstantSubstitution, Keyed, combined, contains_unknown, distinct,
     negated_or_not, skipping, worked_out,
 };
@@ -2221,7 +2221,7 @@ fn with_simplest_parts(
     let boxed = |operand: Cow<'_, ConstantValue>| Box::new(operand.into_owned());
     Ok(match value {
         ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
-            .map(|value| crate::constant::box_read(*required, value)),
+            .map(|value| crate::constant_values::box_read(*required, value)),
         ConstantValue::Compared(operand, tests) => {
             simplest_within(operand, rules, room)?.map(|operand| operand.compared_operand(*tests))
         }
@@ -2305,7 +2305,7 @@ fn with_simplest_parts(
             let new_ty = placed_type(ty, rules, room)?;
             let new_value = simplest_within(value, rules, room)?;
             (new_ty.is_some() || new_value.is_some()).then(|| {
-                crate::constant::box_value(
+                crate::constant_values::box_value(
                     new_ty.map(Box::new).unwrap_or_else(|| ty.clone()),
                     new_value.unwrap_or_else(|| (**value).clone()),
                     *lifted,
@@ -2337,29 +2337,40 @@ fn with_simplest_parts(
             placed_type(ty, rules, room)?.map(|ty| ConstantValue::Type(Box::new(ty)))
         }
         ConstantValue::InstanceTypeQuery { at, bindings } => {
-            let mut bindings = bindings.clone();
-            let mut changed = false;
-            for (_, argument) in &mut bindings {
-                match argument {
-                    Argument::Type(ty) => {
-                        if let Some(placed) = placed_type(ty, rules, room)? {
-                            *ty = placed;
-                            changed = true;
-                        }
-                    }
-                    Argument::Constant(constant) => {
-                        if let Some(placed) = simplest_within(&constant.value, rules, room)? {
-                            constant.value = placed;
-                            changed = true;
-                        }
-                    }
-                    Argument::NoResult => charge(room, 1)?,
-                }
-            }
-            changed.then_some(ConstantValue::InstanceTypeQuery { at: *at, bindings })
+            simplest_bindings(bindings, rules, room)?
+                .map(|bindings| ConstantValue::InstanceTypeQuery { at: *at, bindings })
         }
         _ => None,
     })
+}
+
+/// TYPE-18: the `bindings` of a type query, each with its constants the
+/// [`simplest`]. `None` where no rule applies to any.
+fn simplest_bindings(
+    bindings: &[(Location, Argument)],
+    rules: Rules<'_>,
+    room: &mut usize,
+) -> Result<Option<Vec<(Location, Argument)>>, TooHeavy> {
+    let mut bindings = bindings.to_owned();
+    let mut changed = false;
+    for (_, argument) in &mut bindings {
+        match argument {
+            Argument::Type(ty) => {
+                if let Some(placed) = placed_type(ty, rules, room)? {
+                    *ty = placed;
+                    changed = true;
+                }
+            }
+            Argument::Constant(constant) => {
+                if let Some(placed) = simplest_within(&constant.value, rules, room)? {
+                    constant.value = placed;
+                    changed = true;
+                }
+            }
+            Argument::NoResult => charge(room, 1)?,
+        }
+    }
+    Ok(changed.then_some(bindings))
 }
 
 /// `left operator right` worked out, or [`ConstantValue::Unevaluated`] where

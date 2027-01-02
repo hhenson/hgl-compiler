@@ -204,8 +204,10 @@ hgl-rust: partial
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
 - A construction in value code can leave a field out: it has its default, lowered in a scope
-  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). One that
-  takes more than 1024 defaults inside one another is refused.
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). A call
+  that gives a fixed list supplies a field default, with its ordinary value converted to the
+  engine's rows, also where lists lie in lists or tuples. One outermost field default can take at most 1024 written-out defaults,
+  including itself and every expansion of a nested default; siblings count too.
 - Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
   in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.
@@ -319,7 +321,8 @@ hgl-rust: partial
 - A member converts from and to its number, and to its name, in value code and lifted
   (OPS-6, OPS-7). A lifted function takes a member as a setting.
 - A construction from a number or a name is written in value code, and fails with
-  `enum.no_member` (#5306).
+  `enum.no_member` (#5306). Only the `CmpResult` declared in core uses the comparison's Rust
+  enum; a user's enum of that name uses the ordinary member representation.
 - Left: a member as a key, and as a `const` argument of a node or a
   graph.
 
@@ -871,7 +874,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts. It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
+- Any connection is taken as a `signal`, a struct, a tuple or a fixed list as one that ticks with each of its parts, and as one of them is lost while another has a value (END-3, END-4, #5868). It can be left out, packed, given on and chosen by an `if` (`hgl_engine::Signal`, #5311).
 - Left: a `ref` parameter or result of a written node.
 
 ## TYPE-13

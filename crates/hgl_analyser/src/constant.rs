@@ -61,8 +61,7 @@
 use crate::substitution::Specialization;
 use easy_ext::ext;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
@@ -78,11 +77,22 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
+pub(crate) use crate::constant_values::{
+    ConstantLiterals, ConstantSubstitution, Fault, Keyed, LEFT_OUT, Written, box_value,
+    braces_lost, combined, contains_unknown, enum_type, fails_when_given, given_type,
+    has_deferred_type_query, negated_or_not, non_null, position, skipping, type_has_deferred_query,
+    worked_out,
+};
+use crate::constant_values::{
+    awaits_left, box_read, dict_entry_shapes, dict_shape_entries, distinct, fails, held_operand,
+    known_after_substitution, member_of, needs_evaluation, one_type, ordered, ordinary_type,
+    typed_operand, with_type, worked_out_or_left_out,
+};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
-use crate::type_facts::contains_query;
-pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
+use crate::type_facts::contains_part;
+pub(crate) use crate::type_facts::{instant, type_has_instance_query};
 use crate::types::{
     Argument, ConstantValue, Detail, EntryOrigin, EnumOf, GenericKind, MemberOf, NamedKind, Scalar,
     Signature, Type,
@@ -98,7 +108,6 @@ mod left_out;
 mod operator_calls;
 mod parts;
 mod refusals;
-mod scalars;
 mod written_out;
 pub(crate) use comparisons::{
     awaits_instance, compared_in, compared_read, compares_in_scope, fold_instance_operation,
@@ -111,30 +120,23 @@ pub(crate) use computed::{
     fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
-    closed_requirement, compared_as, compared_operands, equal, generic_reads,
+    closed_requirement, compared_as, compared_operands, compares, generic_reads,
     requirement_connective, value_offer_eligible,
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
 use given::repeats_in;
 pub(crate) use given::{
-    default_failure, fails_beside_repeats, fails_when_given, given_to, unreported_repeats,
-    unvalued_when_given,
+    default_failure, fails_beside_repeats, given_to, unreported_repeats, unvalued_when_given,
 };
-pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
-    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
-    position,
+    OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
 };
 pub(crate) use refusals::{
-    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
+    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places,
 };
-use scalars::{
-    displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
-};
-pub(crate) use scalars::{negated_or_not, ordered};
 pub(crate) use written_out::sequence_element;
 use written_out::{braced, constructed_member, names_fields, sequence, tuple};
 
@@ -429,39 +431,35 @@ impl Constants {
 
 // ---- What a reading gives ----
 
-/// Why a constant has no value for its place.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Fault {
-    /// It is no compile-time constant (GEN-8: "Any other rejects"): it
-    /// reads a local, a parameter, a field, or calls a function.
-    NotConstant,
-    /// It is a value of another type than its place expects (EXPR-5):
-    /// this one, or `null` where the type has no `?` (TYPE-14).
-    Mismatch(Option<Box<Type>>),
-    /// It names a member its enum does not have (TYPE-7): what it names,
-    /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    /// And the name alone, where it is one.
-    NoMember(String, Option<String>),
-    /// It is `.member` where no enum is expected (TYPE-7: "With no enum
-    /// type expected, `.member` rejects").
-    NoEnum,
-    /// NUM-12: an integer division has a floating-only zero policy.
-    /// The location is the operator symbol (GEN-5).
-    IntegerZeroPolicy(Location),
-    /// A member of a written set, or a key of a written dictionary, is
-    /// the same constant as one before it (EXPR-9).
-    Duplicate {
-        kind: Keyed,
-        first: Location,
-        again: Location,
-    },
-    /// Something in it has been reported already: a name nothing binds,
-    /// a literal the lexer rejected, a constant in a cycle (ERR-9).
-    Reported,
-    /// It is a module's constant whose evaluation fails ([`fails`]),
-    /// which is reported where it is declared (`constant.failure`) and
-    /// says nothing more where it is read (ERR-9).
-    Failed,
+/// Why the constant written at `used` of `owner`, which is not
+/// [`worked_out`], is no compile-time constant, for a report.
+pub(crate) fn unknown_reason(
+    program: &Program,
+    used: (OwnerId, Use),
+    constants: &Constants,
+) -> &'static str {
+    if constants.reads_left_out(program, used) {
+        LEFT_OUT
+    } else {
+        "this compiler does not work out its value"
+    }
+}
+
+impl Refused {
+    /// Why the constant read at `used`, which is not [`worked_out`], is
+    /// refused. `failed` says whether evaluating it fails.
+    pub(crate) fn unvalued(
+        program: &Program,
+        used: (OwnerId, Use),
+        failed: bool,
+        constants: &Constants,
+    ) -> Self {
+        if failed {
+            Refused::Fails
+        } else {
+            Refused::NoConstant(unknown_reason(program, used, constants))
+        }
+    }
 }
 
 /// A constant as it was read, before it is held to its place's type.
@@ -513,35 +511,6 @@ enum Open {
     /// declaration holds as they read until EXPR-9 leaves brackets to
     /// lists (#4064).
     Brackets,
-}
-
-/// TYPE-14: after substitution a lifted nullable may turn out to be
-/// absent. Only a nullable held whole can have a null inside the box.
-pub(crate) fn box_value(ty: Box<Type>, value: ConstantValue, lifted: bool) -> ConstantValue {
-    if *ty == Type::Scalar(Scalar::Any)
-        || matches!(
-            value,
-            ConstantValue::Unknown
-                | ConstantValue::Unevaluated
-                | ConstantValue::Boxed(..)
-                | ConstantValue::BoxRead(..)
-        )
-        || matches!(value, ConstantValue::Null) && !matches!(*ty, Type::Nullable(_))
-    {
-        return value;
-    }
-    // TYPE-14: only an unresolved lift can still yield an absent box.
-    // A substitution can supply a known literal or a non-nullable name.
-    let lifted = lifted
-        && match &value {
-            ConstantValue::Named { nullable, .. } => *nullable,
-            ConstantValue::Entry(_, _, source) | ConstantValue::Field(_, _, source) => {
-                source.nullable
-            }
-            ConstantValue::Parameter { .. } | ConstantValue::Choice(..) => true,
-            _ => false,
-        };
-    ConstantValue::Boxed(ty, Box::new(value), lifted)
 }
 
 impl Typed {
@@ -750,163 +719,6 @@ impl Fault {
             Fault::Duplicate { kind, first, again } => return Some(kind.report(*first, *again)),
             Fault::NotConstant | Fault::Reported | Fault::Failed => return None,
         })
-    }
-}
-
-/// What EXPR-9 lets no two entries of a written collection share.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Keyed {
-    /// A member of a set.
-    Member,
-    /// A key of a dictionary.
-    Key,
-}
-
-impl Keyed {
-    /// The report of a repeated member or key at `again`, the first one
-    /// written at `first` (EXPR-9).
-    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
-        let (code, message) = match self {
-            Self::Member => (
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
-            Self::Key => (
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-        };
-        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
-            .with_related(first, "first written here")
-    }
-
-    /// What no two of the collection are the same in: the whole of a
-    /// member, and the key of an entry, a tuple of its key and its value.
-    fn of(self, part: &ConstantValue) -> &ConstantValue {
-        match (self, part) {
-            (Self::Key, ConstantValue::Tuple(sides)) => sides.first().unwrap_or(part),
-            _ => part,
-        }
-    }
-
-    /// The first of `parts` that repeats one before it, after that one.
-    fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
-        self.repeats(parts, origins).next()
-    }
-
-    /// Each of `parts` that repeats one before it, after the first such one.
-    fn repeats(
-        self,
-        parts: &[ConstantValue],
-        origins: &[EntryOrigin],
-    ) -> impl Iterator<Item = (usize, usize)> {
-        let mut written = Written::default();
-        // EXPR-9: only written constants can conflict. A local entry
-        // between two constants does not hide their duplicate.
-        parts
-            .iter()
-            .enumerate()
-            .filter(move |(i, _)| origins.get(*i).is_none_or(|origin| !origin.local))
-            .filter_map(move |(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
-    }
-
-    /// Recheck after fitting or substitution, when more keys may be known.
-    fn told_apart(
-        self,
-        parts: Vec<ConstantValue>,
-        written: Vec<EntryOrigin>,
-        of: Option<&Type>,
-    ) -> ConstantValue {
-        if self.repeated(&parts, &written).is_some() {
-            return ConstantValue::Unevaluated;
-        }
-        self.collection(parts, written, of)
-    }
-
-    /// The collection of `parts`, each paired with its origin in
-    /// `written`. The element type identifies even an empty string set.
-    fn collection(
-        self,
-        parts: Vec<ConstantValue>,
-        written: Vec<EntryOrigin>,
-        of: Option<&Type>,
-    ) -> ConstantValue {
-        // EXPR-2, ERR-9, GEN-7l: retain every pending evaluation,
-        // even when a later key already shadows it. Substitution and
-        // late field reads come back here with the resolved entries.
-        let (parts, written) = if written.iter().any(|origin| origin.local)
-            && parts.len() == written.len()
-            && !parts.iter().any(ConstantValue::evaluation_pending)
-        {
-            // EXPR-9: the stored order is canonical. Visit the last
-            // written entry first to keep its value for each key.
-            let mut entries: Vec<_> = parts.into_iter().zip(written).collect();
-            entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.at.span.start));
-            let mut seen = Written::default();
-            entries
-                .into_iter()
-                .filter(|(part, _)| seen.repeats(None, self.of(part), ()).is_none())
-                .unzip()
-        } else {
-            (parts, written)
-        };
-        match self {
-            Self::Key => ConstantValue::dictionary_with_origins(parts, written),
-            Self::Member if parts.is_empty() && of == Some(&Type::Scalar(Scalar::Str)) => {
-                ConstantValue::StringSet(BTreeSet::new())
-            }
-            Self::Member => ConstantValue::set_with_origins(parts, written),
-        }
-    }
-}
-
-/// The members or keys of one written collection read so far, and where
-/// each is first written (EXPR-9, EXPR-22): its place in the source, or
-/// among them.
-pub(crate) struct Written<At> {
-    /// By the type before fitting, if needed, and the constant's text ([`ConstantValue::key`]).
-    known: HashMap<(Option<String>, String), At>,
-    /// Those that name a generic parameter, which have no text.
-    symbolic: Vec<(Option<String>, ConstantValue, At)>,
-}
-
-impl<At> Default for Written<At> {
-    fn default() -> Self {
-        Self {
-            known: HashMap::new(),
-            symbolic: Vec::new(),
-        }
-    }
-}
-
-impl<At: Copy> Written<At> {
-    /// Adds `value`, written at `at`: where the same constant was first
-    /// written, if it was. Until fitting, keep distinct source types
-    /// apart. After fitting the value includes its box type (TYPE-8).
-    pub(crate) fn repeats(
-        &mut self,
-        contained: Option<String>,
-        value: &ConstantValue,
-        at: At,
-    ) -> Option<At> {
-        if let Some(key) = value.key() {
-            return match self.known.entry((contained, key)) {
-                Entry::Occupied(entry) => Some(*entry.get()),
-                Entry::Vacant(entry) => {
-                    entry.insert(at);
-                    None
-                }
-            };
-        }
-        let mut symbolic = self.symbolic.iter();
-        let first = symbolic
-            .find(|(ty, old, _)| *ty == contained && old.same(value) == Some(true))
-            .map(|(_, _, first)| *first);
-        // One not even known to equal itself can repeat nothing.
-        if first.is_none() && value.same(value) == Some(true) {
-            self.symbolic.push((contained, value.clone(), at));
-        }
-        first
     }
 }
 
@@ -1642,14 +1454,6 @@ fn is_float(ty: &Type) -> bool {
     matches!(ty, Type::Scalar(Scalar::F64))
 }
 
-/// `ty` under any `?`.
-pub(crate) fn non_null(ty: &Type) -> &Type {
-    match ty {
-        Type::Nullable(inner) => non_null(inner),
-        other => other,
-    }
-}
-
 /// TYPE-3, TYPE-14: a struct or its nullable form. Inheritance applies
 /// at this boundary, never inside a collection's element type.
 pub(crate) fn struct_place(ty: &Type) -> bool {
@@ -2021,27 +1825,6 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
     }
 }
 
-/// A constant as the literal it is.
-#[ext(ConstantLiterals)]
-impl ConstantValue {
-    /// The literal this constant is, where it is one: what the stages
-    /// after the analyser write for a generic value parameter's value.
-    pub(crate) fn literal(&self) -> Option<Value> {
-        Some(match self {
-            ConstantValue::Type(ty) => Value::Type(ty.clone()),
-            ConstantValue::Int(value) => Value::Int(*value),
-            ConstantValue::Float(value) => Value::Float(*value),
-            ConstantValue::Bool(value) => Value::Bool(*value),
-            ConstantValue::Str(value) => Value::Str(value.clone()),
-            ConstantValue::Null => Value::Null,
-            ConstantValue::Duration(value) => Value::Duration(*value),
-            ConstantValue::Tenor(value) => Value::Tenor(*value),
-            ConstantValue::Temporal(value) => Value::Temporal(value.clone()),
-            _ => return None,
-        })
-    }
-}
-
 /// A literal as a constant. An integer literal takes the type its place
 /// expects where that is an `f64` (EXPR-5), and is otherwise an `i64`
 /// that may yet become one.
@@ -2381,7 +2164,8 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         // What it names is known, or is in a cycle with it.
         #[cfg(test)]
         EVALUATED.with_borrow_mut(|all| all.push((top, constants.left_out.borrow().view())));
-        let read = computed::by_name(scope, || constant_expression(scope, top));
+        let read = typed_value(scope, top)
+            .unwrap_or_else(|| computed::by_name(scope, || constant_expression(scope, top)));
         worked.known.borrow_mut().insert(top, read);
         constants
             .following
@@ -2396,6 +2180,282 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         .get(&key)
         .cloned()
         .unwrap_or(Err(Fault::Reported))
+}
+
+/// UNIT-13: the constant `key` with the value that its typed expression came
+/// to, where the pipeline has asked for that ([`open_constants`]).
+fn typed_value(scope: &Scope, key: (usize, usize)) -> Option<Result<Typed, Fault>> {
+    let value = scope.program.constant_values.get(&key)?;
+    let owner = scope.program.modules[key.0].declarations[key.1].owner?;
+    let body = body_of(scope.program, owner)?;
+    let ty = declared_constant_type(key, (owner, body), scope);
+    Some(Ok(Typed::of(value.clone(), ty)))
+}
+
+/// UNIT-13: the module constants that this reader gives no value, as it does
+/// not follow what computes them: a loop, a generic function, a native one.
+/// Their typed expressions can still tell it
+/// ([`Program::constant_values`]). One that leaves an offset to the run is
+/// none of them (LEX-12), nor is one held by its name for what its type
+/// holds ([`held_by_value`]).
+pub(crate) fn open_constants(program: &Program) -> Vec<(usize, usize)> {
+    let constants = Constants::default();
+    let mut open = Vec::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declared) in module.declarations.iter().enumerate() {
+            if !matches!(module.details.get(position), Some(Detail::Constant(ty)) if held_by_value(ty))
+            {
+                continue;
+            }
+            constants.see(crate::TestCandidateScope::of(
+                program,
+                module,
+                declared.test_only,
+            ));
+            let scope = Scope {
+                program,
+                file: module.files[declared.file].file,
+                parameter: &|_| None,
+                arguments: &[],
+                type_packs: &[],
+                present: &[],
+                constants: &constants,
+            };
+            let id = (index, position);
+            let unvalued = module_constant(&scope, id).is_ok_and(|read| {
+                !read.needs_offset
+                    && !has_offset_left_out(&read.value)
+                    && (matches!(
+                        &read.value,
+                        ConstantValue::Named {
+                            module,
+                            declaration,
+                            ..
+                        } if (*module, *declaration) == id
+                    ) || has_unevaluated(&read.value))
+            });
+            if unvalued {
+                open.push(id);
+            }
+        }
+    }
+    open
+}
+
+/// LEX-12: whether any part of `value` leaves out a `zoned_datetime` offset.
+fn has_offset_left_out(value: &ConstantValue) -> bool {
+    contains_part(value, &|_| false, &|part| {
+        matches!(
+            part,
+            ConstantValue::Named {
+                offset_left_out: true,
+                ..
+            }
+        ) || matches!(part, ConstantValue::Temporal(parts) if parts.leaves_out_offset())
+    })
+}
+
+/// Whether any part of `value` is [`ConstantValue::Unevaluated`].
+fn has_unevaluated(value: &ConstantValue) -> bool {
+    contains_part(value, &|_| false, &|part| {
+        matches!(part, ConstantValue::Unevaluated)
+    })
+}
+
+/// UNIT-13: what to say beside two types that differ where one of `types` holds
+/// a constant by its name for want of its value: the two may be one type.
+/// Excludes constants whose offset comes from the run's provider (LEX-12) and
+/// mismatches that differ structurally regardless of the constant's value.
+pub(crate) fn unvalued_note(program: &Program, types: [&Type; 2]) -> Option<String> {
+    let name = differ_in_unvalued(program, types[0], types[1]).ok()??;
+    Some(format!(
+        "this compiler does not work out the value of `{name}`, which is held by its name"
+    ))
+}
+
+/// Structural comparison of `actual` against `expected`: `Err(())` when they
+/// cannot match regardless of any unvalued constant, `Ok(Some(name))` when they
+/// match structurally and differ at a constant position holding an unvalued
+/// `held_by_value` constant `name`, and `Ok(None)` otherwise.
+fn differ_in_unvalued(
+    program: &Program,
+    actual: &Type,
+    expected: &Type,
+) -> Result<Option<String>, ()> {
+    if actual == expected {
+        return Ok(None);
+    }
+    if let Type::Nullable(inner) = expected
+        && !matches!(actual, Type::Nullable(_))
+    {
+        return differ_in_unvalued(program, actual, inner);
+    }
+    let combine = |a: Result<Option<String>, ()>, b: Result<Option<String>, ()>| Ok(a?.or(b?));
+    match (actual, expected) {
+        (Type::Nullable(a), Type::Nullable(b))
+        | (Type::Set(a), Type::Set(b))
+        | (Type::Endpoint(a), Type::Endpoint(b))
+        | (Type::Atomic(a), Type::Atomic(b))
+        | (Type::Delta(a), Type::Delta(b))
+        | (Type::StripNull(a), Type::StripNull(b)) => differ_in_unvalued(program, a, b),
+        (Type::Keyed(a, ka), Type::Keyed(b, kb)) if ka == kb => differ_in_unvalued(program, a, b),
+        (Type::Trace { cell: a, style: sa }, Type::Trace { cell: b, style: sb }) if sa == sb => {
+            differ_in_unvalued(program, a, b)
+        }
+        (Type::Dict { key: ka, value: va }, Type::Dict { key: kb, value: vb }) => combine(
+            differ_in_unvalued(program, ka, kb),
+            differ_in_unvalued(program, va, vb),
+        ),
+        (
+            Type::Result {
+                value: va,
+                error: ea,
+            },
+            Type::Result {
+                value: vb,
+                error: eb,
+            },
+        ) => combine(
+            differ_in_unvalued(program, va, vb),
+            differ_in_unvalued(program, ea, eb),
+        ),
+        (
+            Type::List {
+                element: a,
+                size: sa,
+            },
+            Type::List {
+                element: b,
+                size: sb,
+            },
+        ) => {
+            let elem = differ_in_unvalued(program, a, b)?;
+            let size = match (sa, sb) {
+                (Some(a), Some(b)) => differ_constant(program, &a.value, &b.value)?,
+                (None, None) | (Some(_), None) => None,
+                (None, Some(_)) => return Err(()),
+            };
+            Ok(elem.or(size))
+        }
+        (
+            Type::RollingWindow {
+                value: a,
+                maximum: ma,
+                minimum: na,
+            },
+            Type::RollingWindow {
+                value: b,
+                maximum: mb,
+                minimum: nb,
+            },
+        ) => {
+            let val = differ_in_unvalued(program, a, b)?;
+            let max = differ_constant(program, &ma.value, &mb.value)?;
+            let min = differ_constant(
+                program,
+                &na.as_ref().unwrap_or(ma).value,
+                &nb.as_ref().unwrap_or(mb).value,
+            )?;
+            Ok(val.or(max).or(min))
+        }
+        (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
+            a.iter().zip(b).try_fold(None, |found, (a, b)| {
+                combine(Ok(found), differ_in_unvalued(program, a, b))
+            })
+        }
+        (
+            Type::Named {
+                module: ma,
+                declaration: da,
+                arguments: aa,
+                ..
+            },
+            Type::Named {
+                module: mb,
+                declaration: db,
+                arguments: ab,
+                ..
+            },
+        ) if ma == mb && da == db && aa.len() == ab.len() => {
+            aa.iter().zip(ab).try_fold(None, |found, (a, b)| {
+                let next = match (a, b) {
+                    (Argument::Type(a), Argument::Type(b)) => differ_in_unvalued(program, a, b),
+                    (Argument::Constant(a), Argument::Constant(b)) => {
+                        differ_constant(program, &a.value, &b.value)
+                    }
+                    (Argument::NoResult, Argument::NoResult) => Ok(None),
+                    _ => Err(()),
+                };
+                combine(Ok(found), next)
+            })
+        }
+        (
+            Type::PackMember {
+                pack: pa,
+                key: ka,
+                by_position: ba,
+                ..
+            },
+            Type::PackMember {
+                pack: pb,
+                key: kb,
+                by_position: bb,
+                ..
+            },
+        ) if pa == pb && ba == bb => differ_constant(program, &ka.value, &kb.value),
+        _ => Err(()),
+    }
+}
+
+/// Compare two constant arguments for [`differ_in_unvalued`].
+fn differ_constant(
+    program: &Program,
+    a: &ConstantValue,
+    b: &ConstantValue,
+) -> Result<Option<String>, ()> {
+    match a.same(b) {
+        Some(true) => Ok(None),
+        Some(false) => Err(()),
+        None => Ok(unvalued_in_constant(program, a).or_else(|| unvalued_in_constant(program, b))),
+    }
+}
+
+/// The name of an unvalued `held_by_value` module constant inside `value`,
+/// excluding constants whose offset is left to the run (LEX-12).
+fn unvalued_in_constant(program: &Program, value: &ConstantValue) -> Option<String> {
+    let found = RefCell::new(None);
+    contains_part(value, &|_| false, &|part| {
+        let ConstantValue::Named {
+            module,
+            declaration,
+            offset_left_out: false,
+            ..
+        } = part
+        else {
+            return false;
+        };
+        let unit = &program.modules[*module];
+        let by_value = matches!(unit.details.get(*declaration), Some(Detail::Constant(ty)) if held_by_value(ty));
+        if by_value {
+            found.replace(Some(unit.declarations[*declaration].name.clone()));
+        }
+        by_value
+    });
+    found.into_inner()
+}
+
+/// Whether a constant of the type `ty` is held by its value. A struct, a box
+/// and a `bytes` are held by the name of the constant that has one.
+fn held_by_value(ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Bytes | Scalar::Any),
+        Type::Named { kind, .. } => matches!(kind, NamedKind::Enum),
+        Type::Nullable(of) | Type::Set(of) => held_by_value(of),
+        Type::List { element, .. } => held_by_value(element),
+        Type::Tuple(elements) => elements.iter().all(held_by_value),
+        Type::Dict { key, value } => held_by_value(key) && held_by_value(value),
+        _ => false,
+    }
 }
 
 /// True where evaluating the constant `key` fails ([`fails`]): UNIT-13,
@@ -2739,24 +2799,12 @@ fn constant_expression(
     // A call of a value function is held as the constant it is: the
     // same as itself, and not known beside any other.
     let named = |ty: Option<Type>, evaluated: Option<bool>| {
-        // CTRL-10, LEX-12: do not rescan skipped arms after evaluation.
-        let offset_left_out = evaluated.unwrap_or_else(|| {
-            expression.is_some_and(|expression| {
-                scope.constants.reads_left_out(program, (owner, expression))
-            })
-        });
-        let key = (module, declaration);
-        scope.constants.left_out.borrow().keep(key, offset_left_out);
-        Typed::of(
-            ConstantValue::Named {
-                module,
-                declaration,
-                offset_left_out,
-                shape: None,
-                nullable: matches!(ty, Some(Type::Nullable(_))),
-                alias: None,
-            },
+        named_constant(
+            scope,
+            (module, declaration),
+            (owner, expression),
             ty,
+            evaluated,
         )
     };
     let inner = Scope {
@@ -2873,6 +2921,41 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// UNIT-13, CTRL-10, LEX-12: builds a named reference to a module constant and
+/// records whether its expression leaves out a zoned datetime offset.
+fn named_constant(
+    scope: &Scope,
+    (module, declaration): (usize, usize),
+    (owner, expression): (OwnerId, Option<Use>),
+    ty: Option<Type>,
+    evaluated: Option<bool>,
+) -> Typed {
+    // CTRL-10, LEX-12: do not rescan skipped arms after evaluation.
+    let offset_left_out = evaluated.unwrap_or_else(|| {
+        expression.is_some_and(|expression| {
+            scope
+                .constants
+                .reads_left_out(scope.program, (owner, expression))
+        })
+    });
+    scope
+        .constants
+        .left_out
+        .borrow()
+        .keep((module, declaration), offset_left_out);
+    Typed::of(
+        ConstantValue::Named {
+            module,
+            declaration,
+            offset_left_out,
+            shape: None,
+            nullable: matches!(ty, Some(Type::Nullable(_))),
+            alias: None,
+        },
+        ty,
+    )
 }
 
 /// TYPE-3, TYPE-5: whether a constant of the type `ty` holds a struct whose
@@ -2994,79 +3077,6 @@ fn source_text(program: &Program, at: At) -> String {
             |text| text.trim().to_string(),
         )
 }
-/// The ordinary type a constant is a value of, where its form says it
-/// (GEN-13: `type(N)` of a value parameter). `None` for a constant whose
-/// type its value does not settle: a list or a tuple holds elements of
-/// no one declared type here, and one not worked out has none yet.
-pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<Type> {
-    Some(match value {
-        ConstantValue::Boxed(..) | ConstantValue::BoxRead(true, _) => Type::Scalar(Scalar::Any),
-        ConstantValue::BoxRead(false, _) => Type::Nullable(Box::new(Type::Scalar(Scalar::Any))),
-        ConstantValue::Int(_) => Type::Scalar(Scalar::I64),
-        ConstantValue::Float(_) => Type::Scalar(Scalar::F64),
-        ConstantValue::Bool(_) => Type::Scalar(Scalar::Bool),
-        ConstantValue::Str(_) => Type::Scalar(Scalar::Str),
-        ConstantValue::Duration(_) => Type::Scalar(Scalar::Duration),
-        ConstantValue::Tenor(_) => Type::Scalar(Scalar::Tenor),
-        ConstantValue::Temporal(parts) => Type::Scalar(temporal_type(parts)),
-        ConstantValue::Member(MemberOf {
-            of: Some(EnumOf { declared, .. }),
-            ..
-        }) => return Some(enum_type(program, *declared)),
-        _ => return None,
-    })
-}
-
-/// GEN-13b, EXPR-5: the type a generic value parameter written without one
-/// is of where a call gives it `value`: [`ordinary_type`], and that of a
-/// list of one type of element, of a tuple, of a `Type`, and of a module's
-/// constant. `None` where the constant does not say.
-pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
-    let of = |value| given_type(program, value);
-    Some(match value {
-        ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
-        ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
-        ConstantValue::Struct(ty, _) => (**ty).clone(),
-        ConstantValue::Tuple(values) => Type::Tuple(values.iter().map(of).collect::<Option<_>>()?),
-        ConstantValue::List(values) => Type::list(shared_type(values.iter().map(of))?, None),
-        ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
-        ConstantValue::Set(values, _) => Type::Set(Box::new(shared_type(values.iter().map(of))?)),
-        ConstantValue::Dict(_, _) => Type::Dict {
-            key: Box::new(shared_type(value.entries().map(|entry| of(entry.0)))?),
-            value: Box::new(shared_type(value.entries().map(|entry| of(entry.1)))?),
-        },
-        ConstantValue::Octets { .. } => Type::Scalar(Scalar::Bytes),
-        ConstantValue::Named {
-            module,
-            declaration,
-            ..
-        } => match program.modules[*module].details.get(*declaration)? {
-            Detail::Constant(ty) => ty.clone(),
-            _ => return None,
-        },
-        _ => return ordinary_type(program, value),
-    })
-}
-
-/// The one type that all of `types` are. `None` for no types.
-fn shared_type(mut types: impl Iterator<Item = Option<Type>>) -> Option<Type> {
-    let first = types.next()??;
-    (types.all(|ty| ty.as_ref() == Some(&first))).then_some(first)
-}
-
-/// The enum declared as `declaration` of `module`, as a type.
-pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
-    Type::Named {
-        widths: None,
-        name: program.modules[module].declarations[declaration]
-            .name
-            .clone(),
-        module,
-        declaration,
-        arguments: Vec::new(),
-        kind: NamedKind::Enum,
-    }
-}
 
 /// The members of an enum: each name and number. `None` before the
 /// enum's members are read.
@@ -3088,14 +3098,6 @@ fn enum_of(program: &Program, (module, declaration): (usize, usize)) -> EnumOf {
         declared: (module, declaration),
         written: unit.qualified_declaration_name(&declared.name, declared.test_owner),
     }
-}
-
-/// The member `name` of the enum `of`, as a constant.
-fn member_of(of: EnumOf, name: &str) -> ConstantValue {
-    ConstantValue::Member(MemberOf {
-        of: Some(of),
-        name: name.to_string(),
-    })
 }
 
 /// Every member of the enum `of`, as constants. `None` before they are read.
@@ -3779,7 +3781,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
 /// GEN-7: two of a type parameter itself are held so too, but for `<=>`. An
 /// instance may give them a collection, and the values of an empty one do not
 /// say what it is a collection of. One that is none is then held as a scalar
-/// is ([`whole_operand`]).
+/// is ([`crate::constant_values::whole_operand`]).
 fn operand_types(
     operator: BinaryOperator,
     left: &Typed,
@@ -3902,41 +3904,6 @@ pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
             ConstantValue::Tuple(vec![ConstantValue::Int(0), ConstantValue::List(entries)])
         }
         _ => ConstantValue::Bool(false),
-    }
-}
-
-/// The entry list of a literal dictionary's [`literal_shape`], or `None` when
-/// `shape` is not a literal dictionary.
-pub(super) fn dict_shape_entries(shape: Option<&ConstantValue>) -> Option<&[ConstantValue]> {
-    match shape {
-        Some(ConstantValue::Tuple(parts)) => match parts.as_slice() {
-            [ConstantValue::Int(0), ConstantValue::List(entries)] => Some(entries.as_slice()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The key and value shapes stored in a literal dictionary's [`literal_shape`]
-/// for the entry at `at` with key `key`.
-pub(super) fn dict_entry_shapes<'a>(
-    entries: &'a [ConstantValue],
-    at: usize,
-    key: &ConstantValue,
-) -> (Option<&'a ConstantValue>, Option<&'a ConstantValue>) {
-    let entry = entries
-        .iter()
-        .find(|entry| {
-            matches!(
-                entry,
-                ConstantValue::Tuple(triple)
-                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
-            )
-        })
-        .or_else(|| entries.get(at));
-    match entry {
-        Some(ConstantValue::Tuple(triple)) => (triple.get(1), triple.get(2)),
-        _ => (None, None),
     }
 }
 
@@ -4074,24 +4041,6 @@ fn of_parameter(ty: &Type) -> bool {
     )
 }
 
-/// GEN-7, OPS-12: `operand` as it is held once an instance has given its type.
-/// One of a type parameter that is then a scalar, an enum or a `Type` is held
-/// as an operand written of that type is ([`waits_for_selection`]). Any other
-/// value is unchanged.
-fn whole_operand(operand: ConstantValue) -> ConstantValue {
-    let whole = |ty: &Type| match ty {
-        Type::Scalar(_) | Type::TypeValue => true,
-        Type::Named { kind, .. } => *kind != NamedKind::Struct,
-        _ => false,
-    };
-    if let Some((ty, value, tests, _)) = held_operand(&operand)
-        && whole(non_null(ty))
-    {
-        return value.clone().compared_operand(tests);
-    }
-    operand
-}
-
 /// Whether only the type `ty` tells what compares two values of it: it is or
 /// holds an abstract struct (TYPE-3), or a candidate that a program `declared`
 /// may take a collection or a part of one. `whole` is the operand itself: one
@@ -4132,38 +4081,6 @@ pub(super) fn with_operand_type(ty: Type, read: &Typed, tests: Option<usize>) ->
     with_type(ty, read.value.clone(), tests, shape)
 }
 
-/// An operand of a held comparison with its declared type: `[type, (value,)]`.
-/// No list of a program is one: its elements are of one type, and none has both
-/// a `Type` and a tuple as its values. A `null` beside a `Type` is a
-/// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
-/// Parameters in both are given their arguments as in any other list.
-/// TST-1: where a test of the module at `tests` wrote it, that is beside the
-/// value, `[type, (value, module)]`: an instance settles a type far from the
-/// declaration that wrote it ([`settled_in_type`]).
-/// EXPR-5, TYPE-14: for an open collection, an optional third tuple entry holds
-/// its [`literal_shape`] (`[type, (value, module_or_null, shape)]`).
-fn with_type(
-    ty: Type,
-    value: ConstantValue,
-    tests: Option<usize>,
-    shape: Option<ConstantValue>,
-) -> ConstantValue {
-    let mut held = vec![value];
-    if tests.is_some() || shape.is_some() {
-        held.push(match tests.and_then(|module| i64::try_from(module).ok()) {
-            Some(module) => ConstantValue::Int(module),
-            None => ConstantValue::Null,
-        });
-        if let Some(shape) = shape {
-            held.push(shape);
-        }
-    }
-    ConstantValue::List(vec![
-        ConstantValue::Type(Box::new(ty)),
-        ConstantValue::Tuple(held),
-    ])
-}
-
 /// TST-1: the position of the module of `owner` where that is a test's
 /// statements or what a test declares. `None` for the module's own code.
 fn tests_of(program: &Program, owner: OwnerId) -> Option<usize> {
@@ -4185,36 +4102,6 @@ fn written_by_module(program: &Program, owner: OwnerId) -> bool {
                 .any(|declared| declared.owner == Some(owner) && !declared.test_only)
     })
 }
-
-/// The declared type and the value of an operand that [`with_type`] made.
-fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
-    held_operand(operand).map(|(ty, value, _, _)| (ty, value))
-}
-
-/// The declared type, value, declaring test module, and optional literal shape
-/// of an operand that [`with_type`] made.
-fn held_operand(
-    operand: &ConstantValue,
-) -> Option<(&Type, &ConstantValue, Option<usize>, Option<&ConstantValue>)> {
-    let ConstantValue::List(parts) = operand else {
-        return None;
-    };
-    let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
-        return None;
-    };
-    match held.as_slice() {
-        [value] => Some((ty, value, None, None)),
-        [value, ConstantValue::Int(module)] => {
-            Some((ty, value, usize::try_from(*module).ok(), None))
-        }
-        [value, ConstantValue::Int(module), shape] => {
-            Some((ty, value, usize::try_from(*module).ok(), Some(shape)))
-        }
-        [value, ConstantValue::Null, shape] => Some((ty, value, None, Some(shape))),
-        _ => None,
-    }
-}
-
 /// `read`, an operation that core's operators do not take. A candidate that a
 /// program declares gives it the type `declared` (OPS-12). It is `mistyped`
 /// where an operand is, and where no candidate is known and no later check of
@@ -4319,15 +4206,6 @@ fn declared_for(
     )
 }
 
-/// EXPR-6: whether `left`, the left operand of an `&&` or `||`, may come to a
-/// value that skips the right one.
-fn awaits_left(left: &ConstantValue) -> bool {
-    !matches!(
-        left,
-        ConstantValue::Bool(_) | ConstantValue::Unevaluated | ConstantValue::Unknown
-    )
-}
-
 /// Fold two checked operands, retaining the literal widening options
 /// (EXPR-5) and any required-constant failure (ERR-9).
 fn fold_binary(operator: BinaryOperator, left: Typed, right: Typed) -> Typed {
@@ -4400,49 +4278,6 @@ fn fold_binary(operator: BinaryOperator, left: Typed, right: Typed) -> Typed {
         mistyped: left.mistyped || right.mistyped,
         alias: None,
     }
-}
-
-/// True where `left op right` of these values has no value because it
-/// fails when it is evaluated, and not because this reader does not
-/// work it out: an `i64` result outside the `i64`s (NUM-2: "An
-/// unrepresentable i64 result produces an HGL error"), a zero divisor
-/// of two `i64`, two durations or a duration by a number under the
-/// default `.fail` (NUM-12), a duration outside its range or scaled by
-/// a NaN or an infinity, a date displacement outside the civil range
-/// (OPS-10), and a tenor sum of two forms (TEN-2).
-pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
-    use BinaryOperator as Op;
-    use ConstantValue as V;
-    // OPS-1: reject negative repetition without allocating the product.
-    if let (Op::Multiply, V::Str(_), V::Int(count)) | (Op::Multiply, V::Int(count), V::Str(_)) =
-        (operator, left, right)
-    {
-        return *count < 0;
-    }
-    if let (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(_))
-    | (Op::Add, V::Duration(_), V::Temporal(date)) = (operator, left, right)
-    {
-        return temporal_type(date) == Scalar::Date;
-    }
-    matches!(
-        (operator, left, right),
-        (
-            Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo,
-            V::Int(_),
-            V::Int(_)
-        ) | (
-            Op::Add | Op::Subtract | Op::FloorDivide | Op::Modulo,
-            V::Duration(_),
-            V::Duration(_)
-        ) | (
-            Op::Multiply | Op::Divide,
-            V::Duration(_),
-            V::Int(_) | V::Float(_)
-        ) | (Op::Multiply, V::Int(_) | V::Float(_), V::Duration(_))
-            | (Op::Add | Op::Subtract, V::Tenor(_), V::Tenor(_))
-            | (Op::Multiply, V::Tenor(_), V::Int(_))
-            | (Op::Multiply, V::Int(_), V::Tenor(_))
-    )
 }
 
 /// The type of `left op right`, from its operands' (OPS-1, NUM-1,
@@ -4575,426 +4410,12 @@ pub(crate) fn binary_type(
     Some(Type::Scalar(result))
 }
 
-// A value is symbolic where any part of it is: `[N] == [1]` is
-// worked out once `N` is given its value.
-fn needs_evaluation(value: &ConstantValue) -> bool {
-    use ConstantValue as V;
-    match value {
-        V::BoxRead(..)
-        | V::Compared(..)
-        | V::PackKeyMembership { .. }
-        | V::Choice(..)
-        | V::Parameter { .. }
-        | V::Named { .. }
-        | V::Constructed { .. }
-        | V::Unary(..)
-        | V::Binary(..)
-        | V::Field(..)
-        | V::Entry(..) => true,
-        V::Struct(_, fields) => fields.iter().any(|(_, value)| needs_evaluation(value)),
-        V::Boxed(_, value, _) => needs_evaluation(value),
-        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
-            values.iter().any(needs_evaluation)
-        }
-        _ => false,
-    }
-}
-
-/// GEN-8, ERR-12: forwarding a checked box to an optional parameter
-/// keeps the check. Repeated forwards need just one read in the key.
-pub(crate) fn box_read(required: bool, value: ConstantValue) -> ConstantValue {
-    if let ConstantValue::BoxRead(previous, source) = value {
-        return ConstantValue::BoxRead(required || previous, source);
-    }
-    if required && matches!(value, ConstantValue::Null) {
-        return ConstantValue::Unevaluated;
-    }
-    // TYPE-8, GEN-5k: lifting a present box and reading it back is
-    // identity, even when the payload itself still needs evaluation.
-    // EXPR-7: an entry or field can have either kind of source.
-    // Use the conversion recorded while its declared type was available.
-    if !value.is_present_box()
-        && needs_evaluation(&value)
-        && (required || !matches!(value, ConstantValue::Boxed(..)))
-    {
-        ConstantValue::BoxRead(required, Box::new(value))
-    } else {
-        value
-    }
-}
-
-/// `left op right`, worked out where it can be: core's own arithmetic
-/// on two constants (NUM-1, NUM-3, OPS-1, TEN-2). One that names a
-/// generic value parameter is held as the expression it is, and worked
-/// out when the parameter is given a value.
-pub(crate) fn combined(
-    operator: BinaryOperator,
-    left: &ConstantValue,
-    right: &ConstantValue,
-) -> ConstantValue {
-    use BinaryOperator as Op;
-    use ConstantValue as V;
-    // EXPR-6: "Boolean connectives short-circuit left to right": the
-    // right operand of `false &&` and of `true ||` is not needed where
-    // it is a parameter or a constant not yet given its value, which
-    // `binary` holds to a `bool`. One not worked out stays so: it may
-    // be an operation of no type (`1 + "a"`) as well as one that fails.
-    match (operator, left, right) {
-        (
-            Op::And,
-            V::Bool(false),
-            V::Parameter { .. } | V::Named { .. } | V::Field(..) | V::Entry(..),
-        ) => {
-            return V::Bool(false);
-        }
-        (
-            Op::Or,
-            V::Bool(true),
-            V::Parameter { .. } | V::Named { .. } | V::Field(..) | V::Entry(..),
-        ) => return V::Bool(true),
-        _ => {}
-    }
-    if matches!(left, V::Unknown) || matches!(right, V::Unknown) {
-        return V::Unknown;
-    }
-    if matches!(left, V::Unevaluated) || matches!(right, V::Unevaluated) {
-        return V::Unevaluated;
-    }
-    // EXPR-6, ERR-9: even a comparison between different payload types
-    // must evaluate both operands. A lifted nullable may also be absent.
-    if needs_evaluation(left) || needs_evaluation(right) {
-        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
-    }
-    // OPS-14: one held with the types of its operands waits for them.
-    if operator.is_comparison() && typed_operand(left).is_some() && typed_operand(right).is_some() {
-        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
-    }
-    // OPS-2: a constructor retains its type, so its comparison must wait
-    // for scoped selection even when all its fields are already known.
-    if operator.is_comparison()
-        && [left, right].into_iter().any(|operand| {
-            computed::copied_parts(operand).any(|part| matches!(part, V::Struct(..)))
-        })
-    {
-        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
-    }
-    // NUM-5: "NaN is neither equal nor close to any value, including
-    // itself", and core's comparisons are false for a NaN operand but
-    // `!=`. A NaN is a constant, UNIT-13: "any two NaNs, `0.0 / 0.0`
-    // among them, are one constant, though `==` holds for no NaN". It is
-    // told here before a number is ordered.
-    let number = |value: &ConstantValue| matches!(value, V::Int(_) | V::Float(_));
-    let nan = |value: &ConstantValue| matches!(value, V::Float(value) if value.is_nan());
-    if matches!(
-        operator,
-        Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
-    ) && number(left)
-        && number(right)
-        && (nan(left) || nan(right))
-    {
-        return V::Bool(operator == Op::NotEqual);
-    }
-    // GEN-5, OPS-12: `<=>` has the value that its selected candidate gives,
-    // which a fold without a scope cannot know ([`scalar_outcome`]).
-    if operator == Op::Compare && (number(left) && number(right) || ordered(left, right).is_some())
-    {
-        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
-    }
-    let worked_out = match (operator, left, right) {
-        // OPS-2: "Numbers compare as the numeric contract says, an
-        // `i64` with an `f64` included", and exactly (NUM-2).
-        (Op::Equal, V::Int(_), V::Float(_)) | (Op::Equal, V::Float(_), V::Int(_)) => {
-            ordered(left, right).map(|order| V::Bool(order.is_eq()))
-        }
-        (Op::NotEqual, V::Int(_), V::Float(_)) | (Op::NotEqual, V::Float(_), V::Int(_)) => {
-            ordered(left, right).map(|order| V::Bool(order.is_ne()))
-        }
-        // OPS-2: "`==` and `!=` compare two values of one type"; two of
-        // two types have no candidate, and are not worked out here.
-        (Op::Equal | Op::NotEqual, _, _) if !one_type(left, right) => None,
-        (Op::Equal, _, _) => left.equals(right).map(V::Bool),
-        (Op::NotEqual, _, _) => left.equals(right).map(|equal| V::Bool(!equal)),
-        (Op::And, V::Bool(left), V::Bool(right)) => Some(V::Bool(*left && *right)),
-        (Op::Or, V::Bool(left), V::Bool(right)) => Some(V::Bool(*left || *right)),
-        (Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual, _, _) => ordered(left, right)
-            .map(|order| {
-                V::Bool(match operator {
-                    Op::Less => order.is_lt(),
-                    Op::LessEqual => order.is_le(),
-                    Op::Greater => order.is_gt(),
-                    _ => order.is_ge(),
-                })
-            }),
-        _ => return constant_arithmetic(operator, left, right),
-    };
-    worked_out.unwrap_or(V::Unevaluated)
-}
-
-/// Fold arithmetic and string concatenation after both operands are known.
-fn constant_arithmetic(
-    operator: BinaryOperator,
-    left: &ConstantValue,
-    right: &ConstantValue,
-) -> ConstantValue {
-    use BinaryOperator as Op;
-    use ConstantValue as V;
-    let worked_out = match (operator, left, right) {
-        // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
-        // i64"; NUM-2: one that does not fit is an error, and no value.
-        // "Integer floor division rounds toward negative infinity;
-        // modulo has the divisor's sign when nonzero." A zero divisor of
-        // two `i64` fails under the default `.fail` (NUM-12). `ok` makes
-        // each fault a `None`: which one it was is not told here.
-        (Op::Add, V::Int(left), V::Int(right)) => rules::add(*left, *right).ok().map(V::Int),
-        (Op::Subtract, V::Int(left), V::Int(right)) => {
-            rules::subtract(*left, *right).ok().map(V::Int)
-        }
-        (Op::Multiply, V::Int(left), V::Int(right)) => {
-            rules::multiply(*left, *right).ok().map(V::Int)
-        }
-        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
-            rules::floor_divide(*left, *right).ok().map(V::Int)
-        }
-        (Op::Modulo, V::Int(left), V::Int(right)) => rules::modulo(*left, *right).ok().map(V::Int),
-        // NUM-3: `/` of numbers is true division, an `f64`, under the
-        // `ieee` zero policy by default: a finite nonzero numerator by a
-        // zero is a signed infinity, and zero by zero a NaN, which is a
-        // constant, the same as any NaN constant (UNIT-13).
-        (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
-        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
-        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::add(*n, *x))
-        }
-        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
-        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
-        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::multiply(*n, *x))
-        }
-        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
-        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
-        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
-            return combined(operator, &V::Float(*whole as f64), right);
-        }
-        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
-            return combined(operator, left, &V::Float(*whole as f64));
-        }
-        // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
-        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right)) => float(match operator {
-            Op::FloorDivide => rules::floor_divide_f64(*left, *right),
-            _ => rules::modulo_f64(*left, *right),
-        }),
-        (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
-        (Op::Subtract, V::Float(left), V::Float(right)) => float(left - right),
-        (Op::Multiply, V::Float(left), V::Float(right)) => float(left * right),
-        (Op::Divide, V::Float(left), V::Float(right)) => float(left / right),
-        // OPS-1: durations add and subtract, and a duration times an
-        // `i64`, in either order, is a duration. OPS-10: one outside the
-        // type's range is an error.
-        (Op::Add, V::Duration(left), V::Duration(right)) => {
-            left.checked_add(*right).map(V::Duration)
-        }
-        (Op::Subtract, V::Duration(left), V::Duration(right)) => {
-            left.checked_sub(*right).map(V::Duration)
-        }
-        (Op::Multiply, V::Duration(left), V::Int(right))
-        | (Op::Multiply, V::Int(right), V::Duration(left)) => {
-            left.checked_mul(*right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Int(right)) => {
-            rounded_quotient(*left, *right).map(V::Duration)
-        }
-        // OPS-1, OPS-10: by an `f64` the same, from the exact value the
-        // `f64` holds. The ratio of two durations is an `f64` (NUM-3),
-        // under the `ieee` zero policy by default (NUM-12).
-        (Op::Multiply, V::Duration(left), V::Float(right))
-        | (Op::Multiply, V::Float(right), V::Duration(left)) => {
-            scaled_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Float(right)) => {
-            divided_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Duration(right)) => float(rules::divide(*left, *right)),
-        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
-        // "the duration left by the floor of their quotient" (OPS-13):
-        // the count of microseconds two `i64` counts give.
-        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
-            return combined(operator, &V::Int(*left), &V::Int(*right));
-        }
-        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
-            match combined(operator, &V::Int(*left), &V::Int(*right)) {
-                V::Int(count) => Some(V::Duration(count)),
-                _ => None,
-            }
-        }
-        // OPS-10: a duration displaces a date from civil midnight.
-        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
-        | (Op::Add, V::Duration(micros), V::Temporal(date))
-            if temporal_type(date) == Scalar::Date =>
-        {
-            displaced_date(date, *micros, operator).map(V::Temporal)
-        }
-        // TEN-2: "A sum, a difference, a negation, and a scaling apply
-        // to each count. The operands of a sum or a difference are of
-        // one form".
-        (Op::Add, V::Tenor(left), V::Tenor(right)) => left.plus(*right).ok().map(V::Tenor),
-        (Op::Subtract, V::Tenor(left), V::Tenor(right)) => left.minus(*right).ok().map(V::Tenor),
-        (Op::Multiply, V::Tenor(tenor), V::Int(factor))
-        | (Op::Multiply, V::Int(factor), V::Tenor(tenor)) => {
-            tenor.times(*factor).ok().map(V::Tenor)
-        }
-        // OPS-1: "`+` | `str` and `str` | `str`".
-        (Op::Add, V::Str(left), V::Str(right)) => Some(V::Str(format!("{left}{right}"))),
-        _ => None,
-    };
-    worked_out.unwrap_or(V::Unevaluated)
-}
-
-/// True when `value` contains a `type(...)` query deferred from `read`
-/// until declaration details, struct fields, and body locals exist (TYPE-18).
-pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
-    contains_query(value, &|value| {
-        matches!(
-            value,
-            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery { .. }
-        )
-    })
-}
-
-/// True when `ty` contains any deferred `type(...)` constant argument (TYPE-18).
-pub(crate) fn type_has_deferred_query(ty: &Type) -> bool {
-    ty.any_part(&|_| false, &|constant| {
-        has_deferred_type_query(&constant.value)
-    })
-}
-
-/// False for a constant expression whose value this compiler does not
-/// work out, or one that holds such: `@2024-01-31 + 1M`. A generic
-/// value parameter is valued where the declaration is called, and an
-/// expression of one with it. A constant of a module is a compile-time
-/// constant (UNIT-13) whatever its expression calls: one whose value is
-/// not worked out here is held by its name (`ConstantValue::Named`), and
-/// what is wrong with its expression is reported where it is declared.
-/// LEX-12: one that reads a `zoned_datetime` with no offset is none.
-pub(crate) fn worked_out(value: &ConstantValue) -> bool {
-    every_part(value, &|part| {
-        !matches!(
-            part,
-            ConstantValue::Named {
-                offset_left_out: true,
-                ..
-            }
-        )
-    })
-}
-
-/// [`worked_out`], or not so only for what reads a `zoned_datetime` with no
-/// offset (LEX-12): a constant's name, or the right operand that [`joined`]
-/// keeps without a value. It has a type all the same, so `&&` and `||` may
-/// skip it (EXPR-6).
-fn worked_out_or_left_out(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Unevaluated => true,
-        ConstantValue::Unary(_, operand) => worked_out_or_left_out(operand),
-        ConstantValue::Binary(_, left, right) => {
-            worked_out_or_left_out(left) && worked_out_or_left_out(right)
-        }
-        _ => every_part(value, &|_| true),
-    }
-}
-
-/// Whether no part of `value` is without a value here, nor one that `holds`
-/// refuses.
-fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    let part = |value: &ConstantValue| every_part(value, holds);
-    match value {
-        ConstantValue::Unevaluated
-        | ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery { .. } => false,
-        ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
-        ConstantValue::Struct(ty, fields) => {
-            !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))
-        }
-        ConstantValue::Type(ty) => !type_has_deferred_query(ty),
-        ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand, _)
-        | ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _, _)
-        | ConstantValue::Octets { read: operand, .. }
-        | ConstantValue::PackKeyMembership { key: operand, .. }
-        | ConstantValue::Constructed { from: operand, .. } => part(operand),
-        ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right, _)
-        | ConstantValue::RangeLength(left, right) => part(left) && part(right),
-        ConstantValue::Choice(parts) => parts.iter().all(part),
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => values.iter().all(part),
-        _ => holds(value),
-    }
-}
-
-/// Whether braces in `untyped`, alone or in a list or a tuple, are not worked
-/// out in `typed`, the same constant read in the type of its place. Brackets
-/// for a set or a dictionary are no braces (#4064): with no type they read as
-/// a list, and braces of strings as a [`ConstantValue::StringSet`].
-pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> bool {
-    match (untyped, typed) {
-        (ConstantValue::Set(..) | ConstantValue::StringSet(_) | ConstantValue::Dict(..), typed) => {
-            !worked_out(typed) && !has_deferred_type_query(typed)
-        }
-        (ConstantValue::List(untyped), ConstantValue::List(typed))
-        | (ConstantValue::Tuple(untyped), ConstantValue::Tuple(typed)) => {
-            (untyped.iter().zip(typed)).any(|(untyped, typed)| braces_lost(untyped, typed))
-        }
-        _ => false,
-    }
-}
-
-/// GEN-8, GEN-18b: a pending law can occur inside a type constant
-/// or any other composite offered for an omitted argument.
-pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
-    contains_query(value, &|part| matches!(part, ConstantValue::Unknown))
-}
-
-/// EXPR-6: the left operand with which `operator`, `&&` or `||`, does not
-/// evaluate its right one. `None` for any other operator.
-pub(crate) fn skipping(operator: BinaryOperator) -> Option<bool> {
-    match operator {
-        BinaryOperator::And => Some(false),
-        BinaryOperator::Or => Some(true),
-        _ => None,
-    }
-}
-
-/// TYPE-7: the name of the one of `members` that an enum constructed from
-/// `from` is: "`Side(1)` is the member whose number is 1, and
-/// `Side("buy")` the member of that exact name". `Some(None)` where it
-/// names no member or the ERR-12 read fails on null, and `None` where
-/// the member is not known.
-fn constructed<'m>(
-    members: &'m [(String, Option<i64>)],
-    from: &ConstantValue,
-) -> Option<Option<&'m str>> {
-    let named = match from {
-        ConstantValue::Int(number) if members.iter().all(|(_, value)| value.is_some()) => {
-            members.iter().find(|(_, value)| *value == Some(*number))
-        }
-        ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
-        ConstantValue::Null => return Some(None),
-        _ => return None,
-    };
-    Some(named.map(|(name, _)| name.as_str()))
-}
-
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
 pub(crate) use parts::{
     fold_struct_argument, held_names, holds_name, holds_struct, inherits, known_struct_argument,
     read_struct_constants,
 };
-
-// ---- Giving parameters values ----
 
 /// The type of a constant, and whether it is known.
 #[ext(ConstantTypes)]
@@ -5021,263 +4442,8 @@ impl ConstantValue {
         &self,
         given: &dyn Fn(Location) -> Option<ConstantValue>,
     ) -> Option<ConstantValue> {
-        fn known(value: &ConstantValue) -> bool {
-            match value {
-                ConstantValue::Int(_)
-                | ConstantValue::Float(_)
-                | ConstantValue::Bool(_)
-                | ConstantValue::Str(_)
-                | ConstantValue::Null
-                | ConstantValue::Duration(_)
-                | ConstantValue::Tenor(_)
-                | ConstantValue::Temporal(_)
-                | ConstantValue::Member(_) => true,
-                ConstantValue::Struct(_, fields) => fields.iter().all(|(_, value)| known(value)),
-                ConstantValue::Boxed(_, value, _) => known(value),
-                ConstantValue::List(items)
-                | ConstantValue::Tuple(items)
-                | ConstantValue::Set(items, _)
-                | ConstantValue::Dict(items, _) => items.iter().all(known),
-                _ => false,
-            }
-        }
-
-        let value = self.substituted(given);
-        known(&value).then_some(value)
+        known_after_substitution(self, given)
     }
 }
-
-/// The set or dictionary of `parts`, once parameters among them are given
-/// values. EXPR-9: one in which two members or keys then are the same
-/// constant has no value ([`given::fails_when_given`]).
-pub(crate) fn distinct(
-    kind: Keyed,
-    parts: Vec<ConstantValue>,
-    written: &[EntryOrigin],
-) -> ConstantValue {
-    kind.told_apart(parts, written.to_vec(), None)
-}
-
-/// EXPR-9: preserve a repeated key or member as a failure until evaluated.
-fn placed_braces(
-    kind: Keyed,
-    parts: Vec<ConstantValue>,
-    written: &[EntryOrigin],
-    held: bool,
-) -> ConstantValue {
-    if held && kind.repeated(&parts, written).is_some() {
-        return computed::failing();
-    }
-    distinct(kind, parts, written)
-}
-/// A constant with arguments in the place of parameters.
-#[ext(ConstantSubstitution)]
-impl ConstantValue {
-    /// The length of `lower..<upper`, as an i64 list size (EXPR-16,
-    /// EXPR-17, TYPE-10), deferring arithmetic on generic bounds.
-    pub(crate) fn range_length(lower: Self, upper: Self) -> ConstantValue {
-        if let (Self::Int(lower), Self::Int(upper)) = (&lower, &upper) {
-            return if upper <= lower {
-                Self::Int(0)
-            } else {
-                rules::subtract(*upper, *lower).map_or(Self::Unevaluated, Self::Int)
-            };
-        }
-        Self::RangeLength(Box::new(lower), Box::new(upper))
-    }
-
-    /// TYPE-10: a fixed extent is nonnegative. When its written value
-    /// is the range's difference, that difference needs no clamping.
-    pub(crate) fn same_extent(&self, other: &Self) -> bool {
-        let Self::RangeLength(lower, upper) = self else {
-            return false;
-        };
-        if matches!(**lower, Self::Int(0)) && upper.same(other) == Some(true) {
-            return true;
-        }
-        Self::Binary(BinaryOperator::Subtract, upper.clone(), lower.clone()).same(other)
-            == Some(true)
-    }
-
-    /// This constant with each generic value parameter `given` gives a
-    /// value put in its place, and what an expression of them then
-    /// comes to worked out: `N + 1` with `N` given `2` is `3`, and
-    /// `[N, 1]` is `[2, 1]`.
-    pub(crate) fn substituted(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-    ) -> ConstantValue {
-        self.substituted_with_types(given, &Clone::clone)
-    }
-
-    /// Evaluate the constant after placing ordinary generic values,
-    /// type descriptors, and pack-key predicates, including those inside
-    /// aggregates.
-    pub(crate) fn substituted_with_types(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
-    ) -> ConstantValue {
-        self.placed(given, descriptor, false)
-    }
-
-    /// [`Self::substituted_with_types`]. Where `held`, an operation that
-    /// fails stays as it is written, with its operands in place: it is the
-    /// right one of an `&&` or `||` whose left is not known yet, and fails
-    /// only where that evaluates it (EXPR-6).
-    pub(crate) fn placed(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
-        held: bool,
-    ) -> ConstantValue {
-        let part = |value: &ConstantValue| value.placed(given, descriptor, held);
-        let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
-
-        match self {
-            ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
-            ConstantValue::Compared(operand, tests) => part(operand).compared_operand(*tests),
-            ConstantValue::Boxed(ty, value, lifted) => {
-                let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
-                    return ConstantValue::Unevaluated;
-                };
-                box_value(ty, part(value), *lifted)
-            }
-            ConstantValue::Struct(ty, fields) => {
-                let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
-                    return ConstantValue::Unevaluated;
-                };
-                ConstantValue::Struct(
-                    ty,
-                    fields
-                        .iter()
-                        .map(|(name, value)| (name.clone(), part(value)))
-                        .collect(),
-                )
-            }
-            ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
-            ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::PackKeyMembership {
-                pack,
-                key,
-                sequence,
-            } => {
-                let key = part(key);
-                let test = match sequence {
-                    Some(positions) => {
-                        ConstantValue::in_positions(*pack, key, (**positions).clone())
-                    }
-                    None => ConstantValue::PackKeyMembership {
-                        pack: *pack,
-                        key: Box::new(key),
-                        sequence: None,
-                    },
-                };
-                match test {
-                    ConstantValue::Bool(_) => test,
-                    test => descriptor(&test),
-                }
-            }
-            ConstantValue::Unary(operator, operand) => {
-                let operand = part(operand);
-                let value = negated_or_not(*operator, &operand);
-                if held && unevaluated(&value) && !unevaluated(&operand) {
-                    return ConstantValue::Unary(*operator, Box::new(operand));
-                }
-                value
-            }
-            ConstantValue::Binary(operator, left, right) => {
-                // TYPE-8, OPS-2: reading an operand drops its mark, so a
-                // comparison still deferred is marked again.
-                let required = self.required_boxes().is_some();
-                let marked = |value: ConstantValue| match required {
-                    true => value.with_required_boxes(),
-                    false => value,
-                };
-                let left = part(left);
-                let mut waits = held;
-                let mut left_out = false;
-                // One not worked out may be of no type, and is not skipped.
-                if let Some(skips) = skipping(*operator)
-                    && worked_out_or_left_out(right)
-                {
-                    match left {
-                        ConstantValue::Bool(value) if value == skips => return left,
-                        ConstantValue::Bool(_) => {}
-                        _ => {
-                            waits = true;
-                            left_out = !worked_out(right);
-                        }
-                    }
-                }
-                let right = right.placed(given, descriptor, waits);
-                let value = combined(*operator, &left, &right);
-                if unevaluated(&value)
-                    && (held && fails(*operator, &left, &right) || left_out && awaits_left(&left))
-                {
-                    let kept = ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
-                    return marked(kept);
-                }
-                marked(value)
-            }
-            ConstantValue::RangeLength(lower, upper) => {
-                Self::range_length(part(lower), part(upper))
-            }
-            ConstantValue::Choice(parts) => {
-                let [guard, then, otherwise] = &**parts;
-                match part(guard) {
-                    ConstantValue::Bool(true) => part(then),
-                    ConstantValue::Bool(false) => part(otherwise),
-                    ConstantValue::Unevaluated => ConstantValue::Unevaluated,
-                    // Each fails only where the guard takes it.
-                    guard => {
-                        let kept = |value: &ConstantValue| value.placed(given, descriptor, true);
-                        ConstantValue::Choice(Box::new([guard, kept(then), kept(otherwise)]))
-                    }
-                }
-            }
-            ConstantValue::Field(of, name, projection) => {
-                Self::field_of(&part(of), name, projection.clone())
-            }
-            ConstantValue::Entry(of, key, projection) => {
-                let (of, key) = (part(of), part(key));
-                if held && matches!(of.entry(&key), parts::Selected::Outside) {
-                    return ConstantValue::Entry(Box::new(of), Box::new(key), projection.clone());
-                }
-                Self::entry_of(&of, &key, projection.clone())
-            }
-            // TYPE-7: one that names no member is rejected where it is
-            // called, and has no value here.
-            ConstantValue::Constructed { of, members, from } => {
-                let from = part(from);
-                match constructed(members, &from) {
-                    Some(Some(name)) => member_of(of.clone(), name),
-                    Some(None) if !held => ConstantValue::Unevaluated,
-                    _ => ConstantValue::Constructed {
-                        of: of.clone(),
-                        members: members.clone(),
-                        from: Box::new(from),
-                    },
-                }
-            }
-            // `[N, 1]`: each element given its value.
-            ConstantValue::List(values) => {
-                whole_operand(ConstantValue::List(values.iter().map(part).collect()))
-            }
-            ConstantValue::Tuple(values) => ConstantValue::Tuple(values.iter().map(part).collect()),
-            ConstantValue::Set(values, written) => placed_braces(
-                Keyed::Member,
-                values.iter().map(part).collect(),
-                written,
-                held,
-            ),
-            ConstantValue::Dict(values, written) => {
-                placed_braces(Keyed::Key, values.iter().map(part).collect(), written, held)
-            }
-            _ => self.clone(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;

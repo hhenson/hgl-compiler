@@ -710,10 +710,13 @@ impl<'a> Typer<'a> {
                 .borrow()
                 .requirement_constant(node, ty, parameters, asked.of(&[node]))
         };
-        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+        let compares = |operator: BinaryOperator,
+                        operands: (&SourceUse, &SourceUse),
+                        given: &[(Location, &Argument)]| {
             let typer = typer.borrow();
-            equal_operands(
-                (left, right),
+            related_operands(
+                operator,
+                operands,
                 parameters,
                 given,
                 (program, &typer.constants),
@@ -764,7 +767,7 @@ impl<'a> Typer<'a> {
                 used_value_type: trial.used_value_type,
                 options: trial.options,
                 constant: &constant,
-                equal: &equal,
+                compares: &compares,
                 callable: &callable,
                 quantified: &quantified,
                 field_category: &|ty, asked| typer.borrow().field_category(ty, asked),

@@ -1,4 +1,5 @@
-//! Each layer names only the layers that the table of `src/lib.rs` allows it.
+//! Each layer of `hgl_net` names only the layers that the table of its `src/lib.rs`
+//! allows it.
 //!
 //! The names of the layers are reserved for this: a path of a layer that has
 //! the name of another one in it, `crate::wire::Reader`, `super::wire`,
@@ -97,7 +98,7 @@ fn breaches(layer: &str, allowed: &[&str], text: &str) -> Vec<String> {
 
 /// The text of each file of a layer: `src/LAYER.rs` and those in `src/LAYER/`.
 fn sources(layer: &str) -> Vec<String> {
-    let src = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src");
+    let src = crate::workspace("runtime/rust/net/src");
     let mut paths = vec![src.join(layer), src.join(format!("{layer}.rs"))];
     let mut texts = Vec::new();
     while let Some(path) = paths.pop() {
@@ -122,7 +123,8 @@ fn each_layer_names_only_those_below_it() {
 
 #[test]
 fn the_table_has_every_layer() {
-    let lib = include_str!("../src/lib.rs");
+    let lib = std::fs::read_to_string(crate::workspace("runtime/rust/net/src/lib.rs"))
+        .expect("the source of hgl_net");
     let declared: Vec<_> = lib
         .lines()
         .filter_map(|l| l.strip_prefix("pub mod ")?.strip_suffix(';'))

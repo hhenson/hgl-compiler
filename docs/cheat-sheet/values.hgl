@@ -624,6 +624,7 @@ fn optional_spread(q: Quote?) -> i64 {
 # OPS-2, FN-11, TIME-9: a quote with one side waits, and a null is compared as null.
 fn quotes_match(a: Quote?, b: Quote?) -> bool => a == b
 fn quotes_differ(a: Quote?, b: Quote?) -> bool => a != b
+fn prices_match(a: i64?, b: i64?) -> bool => a == b
 
 test two_optional_quotes {
     let whole = Quote(bid: 1, ask: 3)
@@ -631,6 +632,7 @@ test two_optional_quotes {
         [_, true, false, true]
     assert eval quotes_differ(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
         [_, false, true, false]
+    assert eval prices_match(a: [_, 1, null], b: [1, _, _]) == [false, true, false]
 }
 
 test a_struct_and_an_atomic {
@@ -1216,16 +1218,31 @@ test paired_fees_compare_by_amount {
     assert paired(a, b)
 }
 
-# GEN-3, OPS-12: the condition compares two amounts as `==` does elsewhere.
+# GEN-3, OPS-12, UNIT-13: `==`, `!=` and listed membership compare amounts as
+# `==` does elsewhere; a declared `ne_` takes `!=` instead of core's complement.
 const NET: Money = Money(amount: 1, note: "net")
 const GROSS: Money = Money(amount: 1, note: "gross")
 const DOUBLED: Money = Money(amount: 2, note: "net")
 const fn same_amount<const a: Money, const b: Money>() -> bool requires a == b => true
+const fn listed_amount<const a: Money, const b: Money>() -> bool requires a in {b,} => true
+const fn outside_amount<const a: Money, const b: Money>() -> bool requires !(a in {b,}) => true
+const fn apart_amount<const a: Money, const b: Money>() -> bool requires a != b => true
+const fn apart_amounts<const a: list<Money>, const b: list<Money>>() -> bool requires a != b => true
+impl const fn ne_(lhs: list<Money>, rhs: list<Money>) -> bool => false
 # expect-error(constraint, "requires.unmet")
 const fn other_amount() -> bool => same_amount<NET, DOUBLED>()
+# expect-error(constraint, "requires.unmet")
+const fn same_outside_amount() -> bool => outside_amount<NET, GROSS>()
+# expect-error(constraint, "requires.unmet")
+const fn same_apart_amount() -> bool => apart_amount<NET, GROSS>()
+# expect-error(constraint, "requires.unmet")
+const fn declared_apart_amounts() -> bool => apart_amounts<[NET], [DOUBLED]>()
 
 test a_condition_compares_by_amount {
     assert same_amount<NET, GROSS>()
+    assert listed_amount<NET, GROSS>()
+    assert outside_amount<NET, DOUBLED>()
+    assert apart_amount<NET, DOUBLED>()
 }
 
 export abstract struct Shape { area: f64 }
@@ -1874,7 +1891,17 @@ fn recent(price: i64) -> rolling_window<i64, SLOTS> {
 }
 fn recent_count(price: i64) -> i64 => len(recent(price))
 
+const fn rung_total(rungs: i64) -> i64 {
+    var total = 0
+    for rung in 0..<rungs { total += rung }
+    return total
+}
+const RUNG_TOTAL: i64 = rung_total(4)
+const fn rung_sizes() -> list<i64, 6> => [for i in 0..<RUNG_TOTAL: i]
+const fn sized_rungs() -> list<i64, RUNG_TOTAL> => rung_sizes()
+
 test a_window_sized_by_a_constant_that_a_call_gives {
+    assert sized_rungs()[5] == 5
     assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
 }
 

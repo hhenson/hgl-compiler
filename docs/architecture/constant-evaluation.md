@@ -122,7 +122,7 @@ implementation, then add cases the old readers miss.
 
 | Today | Destination | Tests to keep |
 | --- | --- | --- |
-| `constant.rs`, `parts`, `comparisons`, `equality`, `given`, `left_out`, `operator_calls`, `refusals`, `written_out` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
+| `constant.rs`, `parts`, `comparisons`, `equality`, `given`, `left_out`, `operator_calls`, `refusals`, `written_out` | Value operations are in `constant_values.rs`. The reader only shrinks: `[constant_reader]` in `crates/hgl_analyser/layers.toml` holds its lines. Keep written admission. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
 | `constant/computed.rs` | Replace the restricted call interpreter and deferred choices with typed bodies and instance replay. | `analyser_values` module `constant_parts` including `a_computed_constant_is_its_value`, `a_conditional_waits_for_its_instance`, `following_a_call_ends` |
 | `known_constants.rs` | Generalise the frame runner. Route formatting, store keys, configured labels and const inputs through it. Retain each caller's eligibility checks. | Library tests `module_helper_read_budgets_do_not_depend_on_previous_checks`, `const_keys_compare_normalized_parts`, `core_comparison_defaults_require_core_answers` |
 | `expected_calls.rs` | Shares argument, default and condition execution. Keeps call discovery, provider and parameter reads, line order and blame. | `analyser_declarations` module `expected_calls` including `a_condition_runs_the_functions_it_calls`, `the_first_false_line_rejects`, `a_generic_value_is_judged_in_each_instance`, `a_provider_is_found_in_the_defaults_left_out` |
@@ -221,6 +221,42 @@ The source and computed readers remain. Formatting, store keys,
 configured labels and const inputs still use their existing bounded
 reads. Move formatting next, comparing the value, source span and
 helper budget before switching the pattern reader.
+
+## Progress on #5350
+
+`typed_constants.rs` gives type identity, instance keys and the bounds of
+ranges one value (#4749, #2944). It types and runs on demand, in a copy of the
+program, what an open constant or a closed bound reaches: bodies, `expect`
+lines, defaults and instances. No pass suspends. The pipeline reads the
+signatures again with the values found, until no constant gains one. A program
+with no open constant is read once, and the ordinary pass makes every report.
+
+The copy costs one more reading of the signatures for each link of a chain of
+types that name open constants, and one more typing of each body reached. The
+source reader, `constant/computed.rs` and its candidate guesses remain.
+
+Left, in this order, each to be filed under #1041:
+
+1. Values of structs, boxes and `bytes` from a typed expression, and a field or
+   an entry of one: `typed_constants.rs`, `constant/parts.rs`, `read.rs`.
+2. A call written in place that runs a loop, `Box<up_to(4)>`, and generic value
+   defaults: `constant/computed.rs`, `read/applications.rs`,
+   `values/constants.rs`.
+3. A range bound whose own operator takes a generic value parameter or the name
+   of a pass, replayed in the instance (GEN-7): `values/constants.rs`,
+   `values/control.rs`, `values/requirements/branch_types.rs`.
+4. A failure of a typed expression as `constant.failure` at the declaration, and
+   a spent limit named there: `typed_constants.rs`, `constant/refusals.rs`.
+5. Formatting, store keys, configured labels and const inputs on
+   `Reader::evaluate`: `formatting.rs`, `store_keys.rs`, `const_inputs.rs`,
+   `values/label_values.rs`.
+6. Typed comparison defaults in place of body matching (#4735):
+   `known_constants.rs`, `values/part_equalities.rs`.
+7. The rest of FN-20 (#4273): `expected_calls.rs`,
+   `known_constants/evaluation.rs`.
+8. Suspended signature requests in place of the second reading, then the removal
+   of the source execution: `pipeline.rs`, `read.rs`, `declared.rs`,
+   `constant.rs`, `constant/computed.rs`, `constant/operator_calls.rs`.
 
 ## Independently landable changes
 

@@ -7,8 +7,10 @@
 /// The most inputs of a node: the engine has them as a tuple (`piece.rs`).
 pub const MOST_INPUTS: usize = 12;
 
-/// The most settings in the key of a shared call (FN-3). The key is a tuple, and Rust
-/// compares and hashes none that is longer.
+/// The most settings where the key of a shared call is a tuple (FN-3): Rust compares and
+/// hashes none that is longer. The key is one for a node or a source with a text or a list
+/// among its settings, and for each lifted call. Any other node or source has an array, of
+/// any length.
 #[allow(
     dead_code,
     reason = "the engine takes any key: only generated code counts"

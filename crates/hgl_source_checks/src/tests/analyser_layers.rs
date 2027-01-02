@@ -1,12 +1,12 @@
 //! The analyser dependency guard (hgl-compiler#1957, stage 0 of #1951).
 //!
 //! It holds the analyser's module dependencies to a checked table, so the tangle
-//! the review of #1951 measured can only shrink. The table is `layers.toml`, beside
-//! this crate's `Cargo.toml`: each unit (a file, or a family root with its private
+//! the review of #1951 measured can only shrink. The table is
+//! `crates/hgl_analyser/layers.toml`: each unit (a file, or a family root with its private
 //! children) and its layer, and each dependency of a unit on a unit in a higher
 //! layer, with its number of uses. The test fails where a file has no unit, a unit
 //! has no layer, a dependency against the order has no row, or a row or a count is
-//! not exactly what was found. It changes no source under `src`.
+//! not exactly what was found. It changes no source.
 //!
 //! The command `check-analyser-layers` of `hgl_build_tool` holds the totals to fall
 //! against the base's table. The page `docs/architecture/analyser-layers.md` says
@@ -17,19 +17,17 @@
 //! makes the counts and `table` compares everything with the table. This file runs
 //! them and tests them on small sources written in the test itself.
 //!
+//! `test_crates` is a guard of its own: it holds the crates that the tests of the
+//! analyser and its neighbours build (#5591).
+//!
 //! To write a table after a change, run
-//! `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`.
+//! `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`.
 
-// The steps live in `tests/layers/`: a file directly in `tests/` would be a test of its own.
-#[path = "layers/measure.rs"]
 mod measure;
-#[path = "layers/model.rs"]
 mod model;
-#[path = "layers/resolve.rs"]
 mod resolve;
-#[path = "layers/table.rs"]
 mod table;
-#[path = "layers/walk.rs"]
+mod test_crates;
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,7 +154,7 @@ fn receiver_methods(files: &BTreeMap<String, String>) -> BTreeSet<String> {
 
 /// The crates the analyser depends on, and the methods those of this workspace define.
 fn foreign() -> Foreign {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("Cargo.toml");
     let cargo: toml::Table = text.parse().expect("Cargo.toml is TOML");
     let mut foreign = Foreign {
@@ -197,9 +195,9 @@ fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
 
 /// The real analyser against the real table.
 fn real() -> Report {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    guard(&both_crates(manifest), &table, &foreign())
+    guard(&both_crates(&manifest), &table, &foreign())
 }
 
 /// Each way the sources break the rule: where they and the table disagree, and an
@@ -220,7 +218,7 @@ fn broken(report: &Report) -> Vec<String> {
     broken
 }
 
-/// `check-lists` runs this test by its name, so the whole rule is in it.
+/// The whole rule.
 #[test]
 fn the_analyser_matches_its_layer_table() {
     let broken = broken(&real());
@@ -228,7 +226,7 @@ fn the_analyser_matches_its_layer_table() {
         broken.is_empty(),
         "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
          Lower a dependency, or write the fall down; a rise needs the owner. \
-         `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture` \
+         `cargo test -p hgl_source_checks print_table -- --ignored --nocapture` \
          prints the sections to write.",
         broken.len(),
         broken.join("\n")
@@ -554,6 +552,143 @@ fn a_door_covers_a_call_however_it_is_written() {
         let found = problems(&files, &table);
         assert!(has(&found, "no such call"), "{name}: {found:?}");
     }
+}
+
+/// A function that `use` brings in is a use as well where a macro is given its name alone,
+/// beside the one call that the door allows. What only looks like the name is none,
+/// including a discarded macro tag and a local macro sharing the function's name.
+#[test]
+fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
+    let guarded = |extra_defs: &str, given: &str, uses: u64| {
+        let files = cycle_sources(&format!(
+            "use crate::high::top;\n\
+             {extra_defs}\
+             macro_rules! keep {{ ($f:expr => $tag:ident) => {{{{ let _ = $f; }}}}; }}\n\
+             macro_rules! tagged {{ ($tag:ident => $e:expr) => {{{{ let _ = $e; }}}}; }}\n\
+             pub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
+        ));
+        // A second use keeps the two units in a cycle without the door's call.
+        let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", uses)];
+        let table = table_text(UP_LAYERS, &[("low", "high", uses)], &counts);
+        let table = with_door(&table, "up", "top");
+        let report = guard(&files, &table, &Foreign::default());
+        assert_eq!(report.problems, Vec::<String>::new(), "{given}");
+        broken(&report)
+    };
+    for given in [
+        "keep!(top => tag)",
+        "keep!(crate::high::top => tag)",
+        "tagged!(a => top::<i64>)",
+        "tagged!(a => top)",
+        "m!(a => top::<i64>)",
+        "m!(a => top)",
+        "m!(top => tag)",
+        "m!(a => f(top))",
+        "m!(a => top == own)",
+        "m!(a => top != own)",
+        "m!(a => 0..top)",
+    ] {
+        let found = guarded("", given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "tagged!(top => own)",
+        "tagged!(a => own)",
+        "m!(a => own)",
+        "m!(a => own.top)",
+        "m!(a => S { top: own })",
+        "m!(a => let top = own)",
+        "m!(a => $top)",
+        "{ let top = own; m!(a => top) }",
+    ] {
+        assert_eq!(guarded("", other, 1), Vec::<String>::new(), "{other}");
+    }
+    // A local `macro_rules! top` lives in the macro namespace: it does not shadow the
+    // imported function `top`, and invoking `top!(...)` does not count as using the function.
+    let shared_macro = "macro_rules! top { () => { () }; ($e:expr) => { $e }; }\n";
+    for given in [
+        "keep!(top => tag)",
+        "m!(a => top)",
+        "tagged!(a => top!(top))",
+        "m!(a => top!(top))",
+    ] {
+        let found = guarded(shared_macro, given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "top!()",
+        "tagged!(tag => top!())",
+        "m!(tag => top!())",
+        "m!(tag => top![])",
+        "m!(tag => top!{})",
+    ] {
+        assert_eq!(
+            guarded(shared_macro, other, 1),
+            Vec::<String>::new(),
+            "{other}"
+        );
+    }
+    // An earlier repetition arm cannot be ruled out by the simple matcher, so the whole
+    // call falls back and counts `top` rather than trusting a later discarding arm.
+    let earlier_rep =
+        "macro_rules! pick { ($($e:expr),+) => {{ $(let _ = $e;)+ }}; ($tag:ident) => { () }; }\n";
+    let found = guarded(earlier_rep, "pick!(top)", 2);
+    assert!(
+        has(&found, "is no door's call: 2 upward uses"),
+        "pick!(top): {found:?}"
+    );
+    // A second `macro_rules!` of the same name in one module shadows the first only
+    // textually after it, so calls before the second definition still scan their arguments.
+    let shadowed_files = cycle_sources(
+        "use crate::high::top;\n\
+         macro_rules! dup { ($e:expr) => {{ let _ = $e; }}; }\n\
+         pub fn up() {\n    dup!(top());\n}\n\
+         macro_rules! dup { ($e:expr) => { () }; }\n",
+    );
+    let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", 1)];
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &counts),
+        "up",
+        "top",
+    );
+    let report = guard(&shadowed_files, &table, &Foreign::default());
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert_eq!(broken(&report), Vec::<String>::new());
+    // Fallback token scanning routes nested `path!` tokens through the macro namespace.
+    let nested_macro = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "pub fn up() { outer!(a => crate::high::helper!()); }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&nested_macro, "low", "high"), 1);
+    // A block-local `macro_rules!` shadows an imported macro in both direct calls and
+    // nested fallback token scans, while a qualified path still reaches the higher layer.
+    let local_macro_shadow = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "use crate::high::helper;\n\
+             macro_rules! outer { ($($t:tt)*) => { $($t)* }; }\n\
+             pub fn up() {\n\
+                 macro_rules! helper { () => { () }; }\n\
+                 helper!();\n\
+                 outer!(a => helper!());\n\
+             }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&local_macro_shadow, "low", "high"), 0);
 }
 
 /// The generic arguments of a call among a macro's tokens are uses of their own.
@@ -1126,6 +1261,10 @@ fn a_macro_rules_body_a_type_qualified_path_and_a_block_use_are_read() {
 fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
     let cases = [
         ("surprise = 1\n", "unknown section `surprise`"),
+        (
+            "[constant_reader]\n\"a.rs\" = -1\n",
+            "`constant_reader.a.rs` is not a count",
+        ),
         ("[layers]\n\"a\" = 18\n", "`layers.a`"),
         ("[layers]\n\"a\" = 0\n", "`layers.a`"),
         (

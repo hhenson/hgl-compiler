@@ -24,6 +24,19 @@ use crate::{
 /// The declaration index and assignment flags saved across a settled call.
 pub(super) type SettledPath = (Rc<HashMap<Location, LocalId>>, Rc<Vec<bool>>);
 
+/// The range over which a graph loop's body is read once for all of its passes
+/// (CTRL-16), with any concrete passes evaluated at loop entry.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct RangeDomain {
+    /// The written range expression.
+    pub(super) domain: SourceUse,
+    /// Concrete pass values when evaluated at entry (including bounds computed
+    /// by own operators or value calls); `None` when bounds depend on an
+    /// enclosing loop binder or generic parameter.
+    pub(super) passes: Option<std::ops::Range<i64>>,
+}
+
 /// The local state a read owns. Modes and the requirement solver have separate state.
 /// Other files read it through accessors and change it by the operations below.
 // `PartialEq` compares two readers' states: the rollback check, and the
@@ -57,9 +70,9 @@ pub(super) struct Flow {
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
     /// Those of the ranges whose body is read once for all of their passes,
-    /// each with the range it is over (CTRL-16), `None` where how many passes
-    /// that has is not worked out.
-    range_domains: Vec<(LocalId, Option<SourceUse>)>,
+    /// each with the range it is over and any concrete passes evaluated at
+    /// loop entry (CTRL-16).
+    range_domains: Vec<(LocalId, RangeDomain)>,
     /// Those of the ranges whose passes only an instance has (GEN-7j).
     pending_ranges: Vec<LocalId>,
     /// How many passes each range has that is being read one pass at a time,
@@ -353,7 +366,7 @@ impl Flow {
 
     /// The ranges being read whose passes are read as one, each with the
     /// name it binds, from the outermost.
-    pub(super) fn range_domains(&self) -> &[(LocalId, Option<SourceUse>)] {
+    pub(super) fn range_domains(&self) -> &[(LocalId, RangeDomain)] {
         &self.range_domains
     }
 
@@ -980,7 +993,7 @@ impl Flow {
 
     /// The range that `name`, bound by [`Flow::bind_range`], is over: its
     /// passes are read as one.
-    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: Option<SourceUse>) {
+    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: RangeDomain) {
         self.range_domains.push((name, domain));
     }
 

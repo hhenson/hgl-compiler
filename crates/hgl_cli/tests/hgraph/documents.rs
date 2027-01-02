@@ -152,32 +152,42 @@ fn every_checked_document_has_an_ignored_test() {
         .expect("the test program lists its tests");
     assert!(listed.status.success());
     let ignored = String::from_utf8_lossy(&listed.stdout);
+    let inventory: BTreeSet<_> = ignored
+        .lines()
+        .filter_map(|line| line.strip_suffix(": test"))
+        .collect();
     // An exact libtest filter with no match succeeds. Check the
     // SDK lists here so a rename cannot silently narrow coverage.
     let gate = include_str!("gate.txt");
     let integration = include_str!("integration.txt");
     assert!(!gate.is_empty());
     assert!(!integration.is_empty());
-    let sdk_tests = || gate.lines().chain(integration.lines());
+    let mut sdk_tests: BTreeSet<_> = gate.lines().chain(integration.lines()).collect();
     for test in UNIX_SDK_TESTS {
         assert!(
-            sdk_tests().any(|line| line == *test),
+            sdk_tests.contains(test),
             "{test} is missing from the SDK lists"
         );
     }
-    for test in sdk_tests() {
+    for &test in &sdk_tests {
         if !cfg!(unix) && UNIX_SDK_TESTS.contains(&test) {
             continue;
         }
-        assert!(
-            ignored
-                .lines()
-                .any(|line| line.strip_suffix(": test") == Some(test)),
-            "missing ignored SDK test {test}"
-        );
+        assert!(inventory.contains(test), "missing ignored SDK test {test}");
     }
     let problems = unregistered(&checked_documents(), REGISTERED, &ignored);
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    if cfg!(all(target_os = "linux", not(feature = "nightly"))) {
+        for test in include_str!("remaining.txt").lines() {
+            assert!(inventory.contains(test), "missing ignored SDK test {test}");
+            sdk_tests.insert(test);
+        }
+        let missing: Vec<_> = inventory.difference(&sdk_tests).collect();
+        assert!(
+            missing.is_empty(),
+            "unlisted ignored SDK tests: {missing:?}"
+        );
+    }
 }
 
 /// #5379: a change of a file that a case reads starts the case, by the files
