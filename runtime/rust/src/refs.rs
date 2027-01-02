@@ -512,10 +512,9 @@ impl<K: Key, P: EntryParts, T: Stored> Entries<T> for EntryPartDict<K, P> {
     fn target<'c>(&self, lower: &Lower<'c>, now: Time, entry: EntryId) -> Option<&'c Stamped<T>> {
         let place = dict_at(self.dict, lower, now)?.named(entry)?;
         let parts = In::new(place, now).value()?;
-        let mut nth = self.nth;
         let leaf: &Stamped<T> = parts
             .0
-            .leaf(&mut nth)?
+            .leaf(self.nth)?
             .downcast_ref()
             .expect("a leaf has the type of its wire");
         Some(leaf)
