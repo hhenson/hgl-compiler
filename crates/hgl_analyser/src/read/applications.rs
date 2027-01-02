@@ -1,7 +1,7 @@
 //! Resolves named types and reads generic arguments and constants.
 
 use crate::constant::ConstantSubstitution;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, ReportId};
 
 use crate::body::terms::{
     CollectionMode, CoreName, Head, IterationKind, NameKey, Operand, Policy, Predicate, Primitive,
@@ -16,6 +16,7 @@ use crate::substitution::infer;
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type, WrittenType,
 };
+use crate::written_use::OperandUses;
 use crate::{codes, error, local_error};
 
 use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
@@ -1189,15 +1190,9 @@ impl Reader<'_> {
 
     /// Takes back the reports at the positions `reports`, in their order.
     fn take_back_reports(&mut self, reports: &[usize]) {
-        let Some(&first) = reports.first() else {
-            return;
-        };
-        let later = self.diagnostics.as_slice()[first..].to_vec();
-        self.diagnostics.truncate(first);
-        for (at, report) in later.into_iter().enumerate() {
-            if !reports.contains(&(first + at)) {
-                self.diagnostics.emit(report);
-            }
+        if let Some(&first) = reports.first() {
+            self.diagnostics
+                .take_from(first, |at, _| reports.contains(&at));
         }
     }
 
@@ -2545,7 +2540,10 @@ impl Reader<'_> {
                     let used = (self.owner, node);
                     let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
-                    self.diagnostics.emit(report);
+                    let id = self.diagnostics.emit_numbered(report.clone());
+                    if !failed {
+                        self.note_set_block(node, expected, place, (id, report));
+                    }
                 }
                 ConstantValue::Unknown
             }
@@ -2592,6 +2590,42 @@ impl Reader<'_> {
             text: self.text(node),
             value,
         }
+    }
+
+    /// EXPR-9: keeps `node`, an argument for a place of type `expected` that is
+    /// refused here by `report`, where it is a block that may stand for a set of
+    /// one member. Whether a comma makes it a constant set is asked once the
+    /// candidates of its comparisons are selected (GEN-5): see
+    /// [`super::SetBlock`].
+    fn note_set_block(
+        &mut self,
+        node: Use,
+        expected: Option<&Type>,
+        place: &str,
+        (report, told): (ReportId, Diagnostic),
+    ) {
+        let written = self.program.operand_use(self.owner, node);
+        let Some((_, member)) =
+            expected.and_then(|expected| crate::brackets::one_member(written, expected))
+        else {
+            return;
+        };
+        let parameters = (self.generics.iter())
+            .filter_map(|generic| match &generic.kind {
+                GenericKind::Value(ty) => Some((generic.at, ty.clone())),
+                _ => None,
+            })
+            .collect();
+        self.set_blocks.push(super::SetBlock {
+            owner: self.owner,
+            used: node,
+            report,
+            told,
+            branch: None,
+            place: place.to_string(),
+            member: member.clone(),
+            parameters,
+        });
     }
 
     /// EXPR-9: warns of each set and dictionary that `node`, an argument for a
