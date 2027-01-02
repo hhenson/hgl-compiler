@@ -29,6 +29,8 @@ hgl-rust: partial
   start is one occasion to print, which `sample` counts: 1 writes the line, a greater rate
   skips it, and one below 1 fails at the start with `numeric.out_of_range` (DBG-4, FN-3,
   #5310). Tests: `hgl_rust`'s `graph_code`.
+- A line of what follows an early `return` is written once as the graph is built, though two
+  branches have a copy of it (CTRL-5). Test: `what_follows_a_return_prints_once`.
 - Left: an argument whose text needs a `convert` of the program's, such as a struct or a
   dictionary of structs, since Core's specialization cannot call back into the program (DBG-3
   too); and a dictionary whose entries are or hold a fixed list.
@@ -81,6 +83,11 @@ hgraph: partial
 
 - Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
 - Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
+
+hgl-rust: partial
+
+- Core's trigger candidate writes a line at each `sample`-th tick of the trigger that `require_valid` admits, with or without arguments (#5311).
+- Left: what the `hgraph` entry lists.
 
 ## DBG-9
 

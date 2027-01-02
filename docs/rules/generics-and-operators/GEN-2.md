@@ -8,6 +8,7 @@ analyser: partial
 - A generic function rejects a `T?` connection at a parameter `T` or `atomic<T>` whose T is settled and not nullable (FN-11, ERR-15). Left: other parameters and operator candidates still read it when it runs (#2157).
 - A positive `any T in field_types(Row) { T == list<i64, N> }` binds a list size in a bare struct application, before the defaults: the first field that fits where the `any` is the whole `requires`, and otherwise the one size that every fitting field gives. Left: fields that give different sizes beside another conjunct, a `Row` with parents or parameters, a binding of anything but a list size, and a view of a parameter.
 - A later argument widens a parameter to an abstract struct the type decided inherits from. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
+- A struct named bare works out a default or an equality of its `requires` that compares by a `compare_` of the program, or holds a `type(e)`, after the parameters it names, in whatever order they stand (GEN-2d, OPS-12). Tests: `scalar_comparisons` (#5734).
 - Left: a struct's default that gives another generic parameter to a value function, `const m: i64 = twice(n)`, has no value where the struct is named bare.
 - Left: packs; temporal bodies
 
@@ -17,6 +18,8 @@ lowering: partial
 
 hgraph: partial
 
+- A struct's value parameter can be a struct or its nullable, `Kept<C>`, or have the type of another parameter, `Rated<T, const rate: T>`. A struct value is a tag of its type and fields, so a constant's name and its fields written out give one C++ type (GEN-8, GEN-13, UNIT-13). A dependent value is written at the type given: `Rated<f64, 1>` is `Rated<f64, 1.0>` (GEN-13a, EXPR-5). Ordinary values only for a struct value: a temporal one is reported. Tests: `struct_templates`, `demo.struct_value_types` (#5353, #5835).
+- Left: a literal for a dependent value inside a template that leaves its type open, `Rated<T, 1>`, and a struct value that names a parameter of the template, `Kept<Pair(a: N, b: 2.0)>`, are reported.
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.

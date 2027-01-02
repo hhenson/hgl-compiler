@@ -9,7 +9,8 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_graph_runs_its_ordinary_code_once() {
     // `the_program_that_cargo_runs_is_written_whole` of `hgl_rust` checks the same file.
-    let source = include_str!("../../../tests/goldens/graph_code/graph_code.hgl");
+    let source =
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/graph_code/graph_code.hgl");
     let directory = scratch();
     let workspace = directory.path().join("w");
     shared_runtime::write_to(&workspace);
@@ -28,6 +29,6 @@ fn a_graph_runs_its_ordinary_code_once() {
     assert!(said(last).contains(&failed), "{last:?}");
 
     // ERR-17, DBG-2. The second position of the `map` does not print after the first failed.
-    let output = streams_of(&made, &workspace, "m::printed_once");
+    let output = streams_of(&made, &workspace, "graph_code::printed_once");
     assert_eq!(output.stdout, b"plain\n");
 }

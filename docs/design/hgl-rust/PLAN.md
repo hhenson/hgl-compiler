@@ -38,6 +38,7 @@ The generated program still has to match hgraph.
 | G2 members | 0 allocations for a start into a slab with room and for a stop; binds at a start == 0; bytes copied == frame size; hooks run == hooks declared; plan equal at 1 and 100,000 members; host <= 96 B a member | Start of a member of 10: 500 ns; a stop no more than a start |
 | G3 memory | G1 and G2; `reduce` <= 16 B a key; one hint a node; K keys added, removed and added again take the slots of the first round and add no chunk; a table 8 B a slot beside key and entry; an empty collection no heap | 256 B a member of 10; resident memory at 1,000,000 members |
 | G4 scheduling | Members visited == due; nodes evaluated == due; words read to find a due member <= levels + 1; a tick and a quiet cycle allocate nothing; one change costs the same work at 10,000 and 1,000,000 within a factor of two | One key due of 1,000,000: 1 us; all due: 10 ns a node; a quiet map: 10 ns |
+| G5 mesh | On the book of chains that the bench times, no more than the limits in `runtime/rust/tests/counts/mesh.rs`, which may only fall: allocations of a steady tick, a stop and a start into a slab with room; bytes a member beside its key and frame, and bytes an ask. A quiet cycle allocates nothing. The aim is `map`'s: 0 allocations, host <= 96 B a member | Start a member and a tick of three at 1,000 and 100,000 members (bench), no budget yet |
 
 ## 4. Right from the first slice, because it cannot be added later
 | What | Why |
@@ -131,7 +132,7 @@ The generated program still has to match hgraph.
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3a for the ring alone (#3571), 3b and 4d for the full slice |
-| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (`i64` keys) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
+| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (keys of any `Key` type) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
 | T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
@@ -185,9 +186,16 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 `not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
-call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
+call the program's; in a graph, a `format` with no connection and no `trigger`, and a dictionary whose entries are
+or hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
 of a lifted call, as value code alone writes its text; and every zone.
+
+A `signal` is a connection of the engine's `Signal`, which carries nothing (#5311). A graph takes any connection as
+one, a node asks whether it ticked and whether it is valid, and a `trigger` is one. A graph also tests a connection of
+a nullable scalar or enum against null, compares two of a nullable scalar, reads a payload that a test proved and reads
+a property of a date or a time. Reported with their place: each of these of a nullable composite (#5215), a `T` taken as a
+`result`, a comparison by an `==` that the program declares, a property of a value with a zone, and a parameter that is
+a `bytes`, whose `is_contiguous` waits for that.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
 #5200). Left is one that holds a change.
@@ -198,7 +206,7 @@ assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a
 `atomic` of one of these three, a set of scalars, or a dictionary of scalars or of composites, and a branch takes
 any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
 of one. Reported with their place: a nullable composite or a growing list on a connection, and a set or a dictionary
-among several results (#5215), and a window or a reference as a result or taken.
+among several results (#5215), and a window as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over dictionaries, sets and lists of scalars that grow (#4736, #5192), up to four with
@@ -224,6 +232,13 @@ value has 8 bytes. A text has 24 in each result. A node or a graph has a frame f
 with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
 function that takes each position as null, and a collection that the function captures. A `reduce` by a graph has no
 place in a member of a mesh. The reduce programs of the many-member workload are left too.
+
+Of 4e.1, generated nodes have `ref` parameters and `ref` results of scalars, enums and nullables of these (#5301): of an
+input whole, of a position of a fixed list, a field, a tuple position and an entry of a dictionary by key, in a graph, a
+branch, a member of a `map` and a step of a `reduce`, and beside a timer. Reported with their place: a reference to a
+composite, to a collection or to a `str?`, a child of a `ref` parameter, a position of a list that grows, a
+designated input beside one that is switched, a `capture` that gives a connection to a `ref` parameter
+or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

@@ -1158,6 +1158,12 @@ impl Module {
         self.written[slot].ty = ty;
     }
 
+    /// GEN-8: replace only the generic argument at `position` of an
+    /// application, keeping its original site and order.
+    pub fn resolve_application(&mut self, slot: usize, position: usize, argument: Argument) {
+        self.call_arguments[slot].arguments[position].1 = argument;
+    }
+
     /// UNIT-7: whether the module recorded any deferred paired-default names.
     pub fn has_paired_default_names(&self) -> bool {
         !self.paired_default_names.is_empty()

@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_source::FileId;
 
@@ -228,12 +229,49 @@ pub(super) fn declared_result(
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
 /// parameter of another type that the source tells apart does not take them,
 /// nor does one that needs more than the two operands ([`takes_operands_alone`]).
-/// What its `requires` says is left to the typing pass.
+/// What its `requires` says is left to the typing pass. With no `candidates`,
+/// one of any view counts, as in [`may_select`].
 pub(super) fn may_compare(
     program: &Program,
     equality: bool,
     operands: [&Type; 2],
+    candidates: Option<&Candidates>,
+) -> bool {
+    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+}
+
+/// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
+/// may select a candidate that a program declares, where `operands` are the
+/// types of the boxes or of what they hold. An `eq_` or a `ne_` of two `any?`
+/// widens both boxes, and core's takes them as they are, so it is not selected.
+/// A `compare_` of two `any?` counts: it may give `any` an order, which core's
+/// `==` then reads (OPS-12).
+pub(super) fn may_compare_required_boxes(
+    program: &Program,
+    operands: [&Type; 2],
     candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    // A part that is an `any?` itself is taken as it is.
+    let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
+    let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
+    may_compare_by(
+        program,
+        true,
+        operands,
+        Some(candidates),
+        &|operator, body| holds_optional || Some(operator) == order || !takes_optional_boxes(body),
+    )
+}
+
+/// [`may_compare`] with the candidates that `counts` keeps, each given with the
+/// operator it implements.
+fn may_compare_by(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: Option<&Candidates>,
+    counts: &dyn Fn(Id, &OwnerBody) -> bool,
 ) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
@@ -241,25 +279,26 @@ pub(super) fn may_compare(
         false => BinaryOperator::Compare,
     };
     comparison_operators(program, name, equality).any(|operator| {
-        candidates
-            .of(program, operator)
-            .iter()
-            .filter(|id| id.0 != operator.0)
-            .any(|id| {
-                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
-                    return true;
-                };
-                let body = program.body_tree.owner(of);
-                let parameters = &body.declaration.parameters;
-                let alone = takes_operands_alone(program, operator, (of, body));
-                alone
-                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
-                        let taken = parameter
-                            .annotation
-                            .and_then(|used| written_type(program, (of, body), used));
-                        taken.is_none_or(|taken| may_take(taken.shape, ty))
-                    })
-            })
+        let listed = match candidates {
+            Some(seen) => seen.of(program, operator),
+            None => outside_core(program, operator)[..].into(),
+        };
+        (listed.iter()).filter(|id| id.0 != operator.0).any(|id| {
+            let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                return true;
+            };
+            let body = program.body_tree.owner(of);
+            let parameters = &body.declaration.parameters;
+            let alone = takes_operands_alone(program, operator, (of, body));
+            alone
+                && counts(operator, body)
+                && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                    let taken = parameter
+                        .annotation
+                        .and_then(|used| written_type(program, (of, body), used));
+                    taken.is_none_or(|taken| may_take(taken.shape, ty))
+                })
+        })
     })
 }
 
@@ -286,15 +325,32 @@ fn takes_operands_alone(
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
 /// its own where a call leaves it out.
 fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
-    binder.annotation.is_some_and(|ty| {
-        matches!(
-            body.term(walk::own(body, ty).term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                ..
-            }
-        )
-    })
+    nullable_payload(body, binder).is_some()
+}
+
+/// The `T` of a `binder` written `T?`.
+fn nullable_payload(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    match body.term(walk::own(body, binder.annotation?).term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            inputs,
+        } => Some(inputs.first()?.value),
+        _ => None,
+    }
+}
+
+/// TYPE-8: whether both operands of `candidate` are written `any?`.
+fn takes_optional_boxes(candidate: &OwnerBody) -> bool {
+    let optional_box = |binder: &Binder| {
+        nullable_payload(candidate, binder).is_some_and(|payload| {
+            matches!(
+                candidate.term(walk::own(candidate, payload).term),
+                Term::Ref(NameKey::Builtin(word)) if Scalar::from_word(word) == Some(Scalar::Any)
+            )
+        })
+    };
+    matches!(candidate.declaration.parameters.as_slice(),
+        [left, right, ..] if optional_box(left) && optional_box(right))
 }
 
 /// Whether a parameter written with the shape `taken` may take a value of `ty`.
@@ -373,7 +429,8 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
         match (taken.map(|taken| taken.shape), compared) {
             (None, _) => true,
             (Some(taken), Some(compared)) => taken == compared,
-            (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
+            // GEN-7: an instance may give a collection, as it may a scalar.
+            (Some(_), None) => true,
         }
     };
     // The others are options or have a default.
@@ -400,18 +457,31 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     };
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
-        let (module, declaration) = operator;
-        let declared = program.comparisons.outside_core(operator, || {
-            let operator = OperatorRef {
-                module,
-                declaration,
-            };
-            operator_candidates(program, operator, false)
-                .map(|(module, declaration, _)| (module, declaration))
-                .filter(|id| id.0 != module)
-                .collect()
-        });
+        let declared = outside_core(program, operator);
         (declared.iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// OPS-12: whether the program declares a `compare_`, an `eq_` or a `ne_`
+/// outside core, in any view.
+pub(super) fn declares_equality(program: &Program) -> bool {
+    comparison_operators(program, BinaryOperator::NotEqual, true)
+        .any(|operator| !outside_core(program, operator).is_empty())
+}
+
+/// The candidates of core's comparison `operator` that are declared outside
+/// core, in every view.
+fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
+    program.comparisons.outside_core(operator, || {
+        let (module, declaration) = operator;
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
+        operator_candidates(program, operator, false)
+            .map(|(module, declaration, _)| (module, declaration))
+            .filter(|id| id.0 != module)
+            .collect()
     })
 }
 

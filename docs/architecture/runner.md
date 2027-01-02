@@ -360,7 +360,8 @@ microseconds, and values:
   the order written (EXPR-2). For an input that is in the closure that wires the run.
 - `Running::keep` makes a run whose recording the test reads later: a `let` of an
   `eval`, one compared with such values, or one with a key that counts from a start
-  known only then. `Recording` is compared, replayed at its instants or given to a
+  known only then. So is one that is compared with another or after options (EXPR-13).
+  `Recording` is compared, replayed at its instants or given to a
   `const fn` (TST-16).
 - Declined, so that the test is `not run`: a trace taken from another `eval` in the
   call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
@@ -375,6 +376,8 @@ datetime keys relative to that start. The test host compares the publications
 of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
+A `Recording` that is made for a comparison with another has the changes alone. Any other
+has what the result held after each too.
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
 the first differing offset and both values after a successful run. A run that
@@ -444,19 +447,38 @@ hgl-rust = "conformance/pending/hgl-rust.toml"
   The reason is the form that the target reports as unsupported. A case that
   fails is not pending, so a list with the tables `rejections` and
   `differences`, which `check-core` reads, is refused. Each target of the pack
-  has a list, which may be empty. A listed case needs an expected record.
+  has a list, which may be empty. A listed case needs an expected record, and
+  is pending only in the folder that has it.
 
-The paths of these files have no `..`. No two of them may be one file, also
-through a link or by names that differ only in case. `--write-expected` makes
-every new file beside its place before it replaces the first, each by a rename.
-A file keeps its permissions, and a link to one stays. If a file cannot be
-replaced, the command puts those before it back. For one that it cannot put
-back, it names the copy of the old file, which it keeps. So each file is whole
-at any time, but the files together are not one step: a command that is killed
-between two renames leaves some old and some new. Run it again. Writers of one
-pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
-No two folders may have a case of one name, and nothing is written that would
-give a pack with two.
+Every path of the pack starts at the root and has no `..`. The `root` of a
+folder is a directory inside the workspace, also through its links, or `.` for
+all of it. No two of the records and lists may be one file, also through a
+symbolic or hard link or by names that differ only in case. `--write-expected`
+writes only a regular file inside the root that is no source of the pack, or
+makes a new one there that neither becomes one nor gives one, as by a link from
+the sources that leads to a source once the file and its directories are there.
+Outside the directories of the sources it can have any name, also `*.hgl`. It
+follows a link, and refuses one by or to a directory that is not there. It
+checks this before the run, and again under the lock. It makes every new file
+beside its place before it replaces the first, each by a rename. A file keeps its permissions, and a link to one stays.
+If a file cannot be replaced, the command puts those before it back. For one
+that it cannot put back, it names the copy of the old file, which it keeps. So
+each file is whole at any time, but the files together are not one step: a
+command that is killed between two renames leaves some old and some new. Run it
+again. Writers of one pack wait for each other by a lock on
+`conformance/.judge.lock`, which stays. No two folders may have a case of one
+name, and nothing is written that would give a pack with two. Nor is anything
+written that would leave a listed case without its record, or without one of
+the lists, once every folder has a record: to rename a case, change the lists
+first.
+
+The judge refuses a link below a folder's root that leads outside the
+workspace, and names the folder and the link. A source there is not part of the
+commit, so a result that rests on it says nothing about the commit. It looks at
+the links of the selected folders before it runs any, and at those of each
+folder again after its run. A link that leads to another place inside the
+workspace is followed, and one that leads to nothing is skipped. Only the judge
+refuses: `hgl test` and `check-core` follow a link wherever it leads.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:
@@ -468,12 +490,14 @@ ignores which target the record names. Each of these is a fault:
 | Pending, and passes | Take it off the list |
 | Not listed | It did not run, and the list does not give that reason for it |
 | Missing | It has an expected record, and the run has no result or record of it |
-| No expected record | It passed, and the pack has no record of it |
+| No expected record | It passed, or is listed as pending, and its folder has no record of it |
 | Disagree | The run's results and its record do not say the same of it: the results lack it or have it twice, or the outcomes differ |
 
-A case of the sources that the run does not report is a fault too, as is an
-exit status that does not fit the results. Status 0 means no fault, 1 a fault,
-and 2 input that cannot be read, such as a pack without a list for the target.
+A case of the sources that the run does not report by its name and place is a
+fault too, as is an exit status that does not fit the results. Status 0 means
+no fault, 1 a fault, and 2 input that cannot be read or is refused, such as a
+pack without a list for the target, a link that leads outside the workspace or a
+record that is cut short, also with `--write-expected`.
 
 ### The baseline programs
 

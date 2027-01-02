@@ -6,9 +6,10 @@
 //! where an output is assigned, is [`crate::services`]'s.
 
 use crate::constant::ConstantSubstitution;
+use crate::near_names::among_call;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location, Section};
 
 use super::lifting::reference_connection;
 use super::operands::SourceUse;
@@ -524,7 +525,7 @@ impl<'a> Typer<'a> {
                 });
             read.map(|(member, ty)| {
                 // Of a type that is not read, neither is the member.
-                let ty = if sent == Type::Unknown { sent } else { ty };
+                let ty = if sent.is_untold() { sent } else { ty };
                 (member, ty)
             })
             .ok_or_else(|| {
@@ -550,7 +551,7 @@ impl<'a> Typer<'a> {
                 return unread;
             }
         };
-        if ty == Type::Unknown {
+        if ty.is_untold() {
             return unread;
         }
         // `status` and `error` are of the instance the adaptor calls, and
@@ -813,13 +814,17 @@ impl<'a> Typer<'a> {
                 .iter()
                 .find(|parameter| parameter.configuration && parameter.name == word)
             else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{word}`", name.text),
-                    "EXPR-2",
-                ));
+                let call = (node.owner, node.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{word}`", name.text),
+                        "EXPR-2",
+                    )
+                    .seeking(word, among_call(&name.text, None, call, Section::Options)),
+                );
                 continue;
             };
             if let Some((_, first)) = given.iter().find(|(earlier, _)| earlier == word) {

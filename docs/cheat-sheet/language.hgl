@@ -278,6 +278,17 @@ instantiate without_candidate<any>
 const fn smaller<T>(a: T, b: T) -> bool
     requires T in {i64, Share} && T != Share => a < b
 const fn negative<N>() -> bool requires type(N) in {i64, f64} => N < 0
+# GEN-7b. Each side of the condition makes the comparison known.
+const fn before<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool => a < b
+# GEN-7c. Each side admits only what the called function takes.
+const fn text_or_real<T>(x: T) -> bool requires T in {str, f64} => true
+const fn on_either_side<T>(x: T) -> bool requires T in {str} || T == f64 => text_or_real(x)
+# GEN-7c, GEN-13b. The mark T of N is the type that the called function asks.
+const fn value_of_type<T, N>(x: T) -> bool requires type(N) == T => true
+const fn marked_value<T, const N: T>(x: T) -> bool => value_of_type<T, N>(x)
+# GEN-7b, GEN-10. convert takes the tuple because it takes each entry.
+const fn entries_text<...Ts{2:*}>(row: tuple<...Ts>) -> str
+    requires each T in types(Ts) { convert(T) -> str } => convert<str>(row)
 
 # GEN-36, GEN-39b.7. A candidate repeats the same alternative to a law.
 # UNIT-5. This dispatch has its own name, separate from the combine operator.
@@ -343,6 +354,21 @@ const fn give_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> f64 =>
 const fn gap_to_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
     give_named(gap, ask: asks[0], bid: 10.0)
 
+# FN-8b, GEN-17. The pack an operator returns has the order of the callback's inputs.
+operator cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>>
+impl const fn cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn bid_first<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true
+const fn rows_by_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> bool {
+    let rows = cell_rows(gap, ask: asks[0], bid: 10.0)
+    return bid_first(rows)
+}
+
+# FN-8b. The callback needs its bid.
+const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 {
+    # expect-error(type, "argument.missing")
+    return give_named(gap, ask: asks[0])
+}
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
@@ -355,6 +381,13 @@ const fn tuple_entry<const k: i64>() -> i64 requires k == (true, 5)[1] => k
 const fn keyed_entry<...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { [7, 9][p] == 9 }
     => 9
+
+# EXPR-7. Each key has to be inside a tuple, here 0 or 1.
+const fn paired_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { (7, 9)[p] == 9 }
+    => 9
+# expect-error(type, "tuple.index")
+const fn past_pair() -> i64 => paired_entry("a", "b", "c")
 
 # GEN-13b, GEN-5d, TYPE-8, TYPE-18. Only the default boxes U.
 # expect-error(type, "generic.kind_conflict")
@@ -560,6 +593,10 @@ test integer_literal_selection {
 
 test operators_and_packs {
     assert smaller(1, 2)
+    assert before(1, 2) && before(1.5, 2.5)
+    assert on_either_side("a") && on_either_side(1.5)
+    assert marked_value<i64, 1>(2)
+    assert entries_text((4, true)) == "(4, true)"
     assert negative<-1>()
     assert !negative<1.5>()
     assert held<type(1)>() == 1
@@ -567,6 +604,7 @@ test operators_and_packs {
     assert chosen_entry<1>() == 9
     assert tuple_entry() == 5
     assert keyed_entry("a", "b") == 9
+    assert paired_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
     assert forward_after("header", 7) == 0
@@ -584,6 +622,7 @@ test operators_and_packs {
     assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert give_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert gap_to_bid(price_gap, (10.5,)) == 0.5
+    assert rows_by_bid(price_gap, (10.5,))
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)

@@ -52,6 +52,22 @@ struct Quote {
 }
 ```
 
+A read of a field that the struct has not is rejected ([EXPR-7][expressions]).
+With this line at the end of `pricing.hgl`,
+
+```hgl no-run
+const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
+```
+
+`hgl check .` names the field that was probably meant:
+
+```text
+error[name/member.unknown]: `Quote` has no field `bdi`
+    ...
+    = rule EXPR-7
+    = `Quote` has a field `bid`
+```
+
 The arithmetic is in value functions. A `const fn` takes ordinary values
 and gives one ([FN-1][functions]); it knows nothing of time:
 
@@ -150,6 +166,31 @@ test the_opening_venue_is_kept {
         primary: [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
         secondary: [Quote(bid: 98.0, ask: 104.0)],
     ) == [100.0, _, 100.25]
+}
+```
+
+Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
+whether the node has named a venue ([TIME-10][temporal]). This runs on both
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far.
+
+```hgl
+/** The price of the venue selected first, of two feeds that give one price each. */
+export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
+    inject out
+    when modified(backup) && valid(backup) {
+        if !valid(out) {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+# FN-16, TIME-10: readers follow the primary's price, and not the backup's.
+test the_opening_price_follows_its_venue {
+    assert eval opening_price(
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
 }
 ```
 

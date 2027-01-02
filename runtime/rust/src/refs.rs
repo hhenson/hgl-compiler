@@ -23,8 +23,10 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::beyond::{self, Beyond, Endpoint};
+use crate::composite::Seen;
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
+use crate::keep::Kept;
+use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
 use crate::publications::Report;
 use crate::stored::registered;
@@ -210,6 +212,33 @@ pub struct Named<T> {
     modified: bool,
     lost: bool,
     of: PhantomData<fn(T) -> T>,
+}
+
+// By hand: `derive` would ask that `T` has them.
+impl<T> Clone for Named<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Named<T> {}
+
+/// TIME-9, TIME-10. Every question is of the reference, and none of what it names.
+impl<T> Seen for Named<T> {
+    fn valid(&self) -> bool {
+        Named::valid(self)
+    }
+
+    fn modified(&self) -> bool {
+        Named::modified(self)
+    }
+
+    fn changed(&self) -> bool {
+        Named::modified(self) || self.lost()
+    }
+
+    fn all_valid(&self) -> bool {
+        Named::valid(self)
+    }
 }
 
 impl<T> Named<T> {
@@ -404,9 +433,8 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
     }
 
     fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool {
-        lower.publication(*self, report) == News::Value
-            && dict_at(*self, lower, now)
-                .is_some_and(|dict| dict.slots().look(entry.slot).news == News::Value)
+        let told = Some(lower.publication(*self, report));
+        dict_at(*self, lower, now).is_some_and(|dict| dict.ticked(told, entry))
     }
 
     fn endpoint(&self, entry: EntryId) -> Beyond<T> {
@@ -671,16 +699,22 @@ impl<T: Selected> Resolver<T> {
         if selection.moved { now } else { cell.stamp() }
     }
 
-    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
+    fn run(
+        &self,
+        lower: &Lower<'_>,
+        node: &mut Node<T, Follower<T>>,
+        cx: &mut Cx<'_>,
+        kept: Option<&Kept>,
+    ) -> Changed {
         #[cfg(test)]
         crate::trial::count(|counts| counts.resolved += 1);
         let now = cx.now();
         let Node { out: cell, own } = &mut node.own;
-        let mut name = Out::new(cell, now);
+        let after = kept.and_then(|kept| kept.after(self.at.second()));
+        let mut name = Out::with(cell, now, after.as_ref());
         let want = &mut own.own;
-        let mut value = Out::new(&mut node.out, now);
-        value.mesh_result(lower, self.at.link());
-        name.mesh_result(lower, self.at.second());
+        let after = kept.and_then(|kept| kept.after(self.at.link()));
+        let mut value = Out::with(&mut node.out, now, after.as_ref());
         let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let Selection {
@@ -720,6 +754,30 @@ impl<T: Selected> Resolver<T> {
             name: name.changed(),
         }
     }
+
+    /// One evaluation, with who hears of it.
+    fn turn<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        kept: Option<&Kept>,
+    ) -> Flow<'p> {
+        let (lower, node) = frame.split(self.at);
+        let Changed { value, name } = self.run(&lower, node, cx, kept);
+        if value {
+            cx.record(self.at.link(), News::Value);
+        }
+        if name {
+            cx.record(self.at.second(), News::Value);
+        }
+        match (value, name) {
+            (true, true) => Flow::Ran(readers),
+            (true, false) => Flow::Ran(&readers[..self.values]),
+            (false, true) => Flow::Ran(&readers[self.names..]),
+            (false, false) => Flow::Idle,
+        }
+    }
 }
 
 impl<T: Selected> Called for Resolver<T> {
@@ -740,22 +798,8 @@ impl<T: Selected> Called for Resolver<T> {
                 let out = Stamped::never(T::default());
                 start.make(self.at, Node { out, own });
             }
-            Job::Run(frame, cx) => {
-                let (lower, node) = frame.split(self.at);
-                let Changed { value, name } = self.run(&lower, node, cx);
-                if value {
-                    cx.record(self.at.link(), News::Value);
-                }
-                if name {
-                    cx.record(self.at.second(), News::Value);
-                }
-                return match (value, name) {
-                    (true, true) => Flow::Ran(readers),
-                    (true, false) => Flow::Ran(&readers[..self.values]),
-                    (false, true) => Flow::Ran(&readers[self.names..]),
-                    (false, false) => Flow::Idle,
-                };
-            }
+            Job::Run(frame, cx) => return self.turn(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => return self.turn(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (lower, node) = frame.split(self.at);
                 let stamp = self.stop_stamp(&lower, cx.now(), &node.own.out);

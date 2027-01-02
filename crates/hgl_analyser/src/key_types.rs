@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::body::{OwnerId, Site, Slot, TermKey};
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
@@ -77,7 +77,7 @@ fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Ty
     )
     .map_err(|error| match error {
         KeyPathError::Form => KeyProblem::Form,
-        KeyPathError::Missing(name) => KeyProblem::Missing(name),
+        KeyPathError::Missing(name, of) => KeyProblem::Missing(name, of),
     })?;
     if selected.is_some() {
         program.record_key_order(base, path, order);
@@ -123,9 +123,23 @@ pub(crate) fn has_invalid_parts(program: &Program, ty: &Type) -> bool {
 }
 
 /// SVC-42 applies the collection rules to the declared subscription key.
-pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static str> {
-    form_problem(program, ty).map(|problem| problem.code().0)
+///
+/// With the code, the field a path names and the struct that lacks it.
+pub(crate) fn subscription_form(
+    program: &Program,
+    ty: &Type,
+) -> Option<(&'static str, Option<MissingField>)> {
+    form_problem(program, ty).map(|problem| {
+        let code = problem.code().0;
+        match problem {
+            KeyProblem::Missing(name, of) => (code, Some((name, of))),
+            _ => (code, None),
+        }
+    })
 }
+
+/// A field's name, and the module and declaration of the struct without it.
+pub(crate) type MissingField = (String, (usize, usize));
 
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
@@ -587,7 +601,7 @@ fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
             order.push(index);
             let is_stable = *stable
                 .entry(type_key(&field))
-                .or_insert_with(|| field != Type::Unknown && is_stable_part(program, &field));
+                .or_insert_with(|| !field.is_untold() && is_stable_part(program, &field));
             if is_stable {
                 found.push((order, path));
                 if found.len() == SUGGESTED_PARTS {
@@ -993,7 +1007,8 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
 #[derive(Clone, PartialEq, Eq)]
 enum KeyProblem {
     Form,
-    Missing(String),
+    /// The struct of this module and declaration has no field of this name.
+    Missing(String, (usize, usize)),
     /// It may be null (TYPE-14).
     Nullable,
     /// It is or holds an `f64` (TYPE-1).
@@ -1019,7 +1034,7 @@ impl KeyProblem {
     }
 
     fn category(&self) -> Category {
-        if matches!(self, Self::Missing(_)) {
+        if matches!(self, Self::Missing(..)) {
             Category::Name
         } else {
             Category::Type
@@ -1029,9 +1044,20 @@ impl KeyProblem {
     fn code(&self) -> (&'static str, &'static str) {
         match self {
             Self::Form => (codes::KEY_FORM, "TYPE-25"),
-            Self::Missing(_) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
+            Self::Missing(..) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
             Self::Nullable => (codes::NULLABLE_KEY, "TYPE-14"),
             Self::Unstable => (codes::KEY_UNSTABLE, "TYPE-1"),
+        }
+    }
+
+    /// `report`, with the struct whose field was probably meant where a path
+    /// names one it has not.
+    fn seeking(&self, report: Diagnostic) -> Diagnostic {
+        match self {
+            Self::Missing(name, (module, declaration)) => {
+                report.seeking(name, Among::Members(*module, *declaration))
+            }
+            _ => report,
         }
     }
 
@@ -1040,7 +1066,7 @@ impl KeyProblem {
             Self::Form => {
                 format!("invalid key in `{ty}`: choose distinct, non-overlapping parts of a struct")
             }
-            Self::Missing(name) => {
+            Self::Missing(name, _) => {
                 format!("the key path in `{ty}` names an unknown field `{name}`")
             }
             Self::Nullable if dict => {
@@ -1073,7 +1099,7 @@ fn reject_key(
         return false;
     };
     let (code, rule) = problem.code();
-    diagnostics.emit(error(
+    let report = error(
         problem.category(),
         code,
         // GEN-7s.2, GEN-7p: keep the written selector as the body
@@ -1081,7 +1107,8 @@ fn reject_key(
         source.map_or(at, |key| selector_location(program, key, at, ty, &problem)),
         problem.message(ty, dict),
         rule,
-    ));
+    );
+    diagnostics.emit(problem.seeking(report));
     true
 }
 
@@ -1152,8 +1179,8 @@ fn selector_location(
             );
             match (problem, selected) {
                 (
-                    KeyProblem::Missing(name),
-                    Err(crate::canonical::KeyPathError::Missing(missing)),
+                    KeyProblem::Missing(name, _),
+                    Err(crate::canonical::KeyPathError::Missing(missing, _)),
                 ) if missing == *name => {
                     span = *spans.get(2 * order.len() + 1)?;
                     return Some(span);
@@ -1241,13 +1268,14 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 let (code, rule) = problem.code();
-                pending.push(error(
+                let report = error(
                     problem.category(),
                     code,
                     selector_location(program, input.key, input.at, &input.ty, &problem),
                     problem.message(&input.ty, input.dict),
                     rule,
-                ));
+                );
+                pending.push(problem.seeking(report));
             } else if holds_or_report(program, &input.ty, input.at, diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
@@ -1761,13 +1789,14 @@ impl KeyFault {
             (None, None) => "a type".to_string(),
         };
         let (code, rule) = problem.code();
-        error(
+        let report = error(
             problem.category(),
             code,
             at,
             format!("{what} makes {place} a `{holder}`: {detail}"),
             rule,
-        )
+        );
+        problem.seeking(report)
     }
 }
 

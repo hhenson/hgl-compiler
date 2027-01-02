@@ -1900,3 +1900,35 @@ fn a_whole_statement_does_not_hide_what_its_block_gives() {
     let control = run_broken(&run(Operand::Local { local: 0 }), scope);
     assert!(control.is_empty(), "{control:?}");
 }
+
+/// TYPE-3. A struct converts to a parent at any depth, and neither to a child
+/// of its own, nor to a sibling, nor to a struct of another family.
+#[test]
+fn a_struct_widens_to_its_parents_alone() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+abstract struct Shape { area: f64 }
+abstract struct Flat : Shape {}
+struct Square : Flat { side: f64 }
+struct Round : Shape { radius: f64 }
+struct Other { area: f64 }
+const fn of(shape: Shape, flat: Flat, square: Square, round: Round, other: Other) -> f64 => 1.0
+",
+    )]);
+    let of = signature(&program, "m", "of");
+    let [shape, flat, square, round, other] = [0, 1, 2, 3, 4].map(|at| &of.parameters[at].ty);
+    for (child, parent) in [
+        (square, flat),
+        (square, shape),
+        (flat, shape),
+        (round, shape),
+    ] {
+        assert!(check::widens(&program, child, parent), "{child:?}");
+        assert!(!check::widens(&program, parent, child), "{child:?}");
+    }
+    for (one, another) in [(square, round), (round, flat), (other, shape)] {
+        assert!(!check::widens(&program, one, another), "{one:?}");
+        assert!(!check::widens(&program, another, one), "{one:?}");
+    }
+}

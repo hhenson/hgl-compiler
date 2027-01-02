@@ -11,6 +11,7 @@ use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ValueCategory, needs_pack_inputs};
 use crate::instance::InstanceReads;
 use crate::instance_set::{called_or_referenced, visit_anonymous_bodies, walk_nested_calls};
+use crate::program::{Home, Typed};
 use crate::types::Type;
 use hgl_diagnostics::{Code, Diagnostics, Location};
 use std::collections::{HashMap, HashSet};
@@ -549,22 +550,20 @@ pub(super) fn check_instances(
                 });
             }
         }
-        for body in unit.statement_bodies() {
-            crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
-        }
-        if let Some(run) = &unit.run_body {
-            run.call
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
-        }
-        for constant in unit.constants.iter().flatten() {
-            constant
-                .value
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
-        }
-        for default in unit.defaults.iter().flatten().flatten() {
-            default
-                .value
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
+        for (home, typed) in unit.typed() {
+            // A run, a constant or a default is one expression.
+            let value = match typed {
+                // Read above, with the declaration.
+                Typed::Body(_) if matches!(home, Home::Declaration(_)) => continue,
+                Typed::Expectations(_) => continue,
+                Typed::Body(body) => {
+                    crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
+                    continue;
+                }
+                Typed::Value(written) => &written.value,
+                Typed::Run(run) => &run.call,
+            };
+            value.walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
         }
     }
     let rejected_pack_calls: HashSet<_> = diagnostics
@@ -820,6 +819,7 @@ pub(super) fn check_instances(
                                 super::omitted_defaults::check_forwarded_default(
                                     program,
                                     value,
+                                    (at, &here),
                                     discovered,
                                     &mut default_reports,
                                 );

@@ -994,7 +994,9 @@ absolute path (LIB-15f), and repeats its declarations in a comment, so that
 it is compiled again when one changes. The types header of a module with a native
 type includes it too, and `emit/natives.rs` writes there what the library asks of
 a value. That file also writes, in the module's own unit, the functions that
-convert the struct of a property or of a native function's call. The driver (`hgraph/providers.rs`)
+convert the struct of a property or of a native function's call. `emit/described.rs`
+writes the description of each type that a call gives a generic native function, a
+constant in the unnamed namespace of the unit that has the call. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes
 `modules/prov-MODULE.inputs`, a digest of what the provider is compiled
 from, which its object depends on: Ninja compares times, and a file put back
@@ -1181,18 +1183,21 @@ number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-After the fixtures, the same step runs the tests that the change adds or
-edits in the sources of the cheat sheet or of an example, and no other test
-or command of the document ([Checked documents](../examples.md)). The packer
-finds them by their lines, and the document's own test in
-`hgraph/documents.rs` runs them by name. A release note is not among them.
+After the fixtures, the same step runs the cases that the change adds or
+edits in the sources of the cheat sheet or of an example. A rejection case in
+the same sources can run with them, and no command of the document does
+([Where it is checked](../examples.md#where-it-is-checked)). The packer
+finds them by the lines that the runner gives each case, and the document's
+own test in `hgraph/documents.rs` runs them. A release note is not among them.
 The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and the changed tests of the documents that they leave out. It
-has a longer limit and the same two failures. It is paused on the landing
-train, whose groups only compile for now, and runs only when it is
-dispatched. It and `run-changed-fixtures` unpack the SDK only if the change
-leaves them a file, which can be a companion module with no case.
+leave out, and the changed cases of the documents that they leave out. Of a
+document that they have it runs the changed integration tests, which its
+commands do not run (TST-17). It has a longer limit and the same two
+failures. It is paused on the landing train, whose groups only compile for
+now, and runs only when it is dispatched. It and `run-changed-fixtures`
+unpack the SDK only if the change leaves them a file, which can be a
+companion module with no case.
 
 A run on main has `gate-core` and `gate-sdk` side by side on Linux, and
 `macos-gate-core` and `macos-gate-sdk` side by side on macOS. They can also
@@ -1424,6 +1429,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `buffer_pool.h` | `BufferPool`, a value whose copies are one pool: `take`, on any thread, gives an `open_buffer`, which `close` makes a `bytes` of with no copy; `used_bytes`, `kept_bytes`; `pool_settings`, its buffer size, its two marks and how much it takes from the system at once; `fn_make_buffer_pool`. The memory, in `src/buffer_pool.cpp`: up to the low mark kept, up to the high one kept once used, above it mapped in pieces of 1 MiB, each given back as its last buffer returns. A piece that the system does not take back is emptied, counted and used again (#2825) | TIME-13, TYPE-24, core's CAP-9 |
 | `run_pools.h` | `run_pools`, the pools of the run that a thread makes and evaluates: `own`, and `constant`, one for each constant that is a pool; `given_pool`, what an option of the type `BufferPool?` gives. `testing::run` opens it (#2825) | TIME-13 |
 | `values.h` | HGL's scalars as hgraph's types (`i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `zoned_datetime`, `tenor`); `list<T>`, a `std::vector<T>` with a hash, registered with hgraph as an atomic; `delta_t<T>`, a scalar's, a nullable's (`nullable_delta`), a tuple's and a list's delta (`list_delta`, of the list and a position's delta); an enum's names, `EnumNames`, which the enum gives through `hgl_enum` (found by argument-dependent lookup) and by which the library names it, prints its members (`Side.buy`) and registers it with hgraph as an atomic; `hash_of`, the single hash chain over every value and key form; `value_form<T>`, the name, text and hash of a type another header declares (collections.h's sets, dictionaries and structs, failure.h's errors and results, any.h's `any`) | TYPE-1, TYPE-2, TYPE-4, TYPE-7, TYPE-8, TYPE-16 |
+| `tolerance.h` | The `abs` and `rel` of a comparison of traces, and the first two numbers too far apart. `close_to` in `any.h` compares two values with it, at any depth | TST-4, NUM-4, NUM-5 |
 | `any.h` | Boxed `any` (`hglrt::any`) with exact contained HGL type, deep-copy ownership, empty vs populated box distinction, equality across contained types false, failing missing equality/hash capabilities, and `f64`-in-`any` detection (`key.unstable`) | TYPE-1, TYPE-8, TYPE-14 |
 | `failure.h` | `error` (the SDK error fields plus private source locations), `result<T>` (`std::expected`); `Failure`, hgraph's `ExecutionFailure` with the place it was raised at; `fail`, `fail_uncoded`, `raise`; the catalogued codes it raises; the name, hash and text of an `error` and of a `result` (`value_form`) | ERR-1, ERR-2, ERR-4, ERR-5, ERR-8 |
 | `calls.h` | Per-graph call lookup, boundary identities and fresh SDK wiring | FN-3, FN-9 |
@@ -1439,6 +1445,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `output.h` | `write` and `Stream`, with ordinary stream buffering and an explicit flush | OUT-1, OUT-2 |
 | `formatting.h` | Core's value formatter and native collection text. Only units that use them include the header. Emission reads the places, arguments and selected conversions from the lowered `Format` plan. Generated code supplies typed arguments, compiled fmt specifiers and checked chrono directives. | FMT-1 to FMT-5, FMT-7, FMT-9 |
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
+| `described.h` | `description`, the constant data that a generic native function of a provider is given for each type: its `kind`, its text, fields, parts and members | NATIVE-7, TYPE-4, TYPE-7, TYPE-9 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
 | `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds` | EXPR-35 |

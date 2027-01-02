@@ -29,9 +29,9 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 
 ```text
 analysed program
-    |  hgl_lower::lower   (shared facts: copies, instances, categories, child graphs;
-    |                      the driver passes this target's `CALLABLE_LIMITS`
-    |                      and `RETURNING_PASSES`)
+    |  hgl_lower::Lowered::of
+    |                     (shared facts: copies, instances, categories, child graphs;
+    |                      the driver passes the command's `hgl_lower::Limits`)
 Lowered (the program, its instances and readers, and each graph's body)
     |  hgl_hgraph     (takes the `Lowered`; C++ units grouped by HGL source file)
 C++ sources
@@ -46,7 +46,7 @@ one executable for each test module or application
 | `hgl_hgraph_plan` | `crates/hgl_hgraph_plan` | The analyses that this target alone needs: which connections may flow to a reference input (`references`), and whether a node can write its result more than once in an evaluation (`writes`). It re-exports them from `hgl_lower` |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
-| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::lower` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::Lowered::of` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
 
 The emitter still makes about 5,500 lines of decisions that follow from
 the language's rules alone, which a second target would make again
@@ -282,6 +282,38 @@ Wire_hgl wire_hgl(::hgraph::Int number) { return {::std::make_shared<const Wire_
 - The program's type is this one. The module's types header includes the
   provider's header, and tells hgraph the type's name, hash and text.
 
+**A generic function** is one C++ function for every type it is called with (format 7).
+It takes the description of each generic type parameter first, then the parameters as
+declared. This is `native const fn outline<R>() -> str`:
+
+```cpp
+::hgraph::Str outline_hgl(const ::hglrt::description& R_hgl);
+```
+
+`<hglrt/described.h>` declares the description:
+
+| Member | Of | Holds |
+| --- | --- | --- |
+| `kind` | All | An enumerator of `::hglrt::kind`. End a `switch` on it with a failure, as a later release can add one |
+| `text` | All | The type as HGL writes it: `Fill`, `list<Leg, 2>`, `f64?` |
+| `fields` | A struct | In the order of a constructed value, inherited ones first: each `name`, `type` and `has_default` |
+| `parts` | A tuple | The description of each position |
+| `inner`, `key` | A nullable, a list, a dictionary | The payload, the element or the value, and the key |
+| `size` | A fixed list | Its length |
+| `members` | An enum | In declared order: each `name` and `number` |
+
+- A description is constant and has one address for the run, so a provider may keep what it
+  worked out for one. Two addresses do not say that two types differ. A struct that holds
+  itself names its own description.
+- An `atomic<V>` field is described as `V`.
+- Described are `i64`, `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`,
+  enums, structs, lists, tuples, nullables, and dictionaries whose key is a scalar or an enum.
+  A call with any other type at any depth is refused, with the path of the field:
+  `` `Fill.legs[].zone` is a `timezone`, which has no description for a native function ``.
+- What a function does not take, its `requires` says: `each T in field_types(R) { ... }`. A call
+  it refuses names the first field that does not hold.
+- A parameter or a result whose type names a generic parameter is not written yet (#5915, #5916).
+
 **A native adaptor** (SVC-30, core's CSVC-9) is a class in its module's
 header, after the functions. This is module `std.file`, whose channel is
 `file_input() -> result<str?, error>`:
@@ -393,8 +425,8 @@ declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers they include,
 `hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/bytes.h`, `hglrt/values.h`,
-`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h`, `hglrt/service_ids.h` and
-`hglrt/buffer_pool.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
+`hglrt/failure.h`, `hglrt/connector.h`, `hglrt/collections.h`, `hglrt/service_ids.h`,
+`hglrt/buffer_pool.h` and `hglrt/described.h`, stay where they are. Native adaptors are of format 1: each release that wrote it without them
 rejects a module that declares one, and a module with none keeps its bytes.
 
 A header has the first format that writes all its module declares. Format 2 is
@@ -403,7 +435,8 @@ that of one with a native type, with a value function that takes or gives a
 struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
 names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
 adaptor that has a buffer pool for an option. Format 6 adds declarations that
-carry a distinct delta as a value (CSVC-20.7). A committed header of an earlier
+carry a distinct delta as a value (CSVC-20.7), and format 7 generic native value
+functions. A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
@@ -423,10 +456,12 @@ then writes `::hglrt::bytes` for `::hgraph::Bytes`:
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
 nullable of one, a `list` of one with no fixed size, a native type of its own
-module, or a struct of what an adaptor's parameter may hold; and a native type
+module, or a struct of what an adaptor's parameter may hold, with generic type
+parameters that none of these name; and a native type
 whose properties use the parameter types listed below.
-Reported and left out: a native candidate, a native temporal function, a
-generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
+Reported and left out: a native candidate, a native temporal function, a `const`
+generic parameter, a type pack, a parameter or a result of a generic type, a
+configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, a declaration for tests, a property with the name of
 its type, and any other type (#2106), a native type of another module among
 them.

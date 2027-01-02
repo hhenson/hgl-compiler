@@ -1,0 +1,3 @@
+module a
+export struct Item { val: i64 }
+impl const fn convert(value: Item) -> str => format("Item(val: {})", value.val)

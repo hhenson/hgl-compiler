@@ -345,7 +345,7 @@ impl<'a> Typer<'a> {
                             {
                                 pack.types.iter().cloned().map(Argument::Type).collect()
                             }
-                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                            _ => vec![found.unwrap_or_else(|| uninferred(&read.generics[index]))],
                         };
                         if taken.contains(&index) {
                             defaulted.push(position);
@@ -357,6 +357,10 @@ impl<'a> Typer<'a> {
                 (arguments, found)
             }
         };
+        // A literal in braces does not write the struct's name (EXPR-9).
+        let call = crate::near_names::call_site(list.owner, list.used);
+        let reports = &mut self.results.diagnostics;
+        reports.name_callee(before, call, (module, declaration));
         let ty = if reported {
             Type::Unknown
         } else {
@@ -432,7 +436,12 @@ impl<'a> Typer<'a> {
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
         };
-        (kind, ty)
+        // ERR-9: a parameter that the fields left open is not reported beside
+        // another error, and is then no more to be inferred than a call's.
+        let reported = self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+        (kind, if reported { rejected(ty) } else { ty })
     }
 
     /// TYPE-5, ERR-9: the fields of a construction whose field types are all

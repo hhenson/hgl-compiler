@@ -122,13 +122,21 @@ hgraph: partial
 - A growing list position holding a valid empty child can be dropped and
   restored by a whole write or delta in one evaluation without a child tick.
   A final drop or a gap clears it (TIME-7, TYPE-16, #3196).
-  An explicit removal followed by the same empty list stays quiet (#2586).
+  An explicit removal followed by the same empty list stays quiet (#2586), and so
+  does one of an empty tuple or a struct with no field (#4170).
   Fixed and growing lists report a composite position as removed when it
-  held a value before evaluation and ends without one (#2813, #2816). So does a
+  held a value before evaluation and ends without one (#2813, #2816),
+  also where each row has a writer of its own: a map's result, or a list made of
+  separate connections (MAP-1, EXPR-9, `demo.resized_lists`, #4170). So does a
   list of scalars. A shrink names each position that it drops, with a value or
   not (TYPE-16e.6, #5346).
+  A row that loses its last window value is named also where the only other change
+  is a value that left a window of another row (TIME-7, #5892, `part_writes_tests.cpp`).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
+  A struct, tuple or dictionary also names a list that loses its last window
+  value as a sample leaves another window in it (TIME-7, TYPE-16, #5898).
+  Tests: `structs_window_tests.cpp`.
   Two fixed lists in one struct keep their records apart: a first value in one
   does not hide the loss of the same position in the other (#5274).
   Tests: `list_endpoints_tests.cpp`,
@@ -321,7 +329,8 @@ hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held stays until the next cycle. Retired dictionary payloads, including those in exhausted slots, are released when the dictionary begins its first in-place edit in a later cycle. Removing an absent key leaves cleanup pending (#3741, #3959).
 - Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
-- Left: generated code.
+- Generated nodes name an entry by its key, and keep one that a `ref` parameter designated until it expires (#5301).
+- Left: what the `hgl-rust` entry of FN-16 lists.
 
 ## END-11
 

@@ -418,6 +418,7 @@ dependencies = [
  "proc-macro2",
  "regex",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
@@ -454,6 +455,7 @@ dependencies = [
  "pulldown-cmark",
  "serde_json",
  "shlex",
+ "strsim",
  "tempfile",
  "walkdir",
  "which",
@@ -466,6 +468,7 @@ dependencies = [
  "codespan-reporting",
  "hgl_source",
  "hgl_test_paths",
+ "strsim",
 ]
 
 [[package]]
@@ -732,6 +735,7 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "hgl_value_rules",
+ "petgraph",
  "proc-macro2",
  "toml",
 ]
@@ -745,16 +749,20 @@ dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_driver",
+ "hgl_engine",
  "hgl_lower",
  "hgl_parser",
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "hgl_test_host",
  "hgl_test_paths",
+ "hgl_value_rules",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
+ "walkdir",
 ]
 
 [[package]]

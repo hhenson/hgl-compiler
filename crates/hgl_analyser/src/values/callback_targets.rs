@@ -29,7 +29,14 @@ impl<'a> Typer<'a> {
         inputs: &CallbackInputs<'_>,
     ) -> Option<(Callee, FunctionType)> {
         if node.lambda() {
-            return self.memoised_callback(node, template);
+            // A kept reading goes by the completed template, so one for
+            // another candidate's types never stands for it (GEN-34).
+            // What is ambiguous stays unresolved, and the reading reports it.
+            let completed = self.reflected_template(node, template, inputs);
+            let completed = completed
+                .as_ref()
+                .map_or(template, |(completed, _)| completed.as_ref());
+            return self.memoised_callback(node, completed);
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()
@@ -267,8 +274,8 @@ impl<'a> Typer<'a> {
         for ((_, written), expected) in parameters.iter_mut().zip(&template.parameters) {
             written.get_or_insert_with(|| expected.ty().clone());
         }
-        // FN-17: a reflected pack gives no type to an unwritten
-        // anonymous input beyond the template's fixed parameters.
+        // FN-17: a reflected pack gives no type to an unwritten anonymous
+        // input that no argument resolved (`Typer::reflected_template`).
         if let Some((name, _)) = parameters
             .iter()
             .skip(template.parameters.len())

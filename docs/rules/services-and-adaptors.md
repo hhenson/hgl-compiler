@@ -90,7 +90,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
+- The hand-wired book counts valid arguments of any key type, sharing a stream per key. Generation remains.
 
 ## SVC-6
 
@@ -154,7 +154,7 @@ parser: done
 
 analyser: done
 
-- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (`node.in_composition` for a node's construct, local `adaptor.body` for a `return` or a `yield`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
 - An option may be a `BufferPool` or a `BufferPool?` (item 1, TIME-13, #2825). The body reads neither for anything, a comparison with `null` included. An adaptor of HGL is given a `null` as it is written, and a native one the run's own pool.
@@ -190,7 +190,7 @@ lowering: partial
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the command's limits decline it (FN-17, `--instance-size-limit` and the others).
 - Item 7: the same check covers unmade mesh and dispatch implementations. Inside a graph without an instance, the search includes candidate bodies. A dispatch alone needs no service plan if its choices reach no service or mesh and the run binds nothing.
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
@@ -485,7 +485,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+- Hand-wired clients use the engine dictionary resolver for keys of any key type and copyable entries. Window samples and generation remain.
 
 ## SVC-38
 
@@ -532,12 +532,13 @@ hgraph: done
 
 ## SVC-41
 
-analyser: done
+analyser: partial
 
 - No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` that remains after normalization at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578).
 - The analyser accepts a generic channel with parameter `atomic<T>?` and checks each instance after substitution. It accepts `i64` because the parameter becomes `i64?` and rejects a struct because the `atomic` remains (TYPE-9, TYPE-14, #3074). It rejects `atomic<list<T>>?` at declaration because the list stays composite.
 - A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
-- A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member, also those that a struct puts before or behind the pack it forwards, its own types and the ones given for its other parameters. An `atomic` that the struct's own declaration writes does not itself make such a member nonordinary, but what its payload shows still counts, and so does a window there (TYPE-12, `channels::symbolic_pack_keys_follow_forwarding_and_agree`, #5585). A member built from several arguments needs each of them ordinary (`channels::a_symbolic_key_sees_what_stands_before_a_forwarded_pack`, #4131). Each use of a key needs an ordinary member of its own, also one inside a member (`channels::each_symbolic_key_finds_its_own_ordinary_member`, #4131). The declaration check tries positional keys consistently across fields and applications, counting from both ends. The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
+- A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member, also those that a struct puts before or behind the pack it forwards, its own types and the ones given for its other parameters. An `atomic` that the struct's own declaration writes does not itself make such a member nonordinary, but what its payload shows still counts, and so does a window there (TYPE-12, `channels::symbolic_pack_keys_follow_forwarding_and_agree`, #5585). A member built from several arguments needs each of them ordinary (`channels::a_symbolic_key_sees_what_stands_before_a_forwarded_pack`, #4131). Each use of a key needs an ordinary member of its own, also one inside a member (`channels::each_symbolic_key_finds_its_own_ordinary_member`, #4131). The declaration check tries positional keys consistently across fields and applications, counting from both ends. What is left untried at one end leaves out the types there, so fields that need different ends of one pack are rejected whatever its length (`channels::symbolic_pack_keys_do_not_select_both_ends`, #5755). The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
+- Left: fields that need different places at the same end of a pack of unknown length are accepted at the declaration, though no key suits them. Each instantiation is rejected (GEN-17a, #5761).
 
 ## SVC-42
 

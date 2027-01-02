@@ -135,7 +135,7 @@ pub(super) fn header_constants<'a>(
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());
                     }
-                } else if value.ty != integer && value.ty != Type::Unknown {
+                } else if value.ty != integer && !value.ty.is_untold() {
                     crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
                 }
             }
@@ -498,7 +498,7 @@ fn default_place<'a>(
     actual: &Type,
     written: Written<'_>,
 ) -> &'a Type {
-    if !matches!(expected, Type::Unknown) {
+    if !matches!(expected, Type::Unknown | Type::Hole) {
         return expected;
     }
     let payload = match declared {
@@ -571,7 +571,8 @@ fn property_identities<'a>(
                         annotation(program.body_tree.annotation_key(owner, domain))
                     })
                     .filter(|ty| {
-                        !crate::type_facts::mentions_any(ty) && !matches!(ty, Type::Unknown)
+                        !crate::type_facts::mentions_any(ty)
+                            && !matches!(ty, Type::Unknown | Type::Hole)
                     })
                     .map(|expected| (identity, expected)),
             );
@@ -676,7 +677,7 @@ fn read_in_application<R>(
     } else {
         super::selected_branches(program, initialized.owner)
     };
-    let projected = tables::project_instance(
+    let mut projected = tables::project_instance(
         program,
         owner.0,
         tables::Projection::Default(initialized),
@@ -685,6 +686,7 @@ fn read_in_application<R>(
         &branches,
         project,
     );
+    projected.forget_faulty_sizes(program, initialized.owner, &map);
     let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
@@ -696,6 +698,7 @@ fn read_in_application<R>(
         inputs: super::InstanceInputs {
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
+            faulty_sizes: Some(&projected.faulty_sizes),
             // UNIT-7: the types and keys are visible before the values.
             pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
                 values: &[],

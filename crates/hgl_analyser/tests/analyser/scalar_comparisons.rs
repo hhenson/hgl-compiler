@@ -47,6 +47,20 @@ fn told_keys(checked: &Checked) -> Vec<String> {
         .collect()
 }
 
+/// Checks that `text` reports nothing, and that `told` is given `true` in one
+/// place of it and `false` in another.
+fn told_both_ways(text: &str) {
+    let checked = case(text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    let keys = told_keys(&checked);
+    for value in ["true", "false"] {
+        assert!(
+            keys.iter().any(|key| key.contains(value)),
+            "{value}: {text}{keys:?}"
+        );
+    }
+}
+
 /// OPS-12: the outcome of the selected `compare_` decides each comparison.
 #[test]
 fn an_argument_compares_scalars_by_the_declared_candidate() {
@@ -382,5 +396,533 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
             "{text}{}",
             checked.report
         );
+    }
+}
+
+/// The codes that `text` is rejected with.
+fn codes(text: &str) -> Vec<String> {
+    let checked = case(text);
+    (checked.findings.iter())
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+/// GEN-8c, GEN-2d.7, OPS-12: nor does one that reaches the parameter through
+/// another parameter or a default. The comparison is of a type of the
+/// program's own.
+#[test]
+fn a_comparison_with_no_outcome_is_none_through_a_parameter_or_a_default() {
+    let native = "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult
+const fn told<const B: bool>() -> bool => B
+const fn defaulted<const N: Tone, const B: bool = N < Tone.light>() -> bool => B
+";
+    let rejected = [
+        "const fn indirect<const N: Tone>() -> bool => told<(N < Tone.light)>()
+const fn calls() -> bool => indirect<Tone.dark>()
+",
+        "const fn calls() -> bool => defaulted<Tone.dark>()\n",
+        "const fn outer<const N: Tone>() -> bool => defaulted<N>()
+const fn calls() -> bool => outer<Tone.dark>()
+",
+        "struct Toned<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls() -> i64 => Toned(value: 1).value
+",
+        "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls(x: Bare) -> i64 => 1
+",
+        "operator toned<const N: Tone>(x: i64) -> bool
+impl const fn toned<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool => B
+const fn calls() -> bool => toned(1, N: Tone.dark)
+",
+        // GEN-6g: the operator alone declares the parameter.
+        "operator toned<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool
+impl const fn toned<const N: Tone>(x: i64) -> bool => true
+const fn calls() -> bool => toned(1, N: Tone.dark)
+",
+        // UNIT-8: the call decides the type that the default is judged in.
+        "const fn typed<T, const B: T = Tone.dark < Tone.light>() -> T => B
+const fn calls() -> bool => typed<bool>()
+",
+        "operator own<T>(x: T) -> T
+impl const fn own<T, const B: T = Tone.dark < Tone.light>(x: T) -> T => B
+const fn calls() -> bool => own(true)
+",
+        "operator theirs<T, const B: T = Tone.dark < Tone.light>(x: T) -> T
+impl const fn theirs<T, const B: T>(x: T) -> T => B
+const fn calls() -> bool => theirs(true)
+",
+        // GEN-2d.8: one that no call decides is reported where it is declared.
+        "const fn fixed<const B: bool = Tone.dark < Tone.light>() -> bool => B
+const fn calls() -> bool => fixed()
+",
+    ];
+    let other: Vec<_> = (rejected.iter())
+        .map(|text| (text, codes(&format!("{native}{text}"))))
+        .filter(|(_, codes)| *codes != ["type/generic.argument_constant"])
+        .collect();
+    assert!(other.is_empty(), "{other:#?}");
+    // EXPR-6: `true ||` does not evaluate the comparison.
+    let skipped = format!(
+        "{native}const fn either<const S: bool, const N: Tone, const B: bool = S || N < Tone.light>() -> bool => B
+const fn calls() -> bool => either<true, Tone.dark>()
+"
+    );
+    assert_eq!(codes(&skipped), NONE, "{skipped}");
+}
+
+/// EXPR-6, GEN-7l: where a parameter of the enclosing function decides whether
+/// the comparison is evaluated, each instance judges it.
+#[test]
+fn an_instance_decides_whether_a_comparison_with_no_outcome_is_skipped() {
+    let compares = "S || (Tone.dark < Tone.light)";
+    let bodies = [
+        // The candidate's own default.
+        format!(
+            "operator toned<const S: bool>(x: i64) -> bool
+impl const fn toned<const S: bool, const B: bool = {compares}>(x: i64) -> bool => B
+const fn outer<const Skip: bool>() -> bool => toned(1, S: Skip)
+"
+        ),
+        // The operator's, which the candidate does not declare.
+        format!(
+            "operator toned<const S: bool, const B: bool = {compares}>(x: i64) -> bool
+impl const fn toned<const S: bool>(x: i64) -> bool => true
+const fn outer<const Skip: bool>() -> bool => toned(1, S: Skip)
+"
+        ),
+        // A function's.
+        format!(
+            "const fn either<const S: bool, const B: bool = {compares}>() -> bool => B
+const fn outer<const Skip: bool>() -> bool => either<Skip>()
+"
+        ),
+    ];
+    let mut other = Vec::new();
+    for body in &bodies {
+        for (skip, expected) in [("true", ""), ("false", "type/generic.argument_constant")] {
+            let found = codes(&format!(
+                "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult
+{body}const fn calls() -> bool => outer<{skip}>()
+"
+            ));
+            if found.join(" ") != expected {
+                other.push((body, skip, expected, found));
+            }
+        }
+    }
+    assert!(other.is_empty(), "{other:#?}");
+}
+
+/// GEN-2d, OPS-12: the defaults of a struct named bare, and what its `requires`
+/// equates, compare by the declared candidate in whatever order the parameters
+/// stand.
+#[test]
+fn a_bare_struct_takes_a_scoped_comparison_from_a_default_or_an_equality() {
+    for (declared, applied) in [
+        (
+            "<const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<false, Tone.dark>",
+        ),
+        (
+            "<const C: bool = !B, const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<true, false, Tone.dark>",
+        ),
+        // The equality binds B before any default is taken.
+        (
+            "<const B: bool = true> requires B == (Tone.dark < Tone.light)",
+            "<false>",
+        ),
+        // B and C wait for each other, and the equality for N.
+        (
+            "<const B: bool = C, const C: bool = B, const N: Tone = Tone.dark> \
+             requires B == (N < Tone.light)",
+            "<false, false, Tone.dark>",
+        ),
+    ] {
+        let text = format!(
+            "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .greater
+struct Bare{declared} {{ value: i64 }}
+const fn keep(x: Bare) -> Bare{applied} => x
+const fn held(x: Bare{applied}) -> i64 {{
+    let y: Bare = x
+    return y.value
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7l, ERR-9, OPS-12: the declared candidate decides which entry a size
+/// reads, and the size fails with the one it takes, or where there is none
+/// (EXPR-7). A size admits no `if` (UNIT-13), so a dictionary selects here.
+#[test]
+fn a_size_that_a_scoped_comparison_selects_reports_its_failure() {
+    let size = "PRESENT[N > Tone.light]";
+    let window = |size: &str| {
+        format!(
+            "struct Recent<const N: Tone> {{ ticks: rolling_window<i64, {size}> }}
+fn calls(x: Recent<Tone.dark>) {{}}
+"
+        )
+    };
+    let other: Vec<_> = [
+        format!(
+            "native const fn sized<const N: Tone>() -> list<i64, {size}>
+const fn calls() -> i64 {{
+    let x = sized<Tone.dark>()
+    return 1
+}}
+"
+        ),
+        format!(
+            "struct Row<const N: Tone> {{ items: list<i64, {size}> }}
+fn calls(x: Row<Tone.dark>) {{}}
+"
+        ),
+        window(size),
+        window("(1 // WIDTHS[N > Tone.light])"),
+    ]
+    .iter()
+    .flat_map(|text| {
+        [("less", ""), ("greater", "type/constant.failure")].map(|(outcome, expected)| {
+            let found = codes(&format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 0, false: 1}}
+const PRESENT: dict<bool, i64> = {{false: 1}}
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}
+{text}"
+            ));
+            (outcome, text.clone(), expected, found.join(" "))
+        })
+    })
+    .filter(|(_, _, expected, found)| found != expected)
+    .collect();
+    assert!(other.is_empty(), "{other:#?}");
+}
+
+const EQUIVALENT: &str = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+
+/// Comparisons of collections of literals, and what each comes to where two
+/// `str` are equivalent. A set finds its members, and a dictionary its keys,
+/// by their own equality (COLL-11).
+const COLLECTIONS: [(&str, bool); 13] = [
+    ("[\"a\"] == [\"b\"]", true),
+    ("[\"a\"] != [\"b\"]", false),
+    ("[\"a\"] == [\"b\", \"c\"]", false),
+    ("(\"a\", 1) == (\"b\", 1)", true),
+    ("(\"a\", 1) == (\"b\", 2)", false),
+    ("[(\"a\", 1)] == [(\"b\", 1)]", true),
+    ("([\"a\"], 1) == ([\"b\"], 1)", true),
+    ("{1: \"a\"} == {1: \"b\"}", true),
+    ("{1: \"a\"} != {1: \"b\"}", false),
+    ("{1: \"a\"} == {2: \"a\"}", false),
+    ("{1: [\"a\"]} == {1: [\"b\"]}", true),
+    ("{\"a\": 1} == {\"b\": 1}", false),
+    ("{\"a\",} == {\"b\",}", false),
+];
+
+/// OPS-2, OPS-12 (#5485, #5703): each position of a list or a tuple, and each
+/// value of a dictionary, is equal as its own type's `compare_` has it.
+#[test]
+fn an_argument_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    holds(EQUIVALENT, &COLLECTIONS);
+    // With no candidate the values alone decide.
+    holds(
+        "",
+        &[
+            ("[\"a\"] == [\"b\"]", false),
+            ("(\"a\", 1) == (\"b\", 1)", false),
+            ("{1: \"a\"} == {1: \"b\"}", false),
+            ("{1: \"a\"} == {1: \"a\"}", true),
+        ],
+    );
+    // OPS-14: a list counts a number by its order, and a dictionary by its
+    // `==`, for which core's own of two numbers is the more specific.
+    holds(
+        GREATER,
+        &[("[1] == [1]", false), ("{\"k\": 1} == {\"k\": 1}", true)],
+    );
+}
+
+/// TST-1, OPS-2: a test's candidate decides the parts of a collection in the
+/// test, and not in ordinary code.
+#[test]
+fn a_tests_candidate_compares_the_parts_of_a_collection_in_the_test_alone() {
+    let mut text = String::from(
+        "const fn lists() -> Truth<false> => flag<([\"a\"] == [\"b\"])>()
+const fn tuples() -> Truth<false> => flag<((\"a\", 1) == (\"b\", 1))>()
+const fn dictionaries() -> Truth<false> => flag<({1: \"a\"} == {1: \"b\"})>()
+test scoped {
+",
+    );
+    text += &format!("    {EQUIVALENT}");
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("    let c{index}: Truth<{value}> = flag<({comparison})>()\n");
+    }
+    text += "    assert true\n}\n";
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-2a, GEN-5, OPS-2: a written type compares two collections by the
+/// declared candidate.
+#[test]
+fn a_type_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    let mut text = EQUIVALENT.to_string();
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("const fn c{index}(x: Truth<({comparison})>) -> Truth<{value}> => x\n");
+    }
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-7, GEN-8c, OPS-2: a collection whose part an instance gives compares by
+/// the declared candidate, as an argument.
+#[test]
+fn an_instance_compares_a_collection_it_completes() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, expected) in [("", "false"), (EQUIVALENT, "true")] {
+            let checked = case(&format!(
+                "{declared}const fn told<const B: bool>() -> bool => B
+const fn same<const N: str>() -> bool => told<({written})>()
+const fn calls() -> bool => same<\"b\">()
+"
+            ));
+            assert_eq!(checked.summary(), NONE, "{written}{}", checked.report);
+            let keys = told_keys(&checked);
+            assert_eq!(keys.len(), 1, "{declared}{written}: {keys:?}");
+            assert!(keys[0].contains(expected), "{declared}{written}: {keys:?}");
+        }
+    }
+}
+
+/// Comparisons of collections whose parts are of a type parameter.
+const OF_A_PARAMETER: [&str; 6] = [
+    "[A] == [B]",
+    "!([A] != [B])",
+    "(A, 1) == (B, 1)",
+    "{1: A} == {1: B}",
+    "[(A, 1)] == [(B, 1)]",
+    "{1: [A]} == {1: [B]}",
+];
+
+/// GEN-7, OPS-2: so does one whose part is of a type parameter, which the
+/// instance gives with the value, as an argument and in a written type.
+#[test]
+fn an_instance_compares_a_collection_of_its_own_type() {
+    for written in OF_A_PARAMETER {
+        for (declared, value) in [("", false), (EQUIVALENT, true)] {
+            let text = format!(
+                "{declared}const fn told<const B: bool>() -> bool => B
+const fn same<T, const A: T, const B: T>() -> bool
+    requires T in {{str, bool}} => told<({written})>()
+const fn calls() -> bool => same<str, \"a\", \"b\">()
+const fn open<T, const A: T, const B: T>() -> Truth<({written})>
+    requires T in {{str, bool}} => flag<({written})>()
+const fn given() -> Truth<{value}> => open<str, \"a\", \"b\">()
+const fn others() -> Truth<false> => open<bool, true, false>()
+"
+            );
+            let checked = case(&text);
+            assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+            let keys = told_keys(&checked);
+            assert_eq!(keys.len(), 1, "{text}{keys:?}");
+            assert!(keys[0].contains(&value.to_string()), "{text}{keys:?}");
+        }
+    }
+}
+
+/// GEN-7, OPS-2: an operand of a type parameter itself can be a collection,
+/// which compares by its parts, or by a candidate of the whole. An empty one is
+/// of the type that the instance gives, also inside another.
+#[test]
+fn an_instance_gives_a_collection_to_compare() {
+    let whole = |outcome: &str| {
+        format!(
+            "impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .{outcome}\n"
+        )
+    };
+    for (declared, lists, tuples, empties) in [
+        (String::new(), false, false, true),
+        (EQUIVALENT.to_string(), true, true, true),
+        (whole("equivalent"), true, false, true),
+        (whole("less"), false, false, false),
+    ] {
+        let text = format!(
+            "{declared}const fn same<T, const A: T, const B: T>() -> Truth<(A == B)>
+    requires T in {{list<str>, tuple<str, i64>, list<list<str>>, str}} => flag<(A == B)>()
+const fn lists() -> Truth<{lists}> => same<list<str>, [\"a\"], [\"b\"]>()
+const fn tuples() -> Truth<{tuples}> => same<tuple<str, i64>, (\"a\", 1), (\"b\", 1)>()
+const fn empties() -> Truth<{empties}> => same<list<str>, [], []>()
+const fn nested() -> Truth<{empties}> => same<list<list<str>>, [[]], [[]]>()
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// TST-1, GEN-7: a generic body of the module is read once. Its instance in a
+/// test compares the parts of a collection by the test's candidate, and
+/// ordinary code by core's.
+#[test]
+fn an_instance_made_in_a_test_compares_a_collection_by_the_tests_candidate() {
+    for (generics, given, written) in [
+        ("const A: str", "\"b\"", "[A] == [\"a\"]"),
+        (
+            "T, const A: T, const B: T",
+            "str, \"a\", \"b\"",
+            "[A] == [B]",
+        ),
+    ] {
+        let text = format!(
+            "const fn told<const B: bool>() -> bool => B
+const fn same<{generics}>() -> bool => told<({written})>()
+const fn ordinary() -> bool => same<{given}>()
+test scoped {{
+    {EQUIVALENT}    assert same<{given}>()
+}}
+"
+        );
+        told_both_ways(&text);
+    }
+}
+
+/// GEN-2a, GEN-7, OPS-2: so does one in a written type that an instance
+/// completes.
+#[test]
+fn an_instance_completes_a_type_that_compares_a_collection() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, value) in [("", false), (EQUIVALENT, true)] {
+            let checked = case(&format!(
+                "{declared}const fn open<const N: str>() -> Truth<({written})> => flag<({written})>()
+const fn given() -> Truth<{value}> => open<\"b\">()
+"
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{declared}{written}{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TST-1: an argument that a test's own declaration writes is worked out with
+/// the candidates of tests, and the module's own argument without them.
+#[test]
+fn an_argument_a_test_declares_compares_by_the_tests_candidate() {
+    for (operands, candidate, written) in [
+        ("", "(lhs: i64, rhs: i64) -> CmpResult => .greater", "1 < 2"),
+        (
+            "struct Cell { n: i64 }\nconst ONE: Cell = Cell(n: 1)\n",
+            "(lhs: Cell, rhs: Cell) -> CmpResult => .less",
+            "ONE == ONE",
+        ),
+        (
+            "",
+            "(lhs: str, rhs: str) -> CmpResult => .less",
+            "[\"a\"] == [\"a\"]",
+        ),
+    ] {
+        let text = format!(
+            "{operands}const fn told<const B: bool>() -> bool => B
+const fn ordinary() -> bool => told<({written})>()
+test scoped {{
+    impl const fn compare_{candidate}
+    const fn own() -> bool => told<({written})>()
+    assert !own()
+}}
+"
+        );
+        told_both_ways(&text);
+    }
+}
+
+/// TST-1, GEN-7: a written type that an instance completes compares by the
+/// candidates that its own declaration sees: a test's for what the test
+/// declares, and the ordinary ones for the module's, whatever other candidate
+/// of a collection the module declares.
+#[test]
+fn an_instance_completes_a_type_by_the_candidates_of_its_declaration() {
+    let unrelated =
+        "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n";
+    let written = "[N] == [\"a\"]";
+    let open = |name: &str| {
+        format!("const fn {name}<const N: str>() -> Truth<({written})> => flag<({written})>()\n")
+    };
+    for ordinary in ["", unrelated] {
+        let text = format!(
+            "{ordinary}{}const fn given() -> Truth<false> => open<\"b\">()
+test scoped {{
+    {EQUIVALENT}    {}    let x: Truth<true> = own<\"b\">()
+    assert true
+}}
+",
+            open("open"),
+            open("own"),
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7, OPS-2, UNIT-13: an enum member and a struct constant that an instance
+/// gives a collection in a written type compare by their own candidates.
+#[test]
+fn an_instance_completes_a_type_that_compares_members_and_structs() {
+    let checked = case(
+        "enum Pool { north, south }
+impl const fn compare_(lhs: Pool, rhs: Pool) -> CmpResult => .equivalent
+struct Price { minor: i64 }
+impl const fn compare_(lhs: Price, rhs: Price) -> CmpResult => lhs.minor <=> rhs.minor
+struct Quote {
+    venue: str
+    price: Price
+}
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
+const NORTH: Quote = Quote(venue: \"north\", price: Price(minor: 1))
+const SOUTH: Quote = Quote(venue: \"south\", price: Price(minor: 1))
+const DEAR: Quote = Quote(venue: \"south\", price: Price(minor: 2))
+const fn pool<const P: Pool>() -> Truth<([P] == [Pool.north])> => flag<([P] == [Pool.north])>()
+const fn tone<const T: Tone>() -> Truth<([T] == [Tone.dark])> => flag<([T] == [Tone.dark])>()
+const fn quote<const Q: Quote>() -> Truth<([Q] == [SOUTH])> => flag<([Q] == [SOUTH])>()
+const fn pools() -> Truth<true> => pool<(Pool.south)>()
+const fn tones() -> Truth<false> => tone<(Tone.light)>()
+const fn quotes() -> Truth<true> => quote<NORTH>()
+const fn dear() -> Truth<false> => quote<DEAR>()
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-1, GEN-7: the type of an inherited field can hold a comparison that the
+/// module wrote beside one that a test wrote. Each keeps its own candidates.
+#[test]
+fn a_type_with_comparisons_of_two_declarations_settles_each_by_its_own() {
+    for field in ["B && ([N] == [\"a\"])", "([N] == [\"a\"]) && B"] {
+        let text = format!(
+            "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less
+abstract struct Base<const B: bool, const N: str> {{ x: Truth<({field})> }}
+test scoped {{
+    {EQUIVALENT}    struct Child<const S: str> : Base<([S] == [\"c\"]), S> {{}}
+    const fn other(child: Child<\"b\">) -> Truth<false> => child.x
+    const fn same(child: Child<\"a\">) -> Truth<true> => child.x
+    assert true
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
     }
 }

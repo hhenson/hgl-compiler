@@ -1,0 +1,16 @@
+module shared_names
+use a as first
+use b as second
+fn both(x: i64) -> str {
+    let left = format("{}", [first::Item(val: x)])
+    let right = format("{}", [second::Item(qty: x)])
+    return left + right
+}
+fn held(x: i64) -> str {
+    let left = format("{}", (first::Item(val: x), x))
+    let right = format("{}", (second::Item(qty: x), x))
+    return left + right
+}
+test each_has_its_own_text { assert eval both([7]) == ["[Item(val: 7)][Item(qty: 7)]"] }
+
+# eval-run: compiler, 1 test: a lifted call of the Rust target keeps the type of its own module

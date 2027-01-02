@@ -13,6 +13,8 @@ use regex::Regex;
 use toml::Value;
 use walkdir::WalkDir;
 
+use crate::test_pack::changed::inputs::{READERS, Reader};
+
 mod sources;
 
 /// The crate whose tests `hgl-rust-cargo` runs.
@@ -192,6 +194,37 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
         inputs.extend(sources::named_by_build_script(tree, folder, &script));
     }
     inputs
+}
+
+/// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
+/// each program that it reads.
+#[test]
+fn the_changed_tests_start_for_each_program_they_read() {
+    let tree = Tree::repository();
+    let mut inputs = BTreeSet::new();
+    for Reader {
+        program,
+        test,
+        inputs: read,
+    } in READERS
+    {
+        let krate = program.split_once("-lib-").unwrap().1;
+        let (module, name) = test.rsplit_once("::").unwrap();
+        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
+        let text = tree.text(&file);
+        assert!(
+            text.contains(&format!("#[test]\nfn {name}()")),
+            "{file} has no plain test {name}"
+        );
+        for path in *read {
+            let files = tree.files(path.trim_end_matches('/'));
+            assert!(!files.is_empty(), "{path}");
+            inputs.extend(files);
+        }
+    }
+    let plan = tree.table("tests.toml");
+    let filter = Filter::new(&step(&plan, "test-changed")["paths"]);
+    filter.covers("test-changed", &inputs);
 }
 
 #[test]
@@ -802,6 +835,117 @@ fn a_fixture_that_cannot_be_told_is_refused() {
             let refused = std::panic::catch_unwind(search).unwrap_err();
             let said = refused.downcast_ref::<String>().unwrap();
             assert!(said.contains("cannot tell what fixture!"), "{said}");
+        }
+    }
+}
+
+/// The real `fixture!` takes one literal, a crate's own can take more.
+#[test]
+fn all_that_a_macro_named_fixture_is_given_is_read() {
+    let library = r#"
+        macro_rules! fixture {
+            ($name:literal, $text:expr) => { $text };
+            ($name:literal; $text:expr) => { $text };
+        }
+        const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
+        const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+        const C: &str = fixture!("Cargo.toml"; include_str!("last.txt"));
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/data.txt"), "{found:?}");
+        assert!(found.contains("a/src/more.txt"), "{found:?}");
+        assert!(found.contains("a/src/last.txt"), "{found:?}");
+    }
+}
+
+/// The name of a fixture is a path, also where it looks like a command.
+#[test]
+fn the_name_of_a_fixture_is_no_command() {
+    let library = r#"const A: &str = fixture!("cat extra/in.txt");"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("cat extra/in.txt"), "{found:?}");
+    assert!(!found.contains("extra/in.txt"), "{found:?}");
+}
+
+#[test]
+fn a_fixture_inside_a_path_is_found() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let fixture = r#"hgl_test_paths::fixture!("extra/name.txt")"#;
+    for body in [
+        format!("let p = {base}.join({fixture});"),
+        format!("fs::read({base}.join({fixture}));"),
+        format!("fs::read(&{base}.join({fixture}));"),
+        format!("let p = Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture}));"),
+        format!("fs::read(Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture})).join(\"in.txt\"));"),
+    ] {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        for found in [
+            sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, "extra"),
+        ] {
+            assert!(found.contains("extra/name.txt"), "{body}: {found:?}");
+        }
+    }
+}
+
+/// The message of an `env!` can embed a file, also in the path of another.
+#[test]
+fn a_file_in_the_message_of_env_is_found() {
+    let library = r#"
+        const A: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR", include_str!("message.txt")),
+            "/data.txt"
+        ));
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/message.txt"), "{found:?}");
+        assert!(found.contains("a/data.txt"), "{found:?}");
+    }
+}
+
+/// What stands after a part that only the program knows lies in no folder that
+/// can be told. The part alone counts as all of the folder before it.
+#[test]
+fn a_path_after_a_part_that_cannot_be_told_is_refused() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let found = |folder: Option<&str>, body: &str| {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        fs::create_dir(tree.0.join("a/data")).unwrap();
+        fs::write(tree.0.join("a/data/in.txt"), "").unwrap();
+        match folder {
+            None => sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            Some(folder) => sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, folder),
+        }
+    };
+    let all = found(
+        None,
+        &format!("fs::read({base}.join(\"data\").join(name));"),
+    );
+    assert!(all.contains("a/data/in.txt"), "{all:?}");
+    for body in [
+        format!("fs::read({base}.join(name).join(\"in.txt\"));"),
+        format!("fs::read({base}.join(name).to_path_buf().join(\"in.txt\"));"),
+        format!("let p = {base}.join(name); fs::read(p.join(\"in.txt\"));"),
+        format!("let p = {base}.join(fixture!(\"extra/name.txt\")).join(\"in.txt\");"),
+        // The part itself can lead to another folder.
+        format!(
+            "let name = \"../../extra\"; fs::read({base}.join(\"data\").join(name).join(\"in.txt\"));"
+        ),
+    ] {
+        for folder in [None, Some("extra")] {
+            let search = std::panic::AssertUnwindSafe(|| found(folder, &body));
+            let refused = std::panic::catch_unwind(search).unwrap_err();
+            let said = refused.downcast_ref::<String>().unwrap();
+            assert!(said.contains("cannot tell which path"), "{body}: {said}");
         }
     }
 }

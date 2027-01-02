@@ -19,7 +19,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
+use hgl_hgraph::{Output, transpile_for};
+use hgl_lower::{Limits, Lowered};
 use hgl_source::SourceMap;
 
 use input::{parse_files, read_bundled_program, read_program};
@@ -321,7 +322,7 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
 
 /// [`emit_named`], for a program that has been read.
 fn emit_analysed(input: Analysed, provides: &dyn Fn(&str) -> bool, named: bool) -> Emitted {
-    emit_under(input, provides, named, CALLABLE_LIMITS)
+    emit_under(input, provides, named, &Limits::default())
 }
 
 /// Exercise the same emitter with a smaller budget for a boundary test.
@@ -329,17 +330,12 @@ fn emit_under(
     (sources, program, mut diagnostics): Analysed,
     provides: &dyn Fn(&str) -> bool,
     named: bool,
-    limits: hgl_lower::instances::CallableLimits,
+    limits: &Limits,
 ) -> Emitted {
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
-    let lowered = hgl_lower::lower(
-        &program,
-        limits,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, limits, &mut diagnostics);
     let output = transpile_for(&lowered, provides, file_name, &mut diagnostics);
     let reported = diagnostics.as_slice()[before..]
         .iter()
@@ -405,12 +401,7 @@ fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
         panic!("if")
     };
     let at = selection.at;
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &Limits::default(), &mut diagnostics);
     transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,
@@ -534,12 +525,7 @@ fn a_named_link_follows_definitions_instead_of_whole_modules() {
         ),
     ];
     let (sources, program, mut diagnostics) = analysed(&inputs);
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &Limits::default(), &mut diagnostics);
     let mut write = |entries| {
         transpile_entries(
             &lowered,
@@ -1297,6 +1283,66 @@ fn an_anonymous_callback_keeps_its_name_across_core_changes() {
     assert_eq!(baseline.len(), 2);
     assert_eq!(baseline, written(&changed));
     assert_eq!(baseline, written(&renamed));
+}
+
+/// FN-17, UNIT-14: a declaration added to another module leaves the C++ of
+/// a module that gives a function of it to a parameter unchanged (#4170).
+#[test]
+fn an_instance_given_a_function_keeps_its_name_across_unrelated_changes() {
+    let written = |added: &str| {
+        let library = format!("module lib\n{added}export const fn twice(x: i64) -> i64 => x + x\n");
+        let emitted = emit_with(
+            &[
+                ("lib.hgl", &library),
+                (
+                    "m.hgl",
+                    concat!(
+                        "module m\n",
+                        "use lib::{twice}\n",
+                        "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+                        "export const fn run_it(x: i64) -> i64 => applied(twice, x)\n",
+                    ),
+                ),
+            ],
+            &hgl_hgraph::runtime::provides,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        emitted.module_cpp("m")
+    };
+    let baseline = written("");
+    assert!(baseline.contains("applied"), "{baseline}");
+    assert_eq!(baseline, written("const UNRELATED: i64 = 0\n"));
+}
+
+/// TST-1, GEN-3: so does one that a test's candidate answers a requirement
+/// of, where the module has another declaration before it (#4170).
+#[test]
+fn an_instance_of_a_test_keeps_its_name_across_unrelated_changes() {
+    // The definitions alone: the added constant has a line of its own.
+    let names = |added: &str| {
+        let text = module(&format!(
+            "module m
+{added}operator shown<T>(x: T) -> i64
+impl const fn shown(x: i64) -> i64 => x
+const fn total<T>(x: T) -> i64 requires shown(T) -> i64 => shown(x)
+test own {{
+    impl const fn shown(x: str) -> i64 => 7
+    assert total(\"a\") == 7
+}}
+"
+        ));
+        let mut names: Vec<String> = text
+            .split(|part: char| !part.is_ascii_alphanumeric() && part != '_')
+            .filter(|name| name.contains("test_requirements"))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let baseline = names("");
+    assert!(!baseline.is_empty());
+    assert_eq!(baseline, names("const UNRELATED: i64 = 0\n"));
 }
 
 /// FN-17, GEN-21h: whitespace before an empty connected slice leaves
@@ -3005,7 +3051,7 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
                 "operator choose_member<R, T>(value: T) -> R\n",
                 "impl const fn choose_member<T>(value: T) -> T => value\n",
                 "operator inspect_any<R>(value: any) -> i64\n",
-                "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+                "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
                 "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
                 "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
                 "abstract struct Base { x: i64 }\n",

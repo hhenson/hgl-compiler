@@ -5,13 +5,16 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
+mod core_comparison;
 mod cycles;
 mod equated_sizes;
 mod memberships;
 mod named_operators;
 mod packs_and_keys;
 mod reflected_members;
+mod refused_fields;
 mod result_arrows;
+mod sides;
 
 use crate::common;
 

@@ -11,10 +11,7 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn sources_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sources.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sources.txt"),
-    );
+    matches_its_record("sources.txt");
 }
 
 /// The program of `tests/goldens/scalar`, which has hand-written nodes there, with every
@@ -22,39 +19,31 @@ fn sources_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_scalar_example_runs_whole() {
-    let read = |path: &str| fs::read_to_string(golden().join(path)).unwrap();
-    let (common, scalar) = (read("hgl/common.hgl"), read("hgl/scalar.hgl"));
+    let fixture = inventory::of("scalar/hgraph.txt");
+    let files = fixture.files();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
     let directory = scratch();
-    let made = record(
-        directory.path(),
-        &[("common.hgl", &common), ("scalar.hgl", &scalar)],
-    );
-    let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(made, expected);
+    let made = record(directory.path(), &files);
+    assert_eq!(made, fixture.expected());
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3: what fails inside a source is named at its own line, and
-/// a time that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
+/// a time or a late write that is refused at its `yield`. The test `failures_in_a_source_on_the_sdk` of
 /// `hgl_cli` holds hgraph to the same file and lines.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_failure_in_a_source_names_its_line() {
     let directory = scratch();
     let file = directory.path().join("source_failures.hgl");
-    let source =
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/source_failures.hgl");
-    fs::write(&file, source).unwrap();
+    let fixture = inventory::of("source_failures.txt");
+    fs::write(&file, fixture.source()).unwrap();
     let (outcomes, record) = recorded(&file, directory.path());
-    let expected =
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/source_failures.txt");
-    assert_eq!(
-        record,
-        expected.replacen("target hgraph\n", "target hgl-rust\n", 1)
-    );
-    assert_eq!(outcomes.len(), 2);
+    assert_eq!(record, fixture.expected());
+    assert_eq!(outcomes.len(), 3);
     for (outcome, what) in outcomes.iter().zip([
         ": source_failures.hgl:6: numeric.division_by_zero, in run of `late`",
         ": source_failures.hgl:10: yield.non_increasing_time, in run of `twice`",
+        ": source_failures.hgl:16: value.index_out_of_range, in run of `placed`",
     ]) {
         assert!(said(outcome).ends_with(what), "{}", said(outcome));
     }

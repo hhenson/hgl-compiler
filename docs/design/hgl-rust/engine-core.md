@@ -59,6 +59,7 @@ make. **Block**, per instance: a header, then values. **Sched**, per run: hints,
 re-pointed designations, marks waiting for their level, the retire list. The due word is in the header and a host holds a bit a child
 (`scale.md` 6.2); the engine writes them between bodies, when no view is out, so `Cx` carries no due set (S9). A child is named by its path;
 its `gen` and slot are the host's arrays (`scale.md` 6.4).
+**As built**, `Sched` has less: no watches, wanted keys, waiting marks or retire list. `DESIGN.md` section 5 says where each lies.
 
 ## 2. Pieces, order, and why the borrows hold
 - **A piece** is the unit of the plan and the contract: one node now, more than one only once merging is agreed (below); written here for

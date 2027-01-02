@@ -8,6 +8,7 @@
 
 use super::Written;
 use crate::body::TokenSite;
+use crate::near_names::among_members;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
@@ -170,9 +171,9 @@ impl<'a> Typer<'a> {
             // payload even while the binding's type is unknown. Let
             // DeferredMember keep the fact and check its category later.
             let guarded = matches!(&read, MemberName::Field(field)
-                if base.ty == Type::Unknown && self.payload_proven(&base, field));
+                if base.ty.is_untold() && self.payload_proven(&base, field));
             let unsettled = self.modes.graph()
-                && base.ty == Type::Unknown
+                && base.ty.is_untold()
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));
@@ -602,13 +603,16 @@ impl<'a> Typer<'a> {
             && self.struct_member(read, name)
             && !self.struct_member(shape, name)
         {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{shape}` has no field `{field}`"),
-                "EXPR-7",
-            ));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{shape}` has no field `{field}`"),
+                    "EXPR-7",
+                )
+                .seeking(field, among_members(shape)),
+            );
             return false;
         }
         true

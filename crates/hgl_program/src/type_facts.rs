@@ -572,7 +572,10 @@ impl ConstantValue {
                 // TYPE-18: the same symbolic type in a generic body remains
                 // the same for every instance, even before it has an identity.
                 _ if left == right
-                    && !left.any_part(&|part| matches!(part, Type::Unknown), &|_| false) =>
+                    && !left
+                        .any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                            false
+                        }) =>
                 {
                     Some(true)
                 }
@@ -1259,7 +1262,10 @@ pub fn stays_atomic(payload: &Type) -> bool {
         | Type::Dict { .. }
         | Type::Named { .. } => true,
         Type::Delta(of) => {
-            !mentions_any(of) && !of.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+            !mentions_any(of)
+                && !of.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                    false
+                })
         }
         _ => false,
     }
@@ -1637,20 +1643,20 @@ impl Type {
                     .map_or_else(|| Some(maximum.clone()), |v| v.value.key())?;
                 format!("rolling_window<{},{maximum},{minimum}>", one(value)?)
             }
+            // The form is not compared with `self`: a type with a part that is
+            // not known is not equal to itself (ERR-9).
             Type::Atomic(payload) => {
-                let normalized = Type::atomic((**payload).clone());
-                if &normalized != self {
-                    return one(&normalized);
-                }
-                format!("atomic<{}>", one(payload)?)
+                let own = one(payload)?;
+                let wraps = !matches!(**payload, Type::Atomic(_))
+                    && matches!(Type::atomic((**payload).clone()), Type::Atomic(_));
+                // TYPE-9: it is its payload, or an atomic of it.
+                if wraps { format!("atomic<{own}>") } else { own }
             }
-            Type::Delta(payload) => {
-                let normalized = Type::delta((**payload).clone());
-                if &normalized != self {
-                    return one(&normalized);
-                }
-                format!("delta<{}>", one(payload)?)
-            }
+            Type::Delta(payload) => match Type::delta((**payload).clone()) {
+                // TYPE-16: what `Type::delta` gives is not formed again.
+                Type::Delta(of) => format!("delta<{}>", one(&of)?),
+                normalized => return one(&normalized),
+            },
             Type::Nullable(payload) => format!("{}?", one(payload)?),
             Type::Endpoint(payload) => format!("endpoint<{}>", one(payload)?),
             Type::Result { value, error } => format!("result<{},{}>", one(value)?, one(error)?),
@@ -1688,6 +1694,46 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ERR-9, TYPE-9, TYPE-16: an atomic or a delta has the identity of what it
+    /// is formed as, and none where a part is not known. Such a part is not
+    /// equal to itself, so the two forms are not compared to tell this.
+    #[test]
+    fn the_identity_of_an_atomic_or_a_delta_ends() {
+        let constant = |value| Constant {
+            text: "N".to_string(),
+            value,
+        };
+        let int = || Type::Scalar(Scalar::I64);
+        let (atomic, delta) = (
+            |of| Type::Atomic(Box::new(of)),
+            |of| Type::Delta(Box::new(of)),
+        );
+        let list = |size| Type::list(int(), Some(constant(size)));
+        let three = || list(ConstantValue::Int(3));
+        let window = |maximum| Type::RollingWindow {
+            value: Box::new(int()),
+            maximum: constant(maximum),
+            minimum: None,
+        };
+        for (ty, identity) in [
+            (atomic(int()), Some("i64")),
+            (atomic(atomic(int())), Some("i64")),
+            (atomic(three()), Some("atomic<list<i64,3>>")),
+            (atomic(atomic(three())), Some("atomic<list<i64,3>>")),
+            (delta(int()), Some("i64")),
+            (delta(three()), Some("delta<list<i64,3>>")),
+            (delta(delta(three())), Some("delta<list<i64,3>>")),
+            (delta(atomic(three())), Some("list<i64,3>")),
+            (delta(window(ConstantValue::Int(3))), Some("i64")),
+            (delta(window(ConstantValue::Unknown)), Some("i64")),
+            (atomic(list(ConstantValue::Unknown)), None),
+            (delta(list(ConstantValue::Unknown)), None),
+            (delta(atomic(window(ConstantValue::Unknown))), None),
+        ] {
+            assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
+        }
+    }
 
     /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
     /// less its offset, from the first date to the last ("years 1 to 9999").
