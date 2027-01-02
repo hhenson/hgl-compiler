@@ -59,7 +59,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::instances::CallableLimit;
 use hgl_lower::reasons::Reason;
-use hgl_lower::types::{fixed_list_size, inherited};
+use hgl_lower::types::{fixed_list_size, inherited, plain_arguments};
 
 use crate::runtime;
 
@@ -209,13 +209,13 @@ impl Emitter<'_> {
             return self.anonymous_helper(function, &anonymous_signature(function), None, &slots);
         }
         let (module, declaration) = call.declaration?;
-        let generics = &call.generics[..];
         let declared = &program.modules[module].declarations[declaration];
         let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
         else {
             self.missing_reason(at, &reasons::VALUE_CALL);
             return None;
         };
+        let generics = &plain_arguments(signature, &call.generics)[..];
         match declared.kind {
             DeclarationKind::Function(Role::Value)
             | DeclarationKind::Implementation(Role::Value, _) => {

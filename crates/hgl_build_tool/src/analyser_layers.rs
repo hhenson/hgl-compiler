@@ -8,7 +8,8 @@
 //! each held count may not rise. It compares totals, not rows: moving a thing down
 //! turns its own upward uses into rows of its new file, so a rule of "no new row"
 //! would refuse the clean-up itself. It prints each unit whose layer changed, for the
-//! reviewer.
+//! reviewer. The lines of the constant reader are compared row by row: each may only
+//! fall or go, and none may be added (#5554).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -37,6 +38,9 @@ pub(crate) struct Summary {
     doors: BTreeMap<String, u64>,
     /// Files that hold their private children, so make one unit.
     families: BTreeSet<String>,
+    /// Each file of the constant reader and its lines; absent in a table without the
+    /// section.
+    pub(crate) constant_reader: Option<BTreeMap<String, u64>>,
 }
 
 /// An integer of `table[key]`, or an error naming `what`.
@@ -115,7 +119,14 @@ fn doors(
 
 /// The sections of a table, and the lists. A key outside them is an error: a misspelt
 /// section would otherwise read as empty and let the totals fall unseen.
-const KEYS: &[&str] = &["families", "doors", "counts", "layers", "exceptions"];
+const KEYS: &[&str] = &[
+    "families",
+    "doors",
+    "counts",
+    "constant_reader",
+    "layers",
+    "exceptions",
+];
 
 /// The layers a table has: the analyser's `LAYERS`.
 const LAYERS: i64 = 17;
@@ -145,6 +156,14 @@ impl Summary {
         for (name, n) in section(&root, "counts")?.into_iter().flatten() {
             let n = u64::try_from(integer(n, &format!("counts.{name}"))?)?;
             summary.counts.insert(name.clone(), n);
+        }
+        if let Some(files) = section(&root, "constant_reader")? {
+            let mut rows = BTreeMap::new();
+            for (file, n) in files {
+                let n = u64::try_from(integer(n, &format!("constant_reader.{file}"))?)?;
+                rows.insert(file.clone(), n);
+            }
+            summary.constant_reader = Some(rows);
         }
         for (from, row) in section(&root, "exceptions")?.into_iter().flatten() {
             let row = row
@@ -212,6 +231,31 @@ impl Comparison {
         }
     }
 
+    /// Reports each changed row of the constant reader, and refuses one that rose or is
+    /// new. A base without the section has nothing to compare with.
+    fn constant_reader(&mut self, base: &Summary, head: &Summary) {
+        let Some(base) = &base.constant_reader else {
+            return;
+        };
+        let Some(head) = &head.constant_reader else {
+            self.rises
+                .push("the section `constant_reader` was removed: leave it empty".to_string());
+            return;
+        };
+        for (file, &now) in head {
+            match base.get(file) {
+                Some(&was) if was != now => self.total(file, was, now),
+                Some(_) => {}
+                None => self
+                    .rises
+                    .push(format!("`{file}` is a new file of the constant reader")),
+            }
+        }
+        for file in base.keys().filter(|file| !head.contains_key(*file)) {
+            self.report.push(format!("{file}: removed"));
+        }
+    }
+
     /// Reports a largest cycle, and refuses it if it rose by more than the units `added`.
     /// A rise within them is for the reviewer: does each new unit belong in the cycle?
     fn cycle(&mut self, name: &str, base: u64, head: u64, added: &[&str]) {
@@ -234,7 +278,7 @@ impl Comparison {
 
 /// Compares `head` with `base`. A total that rises, or a held count the head no
 /// longer has, is refused; one that falls or stays is accepted. A largest cycle may rise
-/// by as many units as `head` adds.
+/// by as many units as `head` adds. No row of the constant reader may rise or be added.
 pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     let mut out = Comparison::default();
     out.total("rows", base.rows, head.rows);
@@ -264,6 +308,7 @@ pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
             out.report.push(format!("{name}: new, {now}"));
         }
     }
+    out.constant_reader(base, head);
     for (unit, &layer) in &head.layers {
         match base.layers.get(unit) {
             Some(&was) if was != layer => {
@@ -472,6 +517,36 @@ mod tests {
     }
 
     #[test]
+    fn a_row_of_the_constant_reader_only_falls_or_goes() {
+        let rises = |base: &str, head: &str| {
+            let [base, head] = [base, head].map(|text| Summary::parse(text).expect("a table"));
+            compare(&base, &head).rises
+        };
+        let base = "[constant_reader]\n\"constant.rs\" = 9\n\"constant/parts.rs\" = 5\n";
+        for accepted in [
+            base,
+            "[constant_reader]\n\"constant.rs\" = 8\n\"constant/parts.rs\" = 5\n",
+            "[constant_reader]\n\"constant.rs\" = 9\n",
+            "[constant_reader]\n",
+        ] {
+            assert_eq!(rises(base, accepted), Vec::<String>::new(), "{accepted}");
+        }
+        // A fall of one row pays for no rise of another.
+        let raised = "[constant_reader]\n\"constant.rs\" = 3\n\"constant/parts.rs\" = 6\n";
+        assert_eq!(rises(base, raised), ["constant/parts.rs rose from 5 to 6"]);
+        let added = "[constant_reader]\n\"constant.rs\" = 3\n\"constant/new.rs\" = 1\n";
+        assert_eq!(
+            rises(base, added),
+            ["`constant/new.rs` is a new file of the constant reader"]
+        );
+        assert_eq!(
+            rises(base, ""),
+            ["the section `constant_reader` was removed: leave it empty"]
+        );
+        assert_eq!(rises("", base), Vec::<String>::new());
+    }
+
+    #[test]
     fn each_unit_that_changed_layer_is_reported() {
         let base = table(&[("a", 1), ("b", 2), ("gone", 3)], &[], &[]);
         let head = table(&[("a", 1), ("b", 1), ("new", 4)], &[], &[]);
@@ -509,6 +584,7 @@ mod tests {
         for text in [
             "exceptions = 3\n",
             "counts = [1]\n",
+            "constant_reader = 3\n",
             "layers = \"all\"\n",
             "doors = \"a\"\n",
             "families = [1]\n",

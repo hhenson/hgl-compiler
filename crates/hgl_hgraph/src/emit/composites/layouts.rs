@@ -12,8 +12,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable,
-    is_nullable_any, property_type, structs_in, visit_structs, walk_types,
+    ancestors, argument_marks_omission, has_key_parts, holds_atomic, holds_itself, holds_window,
+    is_nullable, is_nullable_any, property_type, structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -332,6 +332,15 @@ fn template_arguments(
         || (shape == PackShape::One && arguments.len() < fixed)
         || (shape == PackShape::Plain && arguments.len() != fixed)
         || (shape == PackShape::One && !layout_queries(program, struct_of).is_empty())
+    {
+        return None;
+    }
+    // TYPE-25.8, #4433: a parameter that a key's parts come with is the key
+    // where it stands in one and the plain struct elsewhere, and a C++
+    // template's is one type.
+    if arguments
+        .iter()
+        .any(|argument| matches!(argument, GenericArgument::Type(ty) if has_key_parts(ty)))
     {
         return None;
     }
@@ -1343,6 +1352,7 @@ fn pack_only_in_tuples(program: &Program, ty: &Type, at: Location) -> bool {
         | Type::List { element: inner, .. }
         | Type::Set(inner)
         | Type::Delta(inner)
+        | Type::Keyed(inner, _)
         | Type::Atomic(inner) => pack_only_in_tuples(program, inner, at),
         Type::Dict { key, value }
         | Type::Result {

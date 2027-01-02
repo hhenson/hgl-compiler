@@ -10,7 +10,7 @@ pub(crate) use evaluation::{
     Counter, INPUT_BUDGET, INPUT_DEPTH, Limits, Outcome, Reader, ValueCalls,
 };
 
-use crate::constant::ConstantLiterals;
+use crate::constant_values::ConstantLiterals;
 use easy_ext::ext;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1028,7 +1028,7 @@ impl<'a> Reader<'a> {
     /// collection. Make implicit boxes explicit so a key keeps the type of
     /// every payload, including an empty collection inside another value.
     fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), Outcome> {
-        use crate::constant::non_null;
+        use crate::constant_values::non_null;
 
         let at = value.at;
         let unread = || Outcome::Unsupported(at);
@@ -1538,7 +1538,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let ty = if optional {
-            crate::constant::non_null(&read.ty)
+            crate::constant_values::non_null(&read.ty)
         } else {
             &read.ty
         };
@@ -1546,7 +1546,7 @@ impl<'a> Reader<'a> {
             let ExprKind::Literal(value) = &read.kind else {
                 return Err(unread());
             };
-            return crate::constant::given_type(self.program, &value.clone().into())
+            return crate::constant_values::given_type(self.program, &value.clone().into())
                 .map(Some)
                 .ok_or_else(unread);
         }
@@ -1595,7 +1595,7 @@ impl<'a> Reader<'a> {
             self.scalar_chain(binary, value.at, depth, generics)?
         } else if let Some((operator, operand)) = value.kind.unary() {
             let operand = self.scalar(operand, depth, generics)?;
-            let value = crate::constant::negated_or_not(operator, &operand);
+            let value = crate::constant_values::negated_or_not(operator, &operand);
             // NUM-2, OPS-10: the least of a type has no negation in it.
             if matches!(value, ConstantValue::Unevaluated)
                 && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
@@ -1650,9 +1650,9 @@ impl<'a> Reader<'a> {
                 continue;
             }
             let right = self.scalar(operand, depth, generics)?;
-            let value = crate::constant::combined(op, &result, &right);
+            let value = crate::constant_values::combined(op, &result, &right);
             if matches!(value, ConstantValue::Unevaluated) {
-                return Err(if crate::constant::fails(op, &result, &right) {
+                return Err(if crate::constant_values::fails(op, &result, &right) {
                     Outcome::Failed(at)
                 } else {
                     Outcome::Unsupported(at)
@@ -1746,7 +1746,7 @@ fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
             },
         ) if (module, declaration) == (other_module, other_declaration) => member == other_member,
         (ExprKind::Literal(left), ExprKind::Literal(right)) => {
-            return Some(crate::constant::combined(
+            return Some(crate::constant_values::combined(
                 BinaryOperator::Equal,
                 &left.clone().into(),
                 &right.clone().into(),
@@ -2285,7 +2285,7 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
         } => {
             // TYPE-1, GEN-2: descendants of one abstract key type can
             // instantiate the same declaration with different arguments.
-            let ty = crate::constant::non_null(&value.ty);
+            let ty = crate::constant_values::non_null(&value.ty);
             if !matches!(ty, Type::Named { module: m, declaration: d, .. }
                 if m == module && d == declaration)
             {

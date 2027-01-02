@@ -2320,6 +2320,7 @@ fn contains_leaf(
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
+        | Type::Keyed(element, _)
         | Type::RollingWindow { value: element, .. } => {
             contains_leaf(program, element, seen, matches_leaf)
         }

@@ -1033,6 +1033,31 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
+    /// GEN-8, GEN-13a: what `node` comes to as a value of `expected`, a type
+    /// that an open `_` can leave unknown in part: the rest of it is checked.
+    /// The value functions that it calls are evaluated (UNIT-13).
+    pub(super) fn read_in_open_type(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+    ) -> Result<ConstantValue, Fault> {
+        let fitted = |read| crate::constant::fit(read, Some(expected), self.env.program);
+        match self.typed_value(node, Some(expected)).and_then(fitted) {
+            Err(Fault::NotConstant) => self.computed_value(node, Some(expected)).and_then(fitted),
+            read => read,
+        }
+    }
+
+    /// The type of the constant `node` with no type expected of it, where it
+    /// says one: `null` does not.
+    pub(super) fn own_constant_type(&self, node: Written<'_>) -> Option<Type> {
+        let read = match self.typed_value(node, None) {
+            Err(Fault::NotConstant) => self.computed_value(node, None),
+            read => read,
+        };
+        read.ok()?.ty().cloned()
+    }
+
     /// [`Self::checked_value`] of a place that takes a T and no null: a
     /// constant of a `T?` is read there as the T it holds, and one that
     /// holds none comes to [`ConstantValue::Null`], for which that read
