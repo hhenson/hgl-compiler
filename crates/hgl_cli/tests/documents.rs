@@ -20,7 +20,6 @@ mod markdown;
 #[path = "common/rules.rs"]
 mod rules;
 
-use std::path::PathBuf;
 use std::process::Command;
 
 use checked::{

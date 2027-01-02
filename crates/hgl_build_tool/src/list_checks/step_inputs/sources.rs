@@ -565,6 +565,7 @@ impl File<'_, '_> {
                         let mut names = function.path.segments.iter().rev().skip(1);
                         let owner = names.next().map(|name| plain(&name.ident));
                         self.beside(owner.as_deref(), given)
+                            .map(Place::whole)
                             .or_else(|| self.place(given))
                     }
                     _ => None,
