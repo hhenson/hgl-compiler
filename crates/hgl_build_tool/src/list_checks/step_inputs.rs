@@ -130,6 +130,15 @@ fn step<'a>(plan: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("the step {name}"))
 }
 
+/// Every path that one of the two files names in a filter or in `inert`. A changed path that is
+/// not among them starts every step.
+fn known(build: &Value, tests: &Value) -> Filter {
+    let steps = [build, tests].map(|plan| plan["step"].as_array().unwrap());
+    let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
+    let filters = filters.chain([&build["inert"]]).map(Filter::new);
+    Filter(filters.flat_map(|filter| filter.0).collect())
+}
+
 /// The folders of the workspace's crates that the driver's tests are built
 /// from: its own dependencies, those for its tests too, and theirs.
 fn driver_crates(tree: &Tree) -> BTreeSet<String> {
@@ -489,6 +498,233 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     assert!(needed, "{needs:?}");
 }
 
+/// #5510: before it lands, a change of the Rust target runs what main runs for it, and one
+/// that can alter the C++ is compared with its base. A landing group does neither.
+#[test]
+fn the_steps_of_a_rust_target_change_match_main() {
+    let tree = Tree::repository();
+    let plan = tree.table("recipe.toml");
+    let (main, cases) = (step(&plan, "hgl-rust-cargo"), step(&plan, "pr-rust-cases"));
+    let compare = step(&plan, "pr-compare-emit");
+    let main_on = ["main", "nightly", "release", "workflow-dispatch"].map(Value::from);
+    assert_eq!(main["on"], Value::Array(main_on.to_vec()));
+    let (main, own) = (main.as_table().unwrap(), cases.as_table().unwrap());
+    assert!(main.keys().eq(own.keys()));
+    for (key, value) in main {
+        if !["name", "on", "paths", "env", "run", "needs"].contains(&key.as_str()) {
+            assert_eq!(value, &own[key], "{key}");
+        }
+    }
+    for (name, value) in main["env"].as_table().unwrap() {
+        assert_eq!(value, &own["env"][name], "{name}");
+    }
+    // Main runs the packed program and this step builds its own. Each runs every ignored test of
+    // the driver's library with the same jobs, and here the filters follow.
+    let packed = tree.text("scripts/pack/run-rust-driver-tests");
+    let run = own["run"].as_str().unwrap();
+    assert!(packed.contains("/hgl_rust_driver-lib-hgl_rust_driver\n"));
+    assert!(run.contains("\nset -- --locked --offline -p hgl_rust_driver --lib "));
+    let jobs = "CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs";
+    for line in ["jobs=${CARGO_BUILD_JOBS:-1}", "cargo fetch --locked"] {
+        for commands in [packed.as_str(), run] {
+            assert!(commands.lines().any(|own| own == line), "{line}");
+        }
+    }
+    let last = format!("{jobs} \"$work/$program\" --ignored --skip \"$only\"");
+    assert!(packed.lines().any(|line| line == last), "{last}");
+    let last = format!("{jobs} cargo test \"$@\" -- --ignored $cases");
+    assert_eq!(run.lines().next_back(), Some(last.as_str()));
+
+    // The engine's own tests start no step of these: they reach no case.
+    // Nor does one that no filter knows yet need a pattern: it starts every step.
+    let engine_tests = inert_engine_tests(&plan);
+    let known = known(&plan, &tree.table("tests.toml"));
+    assert!(!engine_tests.is_empty());
+    for path in &engine_tests {
+        assert_eq!(rust_cases(&tree, &[path]), "none\n", "{path}");
+    }
+    for (step, folders) in [
+        (
+            cases,
+            &[
+                "runtime/rust",
+                "crates/hgl_rust",
+                "crates/hgl_rust_driver",
+                "crates/hgl_lower",
+            ][..],
+        ),
+        (compare, &["crates/hgl_lower", "crates/hgl_hgraph"]),
+    ] {
+        let name = step["name"].as_str().unwrap();
+        assert_eq!(
+            step["on"],
+            Value::Array(vec![crate::pr_steps::OCCASION.into()])
+        );
+        let run = step["run"].as_str().unwrap();
+        assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
+        let files = folders.iter().flat_map(|folder| tree.files(folder));
+        let files = files.filter(|path| known.has(path) && !engine_tests.contains(path));
+        Filter::new(&step["paths"]).covers(name, &files.collect());
+    }
+}
+
+/// The standalone tests of the Rust engine, which `inert` of recipe.toml names one by one.
+fn inert_engine_tests(build: &Value) -> BTreeSet<String> {
+    let paths = build["inert"].as_array().unwrap().iter();
+    paths
+        .filter_map(Value::as_str)
+        .filter(|path| path.starts_with("runtime/rust/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What `scripts/rust-cases-of-change` prints for these changed paths.
+fn rust_cases(tree: &Tree, paths: &[&str]) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut script = Command::new("/bin/sh")
+        .arg(tree.0.join("scripts/rust-cases-of-change"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = script.stdin.take().unwrap();
+    writeln!(input, "{}", paths.join("\n")).unwrap();
+    drop(input);
+    let output = script.wait_with_output().unwrap();
+    assert!(output.status.success(), "{paths:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// #5510: a change leaves out a case of the Rust target only where it cannot reach it. What is
+/// said to reach none is no input of the step that runs them all.
+#[test]
+fn a_change_runs_each_rust_case_that_it_can_reach() {
+    let tree = Tree::repository();
+    let maps = "crates/hgl_rust_driver/src/tests/generated/maps.rs";
+    let list = "runtime/rust/ci/passing_cases.toml";
+    let engine_test = "runtime/rust/tests/graph/main.rs";
+    for (paths, expected) in [
+        (&[maps][..], "tests::generated::maps::\n"),
+        (
+            &[list, maps, list],
+            "tests::generated::maps::\ntests::packs::\n",
+        ),
+        (&[engine_test, list], "tests::packs::\n"),
+        (&[engine_test, "docs/architecture.md"], "none\n"),
+        // Nothing printed: every case.
+        (&[list, "crates/hgl_lower/src/lib.rs"], ""),
+        (&["runtime/rust/src/lib.rs", maps], ""),
+        (&["crates/hgl_rust_driver/src/tests/generated.rs"], ""),
+        (
+            &["crates/hgl_rust_driver/src/tests/generated/inventory.rs"],
+            "",
+        ),
+        (
+            &["crates/hgl_rust_driver/src/tests/generated/new/part.rs"],
+            "",
+        ),
+        (&["crates/hgl_rust_driver/tests/goldens/maps.hgl"], ""),
+        (&["spec/hgl_core"], ""),
+        (&["a-new-file"], ""),
+        (&[], ""),
+    ] {
+        assert_eq!(rust_cases(&tree, paths), expected, "{paths:?}");
+    }
+
+    let plan = tree.table("recipe.toml");
+    let inputs = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
+    let folders = ["crates", "docs", "examples", "runtime", "scripts"];
+    let files = folders.iter().flat_map(|folder| tree.files(folder));
+    // Main's script for the packed program is no input of the step for a single change.
+    let inputs: Vec<_> = files
+        .filter(|path| inputs.has(path) && path != "scripts/pack/run-rust-driver-tests")
+        .collect();
+    assert!(inputs.iter().any(|path| path == list));
+    // One run for the many that reach every case is no proof for each, so each of a folder that
+    // the script names is asked for alone.
+    let named = [
+        "docs/",
+        "scripts/",
+        "runtime/rust/benches/",
+        "runtime/rust/ci/",
+        "runtime/rust/tests/",
+    ];
+    let tests = [
+        "crates/hgl_build_tool/",
+        "crates/hgl_rust/",
+        "crates/hgl_lower/src/",
+    ];
+    for path in &inputs {
+        if named
+            .iter()
+            .chain(&tests)
+            .any(|folder| path.starts_with(folder))
+        {
+            assert_ne!(rust_cases(&tree, &[path]), "none\n", "{path}");
+        }
+    }
+
+    // A module's filter names its tests alone, as long as no other file uses it. Any other path
+    // below the folder runs every case.
+    let folder = "crates/hgl_rust_driver/src/tests/generated/";
+    // A fixture beside the sources is no Rust, and may not even have tokens.
+    let mut readers = tree.files("crates/hgl_rust_driver/src");
+    readers.retain(|path| path.ends_with(".rs"));
+    let mut modules = 0;
+    for file in tree.files(folder) {
+        let name = file.strip_prefix(folder).unwrap().strip_suffix(".rs");
+        let Some(name) = name.filter(|name| !name.contains('/')) else {
+            continue;
+        };
+        if rust_cases(&tree, &[&file]).is_empty() {
+            continue;
+        }
+        modules += 1;
+        for reader in readers.iter().filter(|reader| **reader != file) {
+            let text = tree.text(reader);
+            assert!(!sources::uses_module(&text, name), "{reader} uses {name}");
+        }
+    }
+    assert!(modules > 0);
+}
+
+#[test]
+fn each_way_to_use_a_module_is_found() {
+    for used in [
+        "maps::helper();",
+        "    let made = maps::helper();",
+        "run(maps::helper)",
+        "super::maps::helper();",
+        "use super::maps;",
+        "use super::maps::helper;",
+        "use super::{hooks, maps};",
+        "use crate::tests::generated::{\n    hooks,\n    maps as other,\n};",
+        "use super :: maps as other; other::helper();",
+        "use maps as other;",
+        "fn test() { super /* here */ ::\n maps :: helper() }",
+        "use super as parent; parent::maps::helper();",
+        "assert!(r#maps::helper());",
+    ] {
+        assert!(sources::uses_module(used, "maps"), "{used}");
+    }
+    for other in [
+        "// maps::helper is not used",
+        "    /// As `super::maps::helper`.",
+        "mod maps;",
+        "use super::*;",
+        "bitmaps::helper();",
+        "use super::hooks; let maps = maps(0);",
+        "run(\"maps::a_case\");",
+        "text(\"test maps::a_case\")",
+        "format!(\"bench.maps::{test}\")",
+    ] {
+        assert!(!sources::uses_module(other, "maps"), "{other}");
+    }
+}
+
 /// The commands of the eight runtime steps and of each build step that they
 /// need or unpack.
 fn runtime_commands(build: &Value, tests: &Value) -> Vec<String> {
@@ -623,14 +859,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
             .is_none()
     );
 
-    let inert = Filter::new(&build["inert"]);
-    let excluded: BTreeSet<_> = build["inert"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|path| path.starts_with("runtime/rust/"))
-        .collect();
+    let excluded = inert_engine_tests(&build);
     assert!(!excluded.is_empty());
     for path in &excluded {
         assert!(
@@ -646,19 +875,16 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
             "{path} is both a gate input and an exclusion"
         );
     }
-    let steps = [&build, &tests].map(|plan| plan["step"].as_array().unwrap());
-    let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
-    let known: Vec<_> = filters.map(Filter::new).collect();
-    let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
+    let known = known(&build, &tests);
     let changed = Filter::new(&step(&tests, "test-changed")["paths"]);
     for path in tree.files("runtime/rust") {
         assert!(
-            gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
+            gate.has(&path) || excluded.contains(&path) || !known.has(&path),
             "{path} is known to the planner but does not start the native gates"
         );
         // #5418: an edited test of the engine runs before it lands.
         assert!(
-            !path.ends_with(".rs") || changed.has(&path) || !is_known(&path),
+            !path.ends_with(".rs") || changed.has(&path) || !known.has(&path),
             "{path} is known to the planner but does not start `test-changed`"
         );
     }
@@ -667,7 +893,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
         "unknown-input/new-file",
         ".gitignore",
     ] {
-        assert!(!is_known(path), "{path}");
+        assert!(!known.has(path), "{path}");
     }
 
     // The Rust pack embeds what its build script names, including whole folders.
@@ -695,15 +921,16 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     }
     assert!(read.contains("runtime/rust/tests/baseline/hgraph.txt"));
     for path in read {
-        assert!(
-            !excluded.contains(path.as_str()),
-            "native pack reads {path}"
-        );
+        assert!(!excluded.contains(&path), "native pack reads {path}");
     }
 
     // Shell commands can name a Rust test directory independently of the readers.
     let named = Regex::new(r"runtime/(?:rust|engine)/tests(?:/[\w.-]+)*").unwrap();
     for reader in tree.files("scripts") {
+        // It compares the changed paths with these and reads none of them (#5510).
+        if reader == "scripts/rust-cases-of-change" {
+            continue;
+        }
         let Ok(source) = fs::read_to_string(tree.0.join(&reader)) else {
             continue;
         };
@@ -717,9 +944,9 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
                     .replacen("runtime/engine/", "runtime/rust/", 1);
                 let folder = format!("{path}/");
                 assert!(
-                    excluded.iter().all(
-                        |&excluded| excluded != path.as_str() && !excluded.starts_with(&folder)
-                    ),
+                    excluded
+                        .iter()
+                        .all(|excluded| *excluded != path && !excluded.starts_with(&folder)),
                     "{reader} names {path}, which reaches a native gate exclusion"
                 );
             }
@@ -733,9 +960,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
 fn the_filters_leave_out_what_the_steps_cannot_see() {
     let tree = Tree::repository();
     let (build, tests) = (tree.table("recipe.toml"), tree.table("tests.toml"));
-    let steps = [&build, &tests].map(|plan| plan["step"].as_array().unwrap());
-    let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
-    let known: Vec<_> = filters.chain([&build["inert"]]).map(Filter::new).collect();
+    let known = known(&build, &tests);
     let driver = Filter::new(&step(&build, "hgl-rust-cargo")["paths"]);
     let runtime = Filter::new(&step(&build, "runtime-plain")["paths"]);
     for path in ["Cargo.toml", "crates/hgl_cli/Cargo.toml"] {
@@ -760,12 +985,12 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
         "scripts/pack/keep-runtime",
     ] {
         assert!(tree.exists(path), "{path} is gone: name another");
-        assert!(known.iter().any(|filter| filter.has(path)), "{path}");
+        assert!(known.has(path), "{path}");
         assert!(!driver.has(path), "hgl-rust-cargo: {path}");
         assert!(!runtime.has(path), "the runtime steps: {path}");
     }
     for new in ["crates/hgl_parser/build.rs", "scripts/new-script.sh"] {
-        assert!(!known.iter().any(|filter| filter.has(new)), "{new}");
+        assert!(!known.has(new), "{new}");
     }
 }
 

@@ -53,6 +53,15 @@
   your change, and do not wait for a test run: ask for none. In the Ready name
   the tests that the change can break. This takes the place of the test rules
   below for that time.
+- For a change of the Rust target (`runtime/rust`, `hgl_rust`,
+  `hgl_rust_driver` or `hgl_lower`), `pr-rust-cases` runs the target's Cargo
+  tests and core cases that the change can reach and names those it leaves
+  out: where it says that only the list is missing, paste its lines into
+  `runtime/rust/ci/passing_cases.toml`. For a change of `hgl_lower` or
+  `hgl_hgraph`, `pr-compare-emit` compares the C++ with the base: read its
+  result and say in the Ready why C++ differs. Both steps are paused on
+  `workflow-dispatch` during the 2 January 2027 compile-only pause (#6018)
+  and return to `pull-request` with the other pull-request test steps.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed
