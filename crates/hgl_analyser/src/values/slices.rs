@@ -342,17 +342,6 @@ impl<'a> Typer<'a> {
         false
     }
 
-    /// Reports the step at `at`, a connection of the nullable `given` (ERR-12).
-    pub(super) fn reject_null_step(&mut self, at: Location, given: &Type) {
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            format!("the step of a slice is an `i64`, and this is a connection of `{given}`"),
-            "ERR-12",
-        ));
-    }
-
     /// Reads the parts of a slice whose base says nothing of it, so that
     /// what is wrong in them is reported.
     fn read_parts(&mut self, written: &WrittenSlice<'_>) {
