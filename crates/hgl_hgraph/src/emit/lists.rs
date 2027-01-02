@@ -30,7 +30,7 @@
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{ConstantValue, NamedKind, Type};
 use hgl_lower::each::{Each, Over};
-use hgl_lower::types::fixed_list_size;
+use hgl_lower::types::{fixed_list_size, has_key_parts};
 
 use super::Emitter;
 use super::endpoints::{checked_reader, key_before_parent};
@@ -201,7 +201,17 @@ impl Emitter<'_> {
             scope.before.push(format!("const auto {held} = {source};"));
             held
         };
-        format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
+        // TYPE-25.7: a key with parts is bound as the plain value it holds.
+        let over = match &sequence.ty {
+            Type::Set(key) | Type::Dict { key, .. } if has_key_parts(key) => {
+                format!(
+                    "::{}::plain_keys({source_value})",
+                    crate::runtime::NAMESPACE
+                )
+            }
+            _ => source_value,
+        };
+        format!("for ([[maybe_unused]] const auto& {bound} : {over}) {{")
     }
 
     /// Write the evaluation of an ordinary list comprehension (EXPR-17).

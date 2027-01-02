@@ -190,7 +190,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `resting[level]` for `resting: dict<Level, i64>`, `level: atomic<Level>` | In a graph, the entry of the whole struct that the key holds. It moves with the key. A key `level: Level` selects the same entry | [GEN-21a][gen] |
 | `outcomes: set<Outcome>` | A connection whose key is a struct with a `result` in it. The checker accepts it. Execution is **not yet** supported (#2873) | [TYPE-1][types] |
 | `let held: set<Asset> = {asset,}` | An abstract key checks the concrete struct. If that struct holds an `f64`, the operation fails with `key.unstable`. A known unstable descendant also triggers a warning at the written key type | [TYPE-1][types] |
-| `held: set<Bond with key {type, .id}>` | A key can select the actual struct and its identifier. The checker accepts this form. Execution is **not yet** supported (#3966) | [TYPE-25][types] |
+| `held: set<Bond with key {type, .id}>` | The key is the actual struct and its identifier alone. Of two bonds of one key the set holds the first. hgl-rust does not write it | [TYPE-25][types] |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
