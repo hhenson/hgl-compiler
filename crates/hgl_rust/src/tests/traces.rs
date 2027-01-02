@@ -534,6 +534,75 @@ fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
     );
 }
 
+/// TST-3, TST-4. An option can hold statements of the test. In a cell of an expectation they
+/// are written, as the test is free then. In what a run is given each is refused where it
+/// stands: an assertion in an option, in a cell, in an argument and in a bound.
+#[test]
+fn a_statement_inside_a_comparison_needs_the_test() {
+    let given = "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
+";
+    let text = written(&format!(
+        "{given}test expected {{
+    let seen = eval price(x: [1.0])
+    assert eval echo([true]) == [seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.5]]
+}}
+"
+    ));
+    in_order(
+        &text,
+        &[
+            "let _seen = test.keep::<bool>(2,",
+            "let cell0: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "let temp1: f64 = ",
+            "test.check(2, || Ok(true))?;",
+            "::hgl_test_host::holds(seen.expect(",
+            "})()?;",
+        ],
+    );
+
+    let said = refusals(&format!(
+        "{FUNCTIONS}{given}test option {{
+    let seen = eval price(x: [1.0])
+    eval echo([seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.5]])
+}}
+test cell {{
+    let seen = eval price(x: [1.0])
+    eval echo([{{
+        assert raises(\"numeric.division_by_zero\") {{ eval price(x: [1.0]) }}
+        seen == [1.0]
+    }}])
+}}
+test argument {{
+    let seen = eval price(x: [1.0])
+    eval gated([1], on: {{
+        assert true
+        seen == [1.0]
+    }})
+}}
+test bound {{
+    let seen = eval price(x: [1.0])
+    eval{{length: if seen =={{abs: {{
+        assert true
+        0.5
+    }}}} [1.0] {{ 1us }} else {{ 2us }}}} passed(x: [1])
+}}
+"
+    ));
+    let refused = |line: u32| {
+        let said = format!("{line}: a statement of the test in what another run is given");
+        (Some("RUN_GIVEN"), said)
+    };
+    assert_eq!(said, [13, 20, 27, 34].map(refused));
+}
+
 /// TST-5, TST-7. With a tolerance what a dictionary holds is kept at the times of the whole
 /// cells alone, or nowhere. Where only the test knows a time it is kept at each.
 #[test]

@@ -99,7 +99,7 @@ hgl-rust: partial
 - A comparison is a value under a `let`, in `&&` and `||`, in an `if` and in its branches (CTRL-10), and in a cell of an expectation (TST-5). One of recordings can also be a cell of an input, an ordinary argument or a bound of a run (RUN-6). Tests: `a_comparison_of_traces_is_a_value`, `a_comparison_is_a_cell_of_an_expectation`, `a_comparison_is_given_to_a_run`.
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
-- Left: a trace that is chosen by a branch (#5388), an `eval` in what another run is given, and two recordings with results of different types.
+- Left: a trace that is chosen by a branch (#5388), an `eval`, an `assert` or another statement of the test in what another run is given (#5999), and two recordings with results of different types.
 
 ## TST-5
 

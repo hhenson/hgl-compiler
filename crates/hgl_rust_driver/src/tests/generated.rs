@@ -1144,6 +1144,10 @@ test cells {
     let seen = eval pass([1.0])
     assert eval echo([true]) == [(seen =={abs: 0.5} [1.5])]
     assert eval echo([true, false]) == [eval pass([2.0]) == [2.0], seen == [2.0]]
+    assert eval echo([true]) == [seen =={abs: {
+        assert eval pass([2.0]) == [2.0]
+        0.5
+    }} [1.5]]
     assert eval echo([seen =={abs: 0.5} [1.5], seen != [1.0]]) == [true, false]
     assert eval gated([7], on: seen == [1.0]) == [7]
     assert eval{length: if seen == [1.0] { 1us } else { 2us }} pass([1.0, 2.0]) == [1.0]
@@ -1158,7 +1162,7 @@ test far {
     let (last, passed) = outcomes.split_last().unwrap();
     assert_eq!(passed, [const { CaseOutcome::Passed }; 4]);
     let said = said(last);
-    assert!(said.contains("close.hgl:45:"), "{said}");
+    assert!(said.contains("close.hgl:49:"), "{said}");
     assert!(said.contains("the assertion is false"), "{said}");
 }
 

@@ -769,6 +769,11 @@ impl Writer<'_> {
     ) -> String {
         let around = std::mem::take(&mut self.piece.text);
         match inside {
+            // TST-3. It needs the `test` that the run has, and its failure is no `Fault`.
+            Inside::Statement(source) if self.in_run() => {
+                let at = statement_at(source, test.locals);
+                self.decline_for(at, &reasons::RUN_GIVEN, Some("a statement of the test"));
+            }
             Inside::Statement(source) => self.action(test, source, statement, depth),
             Inside::Compared(source, compared) => {
                 self.compared_value(test, source, compared, statement, depth);
@@ -803,7 +808,7 @@ impl Writer<'_> {
         depth: usize,
     ) {
         if self.in_run() {
-            return self.decline_for(plan.at, &reasons::RUN_GIVEN, None);
+            return self.decline_for(plan.at, &reasons::RUN_GIVEN, Some("an `eval`"));
         }
         // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
         // Lowering reports the second, and `hgl test` hears of it only here.
