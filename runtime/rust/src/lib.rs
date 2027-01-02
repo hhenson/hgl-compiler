@@ -68,9 +68,8 @@
 //! The crate denies it elsewhere, and generated code forbids it.
 //!
 //! Linux CI runs this crate's tests under Miri with the nightly named in
-//! `runtime/rust/miri-nightly`. To raise the date, change that file. The step
-//! `engine-miri` tries it: in the pull request's own gate, or by name while a
-//! single change only compiles.
+//! `runtime/rust/miri-nightly`, on main and not for a pull request. To raise
+//! the date, change that file and run the step `engine-miri` by name to try it.
 
 /// The programs of the tests in `tests/`, for those that need the engine's own
 /// [`trial`]. They name it as another crate does.

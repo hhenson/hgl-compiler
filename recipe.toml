@@ -197,7 +197,8 @@ parser = "cargo"
 # names into its own build directory. The builder's Rust stays as it is.
 # Standalone engine test files come from `inert` via `hgl_build_tool generate-pr-steps`, so a
 # new test file stays unknown to the planner (#5141) and starts every eligible step.
-# Single changes only compile during the pause of 2 January 2027; afterwards add `pull-request`.
+# It takes 10 to 22 minutes, so no single change runs it: one that raises the nightly is tried
+# with `hgl-ai roles run-build --steps engine-miri`.
 [[step]]
 name = "engine-miri"
 compile = "check"

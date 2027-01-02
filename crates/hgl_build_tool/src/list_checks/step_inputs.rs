@@ -626,7 +626,10 @@ fn the_steps_of_a_rust_target_change_match_main() {
         let run = step["run"].as_str().unwrap();
         assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
         let files = folders.iter().flat_map(|folder| tree.files(folder));
-        let files = files.filter(|path| known.has(path) && !engine_tests.contains(path));
+        // #3003: the pin of Miri's nightly reaches no case either.
+        let files = files.filter(|path| {
+            known.has(path) && !engine_tests.contains(path) && path != "runtime/rust/miri-nightly"
+        });
         Filter::new(&step["paths"]).covers(name, &files.collect());
     }
 }
