@@ -519,25 +519,27 @@ impl<'a> Typer<'a> {
                 } else {
                     Vec::new()
                 };
-            let law_inputs =
-                if for_this.is_some() && assigned[position].value.ungrouped().reference() {
-                    self.callback_law_inputs(
-                        callable,
-                        defaulted,
-                        index,
-                        assigned
-                            .iter()
-                            .zip(values.iter())
-                            .filter_map(|(entry, value)| {
-                                let known = value
-                                    .as_ref()
-                                    .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
-                                Some((entry.slot?, &entry.value, known))
-                            }),
-                    )
-                } else {
-                    Vec::new()
-                };
+            // GEN-18, GEN-34.3: the trial of an anonymous function's inputs
+            // asks the laws of the other functions too.
+            let written = assigned[position].value.ungrouped();
+            let law_inputs = if for_this.is_some() && (written.reference() || written.lambda()) {
+                self.callback_law_inputs(
+                    callable,
+                    defaulted,
+                    index,
+                    assigned
+                        .iter()
+                        .zip(values.iter())
+                        .filter_map(|(entry, value)| {
+                            let known = value
+                                .as_ref()
+                                .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
+                            Some((entry.slot?, &entry.value, known))
+                        }),
+                )
+            } else {
+                Vec::new()
+            };
             // FN-8d, ERR-9: while an exclusion is unknown the pack's keys are
             // not, so what the callback's selection reports is taken back;
             // the call reports that exclusion alone.

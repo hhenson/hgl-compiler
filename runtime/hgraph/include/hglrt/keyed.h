@@ -1692,7 +1692,8 @@ void withdraw_left_out(const hgraph::TSOutputView& out, const T& value) {
 
 /// `out[key]` as the place that an assignment writes, or that holds the one it
 /// writes (TIME-7, GEN-20): the entry, added where the dictionary has not the
-/// key (EXPR-3). An unstable key fails before `out` changes (TYPE-25.3).
+/// key (EXPR-3). An unstable key fails before `out` changes (TYPE-25.3). For a delta,
+/// `entry_takes` says first whether there is a write.
 template <class O>
 auto out_entry(const O& out, const typename O::key_type& key) {
     detail::check_selected_key(key);
@@ -1976,7 +1977,8 @@ class KeyedEvaluation {
 
     /// Give `change` the writes so far and what the output held as the
     /// evaluation began: a write of an entry of a dictionary, which makes the
-    /// dictionary valid whatever the entry is given.
+    /// dictionary valid. An assignment that writes nothing does not come here
+    /// (`entry_takes`).
     template <class F>
     void edit(F&& change, std::source_location where) {
         invalidation_.designate(where);
@@ -2924,6 +2926,9 @@ class KeyedEntry {
     /// Read whole, an entry that is not valid is no null (TIME-1).
     [[nodiscard]] bool is_entry() const noexcept { return true; }
 
+    /// Whether the dictionary has the entry after the writes so far.
+    [[nodiscard]] bool held_entry() const { return writes_ != nullptr || (!gone_ && detail::present(held_)); }
+
     /// The entry's value now, or nothing where it is not valid.
     std::optional<Value> staged_whole() const {
         if (gone_) {
@@ -3114,6 +3119,46 @@ template <class S, class H, class K>
 auto keyed_child(const keyed_detail::KeyedEntry<S, H>& parent, const K& key) {
     const typename keyed_form<S>::type::key_type& wanted = key;
     return keyed_detail::staged_entry(parent.writes(), keyed_child(parent.held(), key), wanted, parent.gone());
+}
+
+/// Fails with `value.index_out_of_range` where `index` names no position of `Place`, a
+/// fixed list in an entry of a dictionary (EXPR-3, EXPR-7). It needs no list, so a node
+/// asks this before `entry_takes`, and no key is added for it.
+template <class Place>
+    requires(detail::list_schema<schema_of<Place>>::value && !detail::list_schema<schema_of<Place>>::growing)
+void check_position(i64 index, std::source_location where = std::source_location::current()) {
+    static_cast<void>(detail::list_position(index, detail::list_schema<schema_of<Place>>::size, where));
+}
+
+/// Whether an assignment of `value` to `Place`, an entry of a dictionary or a part of
+/// one, writes anything (TIME-7g). `entry` is that entry as `keyed_child` reads it, which
+/// adds no key. A delta that gives a part no value adds no entry for it, so a node asks
+/// this before `out_entry` adds the key: the dictionary then stays as it is, with no
+/// value where it had none. A delta that names what the type has not fails here, as its
+/// publication would (TYPE-16i).
+template <class Place, class E, class V>
+bool entry_takes([[maybe_unused]] const E& entry, [[maybe_unused]] const V& value,
+                 [[maybe_unused]] std::source_location where = std::source_location::current()) {
+    using S = schema_of<Place>;
+    using Delta = typename endpoint_read<S>::delta_type;
+    if constexpr (!detail::staged_parts<S> || std::is_same_v<V, schema_value_t<S>>) {
+        return true;
+    } else if constexpr (std::is_same_v<V, Delta>) {
+        if constexpr (requires { entry.held_entry(); }) {
+            return entry.held_entry() || keyed_detail::gives_entry<S>(value, where);
+        } else {
+            return detail::present(entry) || keyed_detail::gives_entry<S>(value, where);
+        }
+    } else if constexpr (detail::is_nullable_delta<Delta>::value) {
+        // The delta of V is one of `V?` too, as `publish` takes it.
+        if constexpr (std::is_same_v<V, typename Delta::delta_type>) {
+            return entry_takes<Place>(entry, Delta(value), where);
+        } else {
+            return true;
+        }
+    } else {
+        return true;
+    }
 }
 
 /// TIME-1, ERR-14: require a valid child for a structure read. TIME-9a.3

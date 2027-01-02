@@ -476,6 +476,9 @@ class StagedPart {
 
     /// What `detail::parts` asks of a list's position: whether the list has it.
     [[nodiscard]] bool present() const noexcept { return there_; }
+
+    /// Whether the dictionary has this one, an entry of it, after the writes so far.
+    [[nodiscard]] bool held_entry() const { return writes_ != nullptr || (!gone_ && detail::present(original_)); }
     [[nodiscard]] const StagedPart& view() const noexcept { return *this; }
 
     /// Whether it is a dictionary's own entry, which is never null for want of a

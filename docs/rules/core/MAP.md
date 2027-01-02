@@ -156,6 +156,7 @@ hgraph: partial
 hgl-rust: partial
 
 - With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps`, `map_forms` and `map_lists`.
+- Left: a `ref` parameter that is given such an entry, which is refused with its place (`hgl_rust::designations`, #5965).
 
 ## MAP-9
 

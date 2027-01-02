@@ -506,6 +506,30 @@ test references_and_signals {
     assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
 }
 
+# FN-16, END-10. A saved reference stays with the entry that the key had. A result that
+# names an ordinary input goes on with the key.
+fn followed_price(price: i64) -> i64 { when { return price } }
+fn saved_price(take: bool, ref price: i64) -> ref i64 { when modified(take) { return price } }
+fn kept_bid(take: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(saved_price(take, book[k].bid))
+fn current_bid(on: bool, k: str, book: dict<str, TwoSided>) -> i64 => followed_price(offered(on, book[k].bid))
+
+# MAP-8, TIME-10. A key of `ks` without an entry has no reference until the entry comes.
+fn entry_changes(ref price: i64) -> i64 {
+    state number: i64 = 0
+    when modified(price) && valid([]) {
+        number += 1
+        return number
+    }
+}
+fn changes_by_key(ks: set<i64>, prices: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(entry_changes, prices)
+
+test references_to_entries {
+    assert eval kept_bid(take: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, _]
+    assert eval current_bid(on: [true], k: ["a", "b"], book: [{"a": TwoSided(bid: 1, ask: 2), "b": TwoSided(bid: 9, ask: 10)}]) == [1, 9]
+    assert eval changes_by_key(ks: [{1, 2}], prices: [{2: 20}, _, {1: 10, 2: 20}, {2: 20}, {1: 11, 2: 20}]) ==
+        [{2: 1}, _, delta<dict<i64, i64>>(updated: {1: 1}), _, delta<dict<i64, i64>>(updated: {1: 2})]
+}
+
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
 
 # TIME-1, SET-1. A node reads the whole dictionary to get its keys.
@@ -700,6 +724,19 @@ struct Ladder {
 fn main_level(ladder: Ladder) -> Level { when valid(ladder.main) { return ladder.main } }
 fn snapshot(price: f64) -> Level => saved_level(bid_first(price))
 fn changes_only(price: f64) -> Level => forwarded_level(bid_first(price))
+
+# TIME-7e, TIME-7g. A change that only takes the bid adds no key for a new name.
+fn filed_level(name: str, q: Level) -> dict<str, Level> {
+    inject out
+    when { out[name] = q }
+}
+fn has_levels(name: str, book: dict<str, Level>) -> bool { when modified(name) && valid([]) { return valid(book) } }
+fn any_filed(name: str, q: Level) -> bool => has_levels(name, filed_level(name, q))
+test a_forwarded_change_adds_a_key_only_with_a_value {
+    let first = Level(bid: 1.0, ask: 2.0)
+    assert eval filed_level(name: ["a", "b"], q: [first, delta<Level>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval any_filed(name: [_, "b"], q: [first, delta<Level>(removed: {"bid",})]) == [_, false]
+}
 
 test a_snapshot_and_a_forwarded_change {
     assert eval relayed_bid([1.0, 5.0, 2.0]) == [1.0, 5.0, 2.0]

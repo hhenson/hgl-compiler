@@ -7,6 +7,11 @@
 //!                                         of one connection that stays
 //! noticed(capture(pick, a, b).value)      the same: `.value` is a copy beside the part, also
 //!                                         where that copy goes on with `a` (ERR-8.5)
+//! noticed(book[k].bid)                    a node of the engine copies the field of whichever
+//!                                         entry `k` chooses, so a saved reference would move on
+//!                                         with `k` (END-10)
+//! map{keys: ks}(noticed, items)           a member whose key `items` has not has no reference
+//!                                         (MAP-8), and the engine gives it one all the same
 //! ```
 //!
 //! A connection crosses such a boundary where a branch, a member of a `map`, a step of a
@@ -14,7 +19,7 @@
 //! one of these it goes with its reference, so nothing is asked of that way.
 //!
 //! [`Designations::of`] reads the lowered graphs alone. It goes through each of them, and
-//! through the graphs that these call, until no answer changes. It takes all that a local is
+//! through the graphs that these call, until no answer grows. It takes all that a local is
 //! given for what it holds, in whatever order, and a part for the whole. So it can refuse a
 //! use that the engine has right, and passes none that it has not. Only a use by a node with
 //! a `ref` input or a `ref` result is ever refused.
@@ -39,20 +44,57 @@ use hgl_lower::services::BodyId;
 use hgl_lower::statement::{Inside, Statement};
 use hgl_lower::types::fixed_list_size;
 use hgl_lower::wire::{
-    Call, FixedFold, FixedMap, FixedSource, Follow, MapSource, Operand, Parts, ReadKind, Selector,
-    StructOp, Unwritten, Wired,
+    Call, FixedFold, FixedMap, FixedSource, Follow, Join, KeyedMap, MapSource, Membership, Operand,
+    Parts, ReadKind, Selector, StructOp, Unwritten, Wired,
 };
 
-/// What the value of a selection is called in a refusal.
-const SELECTED: &str = "a `ref` input that is given what an `if` or a `switch` gives";
-/// The same for a `map`.
-const MAPPED: &str = "a `ref` input that is given what a `map` makes of a reference";
-/// The same for a `reduce`.
-const REDUCED: &str = "a `ref` input that is given what a `reduce` gives, or a side of its step";
-/// The same for a `capture`.
-const CAPTURED: &str = "a `ref` input that is given the value of a `capture`";
-/// The same for a connection whose value a node of the engine gives on.
-const COPIED: &str = "a `ref` input that is given another form of a reference";
+use crate::collections::Keyed;
+
+/// Why the designation of a connection is lost.
+///
+/// A connection can have several reasons, and the last of them in this order is the one that
+/// is reported. So a reason only ever moves down the list, and [`Designations::of`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Lost {
+    /// CTRL-13. The value of a selection.
+    Selected,
+    /// What a `map` gives.
+    Mapped,
+    /// What a `reduce` gives, or a side of its step.
+    Reduced,
+    /// The value of a `capture`.
+    Captured,
+    /// A connection whose value a node of the engine gives on.
+    Copied,
+    /// END-10. An entry with parts that a live key chooses. Each part is a node that copies
+    /// that part of whatever entry the key has.
+    Chosen,
+    /// MAP-8. An entry of a split argument, in a `map` that can have a member without it.
+    Missing,
+}
+
+impl Lost {
+    /// How many there are.
+    const COUNT: usize = Self::Missing as usize + 1;
+
+    /// What the connection is called in a refusal.
+    fn what(self) -> &'static str {
+        match self {
+            Self::Selected => "a `ref` input that is given what an `if` or a `switch` gives",
+            Self::Mapped => "a `ref` input that is given what a `map` makes of a reference",
+            Self::Reduced => {
+                "a `ref` input that is given what a `reduce` gives, or a side of its step"
+            }
+            Self::Captured => "a `ref` input that is given the value of a `capture`",
+            Self::Copied => "a `ref` input that is given another form of a reference",
+            Self::Chosen => "a `ref` input that is given a part of an entry that a key selects",
+            Self::Missing => {
+                "a `ref` input that is given an entry that a member of a `map` can lack"
+            }
+        }
+    }
+}
+
 /// A `capture` whose result is a reference. The engine goes on with what that leads to after
 /// the part has ended (ERR-8.5), but no record shows it yet for a node's own reference (#5710).
 const KEPT: &str = "a `capture` of a call that gives a reference";
@@ -74,7 +116,7 @@ struct Carried {
     /// Whether it can be an argument of the `capture` whose part this is in.
     argument: bool,
     /// The boundary behind which its designation is lost, if it crossed one.
-    lost: Option<&'static str>,
+    lost: Option<Lost>,
 }
 
 impl Carried {
@@ -83,13 +125,20 @@ impl Carried {
         self.made |= other.made;
         self.chosen |= other.chosen;
         self.argument |= other.argument;
-        self.lost = self.lost.or(other.lost);
+        // `None` is less than any reason.
+        self.lost = self.lost.max(other.lost);
+    }
+
+    /// The same where its designation is lost for the reason `why`.
+    fn without(mut self, why: Lost) -> Self {
+        self.lost = self.lost.max(Some(why));
+        self
     }
 
     /// The same behind `boundary`. A connection that is no reference has none to lose.
-    fn behind(mut self, boundary: &'static str) -> Self {
+    fn behind(mut self, boundary: Lost) -> Self {
         if self.made || self.chosen || !self.parameters.is_empty() {
-            self.lost = self.lost.or(Some(boundary));
+            self = self.without(boundary);
         }
         // What is given on is a connection of the boundary.
         self.argument = false;
@@ -98,7 +147,7 @@ impl Carried {
 }
 
 /// What the callers of a graph need of it.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Default)]
 struct Summary {
     /// The parameters that a `ref` input can be given.
     named: BTreeSet<usize>,
@@ -109,6 +158,26 @@ struct Summary {
     kept: BTreeSet<usize>,
     result: Carried,
     refused: Option<Refused>,
+}
+
+impl Summary {
+    /// Whether this says anything that `had`, of the round before, did not. Of a refusal it
+    /// counts that there is one, and not which use it is of: only the first does so grow.
+    fn differs(&self, had: &Self) -> bool {
+        self.named != had.named
+            || self.referred != had.referred
+            || self.kept != had.kept
+            || self.result != had.result
+            || self.refused.is_some() != had.refused.is_some()
+    }
+
+    /// How often the summary of a graph with so many inputs can grow: by each input in each
+    /// of the four sets, by each mark and each reason of the result, and by a refusal.
+    fn growths(inputs: usize) -> usize {
+        const SETS: usize = 4;
+        const MARKS: usize = 3;
+        SETS * inputs + MARKS + Lost::COUNT + 1
+    }
 }
 
 /// The first refused use in each graph that has one.
@@ -127,16 +196,25 @@ impl Designations {
             return Self::default();
         }
         let mut summaries: HashMap<BodyId, Summary> = HashMap::new();
+        // What is known only grows, so each round but the last adds to some summary.
+        let graphs = lowered.graphs.bodies();
+        let graphs = graphs.filter_map(|(_, graph)| graph.as_ref().ok());
+        let inputs = graphs.map(|graph| graph.graph.captures.inputs.len());
+        let most = inputs.map(Summary::growths).sum::<usize>() + 1;
+        let mut rounds = 0;
         loop {
+            assert!(
+                rounds < most,
+                "internal error: what references lead to is not settled after {most} rounds"
+            );
+            rounds += 1;
             let mut changed = false;
             for (id, graph) in lowered.graphs.bodies() {
                 let Ok(graph) = graph else { continue };
                 let found = summary(lowered, &summaries, &graph.graph);
                 let had = summaries.entry(id).or_default();
-                if *had != found {
-                    *had = found;
-                    changed = true;
-                }
+                changed |= found.differs(had);
+                *had = found;
             }
             if !changed {
                 break;
@@ -228,7 +306,7 @@ impl Pass<'_> {
     fn name(&mut self, given: &Carried, at: Location) {
         self.found.named.extend(&given.parameters);
         if let Some(lost) = given.lost {
-            self.refuse((at, lost));
+            self.refuse((at, lost.what()));
         }
     }
 
@@ -259,20 +337,8 @@ impl Pass<'_> {
                 give(wire.gives.as_ref(), &made, temps, frame);
             }
             Step::KeyedMap(map) => {
-                let given: Vec<_> = map
-                    .inputs
-                    .iter()
-                    .map(|input| match &input.source {
-                        MapSource::Key => Carried::default(),
-                        MapSource::Split(from)
-                        | MapSource::Whole(from)
-                        | MapSource::Configured(from) => {
-                            taken(&from.binding.from, inputs, temps, frame)
-                        }
-                        MapSource::Captured(from) => taken(from, inputs, temps, frame),
-                    })
-                    .collect();
-                let made = self.child(&map.child, &given).behind(MAPPED);
+                let given = member_inputs(map, inputs, temps, frame);
+                let made = self.child(&map.child, &given).behind(Lost::Mapped);
                 give(map.gives.as_ref(), &made, temps, frame);
             }
             Step::Reduction(fold) => {
@@ -300,14 +366,14 @@ impl Pass<'_> {
                 let mut returns = selection.gives.iter();
                 let returns = returns.any(|output| matches!(output, Output::Returned(_)));
                 if returns || frame.returned != Carried::default() {
-                    frame.returned.lost = Some(SELECTED);
+                    let returned = std::mem::take(&mut frame.returned);
+                    frame.returned = returned.without(Lost::Selected);
                 }
                 frame.returned.join(&around);
-                for (output, mut made) in selection.gives.iter().zip(gives) {
+                for (output, made) in selection.gives.iter().zip(gives) {
                     // CTRL-13. It leads to what the branch gives, also to an endpoint that is
                     // no reference.
-                    made.lost = Some(SELECTED);
-                    give(Some(output), &made, temps, frame);
+                    give(Some(output), &made.without(Lost::Selected), temps, frame);
                 }
             }
             Step::Each(each) => self.each(each, inputs, temps, frame),
@@ -370,9 +436,9 @@ impl Pass<'_> {
     }
 
     /// RED-2. What a `reduce` gives that combines `items`, its seed among them, by `child`.
-    fn folded(&mut self, child: &Graph, mut items: Carried, captures: Vec<Carried>) -> Carried {
+    fn folded(&mut self, child: &Graph, items: Carried, captures: Vec<Carried>) -> Carried {
         // The sides of a step are other members as these come and go.
-        items.lost = items.lost.or(Some(REDUCED));
+        let items = items.without(Lost::Reduced);
         let mut given = vec![items.clone(), items.clone()];
         given.extend(captures);
         let mut made = self.child(child, &given);
@@ -454,38 +520,47 @@ impl Pass<'_> {
                     .collect();
                 let made = self.child(&capture.child, &given);
                 self.keep(&made, at);
-                made.behind(CAPTURED)
+                made.behind(Lost::Captured)
             }
             Wired::Captured { error: true, .. } => Carried::default(),
             Wired::Captured { capture: of, .. } => operand(of, inputs, temps, frame),
             Wired::Alias { of, .. } => taken(of, inputs, temps, frame),
             // TYPE-10, TYPE-14. Another type, which a node of the engine gives.
             Wired::View { of, .. } | Wired::Unsized { of, .. } => {
-                taken(of, inputs, temps, frame).behind(COPIED)
+                taken(of, inputs, temps, frame).behind(Lost::Copied)
             }
             Wired::Struct { of, operation, .. } => match operation {
                 StructOp::Proved => taken(of, inputs, temps, frame),
                 StructOp::Cast | StructOp::LiftedCast => {
-                    taken(of, inputs, temps, frame).behind(COPIED)
+                    taken(of, inputs, temps, frame).behind(Lost::Copied)
                 }
                 StructOp::LiftedTest | StructOp::Test | StructOp::Presence(_) => Carried::default(),
             },
             // ERR-12. Any other read gives a value of its own.
             Wired::Read { of, reads, .. } => match reads.as_slice() {
                 [read] if matches!(read.kind, ReadKind::Present) => {
-                    taken(of, inputs, temps, frame).behind(COPIED)
+                    taken(of, inputs, temps, frame).behind(Lost::Copied)
                 }
                 _ => Carried::default(),
             },
-            Wired::Child { of, by, .. } => {
+            Wired::Child { parent, of, by, .. } => {
                 let of = taken(of, inputs, temps, frame);
                 match &**by {
                     Selector::Member { .. } | Selector::At { .. } | Selector::Payload { .. } => of,
                     // EXPR-7, TIME-10. The dictionary can be any, also one of a node here.
                     Selector::Followed {
                         by: Follow::Key(_), ..
-                    } => Carried { chosen: true, ..of },
-                    Selector::Followed { .. } | Selector::Entry { .. } => of.behind(COPIED),
+                    } => {
+                        let entry = Carried { chosen: true, ..of };
+                        // END-10. The engine names an entry that is a scalar. What has parts
+                        // it copies, part by part (`Wiring::select_parts`).
+                        if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) {
+                            entry
+                        } else {
+                            entry.without(Lost::Chosen)
+                        }
+                    }
+                    Selector::Followed { .. } | Selector::Entry { .. } => of.behind(Lost::Copied),
                 }
             }
             Wired::Made { ty, parts, .. } => {
@@ -511,7 +586,7 @@ impl Pass<'_> {
                 match ty {
                     Type::Named { .. } | Type::Tuple(_) => made,
                     Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some() => made,
-                    _ => made.behind(COPIED),
+                    _ => made.behind(Lost::Copied),
                 }
             }
             Wired::Lifted { .. }
@@ -617,7 +692,36 @@ fn taken(
     )
 }
 
-/// The same for the argument of `call` at the source position `written`.
+/// MAP-2. What each parameter of a member of `map` is given.
+fn member_inputs(map: &KeyedMap, inputs: &[Carried], temps: &Temps, frame: &Frame) -> Vec<Carried> {
+    let members = map.membership();
+    let mut first = true;
+    let given = map.inputs.iter().map(|input| match &input.source {
+        MapSource::Key => Carried::default(),
+        MapSource::Split(from) => {
+            let entry = taken(&from.binding.from, inputs, temps, frame);
+            // MAP-5, MAP-8. Whether each member has an entry here as long as it lives.
+            let held = match members {
+                Some(Membership::Only | Membership::Joined(Join::Inner)) => true,
+                Some(Membership::Joined(Join::Left)) => first,
+                Some(Membership::Given | Membership::Joined(Join::Outer)) | None => false,
+            };
+            first = false;
+            if held {
+                entry
+            } else {
+                entry.without(Lost::Missing)
+            }
+        }
+        MapSource::Whole(from) | MapSource::Configured(from) => {
+            taken(&from.binding.from, inputs, temps, frame)
+        }
+        MapSource::Captured(from) => taken(from, inputs, temps, frame),
+    });
+    given.collect()
+}
+
+/// What is known of the argument of `call` at the source position `written`.
 fn argument(
     call: &Call,
     written: usize,
