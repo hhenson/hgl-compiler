@@ -591,6 +591,7 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     let problems = run_cases(&checked, &copy, &cases);
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
+
 /// LIB-12, NATIVE-7: an example with `hgl.toml` runs selected cases from its
 /// manifest so that providers beside it are found.
 #[test]
@@ -734,6 +735,23 @@ fn a_symlinked_scratch_directory_matches_discovered_cases() {
     rejects(&problems, "`demo.symlink::checks`: it is to pass");
     rejects(&problems, "it has no header: `hgl prepare` writes one");
     assert!(!problems[0].contains("did not run"), "{problems:?}");
+
+    let plain = scratch("symlink-plain");
+    let refused = read_text(&cheat_sheet().sources.join("not_yet_run.hgl"));
+    let (source, _) = refused.split_once("# EXPR-17").expect("the first test");
+    let source = source.replace("module sheet.", "module examples.");
+    write(&plain, "sub/venue.hgl", &source);
+    let plain_cases = written(&plain.join("sub/venue.hgl"), "sub/venue.hgl");
+    assert_eq!(plain_cases.len(), 1);
+    let plain_problems = run_cases(&Checked::example(&plain), &link.join("plain"), &plain_cases);
+    rejects(
+        &plain_problems,
+        "`examples.not_yet_run::values_of_a_dictionary`: it is to pass",
+    );
+    assert!(
+        !plain_problems[0].contains("did not run"),
+        "{plain_problems:?}"
+    );
 }
 
 /// TST-14, #5992: to find the name of a test checks no rejection case.

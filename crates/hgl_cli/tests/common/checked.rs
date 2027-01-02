@@ -1123,11 +1123,10 @@ fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Optio
         Some(slash_path(inside))
     };
     strip(path).or_else(|| {
-        let resolved = path
-            .is_absolute()
-            .then(|| path.canonicalize().ok())
-            .flatten()?;
-        strip(&resolved)
+        if !path.is_absolute() {
+            return None;
+        }
+        strip(&path.canonicalize().ok()?)
     })
 }
 
