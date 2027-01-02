@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Returns, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Lower, Returns, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
 use crate::nodes::is_out;
 use crate::references::follow::{self, Designation, Path};
@@ -289,17 +289,7 @@ impl Lower<'_> {
 
     /// CTRL-17, EXPR-16. What a loop over `sequence` evaluates before its first pass.
     pub(crate) fn over(&self, sequence: &Expr) -> Over {
-        let values = self.values();
-        match &sequence.kind {
-            ExprKind::Range { lower, upper } => Over::Range {
-                from: Box::new(values.value(lower)),
-                to: Box::new(values.value(upper)),
-            },
-            _ => Over::Values {
-                value: Box::new(values.value(sequence)),
-                temporary: !self.refers(self.program, &self.body.locals, sequence),
-            },
-        }
+        self.values().over(sequence)
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {

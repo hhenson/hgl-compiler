@@ -1391,11 +1391,14 @@ fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
 fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
 
-# TIME-9a, TYPE-14: a nullable struct field leaves it one of its parent's.
+# TIME-9a, TYPE-14: a nullable struct or tuple field leaves it one of its parent's.
 struct Corner { x: f64 }
 struct Tile : Shape { corner: Corner? }
+struct Grid : Shape { origin: tuple<f64, f64>? }
 fn is_tile(shape: Shape) -> bool => shape is Tile
 fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn grid_known(grid: Grid) -> bool => is_tile(grid)
+fn grid_area(grid: Grid) -> f64 => grid.area
 fn round_known(circle: Round) -> bool => is_tile(circle)
 
 # TIME-9a, CTRL-14: each result keeps its concrete fields.
@@ -1510,6 +1513,8 @@ test the_struct_a_graph_is_given {
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
     assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
     assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
+    assert eval grid_known(grid: [Grid(area: 4.0, origin: (0.0, 1.0))]) == [false]
+    assert eval grid_area(grid: [Grid(area: 4.0, origin: null)]) == [4.0]
     let circle = Round(area: 12.5, radius: 2.0)
     assert eval cast_round(circle: [circle]) == [circle]
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
@@ -2005,4 +2010,16 @@ test a_type_compares_lists_by_their_parts {
     let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
     let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
     assert each_pool.lots == each_floor.lots
+}
+
+# TYPE-5: a field left out has its default, or is null.
+struct Slip {
+    id: i64
+    lots: i64 = 1
+    note: str?
+}
+
+test a_field_left_out_has_its_default {
+    assert Slip(id: 7).lots == 1 && Slip(id: 7).note == null
+    assert Slip(lots: 2, id: 7).lots == 2
 }
