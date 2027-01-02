@@ -238,6 +238,76 @@ struct Collapsing<S> {
 //   after()      the last, which takes what is held: called last, and once
 //   gives()      whether its part has a value after the deltas, whatever it held
 //   may_give()   whether its part has a value if it started empty, as after null
+//   may_give_after(d) whether `may_give()` still holds after merging `d`, without copying
+
+/// Whether `property`, a delta of a value of `F`, sets a value in a part or
+/// explicitly sets a growing list empty (so a later removal could take that value
+/// away, leaving an invalid value rather than a held null). Removal-only and
+/// positive-size-only list deltas return false so consecutive removals merge.
+template <class F, class P>
+[[nodiscard]] bool sets_value_within([[maybe_unused]] const P& property) {
+    if constexpr (hglrt::detail::is_optional<F>::value && hglrt::detail::is_nullable_delta<P>::value) {
+        return !property.value.has_value() || sets_value_within<typename F::value_type>(*property.value);
+    } else if constexpr (hglrt::detail::value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (hglrt::struct_change<P> || hglrt::detail::is_tuple_delta<P>::value)) {
+        if constexpr (hglrt::detail::part_count<F> == 0) {
+            return true;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return ([&] {
+                    using Part = typename hglrt::detail::part_type<I, F>::type;
+                    const auto& given = part_of<I>(property);
+                    return given.has_value() && sets_value_within<Part>(*given);
+                }() || ...);
+            }(std::make_index_sequence<hglrt::detail::part_count<F>>{});
+        }
+    } else if constexpr (hglrt::detail::is_fixed_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
+        return std::tuple_size_v<F> == 0 || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return sets_value_within<typename F::value_type>(entry.second);
+        });
+    } else if constexpr (hglrt::detail::is_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
+        return property.size_modified == i64{0} || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return sets_value_within<typename F::value_type>(entry.second);
+        });
+    } else {
+        return true;
+    }
+}
+
+/// Whether `property`, a delta of a value of `F` without removals, resizes a
+/// growing list to a non-zero length or grows it with an update that sets no part:
+/// the only non-removal changes that can turn `may_give()` from true to false.
+template <class F, class P>
+[[nodiscard]] bool may_empty_list_within([[maybe_unused]] const P& property) {
+    if constexpr (hglrt::detail::is_optional<F>::value && hglrt::detail::is_nullable_delta<P>::value) {
+        return property.value.has_value() && may_empty_list_within<typename F::value_type>(*property.value);
+    } else if constexpr (hglrt::detail::value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (hglrt::struct_change<P> || hglrt::detail::is_tuple_delta<P>::value)) {
+        if constexpr (hglrt::detail::part_count<F> == 0) {
+            return false;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return ([&] {
+                    using Part = typename hglrt::detail::part_type<I, F>::type;
+                    const auto& given = part_of<I>(property);
+                    return given.has_value() && may_empty_list_within<Part>(*given);
+                }() || ...);
+            }(std::make_index_sequence<hglrt::detail::part_count<F>>{});
+        }
+    } else if constexpr (hglrt::detail::is_fixed_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
+        return std::ranges::any_of(property.updated, [](const auto& entry) {
+            return may_empty_list_within<typename F::value_type>(entry.second);
+        });
+    } else if constexpr (hglrt::detail::is_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
+        return (property.size_modified.has_value() && *property.size_modified != 0) ||
+               std::ranges::any_of(property.updated, [](const auto& entry) {
+                   return !hglrt::detail::sets_part<typename F::value_type>(entry.second) ||
+                          may_empty_list_within<typename F::value_type>(entry.second);
+               });
+    } else {
+        return false;
+    }
+}
 
 /// Of a delta that is all that its part then holds: the last.
 template <class D>
@@ -255,6 +325,7 @@ class Last {
     [[nodiscard]] D after() { return *std::move(last_); }
     [[nodiscard]] bool gives() const { return last_.has_value(); }
     [[nodiscard]] bool may_give() const { return gives(); }
+    [[nodiscard]] bool may_give_after(const D&) const { return true; }
 
   private:
     std::optional<D> last_;
@@ -484,6 +555,28 @@ class MergedParts {
                 [](const auto&... held) { return ((held.set.has_value() && held.set->may_give()) || ...); }, parts_);
         }
     }
+    [[nodiscard]] bool may_give_after([[maybe_unused]] const D& change) const {
+        if constexpr (sizeof...(M) == 0) {
+            return true;
+        } else {
+            const auto one = [&]<std::size_t I, class Part>(std::integral_constant<std::size_t, I>,
+                                                           const MergedEntry<Part>& held) {
+                using Field = typename hglrt::detail::field_of<I, S>::schema;
+                const auto& given = part_of<I>(change);
+                if (!given.has_value()) {
+                    return held.set.has_value() && held.set->may_give();
+                }
+                if (stays_removed<Field>(held, *given)) {
+                    return false;
+                }
+                return held.set.has_value() ? held.set->may_give_after(*given)
+                                            : Part(fresh_ || held.removed).may_give_after(*given);
+            };
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (one(std::integral_constant<std::size_t, I>{}, std::get<I>(parts_)) || ...);
+            }(all);
+        }
+    }
 
   private:
     static constexpr std::index_sequence_for<M...> all{};
@@ -548,6 +641,7 @@ class MergedSet {
     /// A set with no member is a value (TIME-7).
     [[nodiscard]] bool gives() const { return true; }
     [[nodiscard]] bool may_give() const { return true; }
+    [[nodiscard]] bool may_give_after(const D&) const { return true; }
 
   private:
     D net_{};
@@ -643,6 +737,7 @@ class MergedDict {
     /// A dictionary with no key is a value (TIME-7).
     [[nodiscard]] bool gives() const { return true; }
     [[nodiscard]] bool may_give() const { return true; }
+    [[nodiscard]] bool may_give_after(const D&) const { return true; }
 
   private:
     using Key = typename decltype(D::removed)::value_type;
@@ -873,6 +968,63 @@ class MergedList {
             });
         }
     }
+    /// Whether `may_give()` still holds after merging `change` (which removes no
+    /// part and passed `takes`), inspecting only affected positions without copying.
+    [[nodiscard]] bool may_give_after([[maybe_unused]] const D& change) const {
+        if constexpr (!Shape::growing && Shape::size == 0) {
+            return true;
+        } else {
+            const auto gives_position = [&](i64 position, const typename D::member_delta& given) {
+                const auto held = entries_.find(position);
+                if (held != entries_.end() && held->second.set.has_value()) {
+                    return held->second.set->may_give_after(given);
+                }
+                if constexpr (!Shape::growing) {
+                    if (held != entries_.end() && stays_removed<C>(held->second, given)) {
+                        return false;
+                    }
+                }
+                const bool fresh = dropped(position) || (held != entries_.end() && held->second.removed);
+                return M(fresh).may_give_after(given);
+            };
+            if constexpr (Shape::growing) {
+                if (change.size_modified.has_value()) {
+                    const std::size_t after_size = hglrt::detail::list_size_after(size_.value_or(0), change);
+                    if (after_size == 0) {
+                        return true;
+                    }
+                    for (const auto& [position, given] : change.updated) {
+                        if (gives_position(position, given)) {
+                            return true;
+                        }
+                    }
+                    for (const auto& [position, entry] : entries_) {
+                        if (static_cast<std::uint64_t>(position) >= after_size) {
+                            break;
+                        }
+                        if (!change.updated.contains(position) && entry.set.has_value() && entry.set->may_give()) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                if (change.updated.empty()) {
+                    return may_give();
+                }
+            }
+            for (const auto& [position, given] : change.updated) {
+                if (gives_position(position, given)) {
+                    return true;
+                }
+            }
+            for (const auto& [position, entry] : entries_) {
+                if (!change.updated.contains(position) && entry.set.has_value() && entry.set->may_give()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
 
   private:
     using Entry = MergedPart<M>;
@@ -922,28 +1074,46 @@ class MergedNullable {
     static constexpr bool keeps_size = M::keeps_size;
 
     explicit MergedNullable(bool fresh) : fresh_(fresh) {}
+
+    /// CSVC-11: forward standalone drop and removal coalescing to the payload.
+    static bool merge_standalone(D& earlier, D& later)
+        requires requires(typename D::delta_type& first, typename D::delta_type& second) {
+            M::merge_standalone(first, second);
+        }
+    {
+        return earlier.value.has_value() && later.value.has_value() &&
+               M::merge_standalone(*earlier.value, *later.value);
+    }
+
+    [[nodiscard]] static bool repeats_removals(const D& earlier, const D& later)
+        requires requires(const typename D::delta_type& first, const typename D::delta_type& second) {
+            M::repeats_removals(first, second);
+        }
+    {
+        return earlier.value.has_value() && later.value.has_value() &&
+               M::repeats_removals(*earlier.value, *later.value);
+    }
+
     [[nodiscard]] bool takes(const D& change) const {
         if (!change.value.has_value()) {
             return true;
         }
         // A removal can take all that the offers before it set. V then has no value,
         // and no null either, though one was held as the first of them came: a
-        // merged delta would leave that null. So it goes on its own.
-        if (set_.has_value() && hglrt::detail::removes_part_within<T>(*change.value)) {
+        // merged delta would leave that null. So it goes on its own. When no earlier
+        // offer set a value, consecutive removals can still merge (CSVC-11).
+        if (set_part_ && hglrt::detail::removes_part_within<T>(*change.value)) {
             return false;
         }
         if (!(set_.has_value() ? set_->takes(*change.value) : M(fresh_ || null_).takes(*change.value))) {
             return false;
         }
-        // A growing list resized to a positive length can likewise drop the last
-        // value an earlier offer gave, leaving V invalid rather than null (CSVC-11, TIME-7).
+        // A growing list resized or grown to a positive length can likewise leave V
+        // invalid where an earlier offer would have cleared null (CSVC-11, TIME-7).
         if constexpr (M::keeps_size) {
-            if (set_.has_value() && set_->may_give()) {
-                M copy = *set_;
-                copy.merge(typename D::delta_type{*change.value});
-                if (!copy.may_give()) {
-                    return false;
-                }
+            if (set_.has_value() && may_empty_list_within<T>(*change.value) && set_->may_give() &&
+                !set_->may_give_after(*change.value)) {
+                return false;
             }
         }
         return true;
@@ -952,6 +1122,7 @@ class MergedNullable {
         if (!change.value.has_value()) {
             null_ = true;
             set_.reset();
+            set_part_ = false;
             return;
         }
         if (!set_.has_value()) {
@@ -962,6 +1133,7 @@ class MergedNullable {
             }
             set_.emplace(fresh_ || null_);
         }
+        set_part_ = set_part_ || sets_value_within<T>(*change.value);
         set_->merge(*std::move(change.value));
     }
     [[nodiscard]] std::optional<D> before() {
@@ -987,11 +1159,25 @@ class MergedNullable {
     /// A null is a value.
     [[nodiscard]] bool gives() const { return null_ || (set_.has_value() && set_->gives()); }
     [[nodiscard]] bool may_give() const { return null_ || (set_.has_value() && set_->may_give()); }
+    [[nodiscard]] bool may_give_after(const D& change) const {
+        if (!change.value.has_value()) {
+            return true;
+        }
+        if (set_.has_value()) {
+            return set_->may_give_after(*change.value);
+        }
+        if (null_ && !hglrt::detail::sets_part<T>(*change.value)) {
+            return true;
+        }
+        return M(fresh_ || null_).may_give_after(*change.value);
+    }
 
   private:
     /// Whether it had no value before the first delta, as after a removal.
     bool fresh_;
     bool null_ = false;
+    /// Whether an offer since the last null set a part or emptied a growing list.
+    bool set_part_ = false;
     std::optional<M> set_{};
 };
 

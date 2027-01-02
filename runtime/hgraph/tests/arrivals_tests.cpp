@@ -430,6 +430,18 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         CHECK(changes == std::vector<D>{null, set, remove});
         check_batch<MaybeRow>(both, {null, set, remove}, changes, "_[_ _]");
         check_merged<MaybeRow>(null, {set, remove}, "_[_ _]");
+        // Repeated removal-only offers merge into one step, alone and after a write (CSVC-11).
+        const D remove_second{RowD{.removed = {1}}};
+        const D remove_both{RowD{.removed = {0, 1}}};
+        std::vector<D> repeated_removals(10'000, remove);
+        CHECK(conflated<MaybeRow>(repeated_removals) == std::vector<D>{remove});
+        std::vector<D> alternating_removals;
+        for (int i = 0; i < 1'000; ++i) {
+            alternating_removals.push_back(i % 2 == 0 ? remove : remove_second);
+        }
+        CHECK(conflated<MaybeRow>(alternating_removals) == std::vector<D>{remove_both});
+        alternating_removals.insert(alternating_removals.begin(), set);
+        CHECK(conflated<MaybeRow>(alternating_removals) == std::vector<D>{set, remove_both});
     }
     SUBCASE("an empty fixed list") {
         using Zero = TSL<Int, 0>;
@@ -452,6 +464,25 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         CHECK(conflated<MaybeRow>({set, remove_field}) == std::vector<D>{set, remove_field});
         CHECK(conflated<MaybeRow>({null, empty_field}) == std::vector<D>{null});
         check_merged<MaybeRow>(null, {set, remove_field}, "_[(_ _) (_ _)]");
+    }
+    SUBCASE("a fixed list of growing lists") {
+        using Nested = TSL<Rows, 2>;
+        using MaybeNested = hglrt::null_or<Nested>;
+        using NestedD = Change<Nested>;
+        using D = Change<MaybeNested>;
+        const D null{};
+        const D remove_first{NestedD{.removed = {0}}};
+        const D remove_second{NestedD{.removed = {1}}};
+        const D remove_both{NestedD{.removed = {0, 1}}};
+        std::vector<D> repeated_removals;
+        for (int i = 0; i < 1'000; ++i) {
+            repeated_removals.push_back(i % 2 == 0 ? remove_first : remove_second);
+        }
+        CHECK(conflated<MaybeNested>(std::move(repeated_removals)) == std::vector<D>{remove_both});
+        const D set_inner{NestedD{.updated = {{0, RowsD{.updated = {{1, 7}}}}}}};
+        const D shrink_inner{NestedD{.updated = {{0, RowsD{.size_modified = 1}}}}};
+        CHECK(conflated<MaybeNested>({set_inner, shrink_inner}) == std::vector<D>{set_inner, shrink_inner});
+        check_merged<MaybeNested>(null, {set_inner, shrink_inner}, "_[_[_] _[]]");
     }
     SUBCASE("a tuple holding a fixed list") {
         using Row = TSL<Int, 2>;
@@ -484,15 +515,44 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         const D zero{RowsD{.size_modified = 0}};
         check_merged<MaybeRows>(null, {empty, shrink}, "_[_]");
         check_merged<MaybeRows>(sized_set, {null, zero, shrink}, "_[_]");
-        // Repeated value-bearing or non-giving resizes stay bounded to one step.
-        std::vector<D> updates;
+        // Repeated removal-only offers and unknown-size drops share one step (CSVC-11, TYPE-16e.3).
+        const D remove_second{RowsD{.removed = {1}}};
+        const D remove_both{RowsD{.removed = {0, 1}}};
+        std::vector<D> repeated_removals;
+        std::vector<D> repeated_drops;
+        for (int i = 0; i < 1'000; ++i) {
+            repeated_removals.push_back(i % 2 == 0 ? remove : remove_second);
+            repeated_drops.emplace_back(RowsD{.size_modified = -1});
+        }
+        CHECK(conflated<MaybeRows>(std::move(repeated_removals)) == std::vector<D>{remove_both});
+        CHECK(conflated<MaybeRows>(std::move(repeated_drops)) == std::vector<D>{D{RowsD{.size_modified = -1'000}}});
+        // Repeated distinct-position writes, value-bearing resizes and non-giving resizes stay in one step.
+        std::vector<D> distinct_writes;
+        std::vector<D> distinct_sized_writes;
         std::vector<D> resizes;
-        for (i64 value = 0; value < 100; ++value) {
-            updates.emplace_back(RowsD{.updated = {{0, value}}, .size_modified = 2});
+        for (i64 value = 0; value < 2'000; ++value) {
+            distinct_writes.emplace_back(RowsD{.updated = {{value, value}}});
+            distinct_sized_writes.emplace_back(RowsD{.updated = {{value, value}}, .size_modified = 2'000});
             resizes.emplace_back(RowsD{.size_modified = 1 + (value % 3)});
         }
-        CHECK(conflated<MaybeRows>(std::move(updates)).size() == 1);
+        const auto merged_writes = conflated<MaybeRows>(std::move(distinct_writes));
+        REQUIRE(merged_writes.size() == 1);
+        CHECK(merged_writes.front().value->updated.size() == 2'000);
+        const auto merged_sized = conflated<MaybeRows>(std::move(distinct_sized_writes));
+        REQUIRE(merged_sized.size() == 1);
+        CHECK(merged_sized.front().value->updated.size() == 2'000);
         CHECK(conflated<MaybeRows>(std::move(resizes)).size() == 1);
+    }
+    SUBCASE("a growing list of structs grown with an empty update after an empty delta") {
+        using PairRows = Growing<PairTS>;
+        using MaybePairRows = hglrt::null_or<PairRows>;
+        using PairRowsD = Change<PairRows>;
+        using D = Change<MaybePairRows>;
+        const D null{};
+        const D empty{PairRowsD{}};
+        const D empty_update{PairRowsD{.updated = {{0, PairD{}}}}};
+        CHECK(conflated<MaybePairRows>({empty, empty_update}) == std::vector<D>{empty, empty_update});
+        check_merged<MaybePairRows>(null, {empty, empty_update}, "_[(_ _)]");
     }
 }
 
