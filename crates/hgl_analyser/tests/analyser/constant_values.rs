@@ -709,7 +709,10 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
     let ExprKind::Construct { arguments, .. } = returned("billed") else {
         panic!("the bill must construct its named fee");
     };
-    assert!(matches!(arguments[0].value.kind, ExprKind::Constant { .. }));
+    assert!(matches!(
+        arguments[0].value.kind,
+        ExprKind::Construct { .. }
+    ));
     let literals = |kind: ExprKind| -> Vec<ExprKind> {
         match kind {
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
