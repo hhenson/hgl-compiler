@@ -485,6 +485,39 @@ const fn calls() -> bool => either<true, Tone.dark>()
     assert_eq!(codes(&skipped), NONE, "{skipped}");
 }
 
+/// GEN-2d, items 7 and 8: a default that names a parameter and has no outcome
+/// is reported at each name of the struct that takes it, and one that names
+/// none where it is written, once.
+#[test]
+fn a_default_with_no_outcome_is_reported_where_the_struct_is_named() {
+    let native = "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult\n";
+    let places = |text: &str| -> Vec<String> {
+        let checked = case(&format!("{native}{text}"));
+        checked.summary()
+    };
+    assert_eq!(
+        places(
+            "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn first(x: Bare) -> i64 => 1
+const fn second(x: i64, y: Bare) -> i64 => 1
+"
+        ),
+        [
+            "m.hgl:7:19 type/generic.argument_constant GEN-8",
+            "m.hgl:8:28 type/generic.argument_constant GEN-8",
+        ]
+    );
+    assert_eq!(
+        places(
+            "struct Fixed<const B: bool = Tone.dark < Tone.light> { value: i64 }
+const fn first(x: Fixed) -> i64 => 1
+const fn second(x: Fixed) -> i64 => 1
+"
+        ),
+        ["m.hgl:6:30 type/generic.argument_constant GEN-8"]
+    );
+}
+
 /// EXPR-6, GEN-7l: where a parameter of the enclosing function decides whether
 /// the comparison is evaluated, each instance judges it.
 #[test]
@@ -1218,9 +1251,20 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
             ("([], null) == (L, null)", false),
         ],
     );
+    // OPS-2, OPS-12: nonempty literal lists and dictionaries keep their
+    // inferred type for positional selection beside a `null` sibling.
+    holds(
+        "impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivalent\n",
+        &[(r#"(["a"], null) == (["b"], null)"#, true)],
+    );
+    holds(
+        "impl const fn compare_(lhs: dict<str, str>, rhs: dict<str, str>) -> CmpResult => .equivalent\n",
+        &[(r#"({"k": "a"}, null) == ({"k": "b"}, null)"#, true)],
+    );
     // OPS-2, TYPE-10, TYPE-14, EXPR-5: existing typed aggregates cannot convert
     // their elements in place (neither gaining `?` nor widening `i64` to `f64`),
-    // even when empty, while literals still match.
+    // even when empty, and a named `i64` constant cannot widen to `f64` inside
+    // a literal list, while open integer and string literals still match.
     for declared in [
         "const E: list<str> = []\nimpl const fn compare_(lhs: tuple<list<i64>, i64?>, rhs: tuple<list<i64>, i64?>) -> CmpResult => .less\n",
         "const E: list<str> = []\nimpl const fn compare_(lhs: tuple<list<str?>, i64?>, rhs: tuple<list<str?>, i64?>) -> CmpResult => .less\n",
@@ -1230,9 +1274,21 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
     ] {
         holds(declared, &[("(E, null) == (E, null)", true)]);
     }
+    holds(
+        "const I: i64 = 1\nimpl const fn compare_(lhs: tuple<list<f64>, i64?>, rhs: tuple<list<f64>, i64?>) -> CmpResult => .less\n",
+        &[("([I], null) == ([I], null)", true)],
+    );
+    holds(
+        "const I: i64 = 1\nimpl const fn compare_(lhs: tuple<list<f64?>, i64?>, rhs: tuple<list<f64?>, i64?>) -> CmpResult => .less\n",
+        &[("([I, null], null) == ([I, null], null)", true)],
+    );
     rejects_constant_argument(
         "impl const fn compare_(lhs: tuple<list<f64>, i64?>, rhs: tuple<list<f64>, i64?>) -> CmpResult => .less\n",
         "([1], null) == ([1], null)",
+    );
+    rejects_constant_argument(
+        "impl const fn compare_(lhs: tuple<list<f64?>, i64?>, rhs: tuple<list<f64?>, i64?>) -> CmpResult => .less\n",
+        "([1, null], null) == ([1, null], null)",
     );
     rejects_constant_argument(
         "impl const fn compare_(lhs: tuple<list<str?>, i64?>, rhs: tuple<list<str?>, i64?>) -> CmpResult => .less\n",

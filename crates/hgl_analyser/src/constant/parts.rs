@@ -885,7 +885,7 @@ fn compare(
     }
     // TST-1: in a type, the declaration that wrote the comparison selects.
     if constants.by_origin
-        && let Some((_, _, tests)) = super::held_operand(plain[0])
+        && let Some((_, _, tests, _)) = super::held_operand(plain[0])
     {
         let view = tests
             .and_then(|module| program.modules.get(module))
@@ -932,6 +932,8 @@ fn compare(
     if names_parameter(&left_type) || names_parameter(&right_type) {
         return None;
     }
+    let shapes =
+        plain.map(|operand| super::held_operand(operand).and_then(|(_, _, _, shape)| shape));
     // OPS-2, OPS-12: an open collection keeps its known position types while
     // another position waits on `null` or `[]`.
     let open = left_type.any_part(&Type::is_untold, &|_| false)
@@ -956,6 +958,7 @@ fn compare(
                 operator,
                 [left, right],
                 [Some(&left_type), Some(&right_type)],
+                shapes,
                 seen.candidates(),
             )
         };
@@ -965,7 +968,7 @@ fn compare(
         return equal_positions(
             (operator, true),
             [left, right],
-            Some([&left_type, &right_type]),
+            (Some([&left_type, &right_type]), shapes),
             program,
             constants,
             select,
@@ -991,6 +994,7 @@ fn compare(
                     operator,
                     [left, right],
                     [Some(&left_type), Some(&right_type)],
+                    shapes,
                     candidates,
                 )
             }
@@ -1103,7 +1107,7 @@ fn compare_scalars(
         true => equal_positions(
             (operator, open),
             [left, right],
-            None,
+            (None, [None, None]),
             program,
             constants,
             select,
@@ -1120,6 +1124,7 @@ fn compare_scalars(
                 program,
                 operator,
                 [left, right],
+                [None, None],
                 [None, None],
                 seen.candidates(),
             )
@@ -1171,7 +1176,7 @@ fn compare_scalars(
 fn equal_positions(
     (operator, open): (BinaryOperator, bool),
     operands: [&ConstantValue; 2],
-    types: Option<[&Type; 2]>,
+    (types, shapes): (Option<[&Type; 2]>, [Option<&ConstantValue>; 2]),
     program: &Program,
     constants: &Constants,
     select: Option<super::CompareConstants>,
@@ -1280,10 +1285,43 @@ fn equal_positions(
             }
             _ => None,
         };
+        let child_shape = |side: usize, child: &V| -> Option<V> {
+            let shape = shapes[side]?;
+            match (operands[side], shape, index) {
+                (V::List(_), V::List(parts), Some(index)) => parts.get(index).cloned(),
+                (V::Tuple(_), V::Tuple(parts), Some(index))
+                    if !matches!(parts.first(), Some(V::Int(_))) =>
+                {
+                    parts.get(index).cloned()
+                }
+                (V::Dict(..), V::Tuple(parts), None) => match parts.as_slice() {
+                    [V::Int(0), V::List(entries)] => {
+                        let at = operands[side]
+                            .entries()
+                            .position(|(_, value)| std::ptr::eq(value, child))?;
+                        match entries.get(at) {
+                            Some(V::Tuple(entry)) => entry.get(1).cloned(),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                },
+                (_, V::Bool(false), _) => Some(V::Bool(false)),
+                _ => None,
+            }
+        };
         let part = match typed_pair {
             Some([left_ty, right_ty]) => {
-                let left = super::with_type(left_ty, pair[0].clone(), None);
-                let right = super::with_type(right_ty, pair[1].clone(), None);
+                let left_shape = left_ty
+                    .any_part(&Type::is_untold, &|_| false)
+                    .then(|| child_shape(0, pair[0]))
+                    .flatten();
+                let right_shape = right_ty
+                    .any_part(&Type::is_untold, &|_| false)
+                    .then(|| child_shape(1, pair[1]))
+                    .flatten();
+                let left = super::with_type(left_ty, pair[0].clone(), None, left_shape);
+                let right = super::with_type(right_ty, pair[1].clone(), None, right_shape);
                 compare(equality, [&left, &right], program, constants, select)
             }
             None => compare(equality, pair, program, constants, select).or_else(|| {
@@ -1410,8 +1448,14 @@ pub(crate) fn struct_argument(
             }
         )
     };
+    // ERR-9: a root that is no value of the type written for the name has been
+    // reported at that declaration, so the name keeps the type written for it.
+    let refuses = |ty: &Type, place: &Type| {
+        same_type(ty, place) == Some(false) && !inherits(ty, place, program)
+    };
     if ![own, written, slot].into_iter().all(plain)
-        || same_type(written, slot) == Some(false) && !inherits(written, slot, program)
+        || refuses(written, slot)
+        || refuses(own, written)
     {
         return None;
     }

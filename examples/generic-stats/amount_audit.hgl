@@ -57,6 +57,14 @@ export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
 
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
+
 /** The changed field names of an audit row, whatever cells follow them. */
 export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
     audit_names<...Ts>(row.cells)
@@ -121,6 +129,12 @@ test audit_rows_are_published_for_each_change {
         AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
         AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
     ]
+}
+
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
 }
 
 /** Publish a named field as soon as it becomes valid. */

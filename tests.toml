@@ -846,8 +846,9 @@ time = "90m"
 parser = "lines"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
-# The cases of the C++ test files that a single change adds or edits (#5426). Keep `on`,
-# `platforms` and `paths` those of the builds in recipe.toml, which make the archives.
+# The cases of the C++ test files that a single change adds or edits (#5426). Keep
+# `platforms` and `paths` those of the builds in recipe.toml, which make the archives. During
+# the pause of 2 January 2027 they run on a manual start only; afterwards on `pull-request`.
 # generate-pr-steps makes the step for macOS of this one.
 [[step]]
 name = "runtime-changed-test"

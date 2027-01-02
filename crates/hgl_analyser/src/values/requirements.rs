@@ -95,8 +95,9 @@ pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
-    emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
-    rejected_instance, report_instance_result_uses, unmet_within,
+    emit_instance_report, emit_omission_report, extend_with_omissions, made_forwarded_callee,
+    naming_instances, passes_value_on, past_pack_growth_limit, rejected_instance,
+    report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,

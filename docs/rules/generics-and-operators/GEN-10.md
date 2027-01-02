@@ -16,4 +16,5 @@ lowering: partial
 
 hgraph: partial
 
-- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, one indexed by a generic value or nested inside a type argument (`Ts[key]` of a `const key`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
+- A struct with a type pack beside a generic value writes its nominal bundle (`hglrt::nominal_struct_name` with `pack_arg_slot` and `BundleArguments`) and can forward the pack directly as arguments of a struct field (`Nth<k, atomic<list<i64>>, ...Us>`, #5988, #6026). Tests: `struct_templates`, `sheet.instants`.
+- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, a pack nested inside a type argument (`Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct.

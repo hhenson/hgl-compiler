@@ -341,6 +341,7 @@ pub(super) fn may_take_whole(
     operator: BinaryOperator,
     operands: [&ConstantValue; 2],
     types: [Option<&Type>; 2],
+    shapes: [Option<&ConstantValue>; 2],
     candidates: &Candidates,
 ) -> bool {
     candidate_takes(
@@ -350,7 +351,12 @@ pub(super) fn may_take_whole(
         &|_, _| true,
         &|side, of, used| {
             let resolved = program.written_of(of.0, used).map(|written| &written.ty);
-            may_hold(program, of, (used, resolved), (operands[side], types[side]))
+            may_hold(
+                program,
+                of,
+                (used, resolved),
+                (operands[side], types[side], shapes[side]),
+            )
         },
     )
 }
@@ -391,14 +397,14 @@ fn written_slot<'b, 't>(
 }
 
 /// Whether a parameter of the written type `used` (and its resolved `Type`,
-/// where already read) may take the constant `value` (and its known type
-/// `value_ty`, where a part kept one), by what is known of its parts. A type
-/// not told apart here may.
+/// where already read) may take the constant `value` (with its known type
+/// `value_ty` and per-node literal shape `shape`, where present), by what is
+/// known of its parts. A type not told apart here may.
 fn may_hold(
     program: &Program,
     of: (OwnerId, &OwnerBody),
     (used, resolved): (Use, Option<&Type>),
-    (value, value_ty): (&ConstantValue, Option<&Type>),
+    (value, value_ty, shape): (&ConstantValue, Option<&Type>, Option<&ConstantValue>),
 ) -> bool {
     use ConstantValue as V;
     use TypeConstructor as Of;
@@ -406,28 +412,41 @@ fn may_hold(
     let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
         SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
         SlotKind::Any => return true,
-        SlotKind::Leaf(shape) => {
-            // EXPR-5: an integer literal can be read as an `f64`.
-            return match (shape, value) {
-                (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
-                (_, V::Null) => false,
-                (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
-                    matches!(shape, Shape::Collection(_))
+        SlotKind::Leaf(leaf) => {
+            // EXPR-5: only an open integer expression (`Open::Integer`, or
+            // absent shape in untyped mode) may widen to `f64`.
+            return match (leaf, value) {
+                (Shape::Scalar(Scalar::F64), V::Int(_)) => {
+                    shape.is_none_or(|shape| matches!(shape, V::Bool(true)))
                 }
-                (shape, value) => value_ty
+                (_, V::Null) => false,
+                (leaf, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
+                    matches!(leaf, Shape::Collection(_))
+                }
+                (leaf, value) => value_ty
                     .filter(|ty| !ty.is_untold())
                     .cloned()
                     .or_else(|| super::given_type(program, value))
-                    .is_none_or(|ty| may_take(shape, &ty)),
+                    .is_none_or(|ty| may_take(leaf, &ty)),
             };
         }
     };
-    let holds = |input: usize, resolved: Option<&Type>, value: &V, value_ty: Option<&Type>| {
-        (inputs.get(input))
-            .is_none_or(|input| may_hold(program, of, (input.value, resolved), (value, value_ty)))
+    let holds = |input: usize,
+                 resolved: Option<&Type>,
+                 value: &V,
+                 value_ty: Option<&Type>,
+                 shape: Option<&V>| {
+        (inputs.get(input)).is_none_or(|input| {
+            may_hold(
+                program,
+                of,
+                (input.value, resolved),
+                (value, value_ty, shape),
+            )
+        })
     };
-    // OPS-2, TYPE-10, TYPE-14, EXPR-5: for an already-typed aggregate (whose
-    // entry type has no untold part), check its known entry type strictly
+    // OPS-2, TYPE-10, TYPE-14, EXPR-5: for an already-typed aggregate (not a
+    // literal aggregate in `shape`), check its known entry type strictly
     // against the parameter slot even when the collection is empty.
     let holds_type = |input: usize, resolved: Option<&Type>, value_ty: Option<&Type>| {
         value_ty
@@ -442,14 +461,14 @@ fn may_hold(
     let pack = || inputs.iter().any(Input::is_expansion);
     let value_ty_inner = value_ty.map(super::non_null);
     match (constructor, value) {
-        (Of::Atomic, value) => holds(0, resolved, value, value_ty),
+        (Of::Atomic, value) => holds(0, resolved, value, value_ty, shape),
         (Of::Nullable, V::Null) => true,
         (Of::Nullable, value) => {
             let inner = match resolved {
                 Some(Type::Nullable(inner)) => Some(&**inner),
                 _ => None,
             };
-            holds(0, inner, value, value_ty_inner)
+            holds(0, inner, value, value_ty_inner, shape)
         }
         (Of::Tuple, V::Tuple(values)) => {
             let resolved_parts = match resolved {
@@ -460,6 +479,12 @@ fn may_hold(
                 Some(Type::Tuple(parts)) => Some(parts.as_slice()),
                 _ => None,
             };
+            let shape_parts = match shape {
+                Some(V::Tuple(parts)) if !matches!(parts.first(), Some(V::Int(_))) => {
+                    Some(parts.as_slice())
+                }
+                _ => None,
+            };
             pack()
                 || inputs.len() == values.len()
                     && values.iter().enumerate().all(|(at, value)| {
@@ -467,13 +492,14 @@ fn may_hold(
                         let part_ty = value_parts
                             .and_then(|parts| parts.get(at))
                             .filter(|ty| !super::non_null(ty).is_untold());
+                        let part_shape = shape_parts.map_or(shape, |parts| parts.get(at));
                         // TYPE-14: a nullable tuple position requires a nullable slot.
                         if matches!(part_ty, Some(Type::Nullable(_)))
-                            && !holds(at, resolved_part, &V::Null, None)
+                            && !holds(at, resolved_part, &V::Null, None, None)
                         {
                             return false;
                         }
-                        holds(at, resolved_part, value, part_ty)
+                        holds(at, resolved_part, value, part_ty, part_shape)
                     })
         }
         (Of::List, V::List(values)) => {
@@ -490,10 +516,22 @@ fn may_hold(
                 }
                 _ => None,
             };
+            let shape_parts = match shape {
+                Some(V::List(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
+            // A literal list (`shape_parts.is_some()`) fits its elements
+            // individually (EXPR-5, TYPE-14); an existing typed list checks its
+            // element type strictly (`fits_part`).
+            if let Some(parts) = shape_parts {
+                return values.iter().enumerate().all(|(at, value)| {
+                    holds(0, resolved_element, value, value_element, parts.get(at))
+                });
+            }
             holds_type(0, resolved_element, value_element)
                 && values
                     .iter()
-                    .all(|value| holds(0, resolved_element, value, value_element))
+                    .all(|value| holds(0, resolved_element, value, value_element, shape))
         }
         (Of::Dict, V::Dict(..)) => {
             let (resolved_key, resolved_value) = match resolved {
@@ -507,11 +545,28 @@ fn may_hold(
                 ),
                 _ => (None, None),
             };
+            let shape_entries = match shape {
+                Some(V::Tuple(parts)) => match parts.as_slice() {
+                    [V::Int(0), V::List(entries)] => Some(entries.as_slice()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(entries) = shape_entries {
+                return value.entries().enumerate().all(|(at, (key, value))| {
+                    let (key_shape, val_shape) = match entries.get(at) {
+                        Some(V::Tuple(pair)) => (pair.first(), pair.get(1)),
+                        _ => (None, None),
+                    };
+                    holds(0, resolved_key, key, value_key, key_shape)
+                        && holds(1, resolved_value, value, value_val, val_shape)
+                });
+            }
             holds_type(0, resolved_key, value_key)
                 && holds_type(1, resolved_value, value_val)
                 && (value.entries()).all(|(key, value)| {
-                    holds(0, resolved_key, key, value_key)
-                        && holds(1, resolved_value, value, value_val)
+                    holds(0, resolved_key, key, value_key, shape)
+                        && holds(1, resolved_value, value, value_val, shape)
                 })
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
