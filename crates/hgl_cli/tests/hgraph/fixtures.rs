@@ -180,7 +180,7 @@ fn rejection_names(file: &Path) -> HashSet<String> {
 /// List just the selected cases without building for the SDK.
 fn list_cases(root: &Path, paths: &[&Path], integration: bool) -> Result<Vec<CaseResult>, String> {
     let files: Vec<_> = paths.iter().map(|path| argument(path)).collect();
-    test_list(Path::new("."), &argument(root), &files, integration).results
+    test_list(Path::new("."), Some(&argument(root)), &files, integration).results
 }
 
 /// TST-14, TST-17, SDOC-9: the names of one file's cases, as its suite

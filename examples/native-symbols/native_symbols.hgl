@@ -13,6 +13,23 @@ export native type Symbol {
 
 export native const fn symbol_of(text: str) -> Symbol
 
+# The heading of a file with one line for each `R`: the names of its fields, with
+# a `?` after one that a line may leave out. One C++ function serves every struct.
+export native const fn heading<R>() -> str
+    requires R in struct
+
+export struct Order {
+    symbol: str
+    size: i64
+    side: str = "buy"
+}
+
+export struct Quote {
+    symbol: str
+    bid: f64
+    ask: f64
+}
+
 # The symbol of each order of a venue, however the venue writes it.
 export fn order_symbols(text: str) -> str {
     when {
@@ -31,6 +48,11 @@ test a_symbol_is_trimmed_and_folded {
     assert desk_symbol("BRK/B") == "BRK/B"
     assert desk_symbol("two words") == null
     assert desk_symbol("") == null
+}
+
+test a_heading_names_each_field {
+    assert heading<Order>() == "symbol,size,side?"
+    assert heading<Quote>() == "symbol,bid,ask"
 }
 
 test only_a_symbol_is_published {
