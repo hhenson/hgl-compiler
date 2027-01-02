@@ -699,6 +699,52 @@ fn members_that_tick_one_at_a_time_find_their_entries_at_once() {
     host.end().unwrap();
 }
 
+// MESH-5. A `map` in a `map` starts in each turn, and the one of two turns before ends.
+// All their entries ask one member, which ticks each time. What the host knows of the
+// blocks of a `map` goes with that `map`.
+#[test]
+fn maps_that_come_and_go_leave_no_blocks_listed() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (12, 12) } else { (200, 60) };
+    let before = trial::listed();
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, key| {
+            let edits = |turn: i64| {
+                let mut edits = vec![(turn, Some(turn))];
+                edits.extend((turn > 1).then_some((turn - 2, None)));
+                (turn, edits)
+            };
+            let outer = play(w, (0..=turns).map(edits).collect());
+            let maps = w.map(MAP, Join::Inner, (outer,), |inner, (k,)| {
+                let all = (1..=n).map(|k| (k, Some(1))).collect();
+                let entries = play(inner, vec![(0, all)]);
+                let legs = inner.map(MAP, Join::Inner, (entries,), |leg, (k,)| ask(leg, k));
+                inner.node::<Size>((), (k, legs))
+            });
+            w.node::<Size>((), (key, maps))
+        },
+        error,
+    );
+    host.wire(
+        |w, _| w.replay((0..=turns).map(|turn| (turn, turn)).collect()),
+        error,
+    );
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    let mut listed = Vec::new();
+    for turn in 1..=turns {
+        assert!(host.cycle(1 + turn).unwrap().edge_visits >= n as usize);
+        listed.push(trial::listed() - before);
+    }
+    let (first, later) = listed.split_at(6);
+    assert!(first[0] > 0);
+    assert!(later.iter().max() <= first.iter().max(), "{listed:?}");
+    host.end().unwrap();
+    drop(host);
+    assert_eq!(trial::listed(), before);
+}
+
 // MESH-5. One ticking leg, then remove it and tick the leg that
 // swapped into its position. The other edges stay in their lists.
 #[test]

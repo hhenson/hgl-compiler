@@ -1687,7 +1687,6 @@ impl<K: Key> Joined<K> {
         }
         self.work = Work::default();
         self.changed = false;
-        self.way.begin();
         self.keys.begin(now);
         let mut result = caught(|| self.turn(around))
             .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));

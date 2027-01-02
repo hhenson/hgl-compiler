@@ -82,15 +82,9 @@ pub(crate) struct Way {
     done: usize,
     /// The `seq` of each host that was met, by its plan and its offset there.
     seqs: HashMap<(LayoutId, u32), u32>,
-    blocks: Blocks,
 }
 
 impl Way {
-    /// A new turn. Blocks may have been freed since the last one.
-    pub(crate) fn begin(&mut self) {
-        self.blocks.0.clear();
-    }
-
     /// Makes the selection at the end of `path` due, and each host on the way to it.
     pub(crate) fn wake(&mut self, plan: &Plan, frame: FrameMut<'_>, path: &mut Path) {
         std::mem::swap(&mut self.path, path);
@@ -119,58 +113,58 @@ impl Way {
         }
     }
 
-    /// For the host of the last hop: the slot in `slab` of the child that is next.
-    pub(crate) fn slot(&mut self, slab: &Slab) -> u32 {
+    /// For the host of the last hop: the slot of the child that is next. `find` gives
+    /// that of the frame at an address, and is asked once for a hop.
+    pub(crate) fn slot(&mut self, find: impl FnOnce(usize) -> u32) -> u32 {
         let hop = &mut self.path[self.done - 1];
         let child = hop.child;
-        *hop.slot
-            .get_or_insert_with(|| self.blocks.find(slab, child))
+        *hop.slot.get_or_insert_with(|| find(child))
     }
 }
 
-/// The blocks of the slabs that a turn looked into: where each begins, and the slot
-/// that is its first. So a turn goes through a slab once, and not once a selection.
+/// The blocks of one slab: where each begins, and the slot that is its first. The host
+/// of the slab keeps it, so it goes when the slab goes. A block never moves and is not
+/// freed before that, so each is listed once, however many selections are woken and when.
 #[derive(Default)]
-struct Blocks(BTreeMap<usize, u32>);
+pub(crate) struct Blocks {
+    begins: BTreeMap<usize, u32>,
+    /// How many slots the listed blocks have.
+    slots: u32,
+}
 
 impl Blocks {
-    /// The slot of the frame at `address`, which is one of the slab's.
-    fn find(&mut self, slab: &Slab, address: usize) -> u32 {
-        let known = self.known(slab, address);
-        known.unwrap_or_else(|| {
-            self.add(slab);
-            let found = self.known(slab, address);
-            found.expect("the child of a live selection")
-        })
-    }
-
-    /// The same, if that block is here. The slab itself confirms the slot.
-    fn known(&self, slab: &Slab, address: usize) -> Option<u32> {
+    /// The slot of the frame at `address`, which is one of the slab's. It is always the
+    /// same slab.
+    pub(crate) fn find(&mut self, slab: &Slab, address: usize) -> u32 {
+        self.list(slab);
         #[cfg(test)]
         crate::trial::count(|counts| counts.probes += 1);
-        let (begin, first) = self.0.range(..=address).next_back()?;
-        let nth = u32::try_from((address - begin) / slab.stride() as usize).ok()?;
-        let slot = first.checked_add(nth)?;
-        (slab.address(slot) == Some(address)).then_some(slot)
+        let block = self.begins.range(..=address).next_back();
+        let (begin, first) = block.expect("the child lies in a block");
+        let slot = first + ((address - begin) / slab.stride() as usize) as u32;
+        assert_eq!(slab.address(slot), Some(address), "the child has a slot");
+        slot
     }
 
-    fn add(&mut self, slab: &Slab) {
-        let mut first = 0;
-        for block in 0.. {
-            let Some(begin) = slab.address(first) else {
-                return;
-            };
+    /// Lists the blocks that the slab got since the last time.
+    fn list(&mut self, slab: &Slab) {
+        while let Some(begin) = slab.address(self.slots) {
             #[cfg(test)]
-            crate::trial::count(|counts| counts.probes += 1);
-            // What began in here was freed in this turn.
-            let slots = slab.slots_in_block(block);
-            let end = begin + slots as usize * slab.stride() as usize;
-            while let Some((&old, _)) = self.0.range(begin..end).next() {
-                self.0.remove(&old);
+            {
+                crate::trial::count(|counts| counts.probes += 1);
+                crate::trial::blocks(1);
             }
-            self.0.insert(begin, first);
-            first += slots;
+            let block = self.begins.len() as u32;
+            self.begins.insert(begin, self.slots);
+            self.slots += slab.slots_in_block(block);
         }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Blocks {
+    fn drop(&mut self) {
+        crate::trial::blocks(-(self.begins.len() as isize));
     }
 }
 
@@ -180,14 +174,11 @@ mod tests {
 
     use super::Blocks;
     use crate::config::Settings;
-    use crate::memory::{Layout, Slab};
+    use crate::memory::{Layout, Off, Slab};
 
-    /// A slab with a frame in each of so many slots.
-    fn slab(frames: u32) -> Slab {
-        let mut layout = Layout::new(Settings::default());
-        let value = layout.place::<i64>();
-        let mut slab = Slab::new(Arc::new(layout));
-        for slot in 0..frames {
+    /// Puts a frame in each of these slots.
+    fn fill(slab: &mut Slab, value: Off<i64>, slots: std::ops::Range<u32>) {
+        for slot in slots {
             let made = slab.start(slot, 1, |start| {
                 // A later frame is a copy of the first, with this value in it.
                 if !start.copied() {
@@ -197,26 +188,24 @@ mod tests {
             });
             made.unwrap();
         }
-        slab
     }
 
-    /// Each frame leads to its slot, whichever slab was looked into before, and
-    /// whatever lay there then.
+    /// Each frame leads to its slot, also in a block that came after the last look.
     #[test]
     fn an_address_leads_to_its_slot() {
+        let mut layout = Layout::new(Settings::default());
+        let value = layout.place::<i64>();
+        let mut slab = Slab::new(Arc::new(layout));
         let mut blocks = Blocks::default();
-        let slabs = [slab(1), slab(200), slab(9)];
-        for slot in [0, 3, 4, 8, 63, 64, 199] {
-            for slab in slabs.iter().filter(|slab| slab.holds(slot)) {
+        let mut filled = 0;
+        for frames in [1, 9, 200] {
+            fill(&mut slab, value, filled..frames);
+            filled = frames;
+            for slot in 0..frames {
                 let address = slab.read(slot).place().0;
-                assert_eq!(blocks.find(slab, address), slot);
+                assert_eq!(blocks.find(&slab, address), slot);
             }
+            assert_eq!(slab.address(blocks.slots), None, "all are listed");
         }
-        // As if another slab had lain in the same bytes.
-        let [_, slab, _] = &slabs;
-        let address = slab.read(100).place().0;
-        blocks.0.insert(address, 7);
-        blocks.0.insert(address - 1, 7);
-        assert_eq!(blocks.find(slab, address), 100);
     }
 }

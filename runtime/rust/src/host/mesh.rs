@@ -10,7 +10,7 @@ mod path;
 mod plans;
 pub use crate::reserve::Limit;
 pub(crate) use outside::{Ask, Asker, Board, Host};
-pub(crate) use path::{Way, around, path_to};
+pub(crate) use path::{Blocks, Way, around, path_to};
 pub(crate) use plans::{
     ALIAS, ASK, Access, Address, Dispatch, Port, Ports, Retention, SnapshotField, Template,
 };

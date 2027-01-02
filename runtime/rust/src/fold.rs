@@ -690,8 +690,10 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             // The steps start in its evaluations.
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
-            // As on main, for one run: the new test has to fail here (#5903, point 2).
-            Job::Keep(frame, cx, _) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
+            }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 let turn = self.turn(host, cx);
