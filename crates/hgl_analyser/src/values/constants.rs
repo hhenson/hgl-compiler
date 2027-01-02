@@ -498,33 +498,135 @@ impl<'a> Typer<'a> {
         Some(self.substitute_given(value, node))
     }
 
-    /// GEN-13: normalize a named struct once its generic slot and field
-    /// layout are available, even if the declaration reader lacked them.
-    pub(super) fn normalize_struct_argument(
+    /// EXPR-9: emit each duplicate member or key revealed by folding struct
+    /// constants, skipping any already reported at the same places.
+    pub(super) fn emit_struct_repeats(&mut self, repeats: &[crate::constant::Repeated]) {
+        for repeated in repeats {
+            if !repeated.reported_in(self.results.diagnostics.as_slice(), repeated.again()) {
+                self.results.diagnostics.emit(repeated.report_direct());
+            }
+        }
+    }
+
+    /// GEN-13, EXPR-9: folds struct constants inside `value` for a slot of type
+    /// `expected`, returning the normalized value and any EXPR-9 repeats
+    /// revealed by folding. Diagnostic emission belongs to the caller.
+    pub(super) fn fold_struct_argument(
         &self,
         node: Written<'_>,
         value: ConstantValue,
         expected: Option<&Type>,
-    ) -> ConstantValue {
-        let (ConstantValue::Named { .. }, Some(expected)) = (&value, expected) else {
-            return value;
+    ) -> (ConstantValue, Vec<crate::constant::Repeated>) {
+        let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
+            return (value, Vec::new());
         };
-        self.value_scope(node, |_, scope| {
-            crate::constant::struct_argument(&value, expected, scope.program, scope.constants)
-        })
-        .unwrap_or(value)
+        let folded = self.value_scope(node, |_, scope| {
+            crate::constant::fold_struct_argument(&value, expected, scope.program, scope.constants)
+        });
+        let normalized = if !folded.repeats.is_empty() {
+            ConstantValue::Unknown
+        } else {
+            folded.value.unwrap_or(value)
+        };
+        (normalized, folded.repeats)
     }
 
-    /// UNIT-13: a struct constant that a parameter takes by default is the
-    /// argument that the same constant written out is.
+    /// [`Self::fold_struct_argument`], also emitting any EXPR-9 duplicates
+    /// revealed by folding.
+    pub(super) fn normalize_struct_argument(
+        &mut self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        let (normalized, repeats) = self.fold_struct_argument(node, value, expected);
+        self.emit_struct_repeats(&repeats);
+        normalized
+    }
+
+    /// UNIT-13, EXPR-9: a struct constant that a parameter takes by default is
+    /// the argument that the same constant written out is. Returns any repeated
+    /// member or key revealed by folding for the caller to report.
     pub(super) fn normalize_default(
         &self,
         default: &SourceUse,
         constant: &mut Constant,
         expected: &Type,
-    ) {
+    ) -> Vec<crate::constant::Repeated> {
         let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
-        constant.value = self.normalize_struct_argument(default.view(), value, Some(expected));
+        let (normalized, repeats) =
+            self.fold_struct_argument(default.view(), value, Some(expected));
+        constant.value = normalized;
+        repeats
+    }
+
+    /// [`Program::normalize_keys_with_repeats`], emitting any EXPR-9 duplicates
+    /// revealed when specialization resolves a dependent struct slot.
+    pub(super) fn normalize_keys_reporting(&mut self, ty: Type) -> Type {
+        let mut repeats = Vec::new();
+        let ty = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty, &mut repeats);
+        self.emit_struct_repeats(&repeats);
+        ty
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed by
+    /// folding struct constants inside `ty` once its dependent slots are known.
+    pub(super) fn report_type_struct_repeats(&mut self, ty: &Type) {
+        if self.env.program.struct_constants.is_none()
+            || !ty.any_part(&|_| false, &|constant| {
+                crate::constant::holds_name(&constant.value)
+            })
+        {
+            return;
+        }
+        let mut repeats = Vec::new();
+        let _ = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty.clone(), &mut repeats);
+        self.emit_struct_repeats(&repeats);
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed
+    /// when a struct application supplies concrete types to a dependent value
+    /// slot, directly or inside the struct's own dependent fields.
+    pub(super) fn check_struct_argument_repeats(
+        &mut self,
+        struct_: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+    ) {
+        if self.env.program.struct_constants.is_none() || arguments.is_empty() {
+            return;
+        }
+        let mut repeats = Vec::new();
+        self.env
+            .program
+            .application_struct_repeats(struct_, arguments, widths, &mut repeats);
+        if let Some(Detail::Struct(read)) =
+            self.env.program.modules[struct_.0].details.get(struct_.1)
+        {
+            for member in &read.members {
+                if names_parameter(&member.ty)
+                    && member.ty.any_part(&|_| false, &|constant| {
+                        crate::constant::holds_name(&constant.value)
+                    })
+                    && let Some(placed) = self
+                        .env
+                        .program
+                        .checked_struct_type_in(read, arguments, widths, &member.ty)
+                {
+                    let _ = self
+                        .env
+                        .program
+                        .normalize_keys_with_repeats(placed, &mut repeats);
+                }
+            }
+        }
+        self.emit_struct_repeats(&repeats);
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
@@ -573,29 +675,10 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, expected) {
-            Err(Fault::NotConstant) => {}
-            read => return read,
-        }
         let expected = expected.filter(|expected| whole(expected));
-        let read = self.computed_value(node, expected)?;
-        // LEX-12: even an argument discarded by the function may contain
-        // a zone lookup. Its evaluation must survive until runtime.
-        if self
-            .constants_at(node)
-            .reads_left_out(self.env.program, (node.owner, node.used))
-        {
-            return Err(Fault::NotConstant);
-        }
-        // ERR-9: required positions report a failed computation. Optional
-        // checks leave it for runtime, as for ordinary failed expressions.
-        if read.evaluation_failed() {
-            return Ok(ConstantValue::Unevaluated);
-        }
-        if matches!(read.value, ConstantValue::Unevaluated) {
-            return Err(Fault::NotConstant);
-        }
-        crate::constant::fit(read, expected, self.env.program)
+        self.value_scope(node, |used, scope| {
+            crate::constant::checked(used, expected, scope)
+        })
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -1219,16 +1302,13 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: whether `sole`, the expression alone in a block
-    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
-    /// A block's last expression is written as a statement: the constant
-    /// reader goes by the expression's own place.
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`
+    /// ([`crate::constant::constant_member`]).
     pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
-        let sole = sole.to(Use {
-            at: sole.body().term_site(sole.used.term),
-            ..sole.used
-        });
-        self.checked_value(sole, Some(member))
-            .is_ok_and(|value| crate::constant::worked_out(&value))
+        let member = Some(member).filter(|member| whole(member));
+        self.value_scope(sole, |_, scope| {
+            crate::constant::constant_member(sole, member, scope)
+        })
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this
@@ -1281,6 +1361,75 @@ impl<'a> Typer<'a> {
             _ => None,
         }
     }
+}
+
+/// EXPR-9, CTRL-10: gives the report of each of `blocks` the reason that names the
+/// comma, where that makes the block a constant set. Asked with the candidates
+/// that the block's owner sees (TST-1), once they are typed (GEN-5). A block whose
+/// report the reader took back has none to change. Gives the amendments due to
+/// reports still deferred to a CTRL-16 branch, which its caller applies to the
+/// program.
+pub(crate) fn hint_set_blocks(
+    program: &Program,
+    blocks: &[crate::read::SetBlock],
+    diagnostics: &mut Diagnostics,
+) -> Vec<(crate::body::Site, Diagnostic, String)> {
+    let mut deferred = Vec::new();
+    for block in blocks {
+        let in_sink =
+            (diagnostics.index_of(block.report)).or_else(|| diagnostics.position(&block.told));
+        let in_branch = block
+            .branch
+            .filter(|&site| program.has_pack_branch_report(site, &block.told));
+        if in_sink.is_none() && in_branch.is_none() {
+            continue;
+        }
+        let at = block.told.primary;
+        if !whole(&block.member) || names_parameter(&block.member) {
+            continue;
+        }
+        let set = Type::Set(Box::new(block.member.clone()));
+        let node = program.operand_use(block.owner, block.used);
+        let (Some((sole, member)), Some(module)) = (
+            crate::brackets::one_member(node, &set),
+            program.module_of(block.owner),
+        ) else {
+            continue;
+        };
+        let constants = Constants::default();
+        constants.see(super::type_queries::owner_view(
+            program,
+            module,
+            block.owner,
+        ));
+        let parameter = |at: Location| {
+            let found = (block.parameters.iter()).find(|(declared, _)| *declared == at);
+            found.map(|(_, ty)| ty.clone())
+        };
+        let scope = Scope {
+            program,
+            file: at.file,
+            parameter: &parameter,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        if crate::constant::constant_member(sole, Some(member), &scope) {
+            let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
+            let message = hint.report(at, &block.place).message;
+            if let Some(site) = in_branch {
+                deferred.push((site, block.told.clone(), message.clone()));
+            }
+            if let Some(index) = in_sink {
+                diagnostics.amend(index, |mut report| {
+                    report.message = message;
+                    report
+                });
+            }
+        }
+    }
+    deferred
 }
 
 /// The default of a struct's field, in the scope that [`with_field_default`]

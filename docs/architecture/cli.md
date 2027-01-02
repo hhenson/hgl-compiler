@@ -308,7 +308,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function for the same parameter than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`

@@ -533,7 +533,7 @@ impl<'a> Typer<'a> {
     /// gives as `value` of the type `expected`: the one that the same constant
     /// written after the callee's name gives.
     fn fitted_named_value(
-        &self,
+        &mut self,
         node: &SourceUse,
         value: ConstantValue,
         expected: &Type,
