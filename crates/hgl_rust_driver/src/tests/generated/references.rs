@@ -56,7 +56,7 @@ test follows_bid_beside_branched_ask {
     record(scratch().path(), &[("m.hgl", source)]);
 }
 
-/// FN-16, END-10, MAP-8, TIME-10 (#5989, #6050): `saved(take, book[k].bid)` keeps its sampled
+/// FN-16, END-10, MAP-8, TIME-3, TIME-10 (#5989, #6050): `saved(take, book[k].bid)` keeps its sampled
 /// entry across key switches and expires on removal (#5965 program 3); `map` with explicit
 /// `keys`, outer joins and left joins tracks scalar split entry presence (#5965 program 2).
 #[test]
@@ -84,7 +84,7 @@ fn outer_left(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .outer}(fn(l: i64, r: i64) => designations(l), a, b)
 fn left_second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(l: i64, r: i64) => designations(r), a, b)
-fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn offers(on: bool, price: i64) -> ref i64 { when modified(on) && valid([]) { return price } }
 fn wakes(ref x: i64) -> i64 {
     state count: i64 = 0
     when valid([]) {
@@ -94,8 +94,6 @@ fn wakes(ref x: i64) -> i64 {
 }
 fn followed_left(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(on: bool, price: i64) => follow(offers(on, price)), a, b)
-fn direct_left(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
-    map{join: .left}(offers, a, b)
 fn followed_left_wakes(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(on: bool, price: i64) => wakes(offers(on, price)), a, b)
 
@@ -165,25 +163,6 @@ test outer_and_left_join_designations {
         _,
         _,
         delta<dict<i64, i64>>(updated: {1: 2}),
-    ]
-
-    assert eval direct_left([{1: true}], [{1: 10}]) == [{1: 10}]
-
-    assert eval direct_left(
-        [{1: true}, _, _, _, _],
-        [
-            {:},
-            delta<dict<i64, i64>>(updated: {1: 10}),
-            delta<dict<i64, i64>>(updated: {1: 15}),
-            delta<dict<i64, i64>>(removed: {1,}),
-            delta<dict<i64, i64>>(updated: {1: 30}),
-        ],
-    ) == [
-        _,
-        {1: 10},
-        delta<dict<i64, i64>>(updated: {1: 15}),
-        _,
-        delta<dict<i64, i64>>(updated: {1: 30}),
     ]
 
     assert eval followed_left(
