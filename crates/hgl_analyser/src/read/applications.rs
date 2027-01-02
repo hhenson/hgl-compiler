@@ -1445,12 +1445,19 @@ impl Reader<'_> {
             places,
             ..
         } = &parameters;
-        let reported = self.diagnostics.len();
         let mut written: Vec<Written> = Vec::new();
         // The arguments that name a parameter whose kind is not settled.
         let mut plain: Vec<(usize, Location)> = Vec::new();
-        // The first expansion whose length is a range.
-        let mut ranged = None;
+        let entries = self.entries(list);
+        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
+        // arguments may fit for no number of types that an expansion holds.
+        // This is the first expansion whose length is a range.
+        let ranged = (entries.iter())
+            .find(|entry| given.after > 0 && entry.length.1 != Some(entry.length.0))
+            .map(|entry| entry.argument);
+        if ranged.is_some() {
+            self.set_reports_aside();
+        }
         let mut arguments = Vec::new();
         // Bound generic arguments indexed by target parameter position, so
         // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
@@ -1464,7 +1471,7 @@ impl Reader<'_> {
             .pack
             .and_then(|pack| Some((*places.get(slots[pack])?, target.map(|_| Vec::new()))));
         let mut before: Beside = (0, Some(0));
-        for entry in self.entries(list) {
+        for entry in entries {
             let Entry {
                 argument,
                 source,
@@ -1771,9 +1778,6 @@ impl Reader<'_> {
                 plain.push((written.len(), *at));
             }
             written.push((own_kind, source, (at_least, at_most)));
-            if at_most != Some(at_least) {
-                ranged.get_or_insert(argument);
-            }
             // GEN-10d: an expansion of no types gives none to the pack.
             if at_most == Some(0) {
                 continue;
@@ -1797,11 +1801,9 @@ impl Reader<'_> {
                 bound[slot] = arguments.get(argument_index).cloned();
             }
         }
-        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
-        // arguments may fit for no number of types that an expansion holds.
-        if given.after > 0
-            && self.diagnostics.len() == reported
-            && let Some(argument) = ranged
+        // ERR-9: where an argument is rejected, the list is not judged too.
+        if let Some(argument) = ranged
+            && self.take_reports_back(&mut tries.misplaced)
         {
             let open = OpenList {
                 given: given.clone(),
@@ -1828,6 +1830,34 @@ impl Reader<'_> {
         let known = (places.as_slice(), omitted.as_slice());
         self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Gives the reader a sink of its own, which says whether what is read
+    /// next is rejected: the one before does not grow by a report that it has
+    /// already (ERR-9). [`Reader::take_reports_back`] ends it.
+    fn set_reports_aside(&mut self) {
+        // `mem::take` leaves an empty sink in the place of the one it gives.
+        let before = std::mem::take(self.diagnostics);
+        self.set_aside.push(before);
+    }
+
+    /// Puts back the sink that [`Reader::set_reports_aside`] took and adds what
+    /// was reported since. `misplaced` has places among those reports, and is
+    /// given those of the ones added. True where nothing was reported.
+    fn take_reports_back(&mut self, misplaced: &mut Vec<usize>) -> bool {
+        let before = self.set_aside.pop().expect("a sink was set aside");
+        let mut reports = std::mem::replace(self.diagnostics, before);
+        for warning in reports.take_warnings() {
+            self.diagnostics.defer_warning(warning);
+        }
+        let places = std::mem::take(misplaced);
+        for (place, report) in reports.as_slice().iter().enumerate() {
+            let at = self.diagnostics.len();
+            if self.diagnostics.emit(report.clone()) && places.contains(&place) {
+                misplaced.push(at);
+            }
+        }
+        reports.is_empty()
     }
 
     /// Reports an application for which no length of its packs gives each

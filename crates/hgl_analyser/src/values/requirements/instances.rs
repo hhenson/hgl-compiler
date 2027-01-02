@@ -853,6 +853,18 @@ fn naming_instances<'c>(
     report
 }
 
+/// Whether `report` blames an instance made elsewhere than `report.primary`
+/// (GEN-7p, TYPE-18): it names making calls, none of which is `report.primary`.
+/// An independent concrete call inside a declaration instead points `primary`
+/// at that making call itself and names the instance there.
+pub(in crate::values) fn blames_outside_instance(report: &Diagnostic) -> bool {
+    let is_making = |message: &str| message.starts_with(MAKES_INSTANCE);
+    let at_primary = report.notes.iter().any(|message| is_making(message))
+        || (report.related.iter())
+            .any(|label| label.location == report.primary && is_making(&label.message));
+    !at_primary && (report.related.iter()).any(|label| is_making(&label.message))
+}
+
 /// Whether `report` names each of `calls`, as [`naming_instances`] adds them.
 fn names_calls(report: &Diagnostic, calls: &[MakingCall]) -> bool {
     calls.iter().all(|call| {
