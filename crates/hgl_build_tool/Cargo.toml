@@ -38,6 +38,7 @@ ctrlc.workspace = true
 hgl_hgraph.workspace = true
 nix = { version = "0.32", features = ["fs", "resource"] }
 proc-macro2.workspace = true
+pulldown-cmark.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true
 wait4.workspace = true
@@ -46,6 +47,8 @@ wait4.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+# The files that it carries are compared with the list of a pack's readers.
+hgl_rust.workspace = true
 shlex.workspace = true
 
 # The engine's record is compared with hgraph's (tests/baseline.rs). The tool

@@ -699,6 +699,7 @@ fn read_in_application<R>(
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
             faulty_sizes: Some(&projected.faulty_sizes),
+            branch_size_candidates: Some(&projected.branch_size_candidates),
             // UNIT-7: the types and keys are visible before the values.
             pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
                 values: &[],

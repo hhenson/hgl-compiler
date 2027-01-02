@@ -158,10 +158,16 @@ pub fn scratch(test: &str) -> PathBuf {
     directory
 }
 
+/// What [`copy_directory`] copies of the directory `from`, itself first.
+fn entries_to_copy(from: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
+    walkdir::WalkDir::new(from)
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry"))
+}
+
 /// Copies every file under `from` to the same place under `to`.
 pub fn copy_directory(from: &Path, to: &Path) {
-    for entry in walkdir::WalkDir::new(from) {
-        let entry = entry.expect("a directory entry");
+    for entry in entries_to_copy(from) {
         let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
         if entry.file_type().is_dir() {
             fs::create_dir_all(&target).expect("a directory of the copy");
@@ -169,6 +175,13 @@ pub fn copy_directory(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).expect("a file of the copy");
         }
     }
+}
+
+/// The files of the directory `from` that [`copy_directory`] copies.
+pub fn copied_files(from: &Path) -> impl Iterator<Item = PathBuf> {
+    entries_to_copy(from)
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(walkdir::DirEntry::into_path)
 }
 
 /// Writes `text` to `directory/name`, making the directories on the way,
