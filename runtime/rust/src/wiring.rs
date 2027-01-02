@@ -361,12 +361,8 @@ impl Kinds {
         let mut found: Option<L> = None;
         let kind = &self.all[node.kind as usize];
         if let Some(part) = node.part {
-            let mut nth = 0;
-            kind.parts(node.of_kind, &mut |_, link| {
-                nth += 1;
-                if nth == part.get() {
-                    found = link.downcast_ref::<L>().copied();
-                }
+            kind.parts(node.of_kind, part.get() - 1, &mut |_, link| {
+                found = link.downcast_ref::<L>().copied();
             });
         } else {
             kind.link(node.of_kind, &mut found);
@@ -529,9 +525,9 @@ impl<H: PendingHost> Kind for Hosts<H> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         self.0[node as usize].placed().link(into);
     }
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].placed().at {
-            H::Output::parts(at.link(), show);
+            H::Output::parts(at.link(), Some(nth), show);
         }
     }
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
@@ -548,7 +544,7 @@ trait Kind: Any {
     /// Sets the output link, or both resolution links for a followed producer.
     fn link(&self, node: u32, into: &mut dyn Any);
     /// Shows the parts of the output, if it has any: see [`Stored::parts`].
-    fn parts(&self, _: u32, _: &mut dyn FnMut(u32, &dyn Any)) {}
+    fn parts(&self, _: u32, _: u32, _: &mut dyn FnMut(u32, &dyn Any)) {}
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
 
@@ -598,9 +594,9 @@ impl<P: Piece> Kind for KindOf<P> {
         }
     }
 
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].at {
-            <P::Out as Stored>::parts(at.link(), show);
+            <P::Out as Stored>::parts(at.link(), Some(nth), show);
         }
     }
 

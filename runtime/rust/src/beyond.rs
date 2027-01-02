@@ -155,9 +155,8 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
     fn look<'c>(&self, seen: &Seen<'_, 'c>) -> (In<'c, T>, News) {
         let place = self.dict.target(seen.lower, seen.now, self.entry);
         let leaf = place.and_then(|place| {
-            let mut nth = self.nth;
             let parts = In::new(place, seen.now).value()?;
-            let leaf: &Stamped<T> = parts.0.leaf(&mut nth)?.downcast_ref()?;
+            let leaf: &Stamped<T> = parts.0.leaf(self.nth)?.downcast_ref()?;
             Some(In::new(leaf, seen.now))
         });
         let Some(input) = leaf else {

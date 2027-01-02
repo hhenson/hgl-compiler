@@ -366,7 +366,7 @@ pub fn format(sources: &SourceMap, file: FileId, options: Options, limits: Limit
     -> Result<Outcome, Fault>;
 ```
 
-It reads no file and knows no path, manifest or command. It depends on `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser`, and on nothing else of the workspace. `tests/dependencies.rs` reads the `[dependencies]` of its `Cargo.toml` and of each workspace crate it reaches. It fails if the first is not exactly these four, or if the analyser or a crate that uses it is reached. `hgl_cli` is its only user.
+It reads no file and knows no path, manifest or command. It depends on `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser`, and on nothing else of the workspace. `format_dependencies` of `hgl_source_checks` reads the `[dependencies]` of its `Cargo.toml` and of each workspace crate it reaches. It fails if the first is not exactly these four, or if the analyser or a crate that uses it is reached. `hgl_cli` is its only user.
 
 Modules: `source` (tokens with their comments, blank lines and line breaks), `tokens` (the spaces between them), `document` and its `printer`, `layout` (a rule for each kind of node, with `lists`, `declarations`, `blocks` and `operators`), `check` (the comparison). `layout/tables` comes with the tables.
 

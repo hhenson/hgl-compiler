@@ -322,7 +322,9 @@ hgraph: partial
 hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
-- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed.
+  Wiring indexes the labels in construction order and keeps the default separately (#4825).
+  An unmatched value without a default fails at the `switch`.
 - A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
 - Left: a graph `switch` over an ordinary value.
 
@@ -600,10 +602,12 @@ hgl-rust: partial
   later walk of a cycle evaluates such a `reduce`, also for the first time in that cycle.
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
-  (`results.hgl`, #5200).
+  (`results.hgl`, #5200). On repeated walks a continuing branch copies only the fields
+  its map members published or lost in that walk. A gathered field also needs a current stamp
+  (`selected_member_price_hears_only_its_own_writes`, `a_switch_skips_an_older_ask_in_a_gathered_quote`, #4825).
 - A branch gives a struct, a tuple, a fixed list, or a set, a dictionary or a growing list of
-  scalars (`lists.hgl`, #5215). At a
-  change of branch each part and key of the new result ticks, and one that it lacks is removed
+  scalars (`lists.hgl`, #5215). At a change of branch each part and key of the new result ticks,
+  and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.

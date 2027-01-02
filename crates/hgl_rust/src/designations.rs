@@ -64,6 +64,9 @@ enum PathStep {
     At(usize),
     /// Any element of a list, preserving the element's own field level (MAP-7, CTRL-15).
     Any,
+    /// Whole subtree from this point down: once flattened at [`MAX_DEPTH`] or across an
+    /// untracked boundary, no later projection may narrow past it (FN-16c, CTRL-13).
+    All,
 }
 
 /// A path of field or list steps from a composite parameter or connection.
@@ -131,13 +134,30 @@ const SAMPLED_MISSING: &str =
 /// A use that is refused: where it is, and what it is.
 type Refused = (Location, &'static str);
 
-/// Extends `path` by one step, keeping paths within [`MAX_DEPTH`].
+/// Extends `path` by one step, capping at [`MAX_DEPTH`] with [`PathStep::All`] so no later
+/// projection can narrow a truncated path.
 fn extend_path(path: &[PathStep], step: PathStep) -> FieldPath {
+    if path.last() == Some(&PathStep::All) {
+        return path.to_vec();
+    }
     let mut extended = path.to_vec();
     if extended.len() < MAX_DEPTH {
         extended.push(step);
+    } else {
+        extended.push(PathStep::All);
     }
     extended
+}
+
+/// Marks `path` as a whole-subtree dependency that later projections cannot narrow.
+fn whole_path(path: &[PathStep]) -> FieldPath {
+    if path.last() == Some(&PathStep::All) {
+        path.to_vec()
+    } else {
+        let mut out = path.to_vec();
+        out.push(PathStep::All);
+        out
+    }
 }
 
 /// What is known of a single connection, or of every untracked part of a composite.
@@ -186,6 +206,26 @@ impl Info {
         Self {
             parameters,
             ..self.clone()
+        }
+    }
+
+    /// Marks every parameter path in `self` as a whole-subtree dependency so later projections
+    /// cannot narrow it after flattening (FN-16c, CTRL-13).
+    fn mark_all(self) -> Self {
+        let parameters = self
+            .parameters
+            .into_iter()
+            .map(|(param, path)| (param, whole_path(&path)))
+            .collect();
+        let missing_from = self
+            .missing_from
+            .into_iter()
+            .map(|(param, path)| (param, whole_path(&path)))
+            .collect();
+        Self {
+            parameters,
+            missing_from,
+            ..self
         }
     }
 
@@ -291,6 +331,7 @@ impl Carried {
             current = match step {
                 PathStep::At(index) => current.project(index),
                 PathStep::Any => current.any_element(),
+                PathStep::All => current.flatten_whole(),
             };
         }
         current
@@ -317,14 +358,16 @@ impl Carried {
         flat
     }
 
-    fn flatten_carried(&self) -> Self {
-        Self::from_info(self.flatten())
+    /// Collapses `self` into a whole-subtree [`Carried`] whose parameter paths cannot be
+    /// narrowed by later projections (FN-16c, CTRL-13).
+    fn flatten_whole(&self) -> Self {
+        Self::from_info(self.flatten().mark_all())
     }
 
     /// Caps tree depth so that `self` sits at `depth` within [`MAX_DEPTH`].
     fn capped(self, depth: usize) -> Self {
         if depth >= MAX_DEPTH {
-            return self.flatten_carried();
+            return self.flatten_whole();
         }
         let any = self.any.map(|any| Box::new(any.capped(depth + 1)));
         let parts = self
@@ -368,8 +411,8 @@ impl Carried {
             return value.capped(depth);
         };
         if depth >= MAX_DEPTH {
-            let mut out = self.flatten_carried();
-            out.join(&value.flatten_carried());
+            let mut out = self.flatten_whole();
+            out.join(&value.flatten_whole());
             return out;
         }
         let mut out = self.clone();
@@ -458,7 +501,7 @@ impl Carried {
                     None => base.any = Some(Box::new(substituted.capped(depth + 1))),
                 }
             } else {
-                base.whole.join(&substituted.flatten());
+                base.whole.join(&substituted.flatten().mark_all());
             }
         }
         for (&index, part) in &self.parts {
@@ -469,7 +512,7 @@ impl Carried {
                     .or_default()
                     .join(&substituted.capped(depth + 1));
             } else {
-                base.whole.join(&substituted.flatten());
+                base.whole.join(&substituted.flatten().mark_all());
             }
         }
         base
@@ -505,17 +548,16 @@ impl Summary {
     }
 
     /// How often the summary of a graph with so many input and output slots can grow: by each
-    /// input path in each of the four sets, by each node of the result (its input paths,
-    /// followed missing paths, marks and lost reasons), and by a refusal.
+    /// input path (exact or whole-subtree [`PathStep::All`]) in each of the four sets, by each
+    /// node of the result (its input paths, followed missing paths, marks and lost reasons),
+    /// and by a refusal.
     fn growths(input_slots: usize, output_slots: usize) -> usize {
         const SETS: usize = 4;
         const MARKS: usize = 5;
-        let result = output_slots.saturating_mul(
-            input_slots
-                .saturating_mul(2)
-                .saturating_add(MARKS + Lost::COUNT),
-        );
-        SETS.saturating_mul(input_slots)
+        let paths = input_slots.saturating_mul(2);
+        let result = output_slots
+            .saturating_mul(paths.saturating_mul(2).saturating_add(MARKS + Lost::COUNT));
+        SETS.saturating_mul(paths)
             .saturating_add(result)
             .saturating_add(1)
     }
@@ -951,7 +993,7 @@ impl Pass<'_> {
             let result = if entry.count.is_some() {
                 Carried::of_elements(made)
             } else {
-                made.flatten_carried().behind(Lost::Copied)
+                made.flatten_whole().behind(Lost::Copied)
             };
             give(Some(&entry.gives), &result, temps, frame);
         }
@@ -994,12 +1036,13 @@ impl Pass<'_> {
     }
 
     /// MAP-7. What core's own map over lists of a fixed size gives, which `call` is of. Its
-    /// positions are wired in the graph around, so this is no boundary. The child is walked
-    /// once over [`Carried::any_element`] and wrapped under [`Carried::of_elements`], keeping
-    /// the position level for any list extent without exponential per-position re-analysis.
+    /// positions are wired in the graph around, so this is no boundary. The child is
+    /// summarized once over symbolic slot parameters, then checked against every split element
+    /// and substituted per position where split inputs carry exact known positions.
     fn fixed_map(
         &mut self,
         (map, call): (&FixedMap, &Call),
+        at: Location,
         inputs: &[Carried],
         temps: &Temps,
         frame: &Frame,
@@ -1007,21 +1050,91 @@ impl Pass<'_> {
         if map.count == 0 {
             return Carried::default();
         }
-        let given: Vec<_> = map
+        let mut sub = Pass {
+            lowered: self.lowered,
+            known: self.known,
+            found: Summary::default(),
+        };
+        let symbolic: Vec<_> = (0..map.inputs.len()).map(Carried::parameter).collect();
+        sub.found.result = sub.child(&map.child, &symbolic);
+        let child = sub.found;
+
+        let sources: Vec<(bool, Carried)> = map
             .inputs
             .iter()
             .map(|input| match &input.source {
-                FixedSource::Key => Carried::default(),
-                FixedSource::Split(from) => {
-                    argument(call, *from, inputs, temps, frame).any_element()
-                }
+                FixedSource::Key => (false, Carried::default()),
+                FixedSource::Split(from) => (true, argument(call, *from, inputs, temps, frame)),
                 FixedSource::Whole(from) | FixedSource::Configured(from) => {
-                    argument(call, *from, inputs, temps, frame)
+                    (false, argument(call, *from, inputs, temps, frame))
                 }
-                FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
+                FixedSource::Captured(binding) => {
+                    (false, taken(&binding.from, inputs, temps, frame))
+                }
             })
             .collect();
-        Carried::of_elements(self.child(&map.child, &given))
+        let given_any: Vec<Carried> = sources
+            .iter()
+            .map(|(split, arg)| {
+                if *split {
+                    arg.any_element()
+                } else {
+                    arg.clone()
+                }
+            })
+            .collect();
+        for (slot, path) in &child.named {
+            if let Some(given) = given_any.get(*slot) {
+                self.name(&given.project_path(path), at);
+            }
+        }
+        for (slot, path) in &child.referred {
+            if let Some(given) = given_any.get(*slot) {
+                self.refer(&given.project_path(path), at);
+            }
+        }
+        for (slot, path) in &child.sampled {
+            if let Some(given) = given_any.get(*slot) {
+                self.sample(&given.project_path(path), at);
+            }
+        }
+        for (slot, path) in &child.kept {
+            if let Some(given) = given_any.get(*slot) {
+                self.keep(&given.project_path(path), at);
+            }
+        }
+        if let Some(refused) = child.refused {
+            self.refuse(refused);
+        }
+
+        const EXACT_LIMIT: usize = 128;
+        let has_split = sources.iter().any(|(split, _)| *split);
+        let all_splits_exact = has_split
+            && map.count <= EXACT_LIMIT
+            && sources.iter().all(|(split, arg)| {
+                !*split
+                    || (arg.whole == Info::default() && arg.any.is_none() && !arg.parts.is_empty())
+            });
+        if all_splits_exact {
+            let mut made = Carried::default();
+            for pos in 0..map.count {
+                let given_pos: Vec<Carried> = sources
+                    .iter()
+                    .map(|(split, arg)| {
+                        if *split {
+                            arg.project(pos)
+                        } else {
+                            arg.clone()
+                        }
+                    })
+                    .collect();
+                made.parts
+                    .insert(pos, child.result.substitute(&given_pos, 1).capped(1));
+            }
+            made
+        } else {
+            Carried::of_elements(child.result.substitute(&given_any, 1))
+        }
     }
 
     fn wired(
@@ -1040,7 +1153,7 @@ impl Pass<'_> {
                     .collect();
                 // The writer wires the child of such a call, and does not call core's body.
                 if let Some(map) = &call.positions {
-                    return self.fixed_map((map, call), inputs, temps, frame);
+                    return self.fixed_map((map, call), at, inputs, temps, frame);
                 }
                 let fold = call.fold.as_deref();
                 let mut made = fold.map_or_else(Carried::default, |fold| {
@@ -1116,7 +1229,7 @@ impl Pass<'_> {
                                 of.any_element()
                             }
                         } else {
-                            of.flatten_carried()
+                            of.flatten_whole()
                         }
                     }
                     // EXPR-7, TIME-10. The dictionary can be any, also one of a node here.
@@ -1165,11 +1278,11 @@ impl Pass<'_> {
                                 if let Some(path) = replacement_path(place, ty) {
                                     made = root.replace(&path, value, 0);
                                 } else {
-                                    made = root.flatten_carried();
-                                    made.join(&value.flatten_carried());
+                                    made = root.flatten_whole();
+                                    made.join(&value.flatten_whole());
                                 }
                             } else {
-                                made = value.flatten_carried();
+                                made = value.flatten_whole();
                             }
                         }
                         Parts::Keyed(entries) => {

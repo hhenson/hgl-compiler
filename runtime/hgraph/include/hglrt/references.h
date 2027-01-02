@@ -464,7 +464,17 @@ struct leaf_schema<hgraph::TS<T>> : std::true_type {};
 template <class Dictionary, class Key, class Out>
 void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, const Out& out) {
     using S = schema_of<Key>;
-    if constexpr (detail::leaf_schema<S>::value) {
+    using K = typename Dictionary::key_type;
+    if constexpr (is_keyed<K>::value && !std::is_same_v<S, hgraph::TS<K>>) {
+        // TYPE-25.4: any value of a key with parts finds its entry.
+        hgraph::Value wanted;
+        if (auto held = whole<S>::read(key); held.has_value()) {
+            const K selected{*std::move(held)};
+            detail::check_selected_key(selected);
+            wanted = hgraph::Value{selected};
+        }
+        detail::select_entry<K>(dictionary, wanted.view(), pending, out);
+    } else if constexpr (detail::leaf_schema<S>::value) {
         detail::select_entry<typename Dictionary::key_type>(
             dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
     } else {
@@ -499,6 +509,7 @@ void refresh_key_designation(Dictionary& dictionary, KeyDesignation& held, const
 template <class Dictionary, class Out>
 void designate_key(Dictionary& dictionary, const typename Dictionary::key_type& key,
                    KeyDesignation& held, const Out& out) {
+    detail::check_selected_key(key);
     held.key = hgraph::Value{key};
     detail::select_entry<typename Dictionary::key_type>(dictionary, held.key.view(), held.watch, out, true);
 }

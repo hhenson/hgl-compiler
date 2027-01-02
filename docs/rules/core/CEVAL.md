@@ -27,7 +27,7 @@ runner: planned
 lowering: partial
 
 - An eval's trace is its cells written out, each with its publication, or a recording read as it is, an eval's among them (`hgl_lower::runs::Trace`).
-- Left: a trace given to a `signal` input is replayed as the declared signal type, where the pin asks for `replay<bool>` of its ticks (#1286).
+- The trace of a `signal` input is a `bool`'s, with `true` at each tick, and the signal is connected to its replay (TST-5, #1286).
 
 hgraph: done
 

@@ -16,7 +16,7 @@ use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
 use crate::refs::{
     self, Entries, EntryPartDict, FindKey, Follower, KeyedLink, Name, NamedLink, Ref, Resolver,
-    Selected, Source,
+    Selected, Source, Translation,
 };
 use crate::table::endpoint::{Dict, Key};
 
@@ -151,6 +151,51 @@ pub(super) struct References {
 }
 
 impl super::Graph {
+    /// TIME-10. After liveness and rank are fixed, a resolver used only
+    /// for its designation needs no value edges. Restrict this to the
+    /// root graph's ordinary endpoints, whose node numbers identify
+    /// distinct places. Ports can alias, and entries can expire.
+    pub(crate) fn trim_forwarders(&mut self, used: &[bool], results: &[u32]) {
+        if self.refs.follows.is_empty() {
+            return;
+        }
+        let mut forward = vec![false; self.nodes.len()];
+        for &node in self.refs.follows.values() {
+            forward[node as usize] = used[node as usize]
+                && self.refs.leads[&node]
+                    .iter()
+                    .flatten()
+                    .all(|c| c.keyed.is_none());
+        }
+        // The graph reads every part of its result directly (TIME-10).
+        for &node in results {
+            forward[node as usize] = false;
+        }
+        for node in crate::plan::numbers(used) {
+            for edge in self.inputs(node) {
+                if !edge.names() {
+                    forward[edge.node() as usize] = false;
+                }
+            }
+        }
+        // Compact in place. The first edge carries the producer's request.
+        let mut write = 0;
+        for (i, &only_name) in forward.iter().enumerate() {
+            let start = self.nodes[i].edges as usize;
+            let len = if only_name {
+                1
+            } else {
+                self.inputs(i as u32).len()
+            };
+            self.nodes[i].edges = write as u32;
+            if start != write {
+                self.edges.copy_within(start..start + len, write);
+            }
+            write += len;
+        }
+        self.edges.truncate(write);
+    }
+
     /// The resolver wired to follow this reference, if any.
     pub(crate) fn resolver(&self, node: u32) -> Option<u32> {
         self.refs.follows.get(&node).copied()
@@ -179,6 +224,19 @@ impl References {
             .binary_search(candidate)
             .expect("a wired candidate");
         u32::try_from(index).expect("fewer than 2^32 distinct candidates")
+    }
+
+    /// TIME-10, FN-16. A pick that adds candidates before or after
+    /// the input's block needs only the block's starting number.
+    fn translation(&self, node: u32, leads: &[Option<Candidate>]) -> Translation {
+        let Some(first) = leads.first() else {
+            return Translation::Shift(0);
+        };
+        let start = self.number(node, first);
+        if self.results[&node][start as usize..].starts_with(leads) {
+            return Translation::Shift(start);
+        }
+        Translation::Table(leads.iter().map(|lead| self.number(node, lead)).collect())
     }
 
     /// The number of a dictionary that is read by key, if it is one.
@@ -231,11 +289,11 @@ impl Sources<'_> {
         let node = edge.node();
         let refs = &self.graph.refs;
         if let Some(leads) = refs.leads.get(&node) {
-            // The input's numbers need not be consecutive in this node.
-            let indices = leads
-                .iter()
-                .map(|lead| refs.number(self.node, lead))
-                .collect();
+            let indices = refs.translation(self.node, leads);
+            #[cfg(test)]
+            if let Translation::Table(numbers) = &indices {
+                crate::trial::count(|counts| counts.translations += numbers.len());
+            }
             NamedLink::Forward {
                 cell: self.link(node),
                 indices,
@@ -276,6 +334,9 @@ impl Sources<'_> {
 
     /// What the resolver at hand may be told to follow.
     fn candidates<T: Stored>(&mut self) -> Box<[refs::Candidate<T>]> {
+        if self.edges.len() == 0 {
+            return Box::default();
+        }
         let leads = &self.graph.refs.leads[&self.node];
         let candidates = leads.iter().map(|candidate| {
             let Some(candidate) = candidate else {
@@ -458,6 +519,58 @@ mod tests {
         assert_eq!(part.result::<bool>().unwrap().value(), Some(&true));
         assert_eq!(sched.next(&mut part, Driver::Simulation), Next::End);
         part.end(sched.given()).unwrap();
+    }
+
+    /// TIME-10. A saved designation stays on the original source when the
+    /// first pick changes. Its value ticks need only the final resolver.
+    #[test]
+    fn a_chain_of_distinct_candidates_only_follows_values_at_the_end() {
+        for descending in [false, true] {
+            crate::trial::counts();
+            shows("1 _ 3", |w| {
+                // Prewire all sources so each new candidate sorts either
+                // before all earlier candidates or after them.
+                let mut sources: Vec<_> = (0..=128)
+                    .map(|i| {
+                        let first = if descending { 128 } else { 0 };
+                        row(w, if i == first { "1 _ 3" } else { "7" })
+                    })
+                    .collect();
+                if descending {
+                    sources.reverse();
+                }
+                let mut x = sources[0];
+                for (i, &other) in sources[1..].iter().enumerate() {
+                    let f = row(w, if i == 0 { "0 1" } else { "0" });
+                    let named = w.node::<Pick>((), (f, x, other));
+                    x = w.follow(named);
+                }
+                x
+            });
+            let counts = crate::trial::counts();
+            assert_eq!(counts.translations, 0, "descending={descending}");
+            // Initial names, one changed designation and one value tick.
+            assert_eq!(counts.resolved, 128 + 1 + 1);
+        }
+    }
+
+    /// TIME-10, FN-16. Inserting a middle candidate leaves the first
+    /// number alone and moves the second. A single shift cannot do both.
+    #[test]
+    fn interleaved_candidates_keep_their_translation() {
+        crate::trial::counts();
+        shows("1 3", |w| {
+            let first = row(w, "1");
+            let middle = row(w, "2");
+            let last = row(w, "3");
+            let flag = row(w, "0 1");
+            let named = w.node::<Pick>((), (flag, first, last));
+            let either = w.follow(named);
+            let keep = row(w, "0 0");
+            let named = w.node::<Pick>((), (keep, either, middle));
+            w.follow(named)
+        });
+        assert_eq!(crate::trial::counts().translations, 2);
     }
 
     /// TIME-10, FN-16. Check each layer before building the next, so a

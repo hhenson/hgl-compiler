@@ -102,6 +102,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
@@ -113,7 +114,8 @@ hgl-rust: partial
   So too where the member that gives the entry puts it together from parts (#5267).
   Nor does a reader of a part selected by key, where that walk edits a sibling or another
   entry, or gives the same key again (#5628).
-  Tested in `graph::rewalk`.
+  Equal writes still publish through a continuing switch, and a move samples the new field
+  (#4825). Tested in `graph::rewalk`.
 - A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
   member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
   (#5301). See `graph::refs::brought_in`.

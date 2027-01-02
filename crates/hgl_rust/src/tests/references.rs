@@ -505,7 +505,7 @@ fn loop_bids(take: bool, xs: list<Quote, 2>) -> i64 {
 }
 fn loop_bids_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     loop_bids(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)])
-fn nonliteral_bid(take: bool, xs: list<Quote, 2>, const i: i64) -> i64 => follow(saved(take, xs[i + 0].bid))
+fn nonliteral_bid(take: bool, xs: list<Quote, 2>, const i: i64) -> i64 => follow(saved(take, xs[i].bid))
 fn nonliteral_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     nonliteral_bid(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)], 1)
 fn nonliteral_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
@@ -551,11 +551,19 @@ fn loop_bids_65(take: bool, xs: list<Quote, 65>) -> i64 {{
 }}
 fn loop_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     loop_bids_65(take, {list_bad_bid})
-fn nonliteral_65(take: bool, xs: list<Quote, 65>, const i: i64) -> i64 => follow(saved(take, xs[i + 0].bid))
+fn nonliteral_65(take: bool, xs: list<Quote, 65>, const i: i64) -> i64 => follow(saved(take, xs[i].bid))
 fn nonliteral_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     nonliteral_65(take, {list_bad_bid}, 1)
 fn nonliteral_65_ask_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     nonliteral_65(take, {list_bad_ask}, 0)
+fn map_identity_first_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {{
+    let ys: list<i64, 2> = map(fn(x: i64) => x, [price, if on {{ a }} else {{ b }}])
+    return follow(saved(take, ys[0]))
+}}
+fn map_identity_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {{
+    let ys: list<i64, 2> = map(fn(x: i64) => x, [price, if on {{ a }} else {{ b }}])
+    return follow(saved(take, ys[1]))
+}}
 fn nested_64(xs: list<i64, 64>) -> i64 =>
     map(fn(x1: i64) =>
         map(fn(x2: i64) =>
@@ -570,5 +578,42 @@ fn nested_64(xs: list<i64, 64>) -> i64 =>
     );
     let (_, said) = module(&source);
     let selected = "a `ref` input that is given what an `if` or a `switch` gives";
-    assert_eq!(said, [10, 19, 22].map(|line| format!("{line}: {selected}")));
+    assert_eq!(
+        said,
+        [10, 19, 22, 31].map(|line| format!("{line}: {selected}"))
+    );
+}
+
+/// FN-16c, CTRL-13 (#6050): wrapping a struct past [`MAX_DEPTH`] (9 levels) and unwrapping it
+/// in a helper graph keeps flattened dependencies as whole-subtree checks (`PathStep::All`) so
+/// later projections cannot narrow them to a clean sibling field.
+#[test]
+fn depth_truncation_keeps_whole_subtree_check_across_graph_call() {
+    let (_, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct S1 { inner: Quote }
+struct S2 { inner: S1 }
+struct S3 { inner: S2 }
+struct S4 { inner: S3 }
+struct S5 { inner: S4 }
+struct S6 { inner: S5 }
+struct S7 { inner: S6 }
+struct S8 { inner: S7 }
+struct S9 { inner: S8 }
+fn follow(x: i64) -> i64 { when { return x } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn deep_ask(take: bool, q: Quote) -> i64 {
+    let s9 = S9(inner: S8(inner: S7(inner: S6(inner: S5(inner: S4(inner: S3(inner: S2(inner: S1(inner: q)))))))))
+    return follow(saved(take, s9.inner.inner.inner.inner.inner.inner.inner.inner.inner.ask))
+}
+fn caller_bad_ask(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    deep_ask(take, Quote(bid: price, ask: if on { a } else { b }))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [format!("22: {selected}")]);
 }

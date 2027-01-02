@@ -105,9 +105,9 @@ pub unsafe trait Stored: 'static + Send + Sync {
     }
 
     /// TYPE-5. Show each part of the output `whole` that readers can have, in
-    /// order: its offset and its `Link`.
+    /// order, or only the requested leaf by zero-based index.
     #[doc(hidden)]
-    fn parts(_whole: Link<Self>, _show: &mut dyn FnMut(u32, &dyn Any))
+    fn parts(_whole: Link<Self>, _nth: Option<u32>, _show: &mut dyn FnMut(u32, &dyn Any))
     where
         Self: Sized,
     {

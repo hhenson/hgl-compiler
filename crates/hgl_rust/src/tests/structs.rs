@@ -37,8 +37,8 @@ fn a_cast_is_asked_as_the_graph_is_built() {
         let temp0 = round.clone().or_silent(|| ::hgl_engine::StructWire::new(\
                     &::hgl_engine::StructType { \
                     name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, \
-                    [(\"name\", wiring.replay::<::hgl_engine::types::Str>(vec![]).into()), \
-                    (\"radius\", wiring.replay::<i64>(vec![]).into()), ]));
+                    [(\"name\", wiring.silent::<::hgl_engine::types::Str>().into()), \
+                    (\"radius\", wiring.silent::<i64>().into()), ]));
         return temp0.field_or_silent::<i64>(\"radius\", wiring);
     }
     wiring.replay::<i64>(vec![(0, 0)])
@@ -112,11 +112,14 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(said, [""; 0]);
     let silent = "or_silent(|| { let silent0 = ::hgl_engine::StructWire::new(\
                   &::hgl_engine::StructType { name: \"m.S0\", open: false, parents: &[] }, \
-                  [(\"x\", wiring.replay::<i64>(vec![]).into()), ]); let silent1 = ";
+                  [(\"x\", wiring.silent::<i64>().into()), ]); let silent1 = ";
     assert!(text.contains(silent), "{text}");
     let last = "[(\"a\", silent39.clone().into()), (\"b\", silent39.clone().into()), ]) });";
     assert!(text.contains(last), "{text}");
-    assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
+    // The input of the trace has a connection of its own (TST-5).
+    for made in ["wiring.silent::<", "wiring.silent_input::<"] {
+        assert_eq!(text.matches(made).count(), 1, "{made}\n{text}");
+    }
 }
 
 /// TYPE-3, FN-16: counting structural slots for designation analysis memoizes shared struct
