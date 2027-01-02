@@ -15,7 +15,7 @@ fn tool() -> &'static Path {
 
 /// A file in a temporary checkout copy, which is no repository input.
 fn copied_file(copy: &Path, shared: &Path, file: &str) -> PathBuf {
-    PathBuf::from(format!("{}/{}", copy.join(shared).display(), file))
+    PathBuf::from(format!("{}/{}/{}", copy.display(), shared.display(), file))
 }
 
 /// #3706: the audit's stamp reader and path walk are shared, and lie
