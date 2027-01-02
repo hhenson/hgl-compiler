@@ -125,7 +125,7 @@ results_writers = 1
 "constant/given.rs" = 281
 "constant/left_out.rs" = 403
 "constant/operator_calls.rs" = 2253
-"constant/parts.rs" = 4297
+"constant/parts.rs" = 4090
 "constant/refusals.rs" = 270
 "constant/written_out.rs" = 515
 
