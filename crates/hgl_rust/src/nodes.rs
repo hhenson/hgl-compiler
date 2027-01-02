@@ -3,13 +3,15 @@
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
 
+use std::cell::Cell;
 use std::fmt::{Display, Write as _};
+use std::rc::Rc;
 
 use hgl_analyser::hir::{LocalId, Stmt};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
-use hgl_lower::code::Propagation;
+use hgl_lower::code::{MOST_DEFAULTS, Propagation};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
@@ -132,6 +134,7 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        defaults: Default::default(),
         within: capabilities::Within::Handler,
         wiring: false,
         cycle: Cycle::None,
@@ -487,6 +490,37 @@ struct Updated {
     read: String,
 }
 
+/// TYPE-5. The defaults of fields that are being written. Each is written out inside the
+/// construction that takes it, so what stands in one can double at each step
+/// ([`MOST_DEFAULTS`]). All the writers of one text count together, also that of a function
+/// written in place, which lowering gives apart.
+#[derive(Default)]
+struct Defaults {
+    /// How many enclose what is written now.
+    open: Cell<usize>,
+    /// How many were written inside the outermost of them, with that one.
+    count: Cell<usize>,
+}
+
+impl Defaults {
+    /// Begins one. `false` where it is one too many, and then it has not begun.
+    fn enter(&self) -> bool {
+        let open = self.open.get();
+        let count = if open == 0 { 1 } else { self.count.get() + 1 };
+        self.count.set(count);
+        let fits = count <= MOST_DEFAULTS;
+        if fits {
+            self.open.set(open + 1);
+        }
+        fits
+    }
+
+    /// Ends the one that began last.
+    fn leave(&self) {
+        self.open.set(self.open.get() - 1);
+    }
+}
+
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     node: Option<&'a Node>,
@@ -512,6 +546,8 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// The count that it shares with the writers inside it and around it.
+    defaults: Rc<Defaults>,
     /// The hook that is being written.
     within: capabilities::Within,
     /// FN-9. The text stands in a graph, whose store is that of the wiring.
