@@ -465,7 +465,8 @@ fn hold_to_spread_places(
             let types = known_places(signature, slot, types);
             hold_to_places(typer, (at, node), place, &types, constant);
         }
-        Err((actual, expected)) => {
+        Err(mismatch) => {
+            let (actual, expected) = *mismatch;
             if let Some(report) = Fault::Mismatch(actual.map(Box::new)).report(at, place, &expected)
             {
                 typer.results.diagnostics.emit(report);
@@ -488,7 +489,7 @@ fn spread_places(
     slot: usize,
     packs: &[hir::TypePackArgument],
     substitute: impl Fn(&Type) -> Type,
-) -> Result<Vec<Type>, (Option<Type>, Type)> {
+) -> Result<Vec<Type>, Box<(Option<Type>, Type)>> {
     let generics = &signature.generics;
     let types = callable_value_patterns(typer.env.program, signature, slot);
     let written: Vec<_> = (packs.iter())
@@ -535,7 +536,7 @@ fn spread_places(
         let before = ranges.clone();
         for ty in &substituted {
             if !constrain_pack_widths(typer, ty, generics, reference, &mut ranges) {
-                return Err((actual, ty.clone()));
+                return Err(Box::new((actual, ty.clone())));
             }
         }
         if ranges == before {
@@ -757,7 +758,7 @@ fn constrain_sequence(
                 // Every other pack in this sequence has one fixed width, so
                 // `pack` must divide the remainder evenly.
                 let remainder = need - other_min;
-                if remainder % count != 0 {
+                if !remainder.is_multiple_of(count) {
                     return false;
                 }
                 let exact = (remainder / count) as u64;
