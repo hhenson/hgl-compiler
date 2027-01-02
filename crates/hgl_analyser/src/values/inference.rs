@@ -528,56 +528,12 @@ impl<'a> Typer<'a> {
                 };
                 match fitted {
                     Some(Ok(value)) => {
-                        // EXPR-9: the brackets of a `const x: T` are a set
-                        // where the call makes `T` one.
-                        self.warn_constant_brackets(default.view(), Some(&expected));
-                        // The default as a value of the type the call
-                        // resolves (EXPR-5): the `f64` 2 where `T` is one.
-                        let constant = Constant {
-                            text: constant_text(&default),
+                        changed |= self.apply_fitted_default(
+                            (at, declaration, generics, &own),
+                            (index, &default, declared, &expected),
                             value,
-                        };
-                        let places = (declared, &expected);
-                        let given = (generics, &*found);
-                        let failure =
-                            self.fitted_default_failure(&default, places, &constant, given);
-                        if let Some(failure) = failure {
-                            found[index] =
-                                Some(self.refused_default(&generic.name, &default, failure, at));
-                            changed = true;
-                            continue;
-                        }
-                        if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self, (constant, default.owner), index, &own, found)
-                        {
-                            // GEN-2d.7: a settled default must give a compile-time
-                            // constant before the call's requirement is tested.
-                            if self.has_no_value(&constant.value, default.owner)
-                                && !crate::constant::has_deferred_type_query(&constant.value)
-                                && self.default_inputs_settled(&default, declared, &own, found)
-                            {
-                                let unvalued = (index, constant.text.as_str());
-                                self.report_unvalued_default(
-                                    at,
-                                    declaration,
-                                    generics,
-                                    unvalued,
-                                    found,
-                                );
-                                constant.value = ConstantValue::Unknown;
-                            }
-                            let repeats =
-                                self.normalize_default(&default, &mut constant, &expected);
-                            if !repeats.is_empty() && names_parameter(declared) {
-                                for repeated in repeats {
-                                    let failure = NoDefault::Repeats(repeated);
-                                    let _ =
-                                        self.refused_default(&generic.name, &default, failure, at);
-                                }
-                            }
-                            found[index] = Some(Argument::Constant(constant));
-                            changed = true;
-                        }
+                            found,
+                        );
                     }
                     Some(Err(Misfit::Repeats(repeated))) => {
                         let failure = NoDefault::Repeats(repeated);
@@ -603,6 +559,64 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == before_reports {
             self.check_default_operators(at, declaration, generics, defaulted, found);
         }
+    }
+
+    /// EXPR-5, GEN-2d.7: records a fitted generic value default in `found`,
+    /// reporting evaluation failures, unvalued settled defaults, or duplicate
+    /// collection members. Returns whether `found[index]` was updated.
+    fn apply_fitted_default(
+        &mut self,
+        (at, declaration, generics, own): (
+            Location,
+            &Declaration,
+            &[GenericParameter],
+            &[Location],
+        ),
+        (index, default, declared, expected): (usize, &SourceUse, &Type, &Type),
+        value: ConstantValue,
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        let generic = &generics[index];
+        // EXPR-9: the brackets of a `const x: T` are a set
+        // where the call makes `T` one.
+        self.warn_constant_brackets(default.view(), Some(expected));
+        // The default as a value of the type the call
+        // resolves (EXPR-5): the `f64` 2 where `T` is one.
+        let constant = Constant {
+            text: constant_text(default),
+            value,
+        };
+        let places = (declared, expected);
+        let given = (generics, &*found);
+        let failure = self.fitted_default_failure(default, places, &constant, given);
+        if let Some(failure) = failure {
+            found[index] = Some(self.refused_default(&generic.name, default, failure, at));
+            return true;
+        }
+        let Some(Argument::Constant(mut constant)) =
+            defaulted_argument(self, (constant, default.owner), index, own, found)
+        else {
+            return false;
+        };
+        // GEN-2d.7: a settled default must give a compile-time
+        // constant before the call's requirement is tested.
+        if self.has_no_value(&constant.value, default.owner)
+            && !crate::constant::has_deferred_type_query(&constant.value)
+            && self.default_inputs_settled(default, declared, own, found)
+        {
+            let unvalued = (index, constant.text.as_str());
+            self.report_unvalued_default(at, declaration, generics, unvalued, found);
+            constant.value = ConstantValue::Unknown;
+        }
+        let repeats = self.normalize_default(default, &mut constant, expected);
+        if !repeats.is_empty() && names_parameter(declared) {
+            for repeated in repeats {
+                let failure = NoDefault::Repeats(repeated);
+                let _ = self.refused_default(&generic.name, default, failure, at);
+            }
+        }
+        found[index] = Some(Argument::Constant(constant));
+        true
     }
 
     /// GEN-8c, OPS-12: whether `value`, a settled default, is no compile-time

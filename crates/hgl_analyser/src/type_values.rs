@@ -15,8 +15,8 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use crate::constant::key_parameters;
 use crate::program_tables::{StoredTypes, TypeStorage};
-use crate::type_parts::key_parameters;
 use crate::types::StructWidths;
 use crate::{
     Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, StructType,

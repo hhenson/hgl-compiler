@@ -14,6 +14,7 @@ use std::rc::Rc;
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 
+use crate::constant::key_parameters;
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::layout_queries::{
@@ -24,7 +25,6 @@ use crate::pack_types::PackTypes;
 use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
-use crate::type_parts::key_parameters;
 use crate::type_values::{StorageVisits, Through, TypeStorageLimit, constant_parameters};
 use crate::types::{
     Argument, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, StructType, Type,

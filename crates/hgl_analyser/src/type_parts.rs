@@ -1,9 +1,5 @@
-//! Inspect the parts of types and constant keys for declaration checks
-//! and for the size checks that run during typing (layer 6).
-
-use std::collections::HashSet;
-
-use hgl_diagnostics::Location;
+//! Inspect the parts of types for declaration checks and for the size checks
+//! that run during typing (layer 6).
 
 use crate::types::{ConstantValue, Type};
 
@@ -61,60 +57,4 @@ fn value_parts(value: &ConstantValue) -> usize {
             .fold(0, usize::saturating_add),
         _ => 0,
     }
-}
-
-/// Collect generic value parameters referenced by `value`, matching the
-/// sub-values walked by constant substitution.
-fn collect_parameters(value: &ConstantValue, found: &mut HashSet<Location>) {
-    match value {
-        ConstantValue::Parameter { at, .. } => {
-            found.insert(*at);
-        }
-        ConstantValue::Boxed(_, inner, _)
-        | ConstantValue::BoxRead(_, inner)
-        | ConstantValue::Compared(inner, _)
-        | ConstantValue::PackKeyMembership { key: inner, .. }
-        | ConstantValue::Unary(_, inner)
-        | ConstantValue::Field(inner, _, _)
-        | ConstantValue::Constructed { from: inner, .. } => collect_parameters(inner, found),
-        ConstantValue::Binary(_, left, right)
-        | ConstantValue::RangeLength(left, right)
-        | ConstantValue::Entry(left, right, _) => {
-            collect_parameters(left, found);
-            collect_parameters(right, found);
-        }
-        ConstantValue::Choice(parts) => {
-            let [guard, then, otherwise] = &**parts;
-            match guard {
-                ConstantValue::Bool(true) => collect_parameters(then, found),
-                ConstantValue::Bool(false) => collect_parameters(otherwise, found),
-                _ => {
-                    collect_parameters(guard, found);
-                    collect_parameters(then, found);
-                    collect_parameters(otherwise, found);
-                }
-            }
-        }
-        ConstantValue::Struct(_, fields) => {
-            for (_, field) in fields {
-                collect_parameters(field, found);
-            }
-        }
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => {
-            for item in values {
-                collect_parameters(item, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Parameters in a deferred integer key.
-pub(crate) fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
-    let mut found = HashSet::new();
-    collect_parameters(key, &mut found);
-    found
 }

@@ -657,3 +657,45 @@ fn shared_rows_are_checked_once_per_expected_position() {
         assert_eq!(checked.len(), 31);
     }
 }
+
+/// EXPR-6, GEN-13: `key_parameters` follows constant substitution's branch
+/// selection, skipping short-circuited operands and unselected `Choice` arms.
+#[test]
+fn key_parameters_skips_short_circuited_operands_and_unselected_choice_arms() {
+    use ConstantValue::{Binary, Bool, Choice, Int, Parameter};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "N M").unwrap();
+    let at_n = Location::new(file, hgl_source::Span::new(0, 1));
+    let at_m = Location::new(file, hgl_source::Span::new(2, 3));
+    let param_n = Parameter {
+        name: "N".into(),
+        at: at_n,
+    };
+    let param_m = Parameter {
+        name: "M".into(),
+        at: at_m,
+    };
+    let n_eq_zero = Binary(BinaryOperator::Equal, Box::new(param_n), Box::new(Int(0)));
+    let skipped = Choice(Box::new([
+        Binary(
+            BinaryOperator::And,
+            Box::new(Bool(false)),
+            Box::new(n_eq_zero.clone()),
+        ),
+        param_m.clone(),
+        Int(0),
+    ]));
+    assert!(key_parameters(&skipped).is_empty());
+
+    let live = Choice(Box::new([
+        Binary(
+            BinaryOperator::And,
+            Box::new(Bool(true)),
+            Box::new(n_eq_zero),
+        ),
+        param_m,
+        Int(0),
+    ]));
+    assert_eq!(key_parameters(&live), HashSet::from([at_n, at_m]));
+}

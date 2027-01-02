@@ -5157,5 +5157,17 @@ fn placed_binary(
     marked(value)
 }
 
+/// Parameters in a deferred integer key, using the ordinary constant walker
+/// so short-circuited operands and unselected `Choice` arms are skipped
+/// (EXPR-6, GEN-13).
+pub(crate) fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
+    let found = RefCell::new(HashSet::new());
+    key.substituted(&|at| {
+        found.borrow_mut().insert(at);
+        None
+    });
+    found.into_inner()
+}
+
 #[cfg(test)]
 mod tests;
