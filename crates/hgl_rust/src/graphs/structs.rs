@@ -40,7 +40,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 use super::constants::own_type;
 use super::test_body::{TraceUse, timed};
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, listed, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed};
 use crate::composites::{
     self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_keyed, nullable_scalar,
     nullable_shape, or_null, together, wire_type,
@@ -820,17 +820,7 @@ impl Writer<'_> {
         }
         match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
-            None if listed(ty).is_some() || nullable_keyed(ty).is_some() => {
-                format!("wiring.silent::<{}>()", self.port(ty, at))
-            }
-            None if let Some(keyed) = Keyed::of(ty) => {
-                format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
-            }
-            None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
-                entries_replay(&entries, "")
-            }
-            None if let Some(nested) = nested(ty) => format!("wiring.silent::<{nested}>()"),
-            None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
+            None => format!("wiring.silent::<{}>()", self.port(ty, at)),
         }
     }
 
@@ -1722,13 +1712,16 @@ impl Writer<'_> {
         let structure = struct_of(ty).is_some() && !position;
         if !first.is_some_and(|(of, _)| of.starts_with(path)) {
             let shape = Shape::of(self.lowered.program, ty).filter(|_| position);
-            return if let Some(shape) = shape {
+            let silent = if let Some(shape) = shape {
                 silent_wires(&shape)
             } else if structure {
                 self.silent_struct(ty, at)
             } else {
                 self.silent(ty, at)
             };
+            // TST-5. A part of an input is a connection of its own, and not the one that the
+            // inputs left out share.
+            return silent.replace("wiring.silent::<", "wiring.silent_input::<");
         }
         let struct_type = if structure {
             self.struct_type(ty, at)
@@ -1832,7 +1825,7 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(_) | Shape::Nullable(_) => {
-            format!("wiring.replay::<{}>(vec![])", shape.value())
+            format!("wiring.silent::<{}>()", shape.value())
         }
         Shape::Rolling(window, _) => format!("wiring.silent::<{}>()", window.text()),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
