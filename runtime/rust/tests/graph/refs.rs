@@ -533,7 +533,7 @@ mod select_parts_refs {
 mod split_refs {
     use crate::common::members::Act::{Remove, Set};
     use crate::common::members::{MAP, OUTER, Shown, desc, drive};
-    use crate::common::refs::{CountRef, keyed};
+    use crate::common::refs::{CountRef, keyed, row};
     use hgl_engine::{Cx, Dict, Fault, In, Join, Named, NodeDesc, Out, Piece, Ref, Wiring, stored};
 
     const IF: &NodeDesc = &desc("if", 71);
@@ -571,6 +571,21 @@ mod split_refs {
         Silent, 74, {},
         (_x: i64) -> i64,
         |_own, _out, _cx| {}
+    }
+
+    node! {
+        /// `when modified(probe) { ... }` inspecting a passive `ref` parameter's presence
+        /// (MAP-8, TIME-10, TIME-3).
+        PassiveSplitPresence, 75, { runs: i64 = 0 },
+        (_probe: i64, data: Named<i64>) -> i64,
+        |own, out, _cx| {
+            own.runs += 1;
+            let code = own.runs * 100
+                + i64::from(data.modified()) * 10
+                + i64::from(data.valid());
+            out.write(code);
+        }
+        const PASSIVE: u64 = 0b10;
     }
 
     fn run_map(wiring: Wiring) -> Vec<String> {
@@ -744,5 +759,64 @@ mod split_refs {
         });
         graph.result(made);
         assert_eq!(run_map(graph), ["{1: -}", "{1: 11}", "{1: 20}"]);
+    }
+
+    #[test]
+    fn passive_split_ref_tracks_arrival_without_waking() {
+        let expected = [
+            "{1: 100}", "{1: 211}", "{1: 301}", "{1: 400}", "{1: 400}", "{1: 501}",
+        ];
+
+        // Direct passive `ref` parameter on a split entry (MAP-8, TIME-10, TIME-3).
+        let mut graph = Wiring::new();
+        let keys = keyed(&mut graph, &[&[Set(1, 1)]]);
+        let items = keyed(
+            &mut graph,
+            &[
+                &[],
+                &[Set(1, 10)],
+                &[Set(1, 20)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+                &[],
+            ],
+        );
+        let probe = row(&mut graph, "1 2 3 4 _ 5");
+        let made = graph.map(MAP, Join::Left, (keys, items), |inner, (_, data)| {
+            let probe = inner.outer(probe);
+            inner.node::<PassiveSplitPresence>((), (probe, data))
+        });
+        graph.result(made);
+        assert_eq!(run_map(graph), expected);
+
+        // Passive `Through::Name` import of an outer split into a nested map.
+        let mut graph = Wiring::new();
+        let keys = keyed(&mut graph, &[&[Set(1, 1)]]);
+        let inner_keys = keyed(&mut graph, &[&[Set(1, 1)]]);
+        let items = keyed(
+            &mut graph,
+            &[
+                &[],
+                &[Set(1, 10)],
+                &[Set(1, 20)],
+                &[Remove(1)],
+                &[Set(1, 30)],
+                &[],
+            ],
+        );
+        let probe = row(&mut graph, "1 2 3 4 _ 5");
+        let made = graph.map(MAP, Join::Left, (keys, items), |inner, (_, data)| {
+            let probe = inner.outer(probe);
+            let inner_keys = inner.outer(inner_keys);
+            let nested = inner.map(MAP, Join::Inner, (inner_keys,), |leaf, _| {
+                let data = leaf.outer(data);
+                let probe = leaf.outer(probe);
+                leaf.node::<PassiveSplitPresence>((), (probe, data))
+            });
+            let one = inner.replay(vec![(0, 1_i64)]);
+            inner.select(nested, one)
+        });
+        graph.result(made);
+        assert_eq!(run_map(graph), expected);
     }
 }

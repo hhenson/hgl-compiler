@@ -711,7 +711,7 @@ impl<K: Key> Template<K> {
             member.flags += Member::ONE_SOURCE;
             look_at(&mut own.look, member, slot);
             if member.live() {
-                if !self.plan.ports[split].named().is_empty() {
+                if self.plan.ports[split].reads_names() {
                     own.apart
                         .get_or_insert_with(Box::default)
                         .arrive(slot, split);
