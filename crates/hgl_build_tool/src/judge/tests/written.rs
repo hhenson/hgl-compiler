@@ -494,3 +494,35 @@ fn a_link_that_changes_during_the_run_is_refused() -> crate::Result<()> {
     }
     Ok(())
 }
+
+/// So is the root of a folder that is led outside while the compiler runs, to
+/// a copy with the same case at the same place. Within the workspace it may be
+/// a link.
+#[test]
+fn a_root_that_changes_during_the_run_is_refused() -> crate::Result<()> {
+    for arguments in [&["--target", "hgraph"][..], &WRITE] {
+        let (pack, outside) = (Workspace::new()?, tempfile::tempdir()?);
+        fs::write(outside.path().join("a.hgl"), source("a"))?;
+        fs::rename(pack.at("demo"), pack.at("local"))?;
+        symlink("local", pack.at("demo"))?;
+        assert_eq!(pack.run(&WRITE)?, 0);
+        assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
+        if arguments == WRITE {
+            fs::remove_file(pack.at("demo.txt"))?;
+        }
+        symlink(outside.path(), pack.at("next"))?;
+        pack.write(
+            "during",
+            "rm \"$here/demo\"\nmv \"$here/next\" \"$here/demo\"\n",
+        )?;
+        let said = pack.unreadable(arguments);
+        assert!(
+            said.starts_with("demo: ") && said.ends_with("outside the workspace"),
+            "{said}"
+        );
+        // The run did change it, and a refused run writes nothing.
+        assert_eq!(fs::read_link(pack.at("demo"))?, outside.path());
+        assert_eq!(pack.at("demo.txt").exists(), arguments != WRITE);
+    }
+    Ok(())
+}

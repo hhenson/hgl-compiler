@@ -1,0 +1,26 @@
+/** Reports of a batch, each with its own scale and layout. */
+module examples.sized_batches.batch_reports
+
+/** How a report shows its batch. */
+enum Layout { table = 1, chart = 2 }
+
+/** What a report says of a batch where nothing else is asked. */
+struct Report {
+    scale: f64 = 0.5
+    layout: Layout = Layout.table
+    title: str?
+}
+
+/** Each reading of a batch, on the scale of its report. */
+const fn scaled(readings: list<f64>, report: Report) -> list<f64> =>
+    [for reading in readings: reading * report.scale]
+
+/** The layout that a desk asks for by its number. */
+const fn layout_of(number: i64) -> Layout => Layout(number)
+
+test a_report_has_its_defaults {
+    assert scaled([2.0, 5.0], Report()) == [1.0, 2.5]
+    assert scaled([2.0, 5.0], Report(scale: 2.0)) == [4.0, 10.0]
+    assert Report(title: "noon").layout == layout_of(1)
+    assert raises("enum.no_member") { layout_of(3) }
+}
