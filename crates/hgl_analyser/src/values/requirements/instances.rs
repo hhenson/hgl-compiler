@@ -790,8 +790,15 @@ pub(in crate::values) fn emit_omission_report(
     paths: &[&[MakingCall]],
     diagnostics: &mut Diagnostics,
 ) {
-    for (here, calls) in at_outer_calls(report, paths, OMITTED_HERE) {
-        emit_once(here, calls.into_iter().flatten(), diagnostics);
+    let labelled = report.clone().with_related(report.primary, OMITTED_HERE);
+    for (here, calls) in at_outer_calls(&labelled, paths) {
+        let calls = calls.into_iter().flatten();
+        // A repeated member or key can be told there in other words, as
+        // [`emit_at_outer_calls`] says.
+        match crate::constant::repeat_told(diagnostics, &here, here.primary) {
+            Some(index) => diagnostics.amend(index, |told| naming_instances(told, calls)),
+            None => emit_once(here, calls, diagnostics),
+        }
     }
 }
 
