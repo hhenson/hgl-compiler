@@ -30,6 +30,8 @@ pub(crate) struct Counts {
     pub(crate) told: usize,
     /// Nodes that were asked what woke them: see [`was_woken`].
     pub(crate) asked: usize,
+    /// Candidate translation entries retained in the plan (TIME-10).
+    pub(crate) translations: usize,
     /// Runs of the resolver of a reference.
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
@@ -56,7 +58,7 @@ thread_local! {
     static WATCH_END: Cell<bool> = const { Cell::new(false) };
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
-            words: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+            words: 0, asked: 0, told: 0, translations: 0, resolved: 0, wakes: 0,
             member_hints: 0, hint_lookups: 0, touches: 0, walked: 0, mesh: 0, probes: 0,
             reached: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
@@ -64,10 +66,14 @@ thread_local! {
     };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
+    /// See [`blocks`].
+    static BLOCKS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].
     static LAST: Cell<u32> = const { Cell::new(u32::MAX) };
+    /// See [`max_slots`].
+    static MAX_SLOTS: Cell<u32> = const { Cell::new(u32::MAX) };
     static NUMBERS: RefCell<Vec<InstanceId>> = const { RefCell::new(Vec::new()) };
     static STARTS: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
     static WAKES: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
@@ -111,6 +117,16 @@ pub(crate) fn wants(by: isize) {
 /// How many wants the hosts of this thread have.
 pub(crate) fn wanted() -> isize {
     WANTS.get()
+}
+
+/// Counts blocks of slabs that were listed for the way to a selection, or no longer are.
+pub(crate) fn blocks(by: isize) {
+    BLOCKS.set(BLOCKS.get() + by);
+}
+
+/// How many blocks the hosts of this thread have listed.
+pub(crate) fn listed() -> isize {
+    BLOCKS.get()
 }
 
 /// Restores the enclosing trial on this thread, also during unwinding.
@@ -215,6 +231,17 @@ pub(crate) fn last_generation() -> u32 {
 /// For this trial, a slot has at most so many members.
 pub(crate) fn allow_generations(last: u32) -> Restore<u32> {
     Restore::set(&LAST, last)
+}
+
+/// How many slots a table may hold: as many as fit below [`LEFT`](crate::outer::LEFT), or
+/// fewer where [`allow_slots`] says so.
+pub(crate) fn max_slots() -> u32 {
+    MAX_SLOTS.get()
+}
+
+/// For this trial, a table holds at most so many slots.
+pub(crate) fn allow_slots(limit: u32) -> Restore<u32> {
+    Restore::set(&MAX_SLOTS, limit)
 }
 
 /// Notes the number of a member that starts.

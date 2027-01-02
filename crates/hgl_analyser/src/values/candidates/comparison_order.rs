@@ -545,7 +545,7 @@ impl<'a> Typer<'a> {
         };
         let defaults = |generic: &GenericParameter, _: &[Option<Argument>]| {
             self.default_constant(part, generic)
-                .map(|default| (default, false))
+                .map(|default| (default, false, part.typing_owner()))
         };
         let taken = instance(
             self,

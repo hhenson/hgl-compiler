@@ -319,6 +319,21 @@ fn names(held: set<str>) { debug_print("{}", held) }
     }
 }
 
+/// FMT-8, FMT-9: core's candidate for a call with no argument and no trigger is a node too,
+/// and its handler names the time of the cycle.
+#[test]
+fn a_text_at_the_start_has_the_time_of_its_cycle() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+fn opened() -> str => format{sample: 1}(\"open {engine_time:%H:%M}\")
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    assert!(text.contains("let cycle_now = temp2.now();"), "{text}");
+}
+
 /// FMT-6, FMT-8, DBG-2, GEN-5: a graph's `format` and `debug_print` over scalars are
 /// core's own candidates, and nothing that they reach is left out.
 #[test]
@@ -444,6 +459,8 @@ struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
 const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
+fn one(lot: Lot) { debug_print("{}", lot) }
+fn handler(lot: Lot) { when all_valid(lot) { debug_print("{}", lot) } }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#,
     );

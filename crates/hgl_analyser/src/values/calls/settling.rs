@@ -443,12 +443,14 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
-        if self.results.diagnostics.len() != before {
-            call.ty = rejected(std::mem::replace(&mut call.ty, Type::Unknown));
-        }
+        self.report_type_struct_repeats(&call.ty);
         *generics = resolved;
         *type_packs = packs;
         contextual.clear();
+        if self.results.diagnostics.len() != before {
+            let ty = std::mem::replace(&mut call.ty, Type::Unknown);
+            call.ty = rejected_call_of(&mut call.kind, ty);
+        }
         self.finished_call(
             &mut call.kind,
             false,

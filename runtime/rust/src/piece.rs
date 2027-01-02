@@ -226,7 +226,7 @@ impl<'r> Cx<'r> {
             let slot = self.host.as_ref().map_or(0, |host| host.0);
             all.record(slot, link, news);
             let mut index = 0;
-            T::parts(link, &mut |offset, _| {
+            T::parts(link, None, &mut |offset, _| {
                 if self.parts.as_ref().is_none_or(|parts| parts.has(index)) {
                     all.part(slot, offset, news);
                 }

@@ -23,6 +23,7 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::beyond::{self, Beyond, Endpoint};
+use crate::composite::Seen;
 use crate::flow::{Flow, Job};
 use crate::keep::Kept;
 use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
@@ -102,8 +103,11 @@ impl To<HeldKey> {
 impl To<i64> {
     /// Translate the input's candidate number to the forwarding node's
     /// list, where several inputs may share one candidate (FN-16).
-    fn forwarded(self, indices: &[u32]) -> Self {
-        let index = |at: u32| indices[at as usize];
+    fn forwarded(self, indices: &Translation) -> Self {
+        let index = |at: u32| match indices {
+            Translation::Shift(start) => *start + at,
+            Translation::Table(numbers) => numbers[at as usize],
+        };
         match self {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
@@ -213,6 +217,33 @@ pub struct Named<T> {
     of: PhantomData<fn(T) -> T>,
 }
 
+// By hand: `derive` would ask that `T` has them.
+impl<T> Clone for Named<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Named<T> {}
+
+/// TIME-9, TIME-10. Every question is of the reference, and none of what it names.
+impl<T> Seen for Named<T> {
+    fn valid(&self) -> bool {
+        Named::valid(self)
+    }
+
+    fn modified(&self) -> bool {
+        Named::modified(self)
+    }
+
+    fn changed(&self) -> bool {
+        Named::modified(self) || self.lost()
+    }
+
+    fn all_valid(&self) -> bool {
+        Named::valid(self)
+    }
+}
+
 impl<T> Named<T> {
     /// Whether it holds a reference, whatever that names.
     pub fn valid(&self) -> bool {
@@ -265,6 +296,14 @@ impl<K: Key, T> KeyedIn<'_, K, T> {
     }
 }
 
+/// TIME-10, FN-16. How a forwarded candidate is numbered by its reader.
+pub enum Translation {
+    /// A consecutive block beginning at this number, zero for identity.
+    Shift(u32),
+    /// The reader's number for each candidate in input order.
+    Table(Box<[u32]>),
+}
+
 /// Where a [`Named`] is found.
 pub enum NamedLink<T> {
     /// The one candidate of an ordinary connection.
@@ -273,8 +312,8 @@ pub enum NamedLink<T> {
     Forward {
         /// Where the designation lies.
         cell: Link<Name<T>>,
-        /// Indexed by the input designation's candidate number.
-        indices: Box<[u32]>,
+        /// Translate the input designation into this node's numbering.
+        indices: Translation,
     },
 }
 
@@ -632,6 +671,15 @@ impl<T: Selected> Resolver<T> {
         had: Option<To<i64>>,
     ) -> Selection<'c, T> {
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
+        // TIME-10. A name-only forwarder retains the chosen identity,
+        // independent of later choices by any earlier resolver.
+        if self.candidates.is_empty() {
+            return Selection {
+                found,
+                target: None,
+                moved: found != had,
+            };
+        }
         let target = found.and_then(|found| self.target(lower, now, found));
         // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
         // and an entry can share a place but only the entry expires (END-10).

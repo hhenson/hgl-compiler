@@ -979,6 +979,18 @@ impl<'a> Typer<'a> {
         ty: &Type,
     ) {
         if let [chosen] = selected {
+            if chosen.generics.iter().any(|argument| {
+                matches!(argument, Argument::Constant(constant)
+                    if crate::constant::holds_name(&constant.value))
+            }) && let Some(Detail::Callable(signature)) = self.env.program.modules[chosen.module]
+                .details
+                .get(chosen.declaration)
+            {
+                let mut found: Vec<_> = chosen.generics.iter().cloned().map(Some).collect();
+                let mut repeats = Vec::new();
+                self.give_struct_fields(&signature.generics, &mut found, Some(&mut repeats));
+                self.emit_struct_repeats(&repeats);
+            }
             let callee = (chosen.module, chosen.declaration, &chosen.generics[..]);
             self.note_asked((operator, public), given, (callee, ty));
         }
@@ -1726,7 +1738,9 @@ impl<'a> Typer<'a> {
                 let lifted = wanted.lifted.as_ref()?;
                 known(&lifted.place).then(|| lifted.place.clone())
             })
-            .unwrap_or(Type::Unknown);
+            // GEN-2, ERR-9: the members give different results, and nothing was
+            // reported: an instance says which.
+            .unwrap_or(Type::Hole);
         // GEN-7: membership admission also supplies a provisional result
         // to the declaration's consumers. An instance that selects another
         // result type must recheck those consumers, just as a provisional

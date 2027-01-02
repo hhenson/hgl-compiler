@@ -267,9 +267,9 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     /// parts each is that of what is not there.
     #[doc(hidden)]
     fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c>;
-    /// The leaf that has `nth` before it, a `Stamped` value. It counts `nth` down.
+    /// The leaf that has `nth` before it, a `Stamped` value. Indices start at zero.
     #[doc(hidden)]
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any>;
+    fn leaf(&self, nth: u32) -> Option<&dyn Any>;
     /// Adds a node for each leaf, in order, that follows it in the entry of a key.
     /// `W` is the whole entry, and `nth` the number of the first leaf in it.
     #[doc(hidden)]
@@ -478,12 +478,8 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
         part.map_or_else(In::absent, |part| entry.part(part))
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        if *nth == 0 {
-            return Some(self);
-        }
-        *nth -= 1;
-        None
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        (nth == 0).then_some(self)
     }
 
     fn select<K: Key, W: EntryParts>(
@@ -560,7 +556,7 @@ impl EntryParts for () {
 
     fn views<'c, V>(_: Option<&'c Self>, _: In<'c, V>) -> Self::Views<'c> {}
 
-    fn leaf(&self, _: &mut u32) -> Option<&dyn Any> {
+    fn leaf(&self, _: u32) -> Option<&dyn Any> {
         None
     }
 
@@ -679,10 +675,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        match self.first.leaf(nth) {
-            Some(leaf) => Some(leaf),
-            None => self.rest.leaf(nth),
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        if nth < A::LEAVES {
+            self.first.leaf(nth)
+        } else {
+            self.rest.leaf(nth - A::LEAVES)
         }
     }
 
@@ -858,8 +855,9 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         std::array::from_fn(|nth| P::views(parts.map(|row| &row.0[nth]), entry))
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        self.0.iter().find_map(|part| part.leaf(nth))
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        let index = nth.checked_div(P::LEAVES)?;
+        self.0.get(index as usize)?.leaf(nth % P::LEAVES)
     }
 
     fn select<K: Key, W: EntryParts>(

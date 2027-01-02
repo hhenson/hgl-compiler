@@ -75,6 +75,12 @@ impl Wiring {
         self.node::<Silent<T>>((), ())
     }
 
+    /// The one such connection of this graph, for what stands beside a connection that lacks
+    /// it: two equal calls that are given it stay one node (FN-3).
+    pub(crate) fn shared_silent<T: Stored + Default>(&mut self) -> Wire<T> {
+        self.written::<Silent<T>, 0, 0>((), (), [], [])
+    }
+
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
     pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
@@ -197,9 +203,9 @@ impl<P: EntryParts, T: Stored + Default + Clone> Piece for OwnLeaf<P, T> {
         out: &mut Out<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let mut nth = nth.0;
+        let nth = nth.0;
         let edited = edited.is_none_or(|leaves| leaves[nth as usize].is_some());
-        let leaf = entry.value().and_then(|parts| parts.0.leaf(&mut nth));
+        let leaf = entry.value().and_then(|parts| parts.0.leaf(nth));
         let leaf = leaf.map(|leaf| {
             let leaf: &Stamped<T> = leaf
                 .downcast_ref()

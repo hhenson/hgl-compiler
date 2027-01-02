@@ -410,9 +410,11 @@ impl<'a> Typer<'a> {
             } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
                 self.report_named_failure(node, expected, why, &format!("`{}`", generic.name));
             }
+            let value = read.unwrap_or(ConstantValue::Unknown);
+            let value = self.normalize_struct_argument(node.view(), value, expected);
             found[index] = Some(Argument::Constant(Constant {
                 text: crate::values::operands::constant_text(node),
-                value: read.unwrap_or(ConstantValue::Unknown),
+                value,
             }));
             said = true;
         }

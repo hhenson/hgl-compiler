@@ -370,7 +370,11 @@ impl<'a> Typer<'a> {
             if !value.names_one_of(&own) || matches!(value, ConstantValue::Parameter { .. }) {
                 continue;
             }
-            let known = (program, &self.constants);
+            let map: Vec<(Location, &Argument)> = (self.env.instance().iter())
+                .map(|(at, argument)| (*at, argument))
+                .collect();
+            let value = crate::substitution::operand_types_placed(value, &map);
+            let known = (program, self.constants_at(node.view()));
             let Some(unvalued) = crate::constant::unvalued_when_given(
                 &value,
                 &given,

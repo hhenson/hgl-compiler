@@ -2,8 +2,8 @@
 //! a candidate (GEN-2d, GEN-6g), and the call one of them rejects.
 
 use super::*;
-use crate::body::Term;
 use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
+use crate::body::{OwnerId, Term};
 use crate::constant::{ConstantSubstitution, Constants, NoDefault, Repeated};
 use crate::declared::symbolic_argument;
 use crate::substitution::Specialization;
@@ -256,9 +256,13 @@ pub(in crate::values) fn reads_type(
     })
 }
 
-/// Reads a candidate's default and whether it fails under the current bindings.
+/// Reads a candidate's default under the current bindings.
 pub(super) type CandidateDefault<'a> =
-    dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<(Constant, bool)> + 'a;
+    dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<BoundDefault> + 'a;
+
+/// A candidate's default under some bindings, whether it then fails, and the
+/// declaration that writes it.
+pub(in crate::values) type BoundDefault = (Constant, bool, OwnerId);
 
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
@@ -304,6 +308,9 @@ pub(in crate::values) struct ReadDefault {
     /// Whether that is so whatever a call gives, and is reported where the
     /// default is declared (GEN-2d, item 8).
     declared: bool,
+    /// The declaration that writes it, which says what candidates a comparison
+    /// in it sees (TST-26).
+    pub(in crate::values) writer: OwnerId,
 }
 
 /// A piece of a default or a condition with no `&&` or `||` of its own.
@@ -715,7 +722,8 @@ impl Typer<'_> {
                 // offset has the call rejected for it where its value is
                 // required, whatever a `requires` reads.
                 Err(Fault::NotConstant)
-                    if (self.constants).reads_left_out(program, (default.owner, default.used)) =>
+                    if (self.constants_at(default.view()))
+                        .reads_left_out(program, (default.owner, default.used)) =>
                 {
                     (!self.default_expression_fits(trial, written, &default, resolved, false))
                         .then_some(false)
@@ -1008,7 +1016,7 @@ impl Typer<'_> {
             // GEN-3c, GEN-8d: an equality may need the selected value
             // before the request can tell which defaults its output uses.
             let mut instance = dependent;
-            let read = match self.typed_value(default.view(), expected) {
+            let read = match self.typed_own_default(default, expected) {
                 Err(Fault::NotConstant) if default.operations().any(|part| part.conditional()) => {
                     instance |= default
                         .generic_reads(program)
@@ -1052,6 +1060,7 @@ impl Typer<'_> {
             failure,
             left_out: left_out && by_call,
             declared,
+            writer: default.owner,
         }
     }
 
@@ -1069,7 +1078,7 @@ impl Typer<'_> {
         let known = !matches!(value, ConstantValue::Unknown)
             && crate::constant::worked_out(&program.specialize_constant(
                 Some(crate::values::part_equalities::compare_constants),
-                &self.constants,
+                self.constants_at(default.view()),
                 value,
                 given,
             ));
@@ -1087,7 +1096,7 @@ impl Typer<'_> {
             && (self.evaluated_parts(default, given, &evaluates).iter()).any(|part| {
                 // EXPR-6: a side that may yet be skipped says nothing.
                 part.read == Read::Yes
-                    && self.constants.reads_left_out_short_of(
+                    && self.constants_at(default.view()).reads_left_out_short_of(
                         program,
                         (part.source.owner, part.source.used),
                         &part.short_of,
@@ -1159,7 +1168,22 @@ impl Typer<'_> {
                 _ => None,
             }
         };
-        let known = (self.env.program, &self.constants);
+        // GEN-7, OPS-2: the types in a comparison it holds name the operator's
+        // parameters too, and the candidate's stand for them.
+        let types: Vec<_> = (theirs.iter().enumerate())
+            .filter_map(|(index, &at)| {
+                let stands = match own_index(at) {
+                    Some(own) => symbolic_argument(&signature.generics[own]),
+                    None => asked.get(index)?.clone(),
+                };
+                Some((at, stands))
+            })
+            .collect();
+        let types: Vec<_> = types.iter().map(|(at, stands)| (*at, stands)).collect();
+        read.constant.value =
+            crate::substitution::operand_types_placed(read.constant.value, &types);
+        let constants = self.constants_at(default.view());
+        let known = (self.env.program, constants);
         read.failure = (read.failure).or_else(|| {
             crate::constant::default_failure(
                 &read.constant.value,
@@ -1171,7 +1195,7 @@ impl Typer<'_> {
         read.constant.value = crate::constant::scalars_compared(
             read.constant.value.substituted(&given),
             self.env.program,
-            &self.constants,
+            constants,
             crate::values::part_equalities::compare_constants,
         );
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
@@ -1200,11 +1224,11 @@ impl Typer<'_> {
                 if !matches!(generic.kind, GenericKind::Value(_)) {
                     return None;
                 }
-                let (default, fails) = defaults(generic, found)?;
+                let (default, fails, writer) = defaults(generic, found)?;
                 let argument = if fails {
                     Some(Argument::Constant(unsaid()))
                 } else {
-                    defaulted_argument(self, default, index, own, found)
+                    defaulted_argument(self, (default, writer), index, own, found)
                 };
                 if argument.is_some() {
                     defaulted.push(index);
@@ -1246,7 +1270,7 @@ impl Typer<'_> {
                 .collect();
             let value = program.specialize_constant(
                 Some(crate::values::part_equalities::compare_constants),
-                &self.constants,
+                self.constants.of_writer(program, read.writer),
                 &read.constant.value,
                 &given,
             );
@@ -1606,7 +1630,7 @@ impl Typer<'_> {
                 .map(|value| {
                     program.specialize_constant(
                         Some(crate::values::part_equalities::compare_constants),
-                        &self.constants,
+                        self.constants_at(guard.view()),
                         &value,
                         given,
                     )
@@ -1819,6 +1843,8 @@ impl ReadDefault {
         known: (&Program, &Constants),
     ) -> Option<NoDefault> {
         let given = crate::constant::given_to(own, found);
+        let (program, constants) = known;
+        let known = (program, constants.of_writer(program, self.writer));
         self.failure
             .filter(|why| matches!(why, NoDefault::Repeats(_)))
             .or_else(|| {
@@ -1929,6 +1955,8 @@ fn operator_bindings(
 
 /// GEN-8: use the same defining scope and substitutions when checking a
 /// default and when computing its value after function bodies are available.
+/// TST-26: the default of a module is read without the candidates of tests,
+/// whatever `view` the call has.
 fn projected_default<R>(
     program: &Program,
     (module, owner, signature): (&crate::Module, &Declaration, &Signature),
@@ -1938,6 +1966,7 @@ fn projected_default<R>(
     check: impl FnOnce(&mut Typer<'_>) -> R,
 ) -> R {
     let signature = in_instance(signature, map);
+    let view = crate::TestCandidateScope::of_writer(program, view, module, owner);
     // GEN-8: explicit arguments inside the initializer use the same
     // substitution as references to the surrounding generic parameters.
     crate::values::tables::project_operand(

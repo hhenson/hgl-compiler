@@ -169,6 +169,32 @@ test the_opening_venue_is_kept {
 }
 ```
 
+Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
+whether the node has named a venue ([TIME-10][temporal]). This runs on both
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far,
+and to a `?` of either but `str?`, such as `ref i64?`.
+
+```hgl
+/** The price of the venue selected first, of two feeds that give one price each. */
+export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
+    inject out
+    when modified(backup) && valid(backup) {
+        if !valid(out) {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+# FN-16, TIME-10: readers follow the primary's price, and not the backup's.
+test the_opening_price_follows_its_venue {
+    assert eval opening_price(
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
+}
+```
+
 The venues' prices can also arrive as one dictionary, which holds only the
 venues that show a price. `all_valid(prices)` admits the entries it holds,
 and does not say that a given venue is among them. So the read of one takes
@@ -365,6 +391,29 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+The optional pair can also be a field of a feed's struct. A graph selects
+the field from the struct's connection and gives it to `has_reference`
+([TYPE-9, TYPE-14][types]).
+
+```hgl
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
+}
+```
+
 Each mark of a pair is measured from that opening reference. `map` splits
 the marks and gives the whole pair to each child, whose parameter may also
 be null ([MAP-2][core-mapping], [TYPE-14][types]).
@@ -451,6 +500,19 @@ An update at or beyond that depth fails with `value.index_out_of_range`
 ```hgl
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
     when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
+}
+```
+
+A reader of the marks finds the new depth in their change. It is null where a
+mark moved and the depth did not ([TYPE-16][types]). It runs on both hgraph and
+hgl-rust.
+
+```hgl
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
 }
 ```
 

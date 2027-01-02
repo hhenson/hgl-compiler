@@ -492,7 +492,7 @@ impl Typer<'_> {
             .made
             .generics
             .iter()
-            .map(|given| given_in((program, &self.constants), given, &map, own))
+            .map(|given| given_in((program, self.own_constants()), given, &map, own))
             .collect();
         self.requires_for_trial(
             fault.made.callee,

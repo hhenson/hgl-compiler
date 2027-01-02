@@ -1,0 +1,910 @@
+module demo.selected_keys
+
+struct Option {
+    id: str
+    strike: f64
+}
+
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Bond : Instrument { rate: f64 }
+
+const fn strikes(held: set<Option with key {.id}>) -> f64 {
+    var total = 0.0
+    for what in held { total += what.strike }
+    return total
+}
+
+const fn key_strikes(book: dict<Option with key {.id}, f64>) -> f64 {
+    var total = 0.0
+    for what, count in book { total += what.strike }
+    return total
+}
+
+# TYPE-25.4: each value of a key finds what is held, and changes none of it.
+const fn kept(low: Option, high: Option) -> f64 {
+    var book: dict<Option with key {.id}, f64> = {low: 1.0}
+    book[high] = 5.0
+    book[high] += 1.0
+    if !has(book, high) || book[high] != 6.0 { return -1.0 }
+    return key_strikes(book)
+}
+
+const fn dropped(low: Option, high: Option) -> i64 {
+    var held: set<Option with key {.id}> = {low,}
+    remove(held, high)
+    return len(held)
+}
+
+test held_by_any_value_of_its_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert low != high
+    assert kept(low, high) == 1.0
+    assert dropped(low, high) == 0
+}
+
+# TYPE-25.2: the `==` of two collections goes by their keys.
+const fn one(a: Option) -> set<Option with key {.id}> => {a,}
+const fn counted(a: Option, n: i64) -> dict<Option with key {.id}, i64> => {a: n}
+
+test collections_are_equal_by_their_keys {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert one(low) == one(high)
+    assert counted(low, 1) == counted(high, 1)
+    assert counted(low, 1) != counted(high, 2)
+}
+
+# TYPE-25.7: a generic function compares and lists the plain values.
+const fn differ<T>(held: set<T>, other: T) -> bool requires eq_(T, T) -> bool {
+    for value in held { return !(value == other) }
+    return false
+}
+
+test a_type_parameter_is_the_plain_struct_outside_a_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert differ(one(low), high)
+    assert !differ(one(low), low)
+}
+
+# TYPE-25.9: the parts follow a struct through what a key holds.
+const fn tuples(a: Option, b: Option?) -> i64 {
+    let found: set<tuple<str, Option? with key {.id}>> = {("x", a), ("x", b)}
+    return len(found)
+}
+const fn rows(a: Option, b: Option) -> i64 {
+    let left: dict<str, Option> = {"x": a}
+    let right: dict<str, Option> = {"x": b}
+    let found: set<dict<str, Option with key {.id}>> = {left, right}
+    return len(found)
+}
+const fn actual(a: Instrument, b: Instrument) -> i64 {
+    let found: set<list<Instrument with key {type, .id}>> = {[a], [b]}
+    return len(found)
+}
+
+test parts_inside_a_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert tuples(low, high) == 1
+    assert tuples(low, null) == 2
+    assert rows(low, high) == 1
+    assert actual(Share(id: "a"), Bond(id: "a", rate: 1.0)) == 2
+    assert actual(Bond(id: "a", rate: 2.0), Bond(id: "a", rate: 1.0)) == 1
+}
+
+# TYPE-25.5, END-5: a key held before the evaluation has not gone where the
+# evaluation takes it out and brings it back. Of one that was not held, the
+# value that last brought it is.
+fn reentered(step: i64) -> set<Option with key {.id}> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        let last = Option(id: "a", strike: 3.0)
+        if step == 0 { return {low,} }
+        if step == 1 {
+            out = delta<set<Option with key {.id}>>(removed: {low,})
+            out = delta<set<Option with key {.id}>>(added: {high,})
+            return
+        }
+        if step == 2 { return delta<set<Option with key {.id}>>(removed: {high,}) }
+        out = delta<set<Option with key {.id}>>(added: {high,})
+        out = delta<set<Option with key {.id}>>(removed: {low,})
+        out = delta<set<Option with key {.id}>>(added: {last,})
+    }
+}
+fn reentered_strikes(step: i64) -> f64 => strikes(reentered(step))
+
+fn rewritten(step: i64) -> dict<Option with key {.id}, f64> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        let last = Option(id: "a", strike: 3.0)
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<Option with key {.id}, f64>>(removed: {low,})
+            out = delta<dict<Option with key {.id}, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<Option with key {.id}, f64>>(removed: {high,}) }
+        out = delta<dict<Option with key {.id}, f64>>(updated: {high: 2.0})
+        out = delta<dict<Option with key {.id}, f64>>(removed: {low,})
+        out = delta<dict<Option with key {.id}, f64>>(updated: {last: 3.0})
+    }
+}
+fn rewritten_strikes(step: i64) -> f64 => key_strikes(rewritten(step))
+
+test one_evaluation_that_takes_a_key_out_and_back {
+    assert eval reentered_strikes(step: [0, 1, 2, 3]) == [1.0, _, 0.0, 3.0]
+    assert eval rewritten_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TST-4, TYPE-25.4: a trace and a delta go by the key, and a delta names the
+# value held.
+fn passed(book: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, i64> {
+    when { return delta_value(book) }
+}
+const fn first_strike(change: delta<dict<Option with key {.id}, i64>>) -> f64 {
+    for what, count in change.updated { return what.strike }
+    return 0.0
+}
+fn changed(book: dict<Option with key {.id}, i64>) -> f64 {
+    when { return first_strike(delta_value(book)) }
+}
+
+test a_trace_goes_by_the_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert eval passed(book: [{low: 1}, {high: 2}]) == [{high: 1}, {low: 2}]
+    assert eval changed(book: [{low: 1}, {high: 2}]) == [1.0, 1.0]
+}
+
+# TIME-7, TYPE-25.4: a delta that sets no part of an entry adds no key, so the
+# value that first gives the entry brings the key.
+struct Tick { bid: i64 }
+fn held_ticks(book: dict<Option with key {.id}, Tick>) -> f64 {
+    when {
+        var total = 0.0
+        for what, tick in book { total += what.strike }
+        return total
+    }
+}
+
+test a_trace_that_sets_no_part_brings_no_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let none = delta<dict<Option with key {.id}, Tick>>(updated: {low: delta<Tick>()})
+    let again = delta<dict<Option with key {.id}, Tick>>(updated: {low: delta<Tick>(bid: 8)})
+    assert eval held_ticks(book: [none, {high: Tick(bid: 7)}, again]) == [0.0, 2.0, 2.0]
+    assert eval held_ticks(book: [none, delta<dict<Option with key {.id}, Tick>>(
+        updated: {high: delta<Tick>(bid: 7)})]) == [0.0, 2.0]
+}
+
+# EXPR-7: a connection of the plain value selects an entry.
+fn priced(book: dict<Option with key {.id}, i64>, what: Option) -> i64 => book[what]
+# GEN-21a, GEN-21e.2: so does an atomic of it, also on the way to a part.
+fn by_whole_key(book: dict<Option with key {.id}, i64>, what: atomic<Option>) -> i64 => book[what]
+fn of_share(book: dict<Share, i64>, what: atomic<Share>) -> i64 => book[what]
+fn with_part(books: dict<Option with key {.id}, dict<str, i64>>, what: atomic<Option>, x: i64)
+        -> dict<Option with key {.id}, dict<str, i64>> {
+    var next = books
+    next[what]["a"] = x
+    return next
+}
+
+test an_entry_is_selected_by_its_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert eval priced(book: [{low: 7}], what: [high]) == [7]
+    assert eval by_whole_key(book: [{low: 7}], what: [high]) == [7]
+    assert eval of_share(book: [{Share(id: "a"): 7}], what: [Share(id: "a")]) == [7]
+    assert eval with_part(books: [{low: {"a": 1}}], what: [high], x: [2]) == [{low: {"a": 2}}]
+}
+
+# TYPE-25.3, TYPE-1: a key that selects an entry, to read or to write it, is asked
+# for an `f64` in the parts it goes by, also where the dictionary is empty.
+struct Quoted {
+    size: i64
+    what: Instrument
+}
+fn by_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>) -> i64 => book[leg]
+fn by_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>) -> i64 => book[leg]
+fn has_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>) -> bool {
+    when modified(leg) && valid(leg) { return valid(book[leg]) }
+}
+fn has_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>) -> bool {
+    when modified(leg) && valid(leg) { return valid(book[leg]) }
+}
+fn set_what(leg: atomic<Quoted>) -> dict<Quoted with key {.what}, i64> {
+    inject out
+    when modified(leg) && valid(leg) { out[leg] = 1 }
+}
+fn set_id(leg: atomic<Quoted>) -> dict<Quoted with key {.what.id}, i64> {
+    inject out
+    when modified(leg) && valid(leg) { out[leg] = 1 }
+}
+fn with_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>, x: i64)
+        -> dict<Quoted with key {.what}, i64> {
+    var next = book
+    next[leg] = x
+    return next
+}
+fn with_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>, x: i64)
+        -> dict<Quoted with key {.what.id}, i64> {
+    var next = book
+    next[leg] = x
+    return next
+}
+
+test an_unstable_part_fails_where_it_selects {
+    let share = Quoted(size: 1, what: Share(id: "a"))
+    let bond = Quoted(size: 1, what: Bond(id: "a", rate: 1.0))
+    assert eval by_what(book: [{share: 7}], leg: [share]) == [7]
+    assert eval has_what(book: [{:}], leg: [share]) == [false]
+    assert raises("key.unstable") { let got = eval by_what(book: [{:}], leg: [bond]) }
+    assert raises("key.unstable") { let got = eval by_what(book: [{share: 7}], leg: [bond]) }
+    assert raises("key.unstable") { let got = eval has_what(book: [{:}], leg: [bond]) }
+    assert eval by_id(book: [{share: 7}], leg: [bond]) == [7]
+    assert eval has_id(book: [{:}], leg: [bond]) == [false]
+    assert eval set_what(leg: [share]) == [{share: 1}]
+    assert raises("key.unstable") { let got = eval set_what(leg: [bond]) }
+    assert raises("key.unstable") { let got = eval set_what(leg: [share, bond]) }
+    assert eval set_id(leg: [bond]) == [{bond: 1}]
+    assert raises("key.unstable") { let got = eval with_what(book: [{:}], leg: [bond], x: [1]) }
+    assert eval with_id(book: [{share: 7}], leg: [bond], x: [1]) == [{share: 1}]
+}
+
+# MAP-5: the key of a child is the one that the first split argument to have it
+# holds as the child starts. A switch can have given that argument another value.
+fn pick(flag: bool, ref a: dict<Option with key {.id}, i64>, ref b: dict<Option with key {.id}, i64>) -> ref dict<Option with key {.id}, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn struck(key: Option, x: i64, y: i64) -> f64 {
+    when modified(key) && all_valid(key) { return key.strike }
+}
+fn two(flag: bool, a: dict<Option with key {.id}, i64>, b: dict<Option with key {.id}, i64>,
+        y: dict<Option with key {.id}, i64>) -> f64 => key_strikes(map(struck, pick(flag, a, b), y))
+fn two_values(flag: bool, a: dict<Option with key {.id}, i64>, b: dict<Option with key {.id}, i64>,
+        y: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, f64> =>
+    map(struck, pick(flag, a, b), y)
+
+test a_child_takes_the_key_of_the_dictionary_switched_to {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let late = Option(id: "a", strike: 4.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval two_values(flag: [false, true], a: [{low: 1, other: 1}], b: [{high: 1, other: 1}],
+        y: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {late: 1})]) ==
+        [{other: 16.0}, _, delta<dict<Option with key {.id}, f64>>(updated: {low: 2.0})]
+    assert eval two(flag: [false, true], a: [{low: 1, other: 1}], b: [{high: 1, other: 1}],
+        y: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {late: 1})]) == [16.0, _, 18.0]
+}
+
+fn struck_three(key: Option, x: i64, y: i64, z: i64) -> f64 {
+    when modified(key) && all_valid(key) { return key.strike }
+}
+fn three(flag: bool, a: dict<Option with key {.id}, i64>, b: dict<Option with key {.id}, i64>,
+        y: dict<Option with key {.id}, i64>, z: dict<Option with key {.id}, i64>) -> f64 =>
+    key_strikes(map(struck_three, pick(flag, a, b), y, z))
+
+test the_last_of_three_inputs_starts_the_child {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let late = Option(id: "a", strike: 4.0)
+    let last = Option(id: "a", strike: 8.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval three(flag: [false, true], a: [{low: 1, other: 1}], b: [{high: 1, other: 1}],
+        y: [{late: 1, other: 1}],
+        z: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {last: 1})]) == [16.0, _, 18.0]
+}
+
+# MAP-5: so it is where the key is a set of such keys.
+fn struck_group(key: set<Option with key {.id}>, x: i64, y: i64) -> f64 {
+    when modified(key) && valid(key) { return strikes(key) }
+}
+fn group_values(x: dict<set<Option with key {.id}>, i64>, y: dict<set<Option with key {.id}>, i64>)
+        -> dict<set<Option with key {.id}>, f64> => map(struck_group, x, y)
+const fn group_strikes(book: dict<set<Option with key {.id}>, f64>) -> f64 {
+    var total = 0.0
+    for group, count in book { total += strikes(group) }
+    return total
+}
+fn group_keys(x: dict<set<Option with key {.id}>, i64>, y: dict<set<Option with key {.id}>, i64>) -> f64 =>
+    group_strikes(group_values(x, y))
+
+test a_set_as_a_key_is_that_of_the_first_split {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval group_values(x: [{{low,}: 1, {other,}: 1}],
+        y: [{{other,}: 1}, delta<dict<set<Option with key {.id}>, i64>>(updated: {{high,}: 1})]) ==
+        [{{other,}: 16.0}, delta<dict<set<Option with key {.id}>, f64>>(updated: {{low,}: 1.0})]
+    assert eval group_keys(x: [{{low,}: 1, {other,}: 1}],
+        y: [{{other,}: 1}, delta<dict<set<Option with key {.id}>, i64>>(updated: {{high,}: 1})]) == [16.0, 17.0]
+}
+
+# MAP-2, MAP-5: a split set gives its members' key as a split dictionary does.
+fn pick_set(flag: bool, ref a: set<Option with key {.id}>, ref b: set<Option with key {.id}>) -> ref set<Option with key {.id}> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn both_strikes(key: Option, what: Option) -> f64 {
+    when modified(key) && all_valid(key) && all_valid(what) { return key.strike + what.strike }
+}
+fn of_set(held: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> => map(both_strikes, held)
+fn struck_member(key: Option, what: Option, y: i64) -> f64 {
+    when modified(key) && all_valid(key) && all_valid(what) { return key.strike * 100.0 + what.strike }
+}
+fn reread(key: Option, what: Option) -> f64 {
+    when modified(what) && all_valid(key) && all_valid(what) { return key.strike * 100.0 + what.strike }
+}
+fn set_rereads(flag: bool, a: set<Option with key {.id}>, b: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> =>
+    map(reread, pick_set(flag, a, b))
+fn set_values(flag: bool, a: set<Option with key {.id}>, b: set<Option with key {.id}>,
+        y: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, f64> =>
+    map(struck_member, pick_set(flag, a, b), y)
+
+test a_split_set_gives_the_key_of_its_members {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let late = Option(id: "a", strike: 4.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval of_set(held: [{low,}]) == [{low: 2.0}]
+    assert eval set_values(flag: [false, true], a: [{low, other}], b: [{high, other}],
+        y: [{other: 1}, _, delta<dict<Option with key {.id}, i64>>(updated: {late: 1})]) ==
+        [{other: 1616.0}, _, delta<dict<Option with key {.id}, f64>>(updated: {low: 202.0})]
+    # A child that lives keeps its key and reads the member of the other set. One
+    # whose member is the same in both does not tick.
+    assert eval set_rereads(flag: [false, true], a: [{low, other}], b: [{high, other}]) ==
+        [{low: 101.0, other: 1616.0}, delta<dict<Option with key {.id}, f64>>(updated: {low: 102.0})]
+}
+
+# MAP-2, TYPE-25.4: what a child reads after a switch is what the set or the
+# dictionary switched to holds, also in a set inside a member or an entry.
+struct Basket {
+    id: str
+    items: set<Option with key {.id}>
+}
+fn pick_baskets(flag: bool, ref a: set<Basket with key {.id}>, ref b: set<Basket with key {.id}>) -> ref set<Basket with key {.id}> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn pick_shelf(flag: bool, ref a: dict<str, Basket>, ref b: dict<str, Basket>) -> ref dict<str, Basket> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn late_items(what: Basket, y: i64) -> f64 {
+    when modified(y) && all_valid(what) { return strikes(what.items) }
+}
+fn live_items(what: Basket) -> f64 {
+    when modified(what.items) && all_valid(what) { return strikes(what.items) }
+}
+fn baskets_late(flag: bool, a: set<Basket with key {.id}>, b: set<Basket with key {.id}>,
+        y: dict<Basket with key {.id}, i64>) -> dict<Basket with key {.id}, f64> =>
+    map(late_items, pick_baskets(flag, a, b), y)
+fn baskets_live(flag: bool, a: set<Basket with key {.id}>, b: set<Basket with key {.id}>) -> dict<Basket with key {.id}, f64> =>
+    map(live_items, pick_baskets(flag, a, b))
+fn shelf_late(flag: bool, a: dict<str, Basket>, b: dict<str, Basket>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_items, pick_shelf(flag, a, b), y)
+
+test a_set_inside_a_member_is_that_of_the_set_switched_to {
+    let low = Basket(id: "n", items: {Option(id: "a", strike: 1.0),})
+    let high = Basket(id: "n", items: {Option(id: "a", strike: 2.0),})
+    let other = Basket(id: "z", items: {Option(id: "z", strike: 16.0),})
+    assert eval baskets_late(flag: [false, true], a: [{low, other}], b: [{high, other}],
+        y: [{other: 1}, _, delta<dict<Basket with key {.id}, i64>>(updated: {low: 1})]) ==
+        [{other: 16.0}, _, delta<dict<Basket with key {.id}, f64>>(updated: {low: 2.0})]
+    assert eval baskets_live(flag: [false, true], a: [{low, other}], b: [{high, other}]) ==
+        [{low: 1.0, other: 16.0}, delta<dict<Basket with key {.id}, f64>>(updated: {low: 2.0})]
+    assert eval shelf_late(flag: [false, true], a: [{"n": low, "z": other}], b: [{"n": high, "z": other}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+}
+
+# TYPE-25.9: also where the key is a `result` or a tuple with the struct in it.
+fn pick_outcomes(flag: bool, ref a: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>,
+        ref b: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>)
+        -> ref dict<str, set<result<Option with key {.id}, Option with key {.id}>>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+const fn outcome_strikes(held: set<result<Option with key {.id}, Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for outcome in held { if is_ok(outcome) { total += outcome.value.strike } }
+    return total
+}
+fn late_outcomes(what: set<result<Option with key {.id}, Option with key {.id}>>, y: i64) -> f64 {
+    when modified(y) && valid(what) { return outcome_strikes(what) }
+}
+fn outcomes_late(flag: bool, a: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>,
+        b: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_outcomes, pick_outcomes(flag, a, b), y)
+
+fn pick_pairs(flag: bool, ref a: dict<str, set<tuple<i64, Option with key {.id}>>>,
+        ref b: dict<str, set<tuple<i64, Option with key {.id}>>>) -> ref dict<str, set<tuple<i64, Option with key {.id}>>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+const fn pair_strikes(held: set<tuple<i64, Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for pair in held { total += pair[1].strike }
+    return total
+}
+fn late_pairs(what: set<tuple<i64, Option with key {.id}>>, y: i64) -> f64 {
+    when modified(y) && valid(what) { return pair_strikes(what) }
+}
+fn pairs_late(flag: bool, a: dict<str, set<tuple<i64, Option with key {.id}>>>,
+        b: dict<str, set<tuple<i64, Option with key {.id}>>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_pairs, pick_pairs(flag, a, b), y)
+
+test a_key_around_the_struct_is_that_of_the_dictionary_switched_to {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval outcomes_late(flag: [false, true], a: [{"n": {ok(low),}, "z": {ok(other),}}],
+        b: [{"n": {ok(high),}, "z": {ok(other),}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+    assert eval pairs_late(flag: [false, true], a: [{"n": {(1, low),}, "z": {(1, other),}}],
+        b: [{"n": {(1, high),}, "z": {(1, other),}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+}
+
+# SET-1, MAP-10: also in a row whose children have not published, which has keys
+# and no value.
+fn quiet(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+fn quiet_row(row: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, i64> => map(quiet, row)
+fn pick_rows(flag: bool, ref a: dict<str, dict<Option with key {.id}, i64>>,
+        ref b: dict<str, dict<Option with key {.id}, i64>>) -> ref dict<str, dict<Option with key {.id}, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn late_strikes(held: set<Option with key {.id}>, y: i64) -> f64 {
+    when modified(y) && valid(held) { return strikes(held) }
+}
+fn late_keys(what: dict<Option with key {.id}, i64>, y: i64) -> f64 => late_strikes(keys(what), y)
+fn rows_late(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
+        b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_keys, pick_rows(flag, map(quiet_row, a), map(quiet_row, b)), y)
+# TIME-3: `valid(y)` asks nothing of `what`, which has no value here.
+fn silent_row(what: dict<Option with key {.id}, i64>, y: i64) -> bool {
+    when modified(y) && valid(y) { return !valid(what) }
+}
+fn rows_silent(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
+        b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, bool> =>
+    map(silent_row, pick_rows(flag, map(quiet_row, a), map(quiet_row, b)), y)
+
+test a_key_without_a_value_is_that_of_the_row_switched_to {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval rows_late(flag: [false, true], a: [{"n": {low: 0}, "z": {other: 1}}],
+        b: [{"n": {high: 0}, "z": {other: 1}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+    assert eval rows_silent(flag: [false, true], a: [{"n": {low: 0}, "z": {other: 1}}],
+        b: [{"n": {high: 0}, "z": {other: 1}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": false}, _, delta<dict<str, bool>>(updated: {"n": true})]
+}
+
+# TIME-3: `valid(key)` asks for no other input, as one of the others has no entry.
+fn struck_either(key: Option, x: i64?, y: i64?) -> f64 {
+    when modified(key) && valid(key) && all_valid(key) { return key.strike }
+}
+fn either(x: dict<Option with key {.id}, i64>, y: dict<Option with key {.id}, i64>) -> f64 =>
+    key_strikes(map{join: .outer}(struck_either, x, y))
+fn listed(keys: set<Option with key {.id}>, x: dict<Option with key {.id}, i64>) -> f64 =>
+    key_strikes(map{keys: keys}(struck_either, x, x))
+
+test a_child_keeps_the_key_it_started_with {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval either(x: [{other: 1}, {low: 1, other: 1}], y: [{high: 1}]) == [18.0]
+    assert eval listed(keys: [{high,}], x: [{low: 1}]) == [2.0]
+}
+
+# SVC-5, SVC-9: clients share a stream by the parts of the key, and a change
+# outside them moves no client.
+subscribe quoted(what: atomic<Option> with key {.id}) -> f64
+
+const fn quotes(keys: set<Option with key {.id}>) -> dict<Option with key {.id}, f64> {
+    var made: dict<Option with key {.id}, f64> = {:}
+    for what in keys { made[what] = what.strike }
+    return made
+}
+adaptor desk serves quoted { quoted = quotes(quoted.keys) }
+fn quote(what: atomic<Option>) -> f64 => quoted(what)
+
+test a_client_stays_with_its_key {
+    bind desk
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "b", strike: 3.0)
+    assert eval quote(what: [low, _, high, _, other]) == [_, 1.0, _, _, _, 3.0]
+}
+
+# IDX-7, TYPE-25.4: a write by another value of a held key keeps the key held.
+fn marked(book: dict<Option with key {.id}, f64>, what: Option, n: f64) -> dict<Option with key {.id}, f64> {
+    var next = book
+    next[what] = n
+    return next
+}
+fn marked_strikes(book: dict<Option with key {.id}, f64>, what: Option, n: f64) -> f64 =>
+    key_strikes(marked(book, what, n))
+
+test an_indexed_write_keeps_the_key {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    assert eval marked_strikes(book: [{low: 7.0}], what: [high], n: [9.0]) == [1.0]
+}
+
+# TYPE-25.4: two literals, and two configurations, of one key are two.
+fn two_literals(x: f64) -> f64 {
+    let first: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 1.0): x}
+    let second: dict<Option with key {.id}, f64> = {Option(id: "a", strike: 2.0): x}
+    return key_strikes(first) + 10.0 * key_strikes(second)
+}
+struct Watched {
+    items: set<Option with key {.id}>
+    name: str
+}
+fn watching(x: f64, const watched: Watched) -> f64 {
+    when { return strikes(watched.items) * x }
+}
+fn two_configurations(x: f64) -> f64 =>
+    watching(x, Watched(items: {Option(id: "a", strike: 1.0),}, name: "w")) +
+        10.0 * watching(x, Watched(items: {Option(id: "a", strike: 2.0),}, name: "w"))
+
+test equal_keys_of_other_values_are_not_shared {
+    assert eval two_literals(x: [3.0]) == [21.0]
+    assert eval two_configurations(x: [1.0]) == [21.0]
+}
+
+# TYPE-25.5: also where each entry is published by its parts.
+const fn listed_strikes(book: dict<Option with key {.id}, list<i64>>) -> f64 {
+    var total = 0.0
+    for what, values in book { total += what.strike }
+    return total
+}
+fn relisted(step: i64) -> dict<Option with key {.id}, list<i64>> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        let last = Option(id: "a", strike: 3.0)
+        if step == 0 { return {low: [1]} }
+        if step == 1 {
+            out = delta<dict<Option with key {.id}, list<i64>>>(removed: {low,})
+            out = {high: [2]}
+            return
+        }
+        if step == 2 { return delta<dict<Option with key {.id}, list<i64>>>(removed: {high,}) }
+        out = {high: [2]}
+        out = delta<dict<Option with key {.id}, list<i64>>>(removed: {low,})
+        out = {last: [3]}
+    }
+}
+fn relisted_strikes(step: i64) -> f64 => listed_strikes(relisted(step))
+
+# TYPE-25.5: and where the evaluation writes one entry by its key.
+fn placed(step: i64) -> dict<Option with key {.id}, f64> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        let last = Option(id: "a", strike: 3.0)
+        out[high] = 1.0
+        if step == 0 { return }
+        out = delta<dict<Option with key {.id}, f64>>(removed: {low,})
+        out = delta<dict<Option with key {.id}, f64>>(updated: {last: 2.0})
+    }
+}
+fn placed_strikes(step: i64) -> f64 => key_strikes(placed(step))
+
+test a_write_of_one_entry_keeps_the_same_keys {
+    assert eval placed_strikes(step: [1]) == [3.0]
+    assert eval placed_strikes(step: [0, 1]) == [2.0, 2.0]
+}
+
+test entries_published_by_parts_keep_the_same_keys {
+    assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TYPE-25.4, TYPE-16e: a list that grows keeps the keys of a position that stays, and
+# none of one that it dropped.
+const fn position_strikes(rows: list<set<Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for held in rows { total += strikes(held) }
+    return total
+}
+fn repositioned(step: i64) -> list<set<Option with key {.id}>> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        if step == 0 { out = [{low,}] }
+        if step == 1 { out = delta<list<set<Option with key {.id}>>>(updated: {0: delta<set<Option with key {.id}>>(removed: {low,})}) }
+        if step == 2 {
+            out = []
+            return
+        }
+        if step == 3 {
+            out = [{low,}]
+            out = []
+        }
+        out = [{high,}]
+    }
+}
+fn repositioned_strikes(step: i64) -> f64 => position_strikes(repositioned(step))
+
+# The same of a list in an entry, where the dictionary is given whole.
+const fn shelved_strikes(shelf: dict<str, list<set<Option with key {.id}>>>) -> f64 {
+    var total = 0.0
+    for name, rows in shelf { total += position_strikes(rows) }
+    return total
+}
+fn reshelved(step: i64) -> dict<str, list<set<Option with key {.id}>>> {
+    inject out
+    when {
+        let low = Option(id: "a", strike: 1.0)
+        let high = Option(id: "a", strike: 2.0)
+        out = {"x": [{low,}]}
+        if step == 1 { out = delta<dict<str, list<set<Option with key {.id}>>>>(removed: {"x",}) }
+        out = {"x": [{high,}]}
+    }
+}
+fn reshelved_strikes(step: i64) -> f64 => shelved_strikes(reshelved(step))
+
+test a_list_that_grows_keeps_the_keys_in_its_positions {
+    assert eval repositioned_strikes(step: [0, 1, 2, 3]) == [1.0, _, 0.0, 2.0]
+    assert eval reshelved_strikes(step: [0]) == [1.0]
+    assert eval reshelved_strikes(step: [1]) == [2.0]
+}
+
+# TYPE-1, TYPE-25.5: a key that has such keys in it, a set of them or a struct
+# with one, is the value that last brought it too.
+fn regrouped(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        let last: set<Option with key {.id}> = {Option(id: "a", strike: 3.0),}
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+            out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<set<Option with key {.id}>, f64>>(removed: {high,}) }
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+        out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {last: 3.0})
+    }
+}
+fn regrouped_strikes(step: i64) -> f64 => group_strikes(regrouped(step))
+fn rebasketed(step: i64) -> dict<Basket, f64> {
+    inject out
+    when {
+        let low: Basket = Basket(id: "n", items: {Option(id: "a", strike: 1.0),})
+        let high: Basket = Basket(id: "n", items: {Option(id: "a", strike: 2.0),})
+        let last: Basket = Basket(id: "n", items: {Option(id: "a", strike: 3.0),})
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<Basket, f64>>(removed: {low,})
+            out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<Basket, f64>>(removed: {high,}) }
+        out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+        out = delta<dict<Basket, f64>>(removed: {low,})
+        out = delta<dict<Basket, f64>>(updated: {last: 3.0})
+    }
+}
+const fn basket_strikes(book: dict<Basket, f64>) -> f64 {
+    var total = 0.0
+    for what, count in book { total += strikes(what.items) }
+    return total
+}
+fn rebasketed_strikes(step: i64) -> f64 => basket_strikes(rebasketed(step))
+
+test a_key_that_holds_such_keys_is_taken_out_and_back {
+    assert eval regrouped_strikes(step: [3]) == [3.0]
+    assert eval regrouped_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+    assert eval rebasketed_strikes(step: [3]) == [3.0]
+    assert eval rebasketed_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TIME-7: a read of the whole result between the writes has each written at once.
+fn regrouped_read(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        let last: set<Option with key {.id}> = {Option(id: "a", strike: 3.0),}
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+            if len(out) > 9 { return }
+            out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<set<Option with key {.id}>, f64>>(removed: {high,}) }
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+        if len(out) > 9 { return }
+        out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {last: 3.0})
+    }
+}
+fn regrouped_read_strikes(step: i64) -> f64 => group_strikes(regrouped_read(step))
+fn rebasketed_read(step: i64) -> dict<Basket, f64> {
+    inject out
+    when {
+        let low: Basket = Basket(id: "n", items: {Option(id: "a", strike: 1.0),})
+        let high: Basket = Basket(id: "n", items: {Option(id: "a", strike: 2.0),})
+        let last: Basket = Basket(id: "n", items: {Option(id: "a", strike: 3.0),})
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<Basket, f64>>(removed: {low,})
+            if len(out) > 9 { return }
+            out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<Basket, f64>>(removed: {high,}) }
+        out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+        if len(out) > 9 { return }
+        out = delta<dict<Basket, f64>>(removed: {low,})
+        out = delta<dict<Basket, f64>>(updated: {last: 3.0})
+    }
+}
+fn rebasketed_read_strikes(step: i64) -> f64 => basket_strikes(rebasketed_read(step))
+
+test a_read_between_the_writes_keeps_the_same_keys {
+    assert eval regrouped_read_strikes(step: [3]) == [3.0]
+    assert eval regrouped_read_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+    assert eval rebasketed_read_strikes(step: [3]) == [3.0]
+    assert eval rebasketed_read_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TIME-7, TYPE-25.4: a value written whole is a change from what is held. A key that
+# is there and in it has not gone, whether a delta or another whole value brought it.
+fn overwritten(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        if step == 0 { out = delta<dict<set<Option with key {.id}>, f64>>(updated: {low: 1.0}) } else { out = {low: 1.0} }
+        out = {high: 2.0}
+    }
+}
+fn overwritten_read(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        if step == 0 { out = delta<dict<set<Option with key {.id}>, f64>>(updated: {low: 1.0}) } else { out = {low: 1.0} }
+        if len(out) > 9 { return }
+        out = {high: 2.0}
+    }
+}
+# Its strike and, times ten, its value.
+const fn strike_and_value(book: dict<set<Option with key {.id}>, f64>) -> f64 {
+    var total = group_strikes(book)
+    for what, count in book { total += 10.0 * count }
+    return total
+}
+fn overwritten_total(step: i64) -> f64 => strike_and_value(overwritten(step))
+fn overwritten_read_total(step: i64) -> f64 => strike_and_value(overwritten_read(step))
+
+test a_whole_value_keeps_the_keys_that_are_there {
+    assert eval overwritten_total(step: [0]) == [21.0]
+    assert eval overwritten_total(step: [1]) == [21.0]
+    assert eval overwritten_read_total(step: [0]) == [21.0]
+    assert eval overwritten_read_total(step: [1]) == [21.0]
+}
+
+# TYPE-1, TYPE-3: a key inside a struct that is known by its abstract parent.
+abstract struct Holder { items: set<Option with key {.id}> }
+struct Tray : Holder {}
+struct Crate { what: Holder }
+fn reheld(step: i64) -> dict<Crate, list<i64>> {
+    inject out
+    when {
+        let low = Crate(what: Tray(items: {Option(id: "a", strike: 1.0),}))
+        let high = Crate(what: Tray(items: {Option(id: "a", strike: 2.0),}))
+        if step == 0 { return {low: [1]} }
+        out = {low: [1]}
+        out = delta<dict<Crate, list<i64>>>(removed: {low,})
+        out = {high: [2]}
+    }
+}
+fn reheld_rows(step: i64) -> dict<str, set<Holder>> {
+    inject out
+    when {
+        let low: Holder = Tray(items: {Option(id: "a", strike: 1.0),})
+        let high: Holder = Tray(items: {Option(id: "a", strike: 2.0),})
+        if step == 0 { return {"x": {low,}} }
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(added: {low,})})
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(removed: {low,})})
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(added: {high,})})
+    }
+}
+const fn crate_strikes(book: dict<Crate, list<i64>>) -> f64 {
+    var total = 0.0
+    for held, values in book { total += strikes(held.what.items) }
+    return total
+}
+const fn row_strikes(rows: dict<str, set<Holder>>) -> f64 {
+    var total = 0.0
+    for name, row in rows { for what in row { total += strikes(what.items) } }
+    return total
+}
+fn reheld_strikes(step: i64) -> f64 => crate_strikes(reheld(step))
+fn reheld_row_strikes(step: i64) -> f64 => row_strikes(reheld_rows(step))
+fn row_strikes_at(step: i64, rows: dict<str, set<Holder>>) -> f64 {
+    when modified(step) && valid(rows) { return row_strikes(rows) }
+}
+fn sampled_row_strikes(step: i64) -> f64 => row_strikes_at(step, reheld_rows(step))
+
+test a_key_inside_an_abstract_struct_is_the_one_that_last_came {
+    assert eval reheld_strikes(step: [1]) == [2.0]
+    assert eval reheld_strikes(step: [0, 1]) == [1.0, 1.0]
+    assert eval reheld_row_strikes(step: [1]) == [2.0]
+    # END-5: the row has the key that it had, so it does not tick.
+    assert eval reheld_row_strikes(step: [0, 1]) == [1.0, _]
+    assert eval sampled_row_strikes(step: [0, 1]) == [1.0, 1.0]
+}
+
+# MAP-5, TYPE-3: the struct behind the abstract one is generic, and its argument
+# has the key. A key that comes late to the second split is still the first's.
+struct Load { items: set<Option with key {.id}> }
+impl const fn compare_(lhs: Load, rhs: Load) -> CmpResult => strikes(lhs.items) <=> strikes(rhs.items)
+abstract struct Cargo {}
+struct Packed<T> : Cargo { payload: T }
+struct Parcel { what: Cargo }
+const fn parcel(id: str, strike: f64) -> Parcel =>
+    Parcel(what: Packed<Load>(payload: Load(items: {Option(id: id, strike: strike),})))
+const fn cargo_order(lhs: Cargo, rhs: Cargo) -> CmpResult => lhs <=> rhs
+# How many of the keys have the strike 1.
+const fn low_ones(book: dict<Parcel, i64>) -> i64 {
+    let low = parcel("a", 1.0)
+    var total = 0
+    for held, count in book { if cargo_order(held.what, low.what) == .equivalent { total += 1 } }
+    return total
+}
+fn both_counts(x: i64, y: i64) -> i64 { when { return x + y } }
+fn low_parcels(x: dict<Parcel, i64>, y: dict<Parcel, i64>) -> i64 =>
+    low_ones(map(both_counts, x, y))
+
+test a_generic_struct_behind_an_abstract_key_is_that_of_the_first_split {
+    let low = parcel("a", 1.0)
+    let high = parcel("a", 2.0)
+    let other = parcel("z", 16.0)
+    assert eval low_parcels(x: [{low: 1, other: 1}],
+        y: [{other: 1}, delta<dict<Parcel, i64>>(updated: {high: 1})]) == [0, 1]
+}
+
+# eval-run: compiler, 28 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
