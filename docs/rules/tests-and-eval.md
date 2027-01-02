@@ -74,7 +74,7 @@ analyser: done
 
 lowering: done
 
-- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality. Its `abs` and `rel` are `code::Value`s, evaluated between the two sides (EXPR-13).
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality. Its `abs` and `rel` are `code::Value`s, evaluated between the two sides (EXPR-13). One that is a value, under a `let` or in a condition, has the same parts beside its typed form (`ResultOp::Compared`, #5942).
 
 hgraph: partial
 
@@ -94,10 +94,12 @@ hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
 - Compares two recordings with results of one type by their instants and changes, each an `eval` or a `let` of one (TST-16). No result is a window of `CmpResult`, which is not written (TYPE-11). Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
-- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. So are the numbers of a nullable list, dictionary or struct, and a null is met by a null alone (#5215). The left trace, the options and the right trace are evaluated in this order (EXPR-13). The options are checked next, before the times of a written trace (TST-7). An option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_kept_trace_is_compared_after_the_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. So are the numbers of a nullable list, dictionary or struct, and a null is met by a null alone (#5215). The left trace, the options and the right trace are evaluated in this order (EXPR-13). The options are checked next, before the times of a written trace (TST-7). An option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_kept_trace_is_compared_after_the_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`, `the_numbers_are_named_before_a_removed_key`.
+- What a collection holds is kept for the whole cells of a written trace alone, with a tolerance too, where their times are written out. Test: `a_tolerance_keeps_no_more_than_the_cells_read`.
+- A comparison is a value under a `let`, in `&&` and `||`, in an `if` and in its branches (CTRL-10), and in a cell of an expectation (TST-5). One of recordings can also be a cell of an input, an ordinary argument or a bound of a run (RUN-6). Tests: `a_comparison_of_traces_is_a_value`, `a_comparison_is_a_cell_of_an_expectation`, `a_comparison_is_given_to_a_run`.
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
-- Left: a trace that is chosen by a branch (#5388), and two recordings with results of different types.
+- Left: a trace that is chosen by a branch (#5388), an `eval`, an `assert` or another statement of the test in what another run is given (#5999), and two recordings with results of different types.
 
 ## TST-5
 

@@ -19,7 +19,7 @@ use crate::graphs::refused;
 use crate::program::place;
 
 use super::repr::Repr;
-use super::{CLEARED, Writer, indent};
+use super::{CLEARED, Inside, Writer, indent};
 
 /// A statement that lowering gives as the typed tree alone.
 const TYPED_STATEMENT: Reason = Reason {
@@ -351,7 +351,7 @@ impl Writer<'_> {
                     let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
                 }
                 StatementKind::Typed(source) => match self.nested.as_mut() {
-                    Some(nested) => text.push_str(&(**nested)(source, depth)),
+                    Some(nested) => text.push_str(&(**nested)(Inside::Statement(source), depth)),
                     None => self.keep_report(refused(statement.at, &TYPED_STATEMENT, None)),
                 },
             }

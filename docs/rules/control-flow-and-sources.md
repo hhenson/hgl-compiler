@@ -595,6 +595,9 @@ hgl-rust: partial
   `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
   is one part of a node's output, that part alone is kept
   (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
+- A moving mesh reader that leaves a member with a `reduce` by a graph as its result compares with the result from
+  before the cycle (RED-2, `moving_from_a_reduction_by_a_graph_uses_its_old_result`, #5903). Left: a run fails where a
+  later walk of a cycle evaluates such a `reduce`, also for the first time in that cycle.
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).

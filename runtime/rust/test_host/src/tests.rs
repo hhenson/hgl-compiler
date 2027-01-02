@@ -12,6 +12,7 @@ use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 use hgl_value_rules::tenors::Tenor;
 
+use super::recordings::ordered_times;
 use super::*;
 
 const FILE: &str = "demo.hgl";
@@ -409,6 +410,44 @@ fn a_tolerance_holds_the_numbers_of_a_trace() {
     }
 }
 
+/// TST-4, TST-7, NUM-4. A comparison that is a value says whether it holds, and a failure to
+/// compare escapes it. A bad option comes before times that do not rise.
+#[test]
+fn a_comparison_is_a_value() {
+    let seen = Recording {
+        start: START,
+        cells: vec![(0, 1.0)],
+    };
+    let compared = |expected: f64, negated, abs, times: &[(Time, Place)]| {
+        let cells = [(0, expected)];
+        let trace = || Expected {
+            cells: &cells,
+            negated,
+            left: false,
+            within: Some(Within {
+                abs,
+                rel: 0.0,
+                at: at(7),
+            }),
+        };
+        // What a run is given reads the same, with a `Fault` for its failure (RUN-4).
+        let in_run = holds_in_run(seen.expect_timed(times, trace()));
+        let said = holds(seen.expect_timed(times, trace())).map_err(|failure| failure.to_string());
+        let in_run = in_run.map_err(|fault| TestFailure::Value(fault).to_string());
+        assert_eq!(in_run, said);
+        said
+    };
+    for (expected, near) in [(1.5, true), (2.0, false)] {
+        assert_eq!(compared(expected, false, 0.5, &[]), Ok(near));
+        assert_eq!(compared(expected, true, 0.5, &[]), Ok(!near));
+    }
+    let falling = [(1, at(1)), (0, at(2))];
+    let said = compared(1.0, false, 0.5, &falling).unwrap_err();
+    assert!(said.starts_with("demo.hgl:2: "), "{said}");
+    let said = compared(1.0, false, -1.0, &falling).unwrap_err();
+    assert_eq!(said, "demo.hgl:7: numeric.invalid_tolerance");
+}
+
 /// TST-4, TST-16. Two recordings are compared by their instants, each number within the
 /// tolerance, and the first difference is named.
 #[test]
@@ -572,7 +611,8 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
 
 /// TST-16. A run that is kept for another eval has the changes of a collection alone, also
 /// where the run is written out with what it holds: that is a copy of the whole for each
-/// publication. For a trace written out it is kept.
+/// publication. For a trace written out it is kept, where the times of the whole cells are
+/// known at these alone.
 #[test]
 fn a_kept_run_has_what_its_comparison_reads() {
     use hgl_engine::Dict;
@@ -599,7 +639,9 @@ fn a_kept_run_has_what_its_comparison_reads() {
         name: "kept",
         body: |test| {
             let (alone, whole) = (texts(test, Kept::Change)?, texts(test, Kept::Whole)?);
-            Err(TestFailure::Assertion([alone, whole].concat().join("; ")))
+            let some = texts(test, Kept::At(&[1]))?;
+            let all = [alone, whole, some].concat();
+            Err(TestFailure::Assertion(all.join("; ")))
         },
     }];
     let said = [
@@ -607,15 +649,18 @@ fn a_kept_run_has_what_its_comparison_reads() {
         &format!("{}, holding {{1: 10}}", changes[0]),
         &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
         &format!("{}, holding {{1: 10, 2: 20, 3: 30}}", changes[2]),
+        &changes[0].to_owned(),
+        &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
+        &changes[2].to_owned(),
     ]
     .map(String::as_str)
     .join("; ");
     for option in [None, Some("--record")] {
         let text = results_of("kept_changes", option, &["kept"], &tests);
         assert!(text.contains(&format!("failed 0 1 {said}\n")), "{text}");
-        // The record has what is held in both runs.
+        // The record has what is held in each run.
         let written = format!("cell 0 2 {}, holding {{1: 10, 2: 20, 3: 30}}\n", changes[2]);
-        let runs = if option.is_some() { 2 } else { 0 };
+        let runs = if option.is_some() { 3 } else { 0 };
         assert_eq!(text.matches(&written).count(), runs, "{text}");
     }
 }

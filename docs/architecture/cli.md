@@ -227,6 +227,8 @@ waits for the native tool under way, and that it waits for another command
 which uses the same workspace. Both lines are a best effort. That of the stop
 can be missing where the tool ends right after it. That of the workspace can
 come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+In the `live` form each takes the place of the line drawn, which is drawn again
+below it while the phase goes on.
 
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
