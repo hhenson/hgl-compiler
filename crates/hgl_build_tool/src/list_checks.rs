@@ -143,6 +143,7 @@ const STATIC: &[Check] = &[
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
+            "packed::the_linux_gates_take_kept_objects",
             "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
@@ -349,6 +350,11 @@ const STATIC: &[Check] = &[
             "corpus::the_conformance_rejections_are_rejected_as_annotated",
             "corpus::the_example_lists_are_sorted",
         ],
+    },
+    Check {
+        krate: "hgl_rust_driver",
+        program: Program::Lib,
+        tests: &["tests::packs::the_passing_cases_are_written"],
     },
 ];
 

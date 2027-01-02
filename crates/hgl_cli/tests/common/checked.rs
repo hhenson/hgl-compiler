@@ -459,12 +459,17 @@ impl Document {
     }
 }
 
+/// `path` with `/` between its parts on every platform.
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// A path as messages show it: relative to the workspace, with `/`.
 fn relative_name(path: &Path) -> String {
     let Ok(relative) = path.strip_prefix(workspace()) else {
         return path.display().to_string();
     };
-    relative.to_string_lossy().replace('\\', "/")
+    slash_path(relative)
 }
 
 /// Lines without the indentation they all share, blank lines as empty.
@@ -828,11 +833,7 @@ pub fn links(document: &Document) -> Vec<String> {
 /// is read on GitHub: `spec/hgl_spec/spec/language/types-and-values.md`
 /// is `https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md`.
 fn chapter_url(chapter: &Path) -> String {
-    let path = chapter
-        .strip_prefix("spec")
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let path = slash_path(chapter.strip_prefix("spec").unwrap());
     let (repository, rest) = path.split_once('/').unwrap();
     format!("https://github.com/hhenson/{repository}/blob/main/{rest}")
 }
@@ -1115,7 +1116,7 @@ fn names_of(cases: &[&WrittenCase], copy: &Path) -> BTreeSet<String> {
                 return false;
             };
             let place = Place {
-                file: file.display().to_string(),
+                file: slash_path(file),
                 ..site.place.clone()
             };
             cases
@@ -1149,8 +1150,9 @@ impl HglTest {
             if let Ok(inside) = path
                 .strip_prefix(".")
                 .or_else(|_| path.strip_prefix(&project))
+                .or_else(|_| path.strip_prefix(copy))
             {
-                *file = inside.display().to_string();
+                *file = slash_path(inside);
             }
         }
         let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
