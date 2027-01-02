@@ -45,13 +45,15 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
-- **Until the open changes are in** (owner, 2 January 2027): the build of a
-  single change and of a landing group only checks the format and compiles all
-  code and tests with clippy. What compiles and is reviewed joins the next
-  group. Each landed group is then tested in full on one fixed main, and what
-  it breaks is mended in the next group. Still add or edit the test that shows
-  your change, and do not wait for a test run: ask for none. In the Ready name
-  the tests that the change can break. This takes the place of the test rules
+- **Tests of a change** (owner, 1 and 2 January 2027): the build of a single
+  change checks the format, compiles all code and tests with clippy, and runs
+  the tests and fixtures that the change adds or edits. Review goes on beside
+  it. So add or edit the test that shows your change. The build of a landing
+  group only checks the format and runs clippy. Those tests run only at a
+  Ready. A build of your own has no comparison with main, so a test run on it
+  is refused ("no matching test plan"): hand in the Ready and read its answer.
+  In the Ready name tests outside the change that it can break: the full set
+  runs on main after each landed group. This takes the place of the test rules
   below for that time.
 - For a change of the Rust target (`runtime/rust`, `hgl_rust`,
   `hgl_rust_driver` or `hgl_lower`), `pr-rust-cases` runs the target's Cargo
@@ -59,9 +61,7 @@
   out: where it says that only the list is missing, paste its lines into
   `runtime/rust/ci/passing_cases.toml`. For a change of `hgl_lower` or
   `hgl_hgraph`, `pr-compare-emit` compares the C++ with the base: read its
-  result and say in the Ready why C++ differs. Both steps are paused on
-  `workflow-dispatch` during the 2 January 2027 compile-only pause (#6018)
-  and return to `pull-request` with the other pull-request test steps.
+  result and say in the Ready why C++ differs.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed

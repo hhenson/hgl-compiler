@@ -86,13 +86,15 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 57 passed, 8 failed, 0 not run",
+        "executable cases: 57 passed, 7 failed, 1 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.
         "failing.hgl:19:9: `max_pending` is more than zero, and this is 0",
-        // SVC-16 item 4.
-        "failing.hgl:24:9: `max_burst` is 9, above the `max_pending` of 8 that wire is bound with",
+        // SVC-16 item 4: admission fails, so the case is not run.
+        "not run  executable  demo.channels.failing::more_than_the_room",
+        "failing.hgl:7:99: `max_burst` is 9, above the `max_pending` of 8 that the default \
+         instance of `wire` is bound with",
         // CSVC-9, CSVC-30.
         "failing.hgl:29:9: its `make` gives no adaptor (in socket serving wire, start",
         // SVC-13 item 2: the two calls name two instances.

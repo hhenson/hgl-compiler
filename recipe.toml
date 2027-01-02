@@ -138,12 +138,9 @@ needs = ["tool:cargo", "tool:git"]
 
 # The checks that only read source files (#5594). They use no crate of the compiler, so a wrong
 # table or a file that is too long is reported in seconds. Each test-pack build needs this one.
-# Single changes and landing groups only compile during the owner's pause (2 January 2027):
-# afterwards remove `on` here and add `needs = ["step:source-checks"]` to `clippy`.
 [[step]]
 name = "source-checks"
 compile = "check"
-on = ["main", "nightly", "release", "workflow-dispatch"]
 run = '''
 set -eu
 if git log -1 --format=%s | grep -q '^Batch: merge #'; then
@@ -180,7 +177,6 @@ patterns = { error = ['^Diff in (?P<file>.+?):(?P<line>\d+):'] }
 # would share the build scripts and the procedural macros alone. One group would also make the
 # two steps wait for each other, and the code behind `nightly`, `probe` and `table-reads` would
 # have no lint.
-# Restore `needs = ["step:source-checks"]` after the 2 January 2027 pause.
 [[step]]
 name = "clippy"
 compile = "check"
@@ -192,6 +188,7 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
+needs = ["step:source-checks"]
 
 # Miri, for the one crate with `unsafe` (#3003). The step installs the nightly that the crate
 # names into its own build directory. The builder's Rust stays as it is.
@@ -602,12 +599,10 @@ needs = ["step:test-programs", "step:kept-engine", "tool:cargo", "tool:tar"]
 # The crates and the runtime are named by what they have, not as `runtime/rust/**`: a path that
 # no filter knows starts every step on main too, and a new build script or engine test has to
 # stay one. The engine tests that `inert` names reach no case, so they do not start this step.
-# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
-# `pull-request`.
 [[step]]
 name = "pr-rust-cases"
 compile = "check"
-on = ["workflow-dispatch"]
+on = ["pull-request"]
 paths = [
     "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
     "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
@@ -689,12 +684,10 @@ needs = ["step:source-checks", "tool:cargo", "tool:git"]
 # Information for the author and the reviewer, never a failure (#5510): the script exits 0
 # whatever it finds, and stops itself after 20 minutes. It builds `hgl` of the base and of the
 # change. A branch from before #5510 has no such script: remove the `if` for it once none is open.
-# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
-# `pull-request`.
 [[step]]
 name = "pr-compare-emit"
 compile = "check"
-on = ["workflow-dispatch"]
+on = ["pull-request"]
 paths = [
     "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**", "crates/hgl_lower/tests/**",
     "crates/hgl_hgraph/Cargo.toml", "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/ci/**",
@@ -948,7 +941,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "runtime-changed"
 compile = "build"
-on = ["pull-request", "workflow-dispatch"]
+on = ["pull-request"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -978,7 +971,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 [[step]]
 name = "macos-runtime-changed"
 compile = "build"
-on = ["pull-request", "workflow-dispatch"]
+on = ["pull-request"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -1010,7 +1003,7 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 [[step]]
 name = "pr-test-programs"
 compile = "suites"
-on = ["workflow-dispatch"]
+on = ["pull-request"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
