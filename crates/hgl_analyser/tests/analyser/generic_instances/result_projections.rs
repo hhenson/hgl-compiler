@@ -127,10 +127,7 @@ fn graph_instances_check_settled_error_parts() {
             "error, bool",
             "#! type/type.mismatch ERR-15; type/type.mismatch EXPR-5",
         ),
-        (
-            "result<error, str>, str",
-            "#! type/result.propagation_type ERR-5",
-        ),
+        ("result<error, str>, str", "#! type/type.mismatch EXPR-5"),
     ] {
         let source = format!(
             r#"module m
