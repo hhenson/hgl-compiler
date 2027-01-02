@@ -175,6 +175,7 @@ mod tests {
     use super::Blocks;
     use crate::config::Settings;
     use crate::memory::{Layout, Off, Slab};
+    use crate::trial;
 
     /// Puts a frame in each of these slots.
     fn fill(slab: &mut Slab, value: Off<i64>, slots: std::ops::Range<u32>) {
@@ -190,7 +191,8 @@ mod tests {
         }
     }
 
-    /// Each frame leads to its slot, also in a block that came after the last look.
+    /// MESH-5. Each frame leads to its slot, also in a block that came after the last
+    /// look, and each block is listed once as the slab grows.
     #[test]
     fn an_address_leads_to_its_slot() {
         let mut layout = Layout::new(Settings::default());
@@ -201,10 +203,19 @@ mod tests {
         for frames in [1, 9, 200] {
             fill(&mut slab, value, filled..frames);
             filled = frames;
+            let before = blocks.begins.len();
+            trial::counts();
             for slot in 0..frames {
                 let address = slab.read(slot).place().0;
                 assert_eq!(blocks.find(&slab, address), slot);
             }
+            let added = blocks.begins.len() - before;
+            assert!(added > 0, "each step adds at least one block");
+            assert_eq!(
+                trial::counts().probes,
+                frames as usize + added,
+                "only the new blocks are listed"
+            );
             assert_eq!(slab.address(blocks.slots), None, "all are listed");
         }
     }

@@ -690,6 +690,7 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             // The steps start in its evaluations.
             Job::Start(..) => {}
             Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            // CTRL-13. Keep the old result for a reader in a mesh that moves away.
             Job::Keep(frame, cx, kept) => {
                 let after = kept.after(self.at.link());
                 return self.run(frame, readers, cx, after.as_ref());
