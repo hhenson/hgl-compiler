@@ -58,5 +58,4 @@ pending_modules = [
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_output | GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_sequence_reading | EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
     "hgl_spec/spec/language/tests-and-eval.md | examples.lots | TST-1: a size that a program's `getitem_` gives is not worked out (#5758)",
-    "hgl_spec/spec/language/tests-and-eval.md | examples.trace_tolerance | TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
 ]

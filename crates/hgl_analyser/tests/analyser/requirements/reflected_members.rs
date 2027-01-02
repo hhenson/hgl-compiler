@@ -467,6 +467,7 @@ fn reflected_member_same_key_constraints_intersect_in_any_order() {
     for condition in [
         "Ps[k] in {str, f64} && Ps[k] in {f64}",
         "Ps[k] in {f64} && Ps[k] in {str, f64}",
+        "Ps[k] in {str, f64} && (Ps[k] in {f64} || Ps[k] in {bool})",
         "each a in arg_keys(Ps) { Ps[a] in {str, f64} } && Ps[k] in {f64}",
         "Ps[k] in {f64} && each a in arg_keys(Ps) { Ps[a] in {str, f64} }",
         "each a in arg_keys(Ps) { Ps[a] in {i64, f64} } && Ps[k] in {str, f64}",
@@ -528,7 +529,7 @@ fn reflected_member_same_key_constraints_intersect_in_any_order() {
 
     // Negative: intersection still admits a failing type, is empty/contradictory,
     // mentions an unconstrained type parameter, names a different key, or stands
-    // inside disjunction/negation/existential.
+    // inside negation/existential.
     for condition in [
         "Ps[k] in {str, i64, f64} && Ps[k] in {str, f64}",
         "Ps[k] in {str, f64} && Ps[k] in {str, i64, f64}",
@@ -544,7 +545,6 @@ fn reflected_member_same_key_constraints_intersect_in_any_order() {
         "Ps[k] in {T, f64} && Ps[k] in {str, f64}",
         "Ps[k] in {str, f64} && Ps[k] in {T, f64}",
         "Ps[k] in {str, f64} && Ps[other] in {f64}",
-        "Ps[k] in {str, f64} && (Ps[k] in {f64} || Ps[k] in {bool})",
         "Ps[k] in {str, f64} && !(Ps[k] == str)",
         "Ps[k] in {str, f64} && any a in arg_keys(Ps) { Ps[a] == f64 }",
     ] {

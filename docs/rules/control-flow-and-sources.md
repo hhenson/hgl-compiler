@@ -752,6 +752,11 @@ analyser: partial
   checks both arms (#3166).
 - The instance walk checks a nested type-test arm only in passes that reach
   it through the enclosing guards (#3356).
+- A report deferred to a CTRL-16 arm carries and amends a deferred
+  singleton-set comma hint (GEN-8, EXPR-9) when the arm is selected, both in
+  an ordinary body and in an instance, while a skipped arm reports nothing
+  (#5904). Tests: `dependent_packs`
+  (`a_block_inside_a_selected_type_test_arm_is_told_how_to_be_a_set`).
 - Left: a test of a type is a `bool` in a body, and no constant where a
   constant is asked for: a list's size, or the condition of a computed pack
   (#2779).
