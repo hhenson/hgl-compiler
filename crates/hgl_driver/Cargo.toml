@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 shared_child.workspace = true
 tempfile.workspace = true
+walkdir.workspace = true
 
 [target.'cfg(not(unix))'.dependencies]
 same-file = "1.0.6"
@@ -32,7 +33,6 @@ same-file = "1.0.6"
 # `tests/shared_core.rs` includes the test helpers of `hgl_analyser`, which lex.
 hgl_lexer.workspace = true
 hgl_test_paths.workspace = true
-walkdir.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32", features = ["process", "resource", "signal"] }
