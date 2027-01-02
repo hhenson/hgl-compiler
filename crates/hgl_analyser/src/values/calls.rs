@@ -1059,6 +1059,7 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        self.report_type_struct_repeats(&ty);
         let (requirements, defer_pack_members) = self.function_requirements(
             call,
             &arguments,
