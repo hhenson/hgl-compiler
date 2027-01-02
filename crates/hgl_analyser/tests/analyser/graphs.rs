@@ -473,6 +473,7 @@ fn projected_writes_check_nullable_indices_and_reject_result_payloads() {
             "m.hgl:8:19 type/binding.category CTRL-14",
             "m.hgl:10:5 name/binding.immutable GEN-20g",
             "m.hgl:11:5 name/binding.immutable GEN-20g",
+            "m.hgl:11:5 type/type.mismatch ERR-15",
         ],
         "{}",
         checked.report

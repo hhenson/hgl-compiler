@@ -115,14 +115,18 @@ fn graph_instances_propagate_settled_result_sides() {
     assert_eq!(value.ty, instance.locals[3].ty);
 }
 
-/// ERR-4/15, GEN-7/8/19e: a deferred result can project an error
-/// part on success. Both written types must still match in the instance.
+/// ERR-4/15, GEN-7/8/19e: a deferred result connection has no implicit
+/// success read for an error part. Both written types must still match in
+/// the instance.
 #[test]
 fn graph_instances_check_settled_error_parts() {
     for (types, finding) in [
-        ("error, str", ""),
-        ("result<error, error>, str", ""),
-        ("error, bool", "#! type/type.mismatch EXPR-5"),
+        ("error, str", "#! type/type.mismatch ERR-15"),
+        ("result<error, error>, str", "#! type/type.mismatch ERR-15"),
+        (
+            "error, bool",
+            "#! type/type.mismatch ERR-15; type/type.mismatch EXPR-5",
+        ),
         ("result<error, str>, str", "#! type/type.mismatch EXPR-5"),
     ] {
         let source = format!(
