@@ -390,7 +390,7 @@ mod tests {
             }))
         };
         assert_eq!(
-            cycle::<ListRecord<i64>, _>(&mut list, 1, &NullEdit::Null),
+            cycle::<ListRecord<i64>, ListEdit<i64>>(&mut list, 1, &NullEdit::Null),
             "delta<list<i64>?>(), holding null"
         );
         // Growing to 1 empty slot keeps the held null with no tick.
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(In::new(&list, 5).null(), Some(false));
         // Resizing directly from null to zero also publishes a valid empty list.
         let mut zeroed = Stamped::never(Dict::<i64, i64>::default());
-        cycle::<ListRecord<i64>, _>(&mut zeroed, 1, &NullEdit::Null);
+        cycle::<ListRecord<i64>, ListEdit<i64>>(&mut zeroed, 1, &NullEdit::Null);
         assert_eq!(
             cycle::<ListRecord<i64>, _>(&mut zeroed, 2, &resize(0)),
             "delta<list<i64>?>(value: delta<list<i64>>()), holding []"
