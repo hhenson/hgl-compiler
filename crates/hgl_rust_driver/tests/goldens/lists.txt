@@ -1,0 +1,75 @@
+target hgraph
+test demo.lists::passed_on
+eval 9
+cell 0 delta<list<i64>>(updated: {0: 1, 1: 2}, size_modified: 2), holding [1, 2]
+cell 1 delta<list<i64>>(updated: {2: 5}, size_modified: 3), holding [1, 2, 5]
+cell 2 delta<list<i64>>(updated: {0: 7}), holding [7, 2, 5]
+cell 3 delta<list<i64>>(updated: {0: 4}, removed: {1, 2}, size_modified: 1), holding [4]
+ended
+eval 15
+cell 0 delta<list<i64>>(updated: {0: 1, 1: 2, 2: 3}, size_modified: 3), holding [1, 2, 3]
+cell 1 delta<list<i64>>(removed: {2,}, size_modified: 2), holding [1, 2]
+cell 2 delta<list<i64>>(removed: {0, 1}, size_modified: 0), holding []
+ended
+passed
+test demo.lists::read
+eval 40
+cell 0 603
+cell 1 1004
+cell 2 501
+ended
+eval 41
+cell 0 2
+cell 1 3
+cell 2 1
+ended
+eval 42
+cell 0 20
+cell 1 10
+cell 2 -1
+ended
+passed
+test demo.lists::changes
+eval 59
+cell 0 3
+cell 1 null
+cell 2 2
+ended
+eval 60
+cell 0 delta<list<i64>>(updated: {0: 5}, size_modified: 1), holding [5]
+cell 1 delta<list<i64>>(updated: {1: 6}, size_modified: 2), holding [5, 6]
+cell 2 delta<list<i64>>(updated: {0: 7}), holding [7, 6]
+ended
+eval 65
+cell 0 delta<list<i64>>(updated: {0: 1, 1: 2, 2: 3}, size_modified: 3), holding [1, 2, 3]
+cell 1 delta<list<i64>>(removed: {2,}, size_modified: 2), holding [1, 2]
+cell 2 delta<list<i64>>(removed: {0, 1}, size_modified: 0), holding []
+ended
+eval 67
+broke value.index_out_of_range
+passed
+test demo.lists::over_the_whole
+eval 81
+cell 0 delta<list<i64>>(updated: {0: 2, 1: 4}, size_modified: 2), holding [2, 4]
+cell 1 delta<list<i64>>(updated: {0: 6}, removed: {1,}, size_modified: 1), holding [6]
+ended
+eval 82
+cell 0 1
+cell 1 3
+ended
+passed
+test demo.lists::branches
+eval 95
+cell 0 delta<list<i64>>(updated: {0: 1, 1: 2, 2: 3}, size_modified: 3), holding [1, 2, 3]
+cell 1 delta<list<i64>>(updated: {1: 9}), holding [1, 9, 3]
+cell 2 delta<list<i64>>(updated: {0: 7}, removed: {1, 2}, size_modified: 1), holding [7]
+cell 3 delta<list<i64>>(updated: {0: 7, 1: 8}, size_modified: 2), holding [7, 8]
+ended
+eval 101
+cell 1 delta<list<i64>>(updated: {0: 1}, size_modified: 1), holding [1]
+ended
+eval 102
+cell 0 delta<list<i64>>(updated: {0: 1, 1: 2}, size_modified: 2), holding [1, 2]
+cell 1 delta<list<i64>>(updated: {0: 2, 1: 4}), holding [2, 4]
+ended
+passed

@@ -22,6 +22,7 @@ pub(crate) struct Reader {
     pub(crate) inputs: &'static [&'static str],
 }
 
+const CLI_RUST: &str = "hgl_cli-test-hgl_rust";
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
 const RUST: &str = "hgl_rust-lib-hgl_rust";
 
@@ -48,9 +49,29 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
     Reader {
+        program: DRIVER,
+        test: "tests::generated::captures::a_reference_made_in_a_part_is_written",
+        inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
+    },
+    Reader {
         program: RUST,
         test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
         inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/hgl/"],
+    },
+    Reader {
+        program: RUST,
+        test: "tests::whole::the_program_that_prints_once",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/printed_once/"],
+    },
+    Reader {
+        program: RUST,
+        test: "tests::whole::the_program_with_two_enums_of_one_name",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
+    },
+    Reader {
+        program: CLI_RUST,
+        test: "a_test_is_not_run_past_a_limit_of_the_command",
+        inputs: &["crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl"],
     },
 ];
 
@@ -92,6 +113,9 @@ mod tests {
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
         let scalar = "the_golden_is_what_is_written_but_for_its_nodes";
+        let printed_once = "the_program_that_prints_once";
+        let listed_enums = "the_program_with_two_enums_of_one_name";
+        let continuation_limit = "a_test_is_not_run_past_a_limit_of_the_command";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
@@ -101,6 +125,18 @@ mod tests {
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/scalar.hgl\0",
                 &[records, scalar],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.hgl\0",
+                &[records, printed_once],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/listed_enums/m.hgl\0",
+                &[records, listed_enums],
+            ),
+            (
+                b"crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl\0",
+                &[continuation_limit],
             ),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\

@@ -545,8 +545,17 @@ impl<'a> Defaults<'a> {
         {
             return true;
         }
-        if instances.len() < crate::INSTANCES
-            && crate::instance_set::bounded_instance_key(owner, generics, type_packs, &[]).is_some()
+        let limits = &program.limits;
+        // All roots of a view share the search for coverage (GEN-39d.1). The
+        // program's own limit is of what one expression makes.
+        let most = if self.coverage.is_some() {
+            crate::INSTANCES
+        } else {
+            program.most_instances()
+        };
+        if instances.len() < most
+            && crate::instance_set::bounded_instance_key(limits, owner, generics, type_packs, &[])
+                .is_some()
         {
             instances.push((generics.to_vec(), type_packs.to_vec()));
             return true;

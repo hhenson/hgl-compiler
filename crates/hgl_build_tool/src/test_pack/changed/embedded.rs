@@ -3,15 +3,16 @@
 //! The list in [`super::inputs`] holds those that open a program when they run.
 //!
 //! A test reads a program where its body names the file, or names a constant, a function or
-//! a macro of its own file that does. A constant with a visibility, as `pub(crate)`, counts
-//! in the whole crate. Names are compared without their modules, so a test can be found too
-//! many. One that reads through a visible function of another file is not found.
+//! a macro of its own file that does. A constant or function with a visibility, as
+//! `pub(crate)` or `pub(super)`, counts in the whole crate (a visible function of another
+//! file at its calls, so a local of the same name does not match). Names are compared
+//! without their modules, so a test can be found too many.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 use walkdir::WalkDir;
 
@@ -65,15 +66,17 @@ fn in_crate(
         .filter_map(|path| path.file_name()?.to_str())
         .collect();
     let mut shared = BTreeSet::<String>::new();
-    // A constant found in one file can be read in a file that came before it.
+    let mut shared_functions = BTreeSet::<String>::new();
+    // A constant or function found in one file can be read in a file that came before it.
     loop {
-        let known = shared.len();
+        let known = shared.len() + shared_functions.len();
         for (path, text) in texts {
             // Most files name no changed program, and are not parsed.
             let mut words = files
                 .iter()
                 .copied()
-                .chain(shared.iter().map(String::as_str));
+                .chain(shared.iter().map(String::as_str))
+                .chain(shared_functions.iter().map(String::as_str));
             if !words.any(|word| text.contains(word)) {
                 continue;
             }
@@ -86,7 +89,9 @@ fn in_crate(
                 folder: folder.ok_or("a source file without a folder")?,
                 programs,
                 names: shared.clone(),
+                functions: shared_functions.clone(),
                 shared: BTreeSet::new(),
+                shared_functions: BTreeSet::new(),
                 tests: BTreeSet::new(),
             };
             loop {
@@ -100,8 +105,9 @@ fn in_crate(
                 places.insert(path.canonicalize()?, found.tests);
             }
             shared.extend(found.shared);
+            shared_functions.extend(found.shared_functions);
         }
-        if shared.len() == known {
+        if shared.len() + shared_functions.len() == known {
             return Ok(());
         }
     }
@@ -114,8 +120,12 @@ struct Readers<'a> {
     programs: &'a BTreeSet<&'a Path>,
     /// The constants, functions and macros that read one.
     names: BTreeSet<String>,
+    /// Visible helper functions from other files that read one, matched at call sites.
+    functions: BTreeSet<String>,
     /// The constants among them that other files can name.
     shared: BTreeSet<String>,
+    /// The functions among them that other files can call.
+    shared_functions: BTreeSet<String>,
     /// The lines of the names of the tests that read one.
     tests: BTreeSet<usize>,
 }
@@ -162,6 +172,9 @@ impl<'ast> Visit<'ast> for Readers<'_> {
             self.tests.insert(name.span().start().line);
         } else {
             self.names.insert(name.to_string());
+            if !matches!(item.vis, syn::Visibility::Inherited) {
+                self.shared_functions.insert(name.to_string());
+            }
         }
     }
 
@@ -201,6 +214,10 @@ impl Body<'_> {
         self.found |= self.file.names.contains(name);
     }
 
+    fn call_name(&mut self, name: &str) {
+        self.found |= self.file.functions.contains(name);
+    }
+
     /// Read the arguments of the macro `name`.
     fn call(&mut self, name: &str, arguments: TokenStream) {
         self.name(name);
@@ -236,6 +253,13 @@ impl Body<'_> {
                         tokens.next();
                     } else {
                         self.name(&name);
+                        if matches!(
+                            tokens.peek(),
+                            Some(TokenTree::Group(group))
+                                if group.delimiter() == Delimiter::Parenthesis
+                        ) {
+                            self.call_name(&name);
+                        }
                     }
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
@@ -245,6 +269,19 @@ impl Body<'_> {
 }
 
 impl<'ast> Visit<'ast> for Body<'_> {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let mut callee = call.func.as_ref();
+        while let syn::Expr::Paren(paren) = callee {
+            callee = paren.expr.as_ref();
+        }
+        if let syn::Expr::Path(path) = callee
+            && let Some(last) = path.path.segments.last()
+        {
+            self.call_name(&last.ident.to_string());
+        }
+        visit::visit_expr_call(self, call);
+    }
+
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         if let Some(last) = path.path.segments.last() {
             self.name(&last.ident.to_string());
@@ -319,6 +356,12 @@ mod tests {
                 "crates/hgl_lower/tests/lower/services/plans.rs",
                 "the_plan_of_desk",
             ),
+            // By a visible helper function of another file.
+            (
+                "crates/hgl_cli/tests/hgraph/part_equality/comparisons.hgl",
+                "crates/hgl_cli/tests/hgraph/part_equality.rs",
+                "a_field_loop_reports_each_distinct_part_at_one_site",
+            ),
         ] {
             let found = readers(&source, format!("{program}\0").as_bytes())?;
             let found = names(&source, &found, file)?;
@@ -339,16 +382,20 @@ mod tests {
         let source = root.path().canonicalize()?;
         let folder = source.join("crates/sample/tests");
         fs::create_dir_all(&folder)?;
-        // `a.rs` is read before the file that has its constant, or after it.
+        // `a.rs` is read before the file that has its constant or helper, or after it.
         fs::write(
             folder.join("a.rs"),
             "#[test]\nfn by_a_shared_constant() { f(b::SHARED) }\n\
+             #[test]\nfn by_a_shared_function() { f(b::source()) }\n\
+             #[test]\nfn by_a_shared_function_in_a_macro() { assert!(!b::source().is_empty()) }\n\
+             #[test]\nfn of_a_local_of_that_name() { let source = 1; f(source) }\n\
              #[test]\nfn of_another() { f(OTHER) }\n",
         )?;
         fs::write(
             folder.join("b.rs"),
             r#"
 pub(crate) const SHARED: (&str, &str) = ("m", include_str!("../in/m.hgl"));
+pub(super) fn source() -> &'static str { include_str!("../in/m.hgl") }
 const OTHER: &str = include_str!("m.hgl");
 fn text() -> &'static str { hgl_test_paths::fixture!("crates/sample/in/m.hgl") }
 macro_rules! given { () => { include_str!("../in/m.hgl") }; }
@@ -368,7 +415,14 @@ fn of_none() { f(OTHER) }
         )?;
         let found = readers(&source, b"crates/sample/in/m.hgl\0")?;
         let of = |file| names(&source, &found, file);
-        assert_eq!(of("crates/sample/tests/a.rs")?, ["by_a_shared_constant"]);
+        assert_eq!(
+            of("crates/sample/tests/a.rs")?,
+            [
+                "by_a_shared_constant",
+                "by_a_shared_function",
+                "by_a_shared_function_in_a_macro",
+            ]
+        );
         assert_eq!(
             of("crates/sample/tests/b.rs")?,
             ["by_itself", "in_a_macro", "by_a_function", "by_a_macro"]

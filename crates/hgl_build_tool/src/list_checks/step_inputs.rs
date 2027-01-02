@@ -224,18 +224,63 @@ fn file_of_test(tree: &Tree, program: &str, test: &str) -> Option<String> {
     };
     let (module, name) = test.rsplit_once("::").unwrap_or(("", test));
     let module: Vec<_> = module.split("::").filter(|part| !part.is_empty()).collect();
-    // A module written out in its parent's file has no file of its own.
+    // A module written out in its parent's file has no file of its own: follow the
+    // remaining segments through its inline `mod` items.
     let files = known_modules(&tree.0, &tree.0.join(root)).files;
-    let (file, _) = files
-        .iter()
-        .filter(|(_, found)| {
-            let path: Vec<_> = found.path.iter().map(String::as_str).collect();
-            module.starts_with(&path)
-        })
-        .max_by_key(|(_, found)| found.path.len())?;
-    let file = file.strip_prefix(&tree.0).unwrap().to_str().unwrap();
-    let plain = Regex::new(&format!(r"(?m)^ *#\[test\]\r?\n *fn {name}\(\)")).unwrap();
-    plain.is_match(&tree.text(file)).then(|| file.to_owned())
+    files.iter().find_map(|(path, found)| {
+        let prefix: Vec<_> = found.path.iter().map(String::as_str).collect();
+        let tail = module.strip_prefix(prefix.as_slice())?;
+        let file = path.strip_prefix(&tree.0).unwrap().to_str().unwrap();
+        let syntax = syn::parse_file(&tree.text(file)).ok()?;
+        has_plain_test(&syntax.items, tail, name).then(|| file.to_owned())
+    })
+}
+
+/// Whether `items` holds a plain `#[test]` function at inline module path `tail` with `name`.
+fn has_plain_test(items: &[syn::Item], tail: &[&str], name: &str) -> bool {
+    match tail.split_first() {
+        Some((first, rest)) => items.iter().any(|item| {
+            matches!(
+                item,
+                syn::Item::Mod(module)
+                    if module.ident == first
+                        && module
+                            .content
+                            .as_ref()
+                            .is_some_and(|(_, inner)| has_plain_test(inner, rest, name))
+            )
+        }),
+        None => items.iter().any(|item| {
+            matches!(
+                item,
+                syn::Item::Fn(function)
+                    if function.sig.ident == name && is_plain_test(&function.attrs)
+            )
+        }),
+    }
+}
+
+/// Whether `attrs` marks a test that runs without `--include-ignored`.
+fn is_plain_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("test"))
+        && !attrs.iter().any(|attr| meta_ignores(&attr.meta))
+}
+
+/// Whether `meta` is `ignore` or a `cfg_attr` whose attributes include one.
+fn meta_ignores(meta: &syn::Meta) -> bool {
+    if meta.path().is_ident("ignore") {
+        return true;
+    }
+    if meta.path().is_ident("cfg_attr")
+        && let syn::Meta::List(list) = meta
+        && let Ok(args) = list.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        )
+    {
+        // The first entry of `cfg_attr` is its predicate; the rest are attributes.
+        return args.iter().skip(1).any(meta_ignores);
+    }
+    false
 }
 
 /// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
@@ -258,7 +303,8 @@ fn the_changed_tests_start_for_each_program_they_read() {
             inputs.extend(files);
         }
     }
-    let embeds = Regex::new(r#"\b(include_str|fixture)!\(\s*"([^"]+\.hgl)""#).unwrap();
+    let embeds =
+        Regex::new(r#"\b(include_str|include_bytes|fixture)!\(\s*"([^"]+\.hgl)""#).unwrap();
     for file in tree.files("crates") {
         if !file.ends_with(".rs") {
             continue;
@@ -285,12 +331,21 @@ fn the_changed_tests_start_for_each_program_they_read() {
 #[test]
 fn a_reader_is_found_in_each_kind_of_program() {
     let tree = Tree::repository();
-    let (rust, lower) = ("hgl_rust-lib-hgl_rust", "hgl_lower-test-lower");
+    let (rust, lower, tool) = (
+        "hgl_rust-lib-hgl_rust",
+        "hgl_lower-test-lower",
+        "hgl_build_tool-bin-hgl_build_tool",
+    );
     for (program, test, file) in [
         (
             rust,
             "tests::the_golden_is_what_is_written_but_for_its_nodes",
             Some("crates/hgl_rust/src/tests/mod.rs"),
+        ),
+        (
+            rust,
+            "tests::renamed::the_golden_is_what_is_written_but_for_its_nodes",
+            None,
         ),
         (
             rust,
@@ -304,8 +359,28 @@ fn a_reader_is_found_in_each_kind_of_program() {
         ),
         (lower, "services::renamed::the_plan_of_wire", None),
         (
+            "hgl_cli-test-hgl_rust",
+            "a_test_is_not_run_past_a_limit_of_the_command",
+            Some("crates/hgl_cli/tests/hgl_rust.rs"),
+        ),
+        (
+            tool,
+            "test_pack::changed::inputs::tests::a_changed_program_names_the_tests_that_read_it",
+            Some("crates/hgl_build_tool/src/test_pack/changed/inputs.rs"),
+        ),
+        (
+            tool,
+            "test_pack::changed::inputs::other::a_changed_program_names_the_tests_that_read_it",
+            None,
+        ),
+        (
             "hgl_rust_driver-lib-hgl_rust_driver",
             "tests::generated::record_fixtures_match_hgraph",
+            None,
+        ),
+        (
+            "hgl_cli-test-documents",
+            "hgl_test_accepts_the_sources_of_every_document",
             None,
         ),
     ] {
@@ -315,6 +390,34 @@ fn a_reader_is_found_in_each_kind_of_program() {
             "{test}"
         );
     }
+
+    let sample = syn::parse_file(
+        r#"
+        #[test]
+        #[should_panic]
+        fn panicking() {}
+
+        #[ignore = "slow"]
+        #[test]
+        fn ignored_above() {}
+
+        #[cfg_attr(not(feature = "nightly"), ignore = "nightly")]
+        #[test]
+        fn cfg_ignored_above() {}
+
+        mod inner {
+            #[test]
+            fn nested() {}
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(has_plain_test(&sample.items, &[], "panicking"));
+    assert!(!has_plain_test(&sample.items, &[], "ignored_above"));
+    assert!(!has_plain_test(&sample.items, &[], "cfg_ignored_above"));
+    assert!(has_plain_test(&sample.items, &["inner"], "nested"));
+    assert!(!has_plain_test(&sample.items, &["other"], "nested"));
+    assert!(!has_plain_test(&sample.items, &[], "nested"));
 }
 
 #[test]

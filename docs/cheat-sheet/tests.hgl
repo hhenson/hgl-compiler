@@ -81,6 +81,20 @@ lots(items_in_order)
 const fn lots(items: i64) -> i64 => items // 2
 
 /**
+Names the candidate that a call selects.
+
+Examples:
+    ~~~hgl
+    assert matched(1, "tea") == "first"
+    ~~~
+*/
+operator matched<A, B>(a: A, b: B) -> str
+impl const fn matched<T>(a: i64, b: T) -> str => "first"
+# TST-24: this candidate is checked beside the example, and does not fit its call.
+# expect-error(type, "type.mismatch")
+impl const fn matched<T>(a: T, b: i64) -> str => 2
+
+/**
 The calculation proceeds as
 follows:
 
@@ -119,6 +133,16 @@ test omitted_argument {
     assert filled(3, 5) == 15
     # UNIT-13: a module constant is no part of what the test calls.
     assert TEA_LOT == 100
+}
+
+operator graded<T>(item: T) -> i64
+impl const fn graded<const mode: i64 = 3>(item: i64) -> i64 => mode
+
+test option_kind {
+    # GEN-6, TST-24: `mode` is a generic value parameter in the candidate above.
+    # expect-error(operator, "impl.option_kind")
+    impl const fn graded{mode: i64 = 4}(item: str) -> i64 => mode
+    assert true
 }
 
 test private_type {
@@ -252,6 +276,10 @@ test within_a_tolerance {
     assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
     assert eval third(value: [1.0]) !={rel: 0.001} [0.33]
     assert raises("numeric.invalid_tolerance") { assert eval third(value: []) =={abs: -1.0} [] }
+    # TST-4: the comparison is a `bool`, which a `let` can bind.
+    let seen = eval third(value: [1.0])
+    let close = seen =={abs: 0.01} [0.33]
+    assert close && seen != [0.33]
 }
 
 # TST-4, CTRL-10: each branch gives a recorded trace.
