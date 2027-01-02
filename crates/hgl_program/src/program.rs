@@ -17,7 +17,7 @@ use crate::instance_set::InstanceSet;
 use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
+    Argument, CallArguments, ConstantValue, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
@@ -366,6 +366,11 @@ pub struct Program {
     pub graph_sources: HashMap<OwnerId, crate::program_tables::ReadSources>,
     /// TYPE-18: sources of deferred constants and the queries they contain.
     pub(crate) query_sources: Table<HashMap<Location, Site>>,
+    /// GEN-2d.8: what the default of a struct's generic parameter comes to where
+    /// the struct is named bare, with the other arguments in it and the struct's
+    /// owner, by where the parameter is declared
+    /// ([`Program::keep_bare_default`]).
+    pub(crate) bare_defaults: Table<HashMap<Location, (OwnerId, ConstantValue)>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
@@ -671,6 +676,20 @@ impl Program {
         let mut sources = self.query_sources.borrow_mut();
         let saved = sources.entry(at).or_insert(site);
         debug_assert_eq!(*saved, site);
+    }
+
+    /// GEN-2d.8, TST-1: keeps `value`, the default of the parameter declared at
+    /// `at` of the struct `owner`, until the constants it compares can be read.
+    /// Its type holds `at` alone, as a deferred query does. A bare struct is
+    /// given no argument, so the value is one for every use.
+    pub fn keep_bare_default(&self, at: Location, owner: OwnerId, value: ConstantValue) {
+        self.note_entry(|program| &program.bare_defaults, &at);
+        self.bare_defaults.borrow_mut().insert(at, (owner, value));
+    }
+
+    /// The default kept for the parameter at `at`, with the struct's owner.
+    pub fn bare_default(&self, at: Location) -> Option<(OwnerId, ConstantValue)> {
+        self.bare_defaults.borrow().get(&at).cloned()
     }
 
     /// The retained site of a deferred value (TYPE-18).
@@ -1252,6 +1271,7 @@ const _: fn(&Program, &Module) = |program, module| {
         // where a declaration is read and where a body is typed.
         modules: _,
         query_sources: _,
+        bare_defaults: _,
         // The typing.
         journal: _,
         dispatch_tables: _,

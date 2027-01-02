@@ -1198,7 +1198,7 @@ fn take_public_defaults(
                 // Reserve the failure until we know which defaults are required.
                 Argument::Constant(unsaid())
             } else {
-                defaulted_argument(typer, read.constant, index, &own, found)?
+                defaulted_argument(typer, operator, read.constant, index, &own, found)?
             };
             taken.push(index);
             Some(value)
