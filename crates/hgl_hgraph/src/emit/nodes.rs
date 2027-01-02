@@ -1877,7 +1877,14 @@ impl Emitter<'_> {
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
         let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_hgraph_plan::references::node_split_ref_params(signature, body)
+            // Not `again.observed`, which a reader variant narrows: a caller asks for the
+            // helper by the declared signature.
+            let observed = hgl_lower::nodes::observed_inputs(signature, body);
+            hgl_hgraph_plan::references::node_split_ref_params(
+                signature,
+                &observed,
+                again.designates,
+            )
         } else {
             std::collections::BTreeSet::new()
         };

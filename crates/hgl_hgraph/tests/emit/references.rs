@@ -289,8 +289,8 @@ fn wide_reference_selector_keeps_field_slots() {
     source.push_str("return input.f0\n}\n}\n");
     CANDIDATE_WALKS.set(0);
     let unit = super::module(&source);
-    // FN-16: lowering walks the body once, and the inputs, the wiring and
-    // each return take what it found. Rebuilding at each return used to add
+    // FN-16: lowering walks the body once, and the inputs, the wiring with its
+    // split of routes and each return take what it found. Rebuilding at each return used to add
     // another 200 walks of the same body.
     assert_eq!(CANDIDATE_WALKS.get(), 1);
     let mut lines = unit.lines().map(str::trim);

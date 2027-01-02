@@ -47,7 +47,8 @@ pub enum Path<S = ()> {
 
 #[cfg(feature = "test_hooks")]
 thread_local! {
-    /// FN-16: body walks to collect follower candidates on this test thread.
+    /// FN-16: walks of a body for its designations on this test thread, whoever asks
+    /// ([`designations`]).
     pub static CANDIDATE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -59,8 +60,6 @@ pub(crate) fn candidates(signature: &Signature, body: &Body) -> Vec<Designation>
     if !signature.reference {
         return Vec::new();
     }
-    #[cfg(feature = "test_hooks")]
-    CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
     let mut seen = std::collections::HashSet::new();
     let mut unique = Vec::new();
     for (local, how, at) in designations(&body.locals, Some(signature), &body.statements) {
