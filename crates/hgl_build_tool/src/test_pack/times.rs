@@ -71,6 +71,10 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 static BANNER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^running ([0-9]+) tests?$").unwrap());
 
+/// The same for a harness inside a test, which can begin behind other output.
+static INNER_BANNER: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new(r"running ([0-9]+) tests?$").unwrap());
+
 /// What libtest writes to standard error, with no end of line, before all else.
 pub(super) const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
 
@@ -474,6 +478,44 @@ struct Heading<'a> {
     at: u64,
     /// The test whose output is the first under it, if libtest's file has it.
     first: Option<&'a str>,
+    /// Whether a harness inside a test printed it, by [`InnerHarnesses`].
+    inner: bool,
+}
+
+/// The harnesses that began and have no summary yet: of each how many tests it
+/// runs, and how many headings came before it. The first is the program's own.
+#[derive(Default)]
+struct InnerHarnesses(Vec<(usize, usize)>);
+
+impl InnerHarnesses {
+    /// A line with text, after `headings`. `before` has the counts of the line
+    /// with text before it, if that is a summary. The last summary of a whole
+    /// program is its own, and no such line follows it.
+    fn line(&mut self, text: &[u8], before: Option<[usize; 3]>, headings: &mut [Heading]) {
+        // A harness that died has no summary. So the one that ended is the last
+        // with as many tests, and those that began after it died. One with a
+        // failed test has printed two headings: of the output and of the list.
+        // A harness that died inside that output began after the first of them.
+        if let Some(counts @ [_, failed, _]) = before
+            && let ran = counts.iter().sum::<usize>()
+            && let own = if failed == 0 { 0 } else { 2 }
+            && let Some(at) = self
+                .0
+                .iter()
+                .rposition(|&(tests, earlier)| tests == ran && headings.len() >= earlier + own)
+            && at > 0
+        {
+            for heading in &mut headings[self.0[at].1..] {
+                heading.inner = true;
+            }
+            self.0.truncate(at);
+        }
+        if let Some(found) = INNER_BANNER.captures(text)
+            && let Some(tests) = str::from_utf8(&found[1]).ok().and_then(|n| n.parse().ok())
+        {
+            self.0.push((tests, headings.len()));
+        }
+    }
 }
 
 impl<'a> Places<'a> {
@@ -494,6 +536,7 @@ impl<'a> Places<'a> {
         for test in entries {
             own.left.entry(&test.name).or_default().push(&test.time);
         }
+        let mut inner = InnerHarnesses::default();
         let mut begin = 0;
         let mut after_empty = false;
         // The lines since the last heading.
@@ -502,10 +545,14 @@ impl<'a> Places<'a> {
         while log.read_until(b'\n', &mut line)? != 0 {
             let text = line.strip_suffix(b"\n").unwrap_or(&line);
             places.warned |= begin == 0 && text.starts_with(DEPRECATED);
+            if !text.is_empty() {
+                inner.line(text, places.summary, &mut places.outputs);
+            }
             if after_empty && matches!(text, b"failures:" | b"successes:") {
                 places.outputs.push(Heading {
                     at: begin,
                     first: None,
+                    inner: false,
                 });
                 places.listed.clear();
                 under = 0;
@@ -599,7 +646,8 @@ impl<'a> Places<'a> {
     /// Where the output of tests at the end of the transcript begins, if it has
     /// any. A failed test can have printed the log of another harness. So it is
     /// the first heading after a place for each test in turn. A harness inside a
-    /// test can print a heading before the result of that test. So where the
+    /// test can print a heading before the result of that test. Where it has its
+    /// summary too, the heading is known as an inner one. Where it died and the
     /// failed tests are known, the heading has the output of one of them, or else
     /// is the last one, with their list.
     fn output(&self, entries: &[Timed]) -> Option<u64> {
@@ -611,7 +659,8 @@ impl<'a> Places<'a> {
                 at = time;
             }
         }
-        let mut later = self.outputs.iter().filter(|heading| heading.at >= at);
+        let outer = self.outputs.iter().filter(|heading| !heading.inner);
+        let mut later = outer.filter(|heading| heading.at >= at);
         let Some(failed) = &self.failed else {
             return later.next().map(|heading| heading.at);
         };
@@ -1199,22 +1248,24 @@ test result: FAILED. 1 passed; 1 failed; finished in 3.00s
     /// look like an entry, and the last one can begin with `ok`.
     #[test]
     fn a_failure_message_does_not_hide_a_later_outer_result() {
-        let log = |inside: &str, x: &str, same: &str| {
+        let log = |[inner, inside, said]: [&str; 3], x: &str, same: &str| {
+            let passed = inside.matches("test ").count();
+            let tests = passed + 1;
             format!(
                 "running 2 tests
 test x - should panic ... FAILED{x}
-test same ... running 2 tests
-{inside}test inner ... FAILED <6.000s>
+test same ... running {tests} tests
+{inside}test {inner} ... FAILED <6.000s>
 
 failures:
 
----- inner stdout ----
-said
+---- {inner} stdout ----
+{said}
 
 failures:
-    inner
+    {inner}
 
-test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
+test result: FAILED. {passed} passed; 1 failed; 0 ignored; finished in 6.00s
 
 ok{same}
 
@@ -1239,11 +1290,23 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
                 "failed: panic did not contain expected string\n{message} x <0.002s>\n\
                  ok same <6.000s>\n"
             );
-            for inside in ["", "test other ... ok <6.000s>\n"] {
-                let timed = log(inside, " <0.002s>", " <6.000s>");
-                let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
-                assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
-                assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
+            let other = "test other ... ok <6.000s>\n";
+            // A harness of its own in the inner one, that died with no summary.
+            let died = "test other ... running 7 tests\nok <6.000s>\n";
+            // The inner failed test can have the name of the outer one (#5943).
+            // Its output can have the first line of a harness with as many tests.
+            let said = ["said", "running 1 test", "running 2 tests"];
+            for (inner, said) in ["inner", "x"]
+                .into_iter()
+                .flat_map(|n| said.map(|s| (n, s)))
+            {
+                for inside in ["", other, died] {
+                    let inside = [inner, inside, said];
+                    let timed = log(inside, " <0.002s>", " <6.000s>");
+                    let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
+                    assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
+                    assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
+                }
             }
         }
     }
