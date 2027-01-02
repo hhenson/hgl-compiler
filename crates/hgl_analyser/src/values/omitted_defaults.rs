@@ -203,7 +203,7 @@ struct DefaultUse {
     owner: (usize, usize),
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
-    /// The tests' view it is read in (TST-1).
+    /// The tests' view that a test's own default is read in (TST-1).
     tests: Option<crate::TestCandidateScope>,
     expected: Type,
 }
@@ -477,8 +477,9 @@ fn check_declared_defaults<'a>(
             continue;
         };
         // TST-1: a default that names no generic parameter is judged where it
-        // is written, and again with the candidates of the tests that use it.
-        if !default.depends_on_generics(&parameter.ty, &own) && given.tests_view(default).is_none()
+        // is written, and one of a test's own function again in its view.
+        if !default.depends_on_generics(&parameter.ty, &own)
+            && given.tests_view(program, owner, default).is_none()
             || supplied(slot)
             || parameter.configuration
                 && program
@@ -983,7 +984,7 @@ impl<'a> Defaults<'a> {
             type_packs,
             ..
         } = given;
-        let tests = given.tests_view(default);
+        let tests = given.tests_view(program, owner, default);
         let pack_condition = default.needs_pack_specialization();
         if self.pack_conditions_only && !pack_condition {
             return;
@@ -1032,7 +1033,13 @@ impl<'a> Defaults<'a> {
         {
             return;
         }
-        let callee = (owner, given.test_candidates);
+        let unit = &program.modules[owner.0];
+        let declared = &unit.declarations[owner.1];
+        let view = given.test_candidates;
+        let callee = (
+            owner,
+            crate::TestCandidateScope::of_writer(program, view, unit, declared),
+        );
         let given = (generics, type_packs);
         let mut applied = Vec::new();
         let mut faults = Diagnostics::new();

@@ -706,3 +706,189 @@ fn an_example_with_a_manifest_uses_it_for_selected_cases() {
     );
     rejects(&problems, "it has no header: `hgl prepare` writes one");
 }
+
+/// LIB-12, #5992: an example with a manifest runs as its project. The target
+/// then refuses this native for where it is declared, and not for want of a
+/// manifest. It does so before a build, so that the test needs no SDK.
+#[test]
+fn an_example_with_a_manifest_runs_as_its_project() {
+    let root = scratch("project-example");
+    write(
+        &root,
+        "hgl.toml",
+        "source = [\"src\"]\ntests = [\"cases\"]\n",
+    );
+    write(&root, "src/plain.hgl", "module demo.plain\n");
+    let file = "cases/more.hgl";
+    write(
+        &root,
+        file,
+        "module demo.more\nnative const fn one() -> i64\ntest its_own { assert one() == 1 }\n",
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("project-example-run"),
+        &cases,
+    );
+    rejects(&problems, "`demo.more::its_own`: it is to pass");
+    rejects(&problems, "declared under the manifest's `tests`");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+}
+
+/// SDOC-9, TST-14, LIB-12, #5992: name discovery resolves the manifest's roots
+/// rather than the whole copied directory, so an excluded directory cannot
+/// shift a documentation example's occurrence suffix.
+#[test]
+fn a_manifest_example_ignores_excluded_directories_when_naming_examples() {
+    let root = scratch("excluded-dir-example");
+    write(&root, "hgl.toml", "source = [\"src\"]\n");
+    write(
+        &root,
+        "archived/extra.hgl",
+        concat!(
+            "module demo.more part archived\n",
+            "/**\n",
+            "Archived overload.\n",
+            "\n",
+            "Examples:\n",
+            "    ```hgl\n",
+            "    assert demo(1) == 1\n",
+            "    ```\n",
+            "*/\n",
+            "const fn demo(x: i64) -> i64 => x\n",
+        ),
+    );
+    let file = "src/active.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module demo.more part current\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "/**\n",
+            "Active overload.\n",
+            "\n",
+            "Examples:\n",
+            "    ```hgl\n",
+            "    assert demo() == \"\"\n",
+            "    ```\n",
+            "*/\n",
+            "const fn demo() -> str => outline<Row>()\n",
+        ),
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("excluded-dir-example-run"),
+        &cases,
+    );
+    rejects(&problems, "`demo.more::demo#example-1`: it is to pass");
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+    assert!(!problems[0].contains("demo~2#example-1"), "{problems:?}");
+}
+
+/// LIB-6, #5992: name discovery shares project root validation with execution,
+/// so a manifest whose `source` names a file is refused during discovery too.
+#[test]
+fn a_manifest_with_a_file_source_root_is_refused() {
+    let root = scratch("file-source-root");
+    write(&root, "hgl.toml", "source = [\"src/m.hgl\"]\n");
+    let file = "src/m.hgl";
+    write(
+        &root,
+        file,
+        "module demo.file_root\ntest ok { assert true }\n",
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("file-source-root-run"),
+        &cases,
+    );
+    rejects(&problems, "the copied sources could not be read");
+}
+
+/// TST-14, #5992: name discovery matches cases even when the scratch directory
+/// is reached through a symlinked parent.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_scratch_directory_matches_discovered_cases() {
+    let root = scratch("symlink-example");
+    write(&root, "hgl.toml", "source = [\"src\"]\n");
+    let file = "src/m.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module demo.symlink\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "test checks { assert outline<Row>() == \"\" }\n",
+        ),
+    );
+    let cases = written(&root.join(file), file);
+    assert_eq!(cases.len(), 1);
+    let host = scratch("symlink-example-host");
+    let real = host.join("real");
+    let link = host.join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let problems = run_cases(&Checked::example(&root), &link.join("run"), &cases);
+    rejects(&problems, "`demo.symlink::checks`: it is to pass");
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+    assert!(!problems[0].contains("did not run"), "{problems:?}");
+
+    let plain = scratch("symlink-plain");
+    let refused = read_text(&cheat_sheet().sources.join("not_yet_run.hgl"));
+    let (source, _) = refused.split_once("# EXPR-17").expect("the first test");
+    let source = source.replace("module sheet.", "module examples.");
+    write(&plain, "sub/venue.hgl", &source);
+    let plain_cases = written(&plain.join("sub/venue.hgl"), "sub/venue.hgl");
+    assert_eq!(plain_cases.len(), 1);
+    let plain_problems = run_cases(&Checked::example(&plain), &link.join("plain"), &plain_cases);
+    rejects(
+        &plain_problems,
+        "`examples.not_yet_run::values_of_a_dictionary`: it is to pass",
+    );
+    assert!(
+        !plain_problems[0].contains("did not run"),
+        "{plain_problems:?}"
+    );
+}
+
+/// TST-14, #5992: to find the name of a test checks no rejection case.
+#[test]
+fn a_tests_name_is_found_without_a_check() {
+    let root = scratch("names-alone");
+    let file = "lots.hgl";
+    write(
+        &root,
+        file,
+        concat!(
+            "module m\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => true\n",
+            "test beside { assert true }\n",
+        ),
+    );
+    let mut cases = written(&root.join(file), file);
+    cases.retain(|case| case.kind == CaseKind::Executable);
+    assert_eq!(cases.len(), 1);
+    // No test is there, so that what the search for the name printed is shown.
+    cases[0].place.line += 1;
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("names-alone-run"),
+        &cases,
+    );
+    rejects(&problems, "the sources list no such test");
+    assert!(!problems[0].contains("rejection"), "{problems:?}");
+}

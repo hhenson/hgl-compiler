@@ -756,7 +756,7 @@ pub(super) fn read_out(
             ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
-        ConstantValue::Compared(of) => return part(of).compared_operand(),
+        ConstantValue::Compared(of, tests) => return part(of).compared_operand(*tests),
         ConstantValue::Boxed(ty, of, lifted) => {
             return super::box_value(ty.clone(), part(of), *lifted);
         }
@@ -847,13 +847,22 @@ fn compare(
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let written = operands;
+    // TST-1: the module whose test wrote the comparison, where the mark says it.
+    let marked = match operands {
+        [
+            ConstantValue::Compared(_, tests),
+            ConstantValue::Compared(..),
+        ] => Some(*tests),
+        _ => None,
+    };
     // GEN-7, OPS-2: an instance can give two operands that were held as scalars
     // ([`ConstantValue::compared_operand`]), with no type of their own, a
     // collection, which has parts.
     let operands = match operands {
         [
-            ConstantValue::Compared(left),
-            ConstantValue::Compared(right),
+            ConstantValue::Compared(left, _),
+            ConstantValue::Compared(right, _),
         ] if equality && collection(left) && collection(right) => {
             if constants.defer_comparisons || symbolic(left) || symbolic(right) {
                 return None;
@@ -884,15 +893,10 @@ fn compare(
         return None;
     }
     // TST-1: in a type, the declaration that wrote the comparison selects.
-    if constants.by_origin
-        && let Some((_, _, tests)) = super::held_operand(plain[0])
+    if let Some(tests) = marked.or_else(|| super::held_operand(plain[0]).map(|(_, _, of)| of))
+        && let Some(apart) = of_writer(tests, program, constants)
     {
-        let view = tests
-            .and_then(|module| program.modules.get(module))
-            .and_then(|module| crate::TestCandidateScope::of(program, module, true));
-        if let Some(apart) = constants.apart_in(view) {
-            return compare(operator, plain, program, &apart, select);
-        }
+        return compare(operator, written, program, &apart, select);
     }
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
@@ -907,7 +911,7 @@ fn compare(
         && super::of_parameter(of_left)
         && super::of_parameter(of_right)
     {
-        let marked = operands.map(|operand| operand.clone().compared_operand());
+        let marked = operands.map(|operand| operand.clone().compared_operand(None));
         let whole = compare(
             operator,
             [&marked[0], &marked[1]],
@@ -1014,6 +1018,19 @@ fn answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
     }
 }
 
+/// TST-1: what selects for a comparison in a type, which the declaration that
+/// wrote it decides: a test of the module at `tests`, or else a module. `None`
+/// where `constants` does so itself, and where no type is settled.
+fn of_writer(tests: Option<usize>, program: &Program, constants: &Constants) -> Option<Constants> {
+    if !constants.by_origin {
+        return None;
+    }
+    let view = tests
+        .and_then(|module| program.modules.get(module))
+        .and_then(|module| crate::TestCandidateScope::of(program, module, true));
+    constants.apart_in(view)
+}
+
 /// GEN-5, OPS-12: what the comparison `held` of two scalars, of two members
 /// of an enum, or of two collections (OPS-2) comes to by the candidate
 /// selected in the view of `constants`. `None` for any other value, and where
@@ -1027,6 +1044,9 @@ fn compare_scalars(
     let (operator, left, right) = held.scoped_comparison()?;
     if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
         return None;
+    }
+    if let Some(apart) = of_writer(held.compared_in_tests(), program, constants) {
+        return compare_scalars(held, program, &apart, select);
     }
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     let positional = equality
@@ -1132,7 +1152,7 @@ fn equal_positions(
             return Some(super::combined(equality, pair[0], pair[1]));
         }
         let part = compare(equality, pair, program, constants, select).or_else(|| {
-            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
+            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand(None)));
             let held = V::Binary(equality, left, right);
             compare_scalars(&held, program, constants, select)
         })?;
@@ -3246,7 +3266,7 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
         ConstantValue::Field(base, _, _)
         | ConstantValue::Boxed(_, base, _)
         | ConstantValue::BoxRead(_, base)
-        | ConstantValue::Compared(base)
+        | ConstantValue::Compared(base, _)
         | ConstantValue::Unary(_, base)
         | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
         ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
