@@ -1916,36 +1916,58 @@ const fn calls() -> i64 => flag<(KEY == KEY)>().value
     assert!(!checked.report.contains("panicked"), "{}", checked.report);
 }
 
-/// GEN-3, OPS-12: a `!=` in a `requires` is the complement of `==` by core's `ne_`
-/// alone. One that the program declares has no value here, so the guard that
-/// selects it is not taken to hold (#5926).
-#[test]
-fn a_requirement_asks_the_declared_ne() {
+/// Shared `ne_` matrix for a collection type: checks `a != b` (literals and
+/// named constants), `<one_in_guard> != a`, `a != a`, and `a == b` without a
+/// candidate, with an unrelated `ne_`, and with a matching `ne_` (#5926).
+fn assert_declared_ne_guards(
+    collection: &str,
+    other_collection: &str,
+    one: &str,
+    two: &str,
+    one_in_guard: &str,
+) {
     let unmet = &["constraint/requires.unmet"][..];
-    let declarations = r#"
-const ONE: list<i64> = [1]
-const TWO: list<i64> = [2]
-const fn apart<const a: list<i64>, const b: list<i64>>() -> i64 requires a != b => 1
-const fn from_one<const a: list<i64>>() -> i64 requires [1] != a => 1
-const fn same<const a: list<i64>, const b: list<i64>>() -> i64 requires a == b => 1
-"#;
-    let of_lists = "impl const fn ne_(lhs: list<i64>, rhs: list<i64>) -> bool => false\n";
-    let of_others = "impl const fn ne_(lhs: list<str>, rhs: list<str>) -> bool => false\n";
+    let declarations = format!(
+        r#"
+const ONE: {collection} = {one}
+const TWO: {collection} = {two}
+const fn apart<const a: {collection}, const b: {collection}>() -> i64 requires a != b => 1
+const fn from_one<const a: {collection}>() -> i64 requires {one_in_guard} != a => 1
+const fn same<const a: {collection}, const b: {collection}>() -> i64 requires a == b => 1
+"#
+    );
+    let matching =
+        format!("impl const fn ne_(lhs: {collection}, rhs: {collection}) -> bool => false\n");
+    let unrelated = format!(
+        "impl const fn ne_(lhs: {other_collection}, rhs: {other_collection}) -> bool => false\n"
+    );
     for (call, by_core, declared) in [
-        ("apart<[1], [2]>()", &NONE[..], unmet),
-        ("apart<ONE, TWO>()", &NONE[..], unmet),
-        ("from_one<[2]>()", &NONE[..], unmet),
-        ("apart<[1], [1]>()", unmet, unmet),
+        (format!("apart<{one}, {two}>()"), &NONE[..], unmet),
+        ("apart<ONE, TWO>()".to_string(), &NONE[..], unmet),
+        (format!("from_one<{two}>()"), &NONE[..], unmet),
+        (format!("apart<{one}, {one}>()"), unmet, unmet),
         // `==` selects no `ne_`.
-        ("same<[1], [1]>()", &NONE[..], &NONE[..]),
-        ("same<[1], [2]>()", unmet, unmet),
+        (format!("same<{one}, {one}>()"), &NONE[..], &NONE[..]),
+        (format!("same<{one}, {two}>()"), unmet, unmet),
     ] {
-        for (candidate, expected) in [("", by_core), (of_others, by_core), (of_lists, declared)] {
+        for (candidate, expected) in [
+            ("", by_core),
+            (unrelated.as_str(), by_core),
+            (matching.as_str(), declared),
+        ] {
             let text =
                 format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
             assert_eq!(codes(&text), expected, "{text}");
         }
     }
+}
+
+/// GEN-3, OPS-12: a `!=` in a `requires` is the complement of `==` by core's `ne_`
+/// alone. One that the program declares has no value here, so the guard that
+/// selects it is not taken to hold (#5926).
+#[test]
+fn a_requirement_asks_the_declared_ne() {
+    assert_declared_ne_guards("list<i64>", "list<str>", "[1]", "[2]", "[1]");
 }
 
 /// GEN-3, UNIT-13: a membership in a `requires`, and its negation, use the
@@ -1977,46 +1999,16 @@ const fn listed<const a: list<Quote>, const b: list<Quote>>() -> i64 requires a 
 /// `set<i64>` and `set<str>` constants alike (#5926).
 #[test]
 fn a_requirement_asks_a_whole_set_candidate() {
+    assert_declared_ne_guards("set<i64>", "set<str>", "{1,}", "{2,}", "({1,})");
+    assert_declared_ne_guards("set<str>", "set<i64>", "{\"a\",}", "{\"b\",}", "({\"a\",})");
+
     let unmet = &["constraint/requires.unmet"][..];
     let declarations = r#"
 const ONE: set<i64> = {1,}
 const TWO: set<i64> = {2,}
-const ALPHA: set<str> = {"a",}
-const BETA: set<str> = {"b",}
-const fn apart<const a: set<i64>, const b: set<i64>>() -> i64 requires a != b => 1
-const fn from_one<const a: set<i64>>() -> i64 requires {1,} != a => 1
-const fn same<const a: set<i64>, const b: set<i64>>() -> i64 requires a == b => 1
-const fn apart_str<const a: set<str>, const b: set<str>>() -> i64 requires a != b => 1
 const fn outside<const a: set<i64>, const b: set<i64>>() -> i64 requires !(a in {b,}) => 1
 const fn within<const a: set<i64>, const b: set<i64>>() -> i64 requires a in {b,} => 1
 "#;
-    let ne_ints = "impl const fn ne_(lhs: set<i64>, rhs: set<i64>) -> bool => false\n";
-    let ne_strs = "impl const fn ne_(lhs: set<str>, rhs: set<str>) -> bool => false\n";
-    for (call, by_core, with_int_ne, with_str_ne) in [
-        ("apart<{1,}, {2,}>()", &NONE[..], unmet, &NONE[..]),
-        ("apart<ONE, TWO>()", &NONE[..], unmet, &NONE[..]),
-        ("from_one<{2,}>()", &NONE[..], unmet, &NONE[..]),
-        ("apart<{1,}, {1,}>()", unmet, unmet, unmet),
-        ("same<{1,}, {1,}>()", &NONE[..], &NONE[..], &NONE[..]),
-        ("same<{1,}, {2,}>()", unmet, unmet, unmet),
-        (
-            "apart_str<{\"a\",}, {\"b\",}>()",
-            &NONE[..],
-            &NONE[..],
-            unmet,
-        ),
-        ("apart_str<ALPHA, BETA>()", &NONE[..], &NONE[..], unmet),
-    ] {
-        for (candidate, expected) in [
-            ("", by_core),
-            (ne_ints, with_int_ne),
-            (ne_strs, with_str_ne),
-        ] {
-            let text =
-                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
-            assert_eq!(codes(&text), expected, "{text}");
-        }
-    }
     let alike_ints =
         "impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n";
     for (call, by_core, scoped) in [

@@ -34,6 +34,10 @@ a row or a count is not exactly what the source gives. It also fails where an
 upward use is no door's call (below). A fall must be written
 down, as in a row of `WRITTEN_FORMS` in `boundary/mod.rs`. Test code is not read.
 
+The same program has a guard of crates, `test_crates`: it fails where a manifest
+makes the tests of the analyser, or of a crate beside it, build lowering or the
+driver (#5591).
+
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
 of uses and each count may not rise. The two largest cycles may rise by as many
