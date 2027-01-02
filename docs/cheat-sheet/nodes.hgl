@@ -501,6 +501,11 @@ fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64 {
         return high
     }
 }
+fn offered(on: bool, price: i64) -> ref i64 {
+    when modified(on) && valid(on) {
+        if on { return price }
+    }
+}
 fn ticks(tick: signal) -> i64 {
     state number: i64 = 0
     when {
@@ -526,6 +531,7 @@ fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
 
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
+    assert eval offered(on: [false, true, _], price: [1, 2, 3]) == [_, 2, 3]
     assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
     assert eval live_of(poke: [1, 2], price: [_, 5]) == [false, true]
     assert eval ticks_of_pair(sides: [(1, 2), delta<tuple<i64, i64>>(removed: {1,})]) == [1, 2]
