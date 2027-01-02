@@ -32,8 +32,8 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
-/// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
-/// candidate ([`ConstantValue::Compared`]).
+/// GEN-5, OPS-12: whether a comparison in `value` waits for its candidate, one
+/// of two scalars or of two collections ([`ConstantValue::Compared`]).
 fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
@@ -342,7 +342,9 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                    false => {
+                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
+                    }
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

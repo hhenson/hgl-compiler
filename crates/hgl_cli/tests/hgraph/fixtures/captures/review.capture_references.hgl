@@ -98,7 +98,10 @@ fn of_an_entry(key: str, book: dict<str, i64>, x: i64) -> i64 {
     return seen.value
 }
 test an_entry_that_a_node_designates {
-    assert eval of_an_entry(["a"], [{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], [2, 0]) == [1, _, 3, _, 5]
+    assert eval of_an_entry(["a"], [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3}), delta<dict<str, i64>>(updated: {"b": 4}), delta<dict<str, i64>>(updated: {"a": 5})], [2, 0]) ==
+        [1, _, 3, _, 5]
+    # END-10: a whole value without the key ends the entry. A later one of the key is another.
+    assert eval of_an_entry(["a"], [{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], [2, 0]) == [1, _, 3]
 }
 
 # eval-run: compiler, 7 tests: a `capture` of a call that gives a reference, on both targets #5710

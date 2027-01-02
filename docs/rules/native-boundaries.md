@@ -129,6 +129,8 @@ hgraph: partial
   cannot claim a handwritten header later reached through a provider link.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
+- A generic value function takes a constant description of each type it is called with (`hglrt/described.h`). A type with none at any depth is refused at the call, with the path of the field. Tests: `providers::a_header_gives_a_generic_function_descriptions`, `providers::a_type_with_no_description_is_refused_with_its_path`, `described::a_provider_reads_the_description_of_a_type`.
+- Left: a parameter or a result of a generic type (#5915, #5916), and a setting in braces (#5917).
 - A generic leaf registered by a header contributes the providers of its
   nested field layouts and applied parent arguments to the executable that
   uses the registration.

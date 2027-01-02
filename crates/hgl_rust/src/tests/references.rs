@@ -264,12 +264,12 @@ fn a_capture_takes_a_reference_that_it_can_follow() {
         "module m
 fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
 fn branch(on: bool, a: i64) -> i64 => if on { offer(on, a) } else { a }
-fn part(on: bool, a: i64) -> i64 => capture(offer, on, a).value
+fn inner(on: bool, a: i64) -> i64 => capture(offer, on, a).value
 fn members(d: dict<str, bool>, a: i64) -> dict<str, i64> => map(fn(on: bool) => offer(on, a), d)
 fn total(on: bool, a: i64) -> i64 => reduce(add_, [offer(on, a), a])
 fn summed(x: i64, a: i64) -> i64 => reduce(add_, [x, a])
 fn of_branch(on: bool, a: i64) -> i64 => capture(branch, on, a).value
-fn of_part(on: bool, a: i64) -> i64 => capture(part, on, a).value
+fn of_part(on: bool, a: i64) -> i64 => capture(inner, on, a).value
 fn of_members(d: dict<str, bool>, a: i64) -> dict<str, i64> => capture(members, d, a).value
 fn of_total(on: bool, a: i64) -> i64 => capture(total, on, a).value
 fn of_sum(x: i64, a: i64) -> i64 => capture(summed, x, a).value

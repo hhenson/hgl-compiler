@@ -112,7 +112,7 @@ pub(in crate::values) fn tell_line_reports(
     for report in reports.as_slice() {
         if !in_line(report) {
             rest.emit(report.clone());
-        } else if !diagnostics.as_slice().contains(report) {
+        } else if !diagnostics.contains(report) {
             super::emit_instance_report(report.clone(), &paths, diagnostics);
         }
     }
