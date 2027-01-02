@@ -8,7 +8,6 @@ use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeC
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, LEFT_OUT, Typed};
-use crate::program::{Binding, LocalKind};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -740,21 +739,6 @@ impl Reader<'_> {
         Type::list(element, size)
     }
 
-    /// GEN-17, CTRL-16: a key's type is unknown until its pass. Keep
-    /// arithmetic such as `0 - k` symbolic so TYPE-10 can check each size.
-    fn size_uses_pack_key(&self, used: Use, read: &Typed) -> bool {
-        read.ty().is_none()
-            && walk::references(self.body(), used).any(|reference| {
-                matches!(
-                    self.binding(reference),
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
-                    }) if read.value.names_one_of(&[*at])
-                )
-            })
-    }
-
     /// TYPE-10: "fixed sizes are nonnegative constants. `unbounded` is
     /// the size sentinel."
     fn list_size(&mut self, used: Use) -> Constant {
@@ -780,12 +764,16 @@ impl Reader<'_> {
             };
         }
         // Operator expressions (`date + tenor`, `duration // i64`) whose
-        // fallback type is not `i64` may resolve to a user candidate in the
-        // expected count context during `values`.
+        // fallback type is known not to be `i64`, or whose scalar operands are
+        // invalid, may resolve to a user candidate in the expected count
+        // context during `values`. One whose type is still unknown because a
+        // part awaits later passes (a pack key, a dictionary entry, or a
+        // deferred comparison) keeps its symbolic value so TYPE-10 and GEN-7l
+        // can check it once those settle (GEN-17, CTRL-16, #5827).
         let deferred_operator = matches!(
             &read,
             Ok(read) if read.defers_to_expected_operator(Some(&count))
-                && !self.size_uses_pack_key(used, read)
+                && (read.ty().is_some() || read.invalid_operands)
         );
         let problem = match &read {
             Ok(Typed {

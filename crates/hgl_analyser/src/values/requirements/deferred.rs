@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::constant::{Fault, Refused};
-use crate::values::sizes::{GivenSizes, PassSize, WindowSizeKind, pass_fault, written_sizes};
+use crate::values::sizes::{GivenSizes, PassSize, pass_fault, written_sizes};
 use crate::values::type_queries::{InstanceQueries, QueryPass, outermost_type_queries};
 
 /// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
@@ -93,27 +93,22 @@ impl<'a> Typer<'a> {
     }
 
     /// TYPE-10, TYPE-11, TYPE-18: a list's size, which is a count, and both
-    /// window bounds can contain a deferred query, or a range's name. Gives the
-    /// kind of a window's size that stays live, too.
+    /// window bounds can contain a deferred query, or a range's name.
     fn resolve_size(
         &mut self,
         at: Location,
         size: &Constant,
         expected: Option<&Type>,
         place: &str,
-    ) -> (Constant, Option<WindowSizeKind>) {
+    ) -> Constant {
         if !deferred_size(size) {
-            return (size.clone(), None);
+            return size.clone();
         }
-        let mut live = None;
         let value = match self.open_size(&size.value, expected, place) {
             PassSize::Constant => {
                 self.resolve_deferred_value(at, &size.value, expected, Some(place))
             }
-            PassSize::Live(kind) => {
-                live = Some(kind);
-                ConstantValue::Unevaluated
-            }
+            PassSize::Live => ConstantValue::Unevaluated,
             PassSize::Refused(report) => {
                 // ERR-9: `emit` drops the equal fault of another pass.
                 self.results.diagnostics.emit(*report);
@@ -121,7 +116,7 @@ impl<'a> Typer<'a> {
             }
         };
         let text = size.text.clone();
-        (Constant { text, value }, live)
+        Constant { text, value }
     }
 
     /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
@@ -185,15 +180,10 @@ impl<'a> Typer<'a> {
 
     /// CTRL-16, TYPE-10, TYPE-11: holds `resolved`, a list or a window written
     /// at `at`, to the rules of the sizes that this pass gives it: those of
-    /// `sizes`, as they were before it, that are open. `live` has the kinds of a
-    /// window's sizes that stay live.
-    fn check_pass_sizes(
-        &mut self,
-        at: Location,
-        resolved: &Type,
-        sizes: [Option<&Constant>; 2],
-        live: [Option<WindowSizeKind>; 2],
-    ) {
+    /// `sizes`, as they were before it, that are open. Live window sizes are
+    /// already held to one kind by [`Self::check_written_size_expressions_at`]
+    /// (ERR-9).
+    fn check_pass_sizes(&mut self, at: Location, resolved: &Type, sizes: [Option<&Constant>; 2]) {
         if self.flow.field_passes().is_empty() {
             return;
         }
@@ -207,20 +197,11 @@ impl<'a> Typer<'a> {
                 _ => None,
             })
             .unwrap_or_default();
-        // ERR-9: outside an instance the check of the written type reports
-        // live sizes of two kinds.
-        let live = if self.env.instance().is_empty() {
-            [None, None]
-        } else {
-            live
-        };
         // TYPE-11: a size that no pass gives has the kind of its type, also
         // where this compiler does not work its value out.
         let kinds = [0usize, 1].map(|slot| {
-            live[slot].or_else(|| {
-                let size = operands[slot].filter(|_| !given[slot])?;
-                self.constant_size_kind(size)
-            })
+            let size = operands[slot].filter(|_| !given[slot])?;
+            self.constant_size_kind(size)
         });
         let sizes = GivenSizes {
             given,
@@ -262,12 +243,11 @@ impl<'a> Typer<'a> {
                 let integer = Type::Scalar(crate::types::Scalar::I64);
                 let element = Box::new(self.resolve_deferred_in_type_inner(at, element));
                 let open = [size.as_ref(), None];
-                let size = size.as_ref().map(|size| {
-                    self.resolve_size(at, size, Some(&integer), "a list's size")
-                        .0
-                });
+                let size = size
+                    .as_ref()
+                    .map(|size| self.resolve_size(at, size, Some(&integer), "a list's size"));
                 let resolved = Type::List { element, size };
-                self.check_pass_sizes(at, &resolved, open, [None, None]);
+                self.check_pass_sizes(at, &resolved, open);
                 resolved
             }
             Type::RollingWindow {
@@ -277,25 +257,18 @@ impl<'a> Typer<'a> {
             } => {
                 let value = Box::new(self.resolve_deferred_in_type_inner(at, value));
                 let open = [Some(maximum), minimum.as_ref()];
-                let (maximum, live_maximum) =
-                    self.resolve_size(at, maximum, None, "a window's size");
-                let mut live_minimum = None;
+                let maximum = self.resolve_size(at, maximum, None, "a window's size");
                 // TYPE-11: a minimum equal to the maximum is an omitted one.
                 let minimum = minimum
                     .as_ref()
-                    .map(|minimum| {
-                        let (minimum, live) =
-                            self.resolve_size(at, minimum, None, "a window's minimum size");
-                        live_minimum = live;
-                        minimum
-                    })
+                    .map(|minimum| self.resolve_size(at, minimum, None, "a window's minimum size"))
                     .filter(|minimum| *minimum != maximum);
                 let resolved = Type::RollingWindow {
                     value,
                     maximum,
                     minimum,
                 };
-                self.check_pass_sizes(at, &resolved, open, [live_maximum, live_minimum]);
+                self.check_pass_sizes(at, &resolved, open);
                 resolved
             }
             Type::PackMember {
@@ -393,6 +366,39 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// ERR-9, GEN-7j: in a default read with a call's arguments, a written
+    /// type in a selected arm whose size is at fault in the current loop pass
+    /// is read as unknown so no follow-on `type.mismatch` is told beside the
+    /// size fault (#5925). Types whose size fails from the generic arguments
+    /// alone were already forgotten by `Projected::forget_faulty_sizes`.
+    fn pass_size_at_fault(&self, owner: OwnerId, used: Use) -> bool {
+        if self.env.inputs.faulty_sizes.is_none()
+            || (self.flow.bound().is_empty() && self.flow.field_passes().is_empty())
+        {
+            return false;
+        }
+        let program = self.env.program;
+        let key = self.env.tree().annotation_key(owner, used);
+        if !crate::values::tables::unjudged_branches(program, owner)
+            .into_iter()
+            .any(|branch| program.body_tree.contains_term(branch, key))
+        {
+            return false;
+        }
+        let Some(raw) = program.written_of(owner, used) else {
+            return false;
+        };
+        let given: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
+            .map(|(at, arg)| (*at, arg))
+            .collect();
+        crate::values::sizes::branch_size(program, raw, &given, "").is_some()
+    }
+
     /// A type annotation or an explicitly typed constructor in a body.
     pub(in crate::values) fn written_type_at(
         &mut self,
@@ -401,8 +407,14 @@ impl<'a> Typer<'a> {
     ) -> Option<Cow<'a, Type>> {
         let written = self.env.written_of(owner, used)?;
         self.check_written_type(owner, used);
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
+        // TYPE-10, TYPE-11: check written size expressions in instances too so
+        // a live window size in a branch selected only by an instance is judged
+        // there (GEN-7, #5719).
+        if !self.modes.lexical_default_dependencies() {
             self.check_written_size_expressions_at(owner, used);
+        }
+        if !matches!(written, Type::Unknown) && self.pass_size_at_fault(owner, used) {
+            return Some(Cow::Owned(Type::Unknown));
         }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));

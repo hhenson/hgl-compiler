@@ -2590,3 +2590,39 @@ const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; t
 "#,
     )]);
 }
+
+/// ERR-9, GEN-7j, TYPE-10 (#5925): in a loop pass of a selected default arm, a
+/// failing size (`10 // k` at `k = 0`) is read as unknown so no follow-on
+/// `type.mismatch` is told beside it, while an independent mismatch stays
+/// visible and the `k = 1` pass still checks normally.
+#[test]
+fn a_failing_size_in_a_default_loop_pass_adds_no_follow_on_mismatch() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const S: i64, const M: i64, ...Ts>(
+    x: T,
+    xs: tuple<...Ts>,
+    n: i64 = if T is i64 {
+        for k in arg_keys(Ts) {
+            if k == S {
+                let empty: list<i64, 10 // k>? = null
+                let ys: list<i64, 10 // k>? = if k == 0 { [1] } else { empty }
+                let again: list<i64, 10>? = ys
+                let zs: list<i64, M> = [1]
+            }
+        }
+        1
+    } else {
+        0
+    },
+) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2), 7)
+const fn other_arm() -> i64 => both<str, 0, 2, i64, i64>("a", (1, 2))
+const fn k_one_fits() -> i64 => both<i64, 1, 1, i64, i64>(1, (1, 2))
+const fn k_one_misfits() -> i64 => both<i64, 1, 2, i64, i64>(1, (1, 2)) #! type/type.mismatch TYPE-10
+const fn k_zero_size_fails() -> i64 => both<i64, 0, 1, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10
+const fn k_zero_and_mismatch() -> i64 => both<i64, 0, 2, i64, i64>(1, (1, 2)) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
+"#,
+    )]);
+}
