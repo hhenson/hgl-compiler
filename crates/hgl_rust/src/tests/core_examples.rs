@@ -176,7 +176,7 @@ test t { assert eval kept([1]) == [1] }
     });
 }
 
-/// SDOC-9, UNIT-14, TST-15: where each application has its own view, core's examples are
+/// SDOC-9, UNIT-14, TST-15: with two applications, core's examples are
 /// in the inventory, in a crate and in the test host once.
 #[test]
 fn two_applications_have_the_tests_of_core_once() {
