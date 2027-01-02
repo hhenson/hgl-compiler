@@ -981,9 +981,8 @@ fn a_temporal_body_rejects_what_a_value_function_does() {
         "    return x\n",
         "}\n",
     ));
-    // The hook's, then the graph's: the same rejections. EXPR-11 and
-    // EXPR-12: the type the place expects is requested of the
-    // candidates (GEN-5), and none gives it.
+    // The hook's, then the graph's: the same rejections, plus in the graph
+    // a connection of `result<f64, error>` does not fit `f64` (ERR-15, GEN-5c).
     assert_eq!(
         checked.summary(),
         [
@@ -1003,6 +1002,7 @@ fn a_temporal_body_rejects_what_a_value_function_does() {
             "m.hgl:23:35 name/argument.duplicate EXPR-10",
             "m.hgl:24:23 name/argument.unknown EXPR-10",
             "m.hgl:25:24 operator/operator.no_candidate OPS-2",
+            "m.hgl:26:25 operator/operator.no_candidate OPS-1",
         ]
     );
 }

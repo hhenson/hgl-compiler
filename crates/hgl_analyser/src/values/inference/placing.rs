@@ -519,7 +519,9 @@ impl<'a> Typer<'a> {
                     self.pack_member_fault(node.at(), &missing);
                     Type::Unknown
                 });
-            placed(self.env.program.resolve_instance_type(ty), placing.own)
+            let ty = self.env.program.resolve_instance_type(ty);
+            let ty = self.normalize_keys_reporting(ty);
+            placed(ty, placing.own)
         };
         let (ty, form_trace) = match (written, pattern) {
             (Some(ty), Type::Endpoint(_)) => (Type::Endpoint(Box::new(ty.clone())), false),
