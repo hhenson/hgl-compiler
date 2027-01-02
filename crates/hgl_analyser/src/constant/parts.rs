@@ -41,6 +41,7 @@ use super::{
 };
 use crate::body::terms::{
     Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    TypeConstructor,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -2368,11 +2369,22 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 /// `place` holds: of an `atomic<T>` its T, and of an `atomic<T>?` a `T?`.
 fn value_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
     let place = place.clone().held(scope);
-    if place.at.form() == WrittenForm::NullableType
-        && let Some(inner) = type_input(place.at.body, place.at.used)
+    if matches!(
+        place.at.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            ..
+        }
+    ) && let Some(inner) = type_input(place.at.body, place.at.used)
     {
         let inner = place.to(inner).resolved(scope);
-        if inner.at.form() == WrittenForm::AtomicType {
+        if matches!(
+            inner.at.term(),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Atomic)),
+                ..
+            }
+        ) {
             let inner = place_type(&inner.held(scope), scope)?;
             return Some(field_value(&Type::Nullable(Box::new(inner))));
         }

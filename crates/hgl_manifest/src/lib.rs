@@ -40,7 +40,7 @@ pub use error::{Error, Warning};
 pub use lock::{Frontier, Library, Lock, LockGraph, OutOfStep, Source, check_in_step};
 pub use manifest::{
     Entries, FormatTable, LOCK_FILE, LibraryTable, MANIFEST_FILE, Manifest, Parsed, Requirement,
-    STD_ADDRESS, WIDTHS, find_manifest, is_remote,
+    STD_ADDRESS, WIDTHS, find_manifest, is_remote, manifest_in,
 };
 pub use release::{Release, compiler_release};
 pub use resolve::{Tree, resolve};
