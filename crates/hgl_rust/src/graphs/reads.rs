@@ -42,7 +42,7 @@ impl Writer<'_> {
             (ReadKind::Present, None) => {
                 // hgraph's node does the same: a null that the test did not admit, and a
                 // value that is lost as the branch changes, leave no payload behind.
-                nullable_scalar(&read.input)
+                nullable_scalar(self.lowered.program, &read.input)
                     .ok_or("the payload of a connection of this nullable type")?;
                 Ok(format!("wiring.present({})", self.taken(of, at)))
             }
@@ -62,7 +62,7 @@ impl Writer<'_> {
         equal: bool,
         at: Location,
     ) -> Result<String, &'static str> {
-        let from = nullable_scalar(&read.input)
+        let from = nullable_scalar(self.lowered.program, &read.input)
             .ok_or("a null question of a connection of this nullable type")?;
         let of = self.taken(of, at);
         let test = if equal { "is_none" } else { "is_some" };
@@ -88,7 +88,7 @@ impl Writer<'_> {
         read: &Read,
         equal: bool,
     ) -> Result<String, &'static str> {
-        let from = nullable_scalar(&read.input)
+        let from = nullable_scalar(self.lowered.program, &read.input)
             .ok_or("a comparison of two connections of this nullable type")?;
         let lowered = self.lowered;
         let asked = (read.test_candidates, read.at);

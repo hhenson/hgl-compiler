@@ -138,7 +138,9 @@ impl Writer<'_> {
             }
             FormatInput::Endpoint(payload) => {
                 let local = argument.endpoint();
-                let Some(local) = local.filter(|_| scalar_type(payload).is_some()) else {
+                let Some(local) =
+                    local.filter(|_| scalar_type(self.lowered.program, payload).is_some())
+                else {
                     return self.missing(
                         at,
                         format_args!("an input of the type `{payload}` in `format`"),

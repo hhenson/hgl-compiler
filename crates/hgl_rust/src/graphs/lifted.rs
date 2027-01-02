@@ -166,7 +166,9 @@ impl Writer<'_> {
             .shape
             .chars()
             .zip(&types)
-            .filter(|&(port, ty)| port == 'c' || super::scalar_type(ty).is_none())
+            .filter(|&(port, ty)| {
+                port == 'c' || super::scalar_type(self.lowered.program, ty).is_none()
+            })
             .map(|(_, ty)| super::texts::named(self.lowered.program, ty))
             .collect();
         let key = format!(
@@ -233,7 +235,7 @@ impl Writer<'_> {
     /// The Rust type of a value that a lifted function takes or gives: a scalar, an enum,
     /// an `error` or a `result` (TYPE-7, TYPE-13).
     fn lifted_type(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
-        failure_type(ty).unwrap_or_else(|| self.single(ty, at).to_owned())
+        failure_type(self.lowered.program, ty).unwrap_or_else(|| self.single(ty, at).to_owned())
     }
 
     /// TYPE-7, OPS-6, OPS-7, FN-6. A lifted conversion between a member of an enum and its
@@ -372,7 +374,10 @@ impl Writer<'_> {
                     return None;
                 }
                 ports.guards.push(format!("let Some(p{slot}) = {read}"));
-                if !in_place && let Some(keyed @ Keyed::List(_)) = Keyed::of(&admit.input) {
+                if !in_place
+                    && let Some(keyed @ Keyed::List(_)) =
+                        Keyed::of(self.lowered.program, &admit.input)
+                {
                     let whole = collections::unset_fails(&keyed.whole(&format!("p{slot}")));
                     let _ = writeln!(ports.bindings, "let p{slot} = {whole};");
                 }
@@ -399,7 +404,8 @@ impl Writer<'_> {
                 continue;
             }
             // OUT-1. A setting says which of the two it is.
-            let setting = nodes::setting(types[slot]).filter(|_| admission.is_none() && !stream);
+            let setting = nodes::setting(self.lowered.program, types[slot])
+                .filter(|_| admission.is_none() && !stream);
             let ty = if stream {
                 "bool".to_owned()
             } else if let Some(setting) = setting {
@@ -436,7 +442,7 @@ impl Writer<'_> {
                     ports.guards.push(format!("let Some({port}) = {value}"));
                 }
                 Some(wire_ty)
-            } else if failure_type(types[slot]).is_some() {
+            } else if failure_type(self.lowered.program, types[slot]).is_some() {
                 self.decline(at, format!("a constant `{}` of `{name}`", types[slot]));
                 return None;
             } else {
@@ -461,17 +467,16 @@ impl Writer<'_> {
                 ports.shape.push('c');
                 let _ = write!(ports.fields, "{port}: {ty}, ");
                 let from = if ty == "f64"
-                    && input
-                        .configuration_source()
-                        .is_some_and(|(given, _, _)| super::scalar_type(given) == Some("i64"))
-                {
+                    && input.configuration_source().is_some_and(|(given, _, _)| {
+                        super::scalar_type(self.lowered.program, given) == Some("i64")
+                    }) {
                     format!("({from} as f64)")
                 } else {
                     from
                 };
                 let _ = write!(ports.settings, "{port}: {from}, ");
                 let held = format!("settings_value.{port}");
-                let key = match nodes::setting(types[slot]) {
+                let key = match nodes::setting(self.lowered.program, types[slot]) {
                     Some(setting) if ty != "bool" => setting.key(&held),
                     _ => format!("::hgl_engine::Wiring::setting_bits({held})"),
                 };

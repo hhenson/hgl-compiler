@@ -42,9 +42,9 @@ fn members<'p>(program: &'p Program, ty: &Type) -> Option<(&'p [EnumMember], (us
 }
 
 /// The place of `member`, an expression of the enum `ty`, as a Rust index.
-fn index(ty: &Type, member: &str) -> String {
+fn index(program: &Program, ty: &Type, member: &str) -> String {
     // OPS-3. Core's outcome of a comparison has a Rust enum of its own.
-    if single_type(ty) == Some(CMP) {
+    if single_type(program, ty) == Some(CMP) {
         format!("({member}) as usize")
     } else {
         format!("({member}).index() as usize")
@@ -57,14 +57,14 @@ pub(crate) fn number_of(program: &Program, ty: &Type, member: &str) -> Option<St
     let (members, _) = members(program, ty)?;
     let numbers = members.iter().map(|member| member.value);
     let numbers = numbers.collect::<Option<Vec<i64>>>()?;
-    if single_type(ty) == Some(CMP) {
+    if single_type(program, ty) == Some(CMP) {
         return Some(format!("({member}).number()"));
     }
     if (0..).zip(&numbers).all(|(place, number)| place == *number) {
         return Some(format!("i64::from(({member}).index())"));
     }
     let count = numbers.len();
-    let index = index(ty, member);
+    let index = index(program, ty, member);
     Some(format!("({numbers:?} as [i64; {count}])[{index}]"))
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn number_of(program: &Program, ty: &Type, member: &str) -> Option<St
 pub(crate) fn name_of(program: &Program, ty: &Type, member: &str) -> Option<String> {
     let (members, _) = members(program, ty)?;
     let names: Vec<_> = members.iter().map(|member| &*member.name).collect();
-    let (count, index) = (names.len(), index(ty, member));
+    let (count, index) = (names.len(), index(program, ty, member));
     Some(format!(
         "{STR}::from(({names:?} as [&str; {count}])[{index}])"
     ))
@@ -83,7 +83,7 @@ pub(crate) fn name_of(program: &Program, ty: &Type, member: &str) -> Option<Stri
 /// is not known, and for a type that is no enum.
 fn matched(program: &Program, ty: &Type, of: &str, by_name: bool) -> Option<String> {
     let (members, declared) = members(program, ty)?;
-    let held = single_type(ty)?;
+    let held = single_type(program, ty)?;
     let mut arms = String::new();
     for (place, member) in members.iter().enumerate() {
         let made = if held == CMP {
@@ -135,7 +135,10 @@ impl Writer<'_> {
     /// expression, as a value of it.
     pub(super) fn ruled_member(&self, ty: &Type, member: &str) -> Option<(String, String)> {
         let (path, members) = ruled(self.lowered.program, self.names.core, ty)?;
-        Some((path, format!("[{members}][{}]", index(ty, member))))
+        Some((
+            path,
+            format!("[{members}][{}]", index(self.lowered.program, ty, member)),
+        ))
     }
 
     /// TYPE-7. `value`, the member whose number or exact name `from` is. Any other number or
