@@ -36,12 +36,7 @@ fn program(source: &str) -> hgl_analyser::Program {
 fn written(source: &str, committed: Committed) -> (Output, Vec<String>) {
     let program = program(source);
     let mut diagnostics = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let files = ProviderFiles {
         root: &|_| Ok("/lib".to_string()),
         header: &|_| committed,

@@ -136,9 +136,10 @@ test a_default_that_calls_an_instance {
     assert eval own_five(x: [1, 2], y: [_, 7]) == [5, 7]
 }
 
-# TST-1: a default is part of the function a test calls, so its call selects
-# among the candidates of the module's tests, at any depth. A module constant's
-# initialiser is not, and keeps the production candidate.
+# TST-26: a default of the module, of a parameter or of a generic value
+# parameter, has the value it has without the candidates of tests, at any depth
+# and where a test's call leaves it out. So has a module constant (UNIT-13). A
+# call that the test reaches, and a default of the test, have the test's (TST-1).
 operator kind<T>(value: T) -> i64
 impl const fn kind<T>(value: T) -> i64 => 0
 const fn of_kind(k: i64 = kind(7)) -> i64 => k
@@ -157,18 +158,24 @@ fn wired(value: i64) -> i64 => with_kind(value)
 fn lifted_kind(value: i64) -> i64 => of_operator(value)
 const KIND: i64 = kind(7)
 const fn of_constant(k: i64 = KIND) -> i64 => k
+const fn of_value<const k: i64 = kind(7)>() -> i64 => k
 
-test a_default_takes_the_tests_candidate {
+test a_default_keeps_the_modules_candidate {
     impl const fn kind(value: i64) -> i64 => 1
-    assert of_kind() == 1
-    assert of_option() == 1
-    assert of_generic(true) == 1
-    assert of_helper() == 1
-    assert of_nested() == 1
-    assert calls_of_kind() == 1
-    assert of_operator(3) == 1
-    assert eval wired(value: [1]) == [2]
-    assert eval lifted_kind(value: [3]) == [1]
+    const fn of_test(k: i64 = kind(7)) -> i64 => k
+    assert of_kind() == 0
+    assert of_option() == 0
+    assert of_generic(true) == 0
+    assert of_helper() == 0
+    assert of_nested() == 0
+    assert calls_of_kind() == 0
+    assert of_operator(3) == 0
+    assert of_value() == 0
+    assert eval wired(value: [1]) == [1]
+    assert eval lifted_kind(value: [3]) == [0]
+    assert asks_kind(7) == 1
+    assert of_kind(kind(7)) == 1
+    assert of_test() == 1
     assert KIND == 0
     assert of_constant() == 0
     assert of_kind(5) == 5
