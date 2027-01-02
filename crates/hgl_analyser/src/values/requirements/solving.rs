@@ -1899,7 +1899,9 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-44, OPS-12: check a closed comparison's ordinary admission,
-    /// including the order predicate where the symbol asks for it.
+    /// including the order predicate where the symbol asks for it. A scalar may
+    /// select core's concrete candidate rather than the generic `expected` one;
+    /// a candidate outside core is the program's override and does not qualify.
     pub(in crate::values) fn selects_comparison(
         &mut self,
         ty: &Type,
@@ -1935,7 +1937,7 @@ impl<'a> Typer<'a> {
         matches!(
             self.answered((operator, &Asking::default()), (self.env.file, operands),
                 Some(&Type::Scalar(crate::Scalar::Bool)), false, false),
-            Some(Answered::Selected { module, declaration, .. }) if (module, declaration) == expected
+            Some(Answered::Selected { module, .. }) if module == expected.0
         )
     }
 
