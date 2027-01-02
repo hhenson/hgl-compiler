@@ -5,7 +5,7 @@ use demo.channels as channels
 
 fn text(values: atomic<list<i64>>) -> str { when { return convert<str>(values) } }
 export adaptor bursts{most: i64} serves channels::heard { channels::heard = text(burst{max_burst: most}(channels::wire(1))) }
-# No constant, so it is known only as the run starts.
+# No constant. `max_pending` takes it as the run starts, `max_burst` at admission (SVC-16 item 4).
 const fn less(value: i64) -> i64 => value - 3
 
 integration_test two_passes_of_a_loop {
