@@ -6,6 +6,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- |
 | `const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}` | Construct the expected struct by its field names. A field name may be a reserved word | [TYPE-5][types], [LEX-9][lex] |
 | `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
+| `Slip(id: 7)`, `Slip(lots: 2, id: 7)` | With `lots: i64 = 1` and `note: str?`, the first has 1 lot and a null note. A default is evaluated only where its field is left out. In value code, on hgraph and hgl-rust | [TYPE-5][types] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type, including when `order: atomic<Order>` in a graph. | [EXPR-19][expr], [TYPE-5][types], [GEN-5d][gen] |
 | `order + ({lots: 2})`, `add_(order, {lots: 2})` | Both add two lots to the order. The overload taking a list cannot take field entries. | [EXPR-9][expr], [EXPR-19][expr], [TYPE-5][types] |
@@ -145,7 +146,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
 | `{bid, ask}`, `{name: bid}` | In a graph, members or keys that are connections: a node, once each has a value. An `atomic<V>` is given as its V, a window as its list | [EXPR-33][expr] |
-| `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. | [TYPE-7][types] |
+| `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. Of an ordinary value it works on hgraph and hgl-rust | [TYPE-7][types] |
 | `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `quote.bid = price`, `bump(quote.bid)` | With an ordinary `var quote: Quote?`, writes the bid of the quote it holds. A null raises `value.null` after evaluating the right side or the call's arguments | [GEN-20g][gen], [FN-15][fn] |
 | `next[1] = ask`, `next[at] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index of `+=` is ordinary; that of `=` may be a connection `at`, and moves the write: the position it leaves returns to what the original holds | [EXPR-15][expr], [GEN-21g][gen] |

@@ -2,22 +2,23 @@
 //! hooks a change of one (TYPE-16), what an input of any type published (END-3), a change
 //! of a nullable, of a fixed list, or of a struct or a tuple that takes a part away, a write of one
 //! part of `out` (TIME-7) and an `invalidate` of `out`, of any type, or of a part of it
-//! (END-11).
+//! (END-11). A list made by a loop, in any value code, is here too (EXPR-17).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
 //! target that reads no typed expression.
 
-use super::{Change, Effect, Part, Place, StatementKind, Step, Value, Values};
+use super::{Change, Effect, Over, Part, Place, StatementKind, Step, Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::simple::removed_slot;
 use crate::types::fixed_list_size;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, EndpointOperation, Expr, ExprKind, LocalId, Value as Literal};
+use hgl_analyser::{Constant, ConstantValue};
 
-/// What a typed value of a set, a dictionary or a change of one is, and an `invalidate` of
-/// an `out` that is one of these or a scalar.
+/// What a typed value of a set, a dictionary or a change of one is, a list made by a loop,
+/// and an `invalidate` of an `out` that is one of these or a scalar.
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two
@@ -25,6 +26,8 @@ pub enum Collection {
     Set(Vec<Value>),
     /// The keys of a dictionary written out, each with its value.
     Dict(Vec<(Value, Value)>),
+    /// EXPR-17. A list with an entry for each pass of a loop.
+    Each(Box<Comprehension>),
     /// A change put together from its properties, in the order written. One that is
     /// left out is empty (TYPE-16d).
     Delta(Vec<(Changes, Value)>),
@@ -43,6 +46,21 @@ pub enum Collection {
     /// It gives nothing, and takes the value of `out` away, or of the entry of `out`
     /// that has this key (END-4, END-11).
     Invalidate(Option<Box<Value>>),
+}
+
+/// A list made by a loop of value code, `[for i in 0..<n: i * i]` (EXPR-17).
+#[derive(Debug, Clone)]
+pub struct Comprehension {
+    /// The names that each pass binds: one, or the key and the value over a dictionary
+    /// (CTRL-12).
+    pub names: Vec<LocalId>,
+    /// What is evaluated before the first pass, as that of a `for` is (CTRL-17).
+    pub over: Over,
+    /// What each pass evaluates. A failure of it ends the whole.
+    pub entry: Value,
+    /// How many passes there are, where that is known: by the type of the list (TYPE-10) or
+    /// of the one that is walked, or by constant bounds or entries.
+    pub passes: Option<usize>,
 }
 
 /// A property of a change (TYPE-16c).
@@ -66,6 +84,22 @@ pub enum Move {
     Lost(Value),
 }
 
+/// TYPE-10. The number of elements that the type `ty` of a list says.
+fn extent(ty: &Type) -> Option<usize> {
+    let Type::List { size, .. } = ty else {
+        return None;
+    };
+    counted(fixed_list_size(size.as_ref())?)
+}
+
+/// The number that the constant `size` is, where it is worked out.
+fn counted(size: &Constant) -> Option<usize> {
+    match size.value {
+        ConstantValue::Int(count) => usize::try_from(count).ok(),
+        _ => None,
+    }
+}
+
 /// Whether `ty` is a set or a dictionary itself, and not an `atomic` one.
 fn keyed(ty: &Type) -> bool {
     matches!(ty, Type::Set(_) | Type::Dict { .. })
@@ -82,6 +116,32 @@ impl Values<'_> {
                 let entries = entries.iter();
                 let entries = entries.map(|(key, value)| (self.apart(key), self.apart(value)));
                 Collection::Dict(entries.collect())
+            }
+            (
+                ExprKind::ListComprehension {
+                    composition,
+                    names,
+                    sequence,
+                    entry,
+                    collection_size,
+                    ..
+                },
+                Type::List { .. },
+            ) => {
+                // In a graph one with a connection in it wires a pass for each entry. Any
+                // other is an ordinary value there too.
+                let parts = [whole, &**sequence, &**entry];
+                if *composition && parts.iter().any(|part| part.is_connection()) {
+                    return None;
+                }
+                Collection::Each(Box::new(Comprehension {
+                    names: names.clone(),
+                    over: self.aside(|| self.over(sequence)),
+                    entry: self.apart(entry),
+                    passes: extent(&whole.ty)
+                        .or_else(|| extent(&sequence.ty))
+                        .or_else(|| counted(collection_size.as_deref()?)),
+                }))
             }
             (ExprKind::Delta { arguments }, Type::Delta(of)) if keyed(of) => {
                 let property = |argument: &Argument| {
@@ -131,6 +191,20 @@ impl Values<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// CTRL-17, EXPR-16. What a loop over `sequence` evaluates before its first pass.
+    pub(super) fn over(&self, sequence: &Expr) -> Over {
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => Over::Range {
+                from: Box::new(self.value(lower)),
+                to: Box::new(self.value(upper)),
+            },
+            _ => Over::Values {
+                value: Box::new(self.value(sequence)),
+                temporary: !self.reads.refers(self.program, self.locals, sequence),
+            },
+        }
     }
 
     /// END-3. The input whose `delta_value` `read` is, where its type has a change that is no
