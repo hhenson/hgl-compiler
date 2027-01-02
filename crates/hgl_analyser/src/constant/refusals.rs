@@ -152,6 +152,17 @@ impl Repeated {
         })
     }
 
+    /// Where the repeated member or key is written.
+    pub(crate) fn again(&self) -> Location {
+        self.places.1
+    }
+
+    /// The direct EXPR-9 diagnostic at the repeated member or key, with the
+    /// first occurrence as its related location ([`Keyed::report`]).
+    pub(crate) fn report_direct(&self) -> Diagnostic {
+        self.kind.report(self.places.0, self.places.1)
+    }
+
     /// The code of the report, and why, after what is given to `taker`: a
     /// `call`, or a `type` ([`NoDefault::report`]).
     fn given_to(&self, taker: &str) -> (&'static str, String) {

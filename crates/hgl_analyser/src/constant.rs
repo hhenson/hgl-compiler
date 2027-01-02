@@ -115,6 +115,7 @@ pub(crate) use equality::{
     value_offer_eligible,
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
+use given::repeats_in;
 pub(crate) use given::{
     default_failure, fails_beside_repeats, fails_when_given, given_to, unreported_repeats,
     unvalued_when_given,
@@ -1445,6 +1446,30 @@ fn named_list_sizes(
     Ok(known)
 }
 
+/// GEN-13, TYPE-10: whether a list declared with `declared` can be refined to
+/// the more precise fixed size of `expected`, keeping element types exact.
+pub(crate) fn refines_list_size(declared: &Type, expected: &Type) -> bool {
+    match (declared, expected) {
+        (Type::Nullable(a), Type::Nullable(b)) => refines_list_size(a, b),
+        (
+            Type::List {
+                element: a,
+                size: left,
+            },
+            Type::List {
+                element: b,
+                size: right,
+            },
+        ) => {
+            (left == right
+                || (left.is_none()
+                    && matches!(right, Some(size) if matches!(size.value, ConstantValue::Int(_)))))
+                && refines_list_size(a, b)
+        }
+        _ => declared == expected,
+    }
+}
+
 /// GEN-13, TYPE-10: a named list may stand at a more precise size in
 /// the instance only when its entries prove the size. Keep element types exact.
 pub(crate) fn sized_name(
@@ -1461,28 +1486,7 @@ pub(crate) fn sized_name(
     else {
         return false;
     };
-    fn refines(declared: &Type, expected: &Type) -> bool {
-        match (declared, expected) {
-            (Type::Nullable(a), Type::Nullable(b)) => refines(a, b),
-            (
-                Type::List {
-                    element: a,
-                    size: left,
-                },
-                Type::List {
-                    element: b,
-                    size: right,
-                },
-            ) => {
-                (left == right
-                    || (left.is_none()
-                        && matches!(right, Some(size) if matches!(size.value, ConstantValue::Int(_)))))
-                    && refines(a, b)
-            }
-            _ => declared == expected,
-        }
-    }
-    refines(declared, expected)
+    refines_list_size(declared, expected)
         && matches!(
             named_list_sizes(program, *module, *declaration, expected),
             Ok(true)
@@ -5254,7 +5258,10 @@ fn constructed<'m>(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::{inherits, struct_argument};
+pub(crate) use parts::{
+    fold_struct_argument, held_names, holds_name, holds_struct, inherits, known_struct_argument,
+    read_struct_constants,
+};
 
 // ---- Giving parameters values ----
 
@@ -5265,6 +5272,15 @@ impl ConstantValue {
     /// expected type (GEN-13b), where the value determines one.
     pub fn inferred_type(&self, program: &Program) -> Option<Type> {
         given_type(program, self)
+    }
+
+    /// UNIT-13, GEN-13: whether this argument of a parameter of the type `slot`
+    /// still names a struct constant whose fields the analyser has read
+    /// ([`Program::read_struct_constants`]). It gives each such name its
+    /// fields, so that one value is one type: a target that is given one has
+    /// found an error in the compiler.
+    pub fn names_a_read_struct(&self, program: &Program, slot: &Type) -> bool {
+        parts::keeps_read_name(self, slot, program)
     }
 
     /// Gives the value after substituting known generic arguments (GEN-8),

@@ -549,7 +549,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> V
     // after initial members are in place and before later checks use them.
     let resolved = values::resolve_declared_type_queries(program, diagnostics);
     // UNIT-13: a struct constant named in a type is its fields, as at a call.
-    if read::normalize_struct_arguments(program) || resolved {
+    if read::normalize_struct_arguments(program, diagnostics) || resolved {
         declared::refresh_members(program);
     }
     // OPS-2, UNIT-13: each type whose argument compares two struct constants,
@@ -678,6 +678,11 @@ fn analyse_store(
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
+    // UNIT-13: what a target is told of a struct constant still held by its
+    // name. Only a struct that takes one can hold it.
+    if program.struct_constants.is_some() {
+        program.read_struct_constants = crate::constant::read_struct_constants(&program);
+    }
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
