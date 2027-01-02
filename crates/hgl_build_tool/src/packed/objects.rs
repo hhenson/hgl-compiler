@@ -1,5 +1,6 @@
-//! Run-local object reuse for the packed SDK gate. Ninja still owns each
-//! workspace's outputs and reads a dependency file even on a hit.
+//! Object reuse for the packed SDK gate, within a run and, where the tester
+//! offers a directory for it, from earlier runs ([`reuse`]). Ninja still owns
+//! each workspace's outputs and reads a dependency file even on a hit.
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
@@ -10,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blake3::Hasher;
+use hgl_driver::digest::field;
 
 use crate::Result;
 
+pub(super) mod reuse;
 mod survey;
+use reuse::Reuse;
 use survey::Key;
 pub(crate) use survey::compare_logs;
 pub(super) use survey::report;
@@ -41,11 +45,6 @@ fn digest(store: &Path, path: &Path) -> io::Result<Vec<u8>> {
     temp.write_all(&bytes)?;
     temp.persist(memo)?;
     Ok(bytes)
-}
-
-fn field(hash: &mut Hasher, bytes: &[u8]) {
-    hash.update(&bytes.len().to_le_bytes());
-    hash.update(bytes);
 }
 
 /// Keep the step root in the key, but count a move separately from
@@ -130,7 +129,17 @@ fn generated(
     Ok(true)
 }
 
-fn key(store: &Path, command: &[OsString], source: &Path) -> io::Result<Option<Key>> {
+/// Makes GCC name the files that a precompiled header was made of in the
+/// dependency file. Without it a unit does not show that it read them.
+const PCH_DEPS: &str = "-fpch-deps";
+
+/// The run-local key, with the digest of the generated text that it covers and
+/// the files of that text.
+fn key(
+    store: &Path,
+    command: &[OsString],
+    source: &Path,
+) -> io::Result<Option<(Key, blake3::Hash, HashSet<PathBuf>)>> {
     let mut flags = Hasher::new();
     let mut paths = Paths {
         root: env::var_os("HGL_TEST_ROOT"),
@@ -180,18 +189,39 @@ fn key(store: &Path, command: &[OsString], source: &Path) -> io::Result<Option<K
             }
         }
     }
-    Ok(Some(Key::new(
+    let mut contents = Hasher::new();
+    contents.update(text.finalize().as_bytes());
+    contents.update(headers.finalize().as_bytes());
+    let key = Key::new(
         text,
         [paths.step, paths.names, flags, environment, headers, pch],
         &compiler,
-    )))
+    );
+    Ok(Some((key, contents.finalize(), seen)))
 }
 
-fn record_hit(dir: &Path) -> io::Result<()> {
-    let mut hit = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(hit, "hit")?;
-    hit.keep().map_err(|error| error.error)?;
-    Ok(())
+/// Tell the step's timing report what became of a unit, where it has one.
+fn note(lines: &str) {
+    let Some(dir) = env::var_os("HGL_PACKED_SDK_TIMING").filter(|dir| !dir.is_empty()) else {
+        return;
+    };
+    let write = || -> io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        writeln!(file, "{lines}")?;
+        file.keep().map_err(|error| error.error)?;
+        Ok(())
+    };
+    if let Err(error) = write() {
+        eprintln!("SDK timing: {error}");
+    }
+}
+
+/// Publish both files with one rename, for the other programs of this run.
+fn share(store: &Path, entry: &Path, object: &Path, dep: &Path) -> io::Result<()> {
+    let temp = tempfile::tempdir_in(store)?;
+    fs::copy(object, temp.path().join("object"))?;
+    fs::copy(dep, temp.path().join("deps"))?;
+    fs::rename(temp.path(), entry)
 }
 
 /// Serialize one key across Ninja processes. Publish both files with one
@@ -200,14 +230,14 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     let [compiler, args @ ..] = command else {
         return Err("missing compiler".into());
     };
-    let run = || -> Result<u8> {
-        let status = Command::new(compiler).args(args).status()?;
+    let run = |extra: Option<&str>| -> Result<u8> {
+        let status = Command::new(compiler).args(extra).args(args).status()?;
         Ok(crate::test_pack::exit_code(status))
     };
     let survey = env::var_os("HGL_PACKED_OBJECT_SURVEY").map(PathBuf::from);
     let bypass = || {
         survey::record(survey.as_deref(), None)?;
-        run()
+        run(None)
     };
     let [.., md, mf, dep, c, source, o, object] = args else {
         return bypass();
@@ -222,7 +252,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
         return bypass();
     }
     let store = PathBuf::from(env::var_os("HGL_PACKED_OBJECTS").ok_or("missing object store")?);
-    let Ok(Some(key)) = key(&store, command, Path::new(source)) else {
+    let Ok(Some((key, contents, texts))) = key(&store, command, Path::new(source)) else {
         return bypass();
     };
     survey::record(survey.as_deref(), Some(&key))?;
@@ -235,19 +265,30 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     if entry.is_dir() {
         fs::copy(entry.join("object"), object)?;
         fs::copy(entry.join("deps"), dep)?;
-        if let Some(dir) = env::var_os("HGL_PACKED_SDK_TIMING").filter(|dir| !dir.is_empty())
-            && let Err(error) = record_hit(Path::new(&dir))
-        {
-            eprintln!("SDK timing: {error}");
-        }
+        note("hit");
         return Ok(0);
     }
-    let code = run()?;
+    let (object, dep) = (Path::new(object), Path::new(dep));
+    let reuse = Reuse::open(&store, command, &contents, texts);
+    if let Some(reuse) = &reuse
+        && reuse.take(object, dep)?
+    {
+        share(&store, &entry, object, dep)?;
+        note("hit\nearlier");
+        return Ok(0);
+    }
+    // Only GCC has the programs that a key of earlier runs asks for.
+    let code = run(reuse.is_some().then_some(PCH_DEPS))?;
     if code == 0 {
-        let temp = tempfile::tempdir_in(&store)?;
-        fs::copy(object, temp.path().join("object"))?;
-        fs::copy(dep, temp.path().join("deps"))?;
-        fs::rename(temp.path(), entry)?;
+        share(&store, &entry, object, dep)?;
+        if let Some(reuse) = &reuse {
+            match reuse.keep(object, dep) {
+                Ok(None) => {}
+                Ok(Some(why)) => note(why),
+                // The unit is built. Only a later run misses it.
+                Err(error) => note(&format!("warning\tobject not kept: {error}")),
+            }
+        }
     }
     Ok(code)
 }

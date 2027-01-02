@@ -282,48 +282,6 @@ fn a_restored_import_adds_to_the_structs_a_surviving_test_covers() {
     });
 }
 
-/// TIME-12, UNIT-14: `base` is 3 in one application and 21 in the other, so a
-/// key's types are 3 and 21 in the surviving source and 21 and 3 in the item:
-/// the same two over both programs, and a conflict in each.
-#[test]
-fn a_store_keys_types_are_compared_within_each_application() {
-    on_analyser_stack(compare_two_applications);
-}
-
-fn compare_two_applications() {
-    let application = |name: &str, by: i64| {
-        format!(
-            "application {name}\nuse lib::{{o}}\n\
-             impl const fn o(x: i64) -> i64 => x * {by}\n\
-             fn g() -> i64 => 1\neval g()\n"
-        )
-    };
-    let reads = |name: &str, size: &str| {
-        format!(
-            "fn {name}() -> i64 {{\n    inject global_state\n    when {{\n        \
-             let xs = get<list<i64, {size}>>(global_state, \"xs\")\n        \
-             return xs[0]\n    }}\n}}\n"
-        )
-    };
-    let lib = format!(
-        "module lib\nexport operator o(x: i64) -> i64\n\
-         const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\n\
-         {}\
-         # expect-error(injectable, \"store.key_type\")\n{}\
-         # expect-error(type, \"type.mismatch\")\nconst fn wrong() -> i64 => true\n",
-        reads("kept", "base"),
-        reads("other", "24 - base"),
-    );
-    let (p, q) = (application("p", 1), application("q", 7));
-    let told = read_whole(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]);
-    // The second case uses no key, so both applications leave `kept` unread.
-    let [(key, true), (mismatch, false)] = told.as_slice() else {
-        panic!("{told:?}");
-    };
-    assert!(key.contains("store.key_type"), "{key}");
-    assert!(mismatch.contains("type.mismatch"), "{mismatch}");
-}
-
 /// TST-13, TST-18: every rejection case of the cheat sheet, which are of many
 /// kinds: functions, constants, tests, imports, candidates, statements of an
 /// application and whole files. It prints the cases that are read whole, and

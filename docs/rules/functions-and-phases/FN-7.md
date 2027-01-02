@@ -13,7 +13,8 @@ analyser: partial
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`, also where the result is written `any`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - A graph's direct call checks the anonymous function as a `fn`, whatever it is given: each parameter and the result is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3, #2448). In a function given where `const fn(...)` is expected it is value code, as in a value function, a hook or a test. Tested in `phases.rs`.
 - A direct call in a generic value argument, a `switch` label (UNIT-13) or a graph's `expect` condition (FN-20) is no composition and stays a `const fn`: a `return` with no value in one that gives a result is `type.mismatch`.
-- Left: the constant reader follows no direct call, so one in a generic value argument is `generic.argument_constant` (#5339) and one in a `switch` label is `switch.label_constant`.
+- A direct call in a generic value argument of a call has its value, within the bounds of a call of a declared function (UNIT-13, GEN-8c, #5339): in a body, an `expect` condition, a module constant and the default of a parameter or a field. An argument left out for a parameter written `T?` is null (UNIT-8). What is wrong in the function is reported, and not that the argument has no value (ERR-9). Tested in `constant_parts` and `phases`.
+- Left: the constant reader follows no direct call in a written type or an `instantiate` (`generic.argument_constant`), nor one in a `switch` label (`switch.label_constant`). In a generic value argument it follows a `return` only where the result type is written or the place of the call gives it: `flag<((fn(x: i64) { return x + 1 })(3) == 4)>()` is `generic.argument_constant`, and with `-> i64` or an arrow body it has its value. A module constant declared with one goes by its name.
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - A node's construct in an anonymous function of kind `fn`, a graph's direct call or one given where `fn(...)` is expected, is `node.in_composition` at its keyword (FN-17a). It is `node.in_value_function` in one of kind `const fn`.
 - A direct call whose body gives no result is no value, in a graph too: its use as one is `type.mismatch` (`Callee::UnreadWithoutResult`). An inferred body that ends in a call each instance selects gives none where the operator declares none (GEN-6d), so a generic graph's direct call keeps a store write for the instance. Tested in `capabilities.rs`.
@@ -26,7 +27,8 @@ lowering: partial
 - A value function's `return` is `Give`, with its value or none (#3782). Tested in the golden `functions` and `tests/check.rs`.
 - Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
 - An expression that stands as a statement of a hook, a call, a block or the tail of one, has a `Do` plan beside its typed form. Its value is dropped, its effects and failures are not (#5247). Tested in `tests/nodes.rs`.
-- Left: in a value function, a `return` in a standalone typed block, and the body of a function written in place stay typed.
+- In a value function a block, or another expression that is no call, has such a plan too, with a `return` in it as `Give` (#5305).
+- The body of a function written in place is lowered as a value function's is (`Call::anonymous`).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 
 hgraph: partial
@@ -54,6 +56,6 @@ hgl-rust: partial
 - A generated handler leaves on either form of return, including from a
   branch of a consumed `if`. Assignment to `out` continues.
 - A hook runs a call, a block or another expression as a statement and drops its value (#5247).
-- Left: a block that stands as a statement of a value function.
+- So does a value function, and a `return` in such a block gives its result (#5305).
 - Left: general runtime function emission and graph return forms beyond the
   supported wiring steps.

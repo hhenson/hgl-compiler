@@ -10,6 +10,7 @@ use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
 use super::part_equalities::compare_constants;
 use crate::hir;
+use crate::near_names::among_unwritten;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
@@ -142,7 +143,7 @@ impl<'a> Typer<'a> {
         // EXPR-9: infer the member type only for an unresolved set.
         // An explicit `set<any>` still gives its entries their type.
         let read_as = match context {
-            Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+            Some(Type::Set(element)) if element.is_untold() => Some(&**element),
             other => other,
         };
         let mark = self.in_composition().then(|| self.mark());
@@ -164,7 +165,7 @@ impl<'a> Typer<'a> {
         let ty = match ty {
             Type::List { element, .. } => {
                 let waiting = self.modes.graph()
-                    && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
+                    && matches!(&*element, Type::Nullable(inner) if inner.is_untold());
                 let set = Type::Set(element);
                 // The second reading, at a set, has compared its constants.
                 if !passed && let ExprKind::Sequence(entries) = &kind {
@@ -274,7 +275,8 @@ impl<'a> Typer<'a> {
     pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
-            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self.flow.holds_cast(*local),
+            ExprKind::ProvedStruct(value) => self.build_time_cast(value),
             _ => false,
         }
     }
@@ -607,10 +609,11 @@ impl<'a> Typer<'a> {
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
                 && !matches!(self.omission_removed(declared), Type::Atomic(_));
-        // EXPR-34.8: only the plain struct test composes a branch.
+        // EXPR-34.8: only the plain struct test composes a branch. A cast
+        // proved present is a plain struct too (EXPR-34.9).
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
-            && !plain_struct(&binding.ty);
+            && !plain_struct(&value.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
@@ -624,7 +627,10 @@ impl<'a> Typer<'a> {
             return matches!(expected, Type::Nullable(_));
         }
         self.holds_as_listed([expected, expected], |ty, _| {
-            matches!(ty.omission_removed(), Type::Nullable(_))
+            matches!(
+                super::held::omission_removed(self.env.program, ty),
+                Type::Nullable(_)
+            )
         })
     }
 
@@ -656,7 +662,7 @@ impl<'a> Typer<'a> {
                     // "It does not make null an admitted value of
                     // unqualified T." An `any` is one too: its box holds a
                     // value (TYPE-8). Only a type not known says nothing.
-                    Some(expected) if *expected != Type::Unknown => {
+                    Some(expected) if !expected.is_untold() => {
                         // TST-3: a trace has no written type to put a `?` on.
                         let message = if matches!(expected, Type::Trace { .. }) {
                             "`null` is no trace: one is written `[7, _, 9]`".to_string()
@@ -852,7 +858,7 @@ impl<'a> Typer<'a> {
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
-        } else if *ty == Type::Unknown {
+        } else if ty.is_untold() {
             // GEN-13b: one written without a type is of the type the
             // `requires` states. Where that is not one type, each
             // instance reads the body with the type its argument has.
@@ -2123,7 +2129,7 @@ impl<'a> Typer<'a> {
         // known, it may be a trace, and nothing is reported (ERR-9).
         let holes = node.view().sequence_holes();
         if !holes.is_empty() {
-            if !matches!(expected, Some(Type::Unknown)) {
+            if !matches!(expected, Some(Type::Unknown | Type::Hole)) {
                 for hole in holes {
                     self.placeholder(
                         &hole.retain(),
@@ -2132,7 +2138,10 @@ impl<'a> Typer<'a> {
                     );
                 }
             }
-            return (ExprKind::Unread, Type::Unknown);
+            // Nothing was reported at a hole, so it stays one.
+            let open = matches!(expected, Some(Type::Hole));
+            let ty = if open { Type::Hole } else { Type::Unknown };
+            return (ExprKind::Unread, ty);
         }
         // A sequence is no `null`: of a `set<i64>?` expected, the set.
         let place = not_null(expected);
@@ -2294,6 +2303,9 @@ impl<'a> Typer<'a> {
         // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
         let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
+        // CTRL-10, TYPE-14: a conditional with an arm that is `null` or `.member`
+        // waits for the type of the others. Its other arm gives one all the same.
+        let waits = |item: &ListEntry| item.null || branch_takes_its_type(&item.tail);
         let typed = items.iter().filter(|item| !needs_context(item)).count();
         let has_typed_sibling = typed > 0;
         // GEN-2, GEN-8, EXPR-9: so for a call that leaves its result open. It
@@ -2306,16 +2318,25 @@ impl<'a> Typer<'a> {
         let mut deferred = vec![false; items.len()];
         let mut read: Vec<Option<Expr>> = Vec::with_capacity(items.len());
         for (position, item) in items.iter().enumerate() {
-            if item.null
-                || branch_takes_its_type(&item.tail)
-                || has_typed_sibling && needs_context(item)
-            {
+            if waits(item) || has_typed_sibling && needs_context(item) {
                 read.push(None);
                 continue;
             }
             let entry = self.first_reading(item, of_entry, (may_defer[position], ordered));
             deferred[position] = entry.is_none();
             read.push(entry);
+        }
+        if read.iter().all(Option::is_none) {
+            // No other entry gives a type, so the arms of such a conditional do.
+            // An `any` is no place for their `null` (TYPE-8).
+            let place = of_entry.filter(|ty| ty.is_untold());
+            for (position, item) in items.iter().enumerate() {
+                if waits(item) && !needs_context(item) {
+                    let entry = self.first_reading(item, place, (may_defer[position], ordered));
+                    deferred[position] = entry.is_none();
+                    read[position] = entry;
+                }
+            }
         }
         if read.iter().all(Option::is_none) {
             // No entry has a type to give: each such call reports its own.
@@ -2449,7 +2470,8 @@ impl<'a> Typer<'a> {
                             // pending list, and its call counts on the sibling
                             // for the type. So it is reported here, also where
                             // what the place expects is not known.
-                            let probing = !pending && matches!(of_entry, Some(Type::Unknown));
+                            let probing =
+                                !pending && matches!(of_entry, Some(Type::Unknown | Type::Hole));
                             let entry = self.with_position(
                                 Modes::INFERRED_LIST_HOLES,
                                 Some((holes.into(), probing)),
@@ -2885,7 +2907,16 @@ impl<'a> Typer<'a> {
                             format!("`{ty}` has no property `{}`", name.text.as_ref()),
                             "TYPE-16",
                         )
-                        .with_note(format!("it has {}", listed(&properties))),
+                        .with_note(format!("it has {}", listed(&properties)))
+                        .seeking(
+                            &name.text,
+                            among_unwritten(
+                                format!("`{ty}`"),
+                                "a property",
+                                properties.iter().map(|(property, _)| property),
+                                (node.owner, node.used),
+                            ),
+                        ),
                     );
                 }
                 arguments.push(hir::Argument {

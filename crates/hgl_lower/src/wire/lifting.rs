@@ -72,7 +72,7 @@ impl Lifted {
                     // FN-17: include the static targets closed over by the
                     // function. An open adapter still has a local identity.
                     hgl_analyser::instance_set::FunctionKey::of(program, &call.callee)
-                        .text()
+                        .text(program)
                         .map(|(text, _)| text)
                         .unwrap_or_else(|| {
                             format!("anonymous {:?} {:?}", function.at, function.specialization)
@@ -81,6 +81,7 @@ impl Lifted {
                 callee => {
                     let declaration = callee.declaration().expect("a named lift");
                     hgl_analyser::instance_set::bounded_instance_key(
+                        &program.limits,
                         declaration,
                         callee.generics(),
                         callee.type_packs(),

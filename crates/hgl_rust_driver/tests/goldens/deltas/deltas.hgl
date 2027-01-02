@@ -173,4 +173,56 @@ test a_stored_read {
     assert eval widened([1, 2], [5, _]) == [true, false]
 }
 
-# eval-run: compiler, 9 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets
+# TYPE-16g: a `T?` given to a nullable field of a change sets it, and its null leaves it alone.
+struct Row {
+    count: i64?
+    seen: i64
+}
+fn counted(seen: i64, count: i64?) -> Row { when { return delta<Row>(count: count, seen: seen) } }
+test a_nullable_field {
+    assert eval counted([1, 2, 3], [3, null, 5]) == [Row(count: 3, seen: 1), delta<Row>(seen: 2), delta<Row>(count: 5, seen: 3)]
+}
+
+# OPS-2, TYPE-16g: a `T?` beside a change that can be absent is compared as one.
+const fn alike(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c == d
+const fn differ(d: delta<i64?>?, c: i64?) -> bool => d != c
+test a_compared_change {
+    assert alike(null, null)
+    assert alike(delta<i64?>(value: 7), 7)
+    assert !alike(delta<i64?>(value: 7), 8)
+    assert !alike(delta<i64?>(), null)
+    assert !alike(null, 7)
+    assert turned(null, null)
+    assert !turned(delta<i64?>(), null)
+    assert differ(delta<i64?>(), null)
+    assert !differ(delta<i64?>(value: 7), 7)
+}
+
+# TIME-7g: a change that gives an absent entry nothing adds no key, and gives an unset
+# dictionary no value. A second write, in a branch not taken, changes none of it (#5881).
+fn to_entry<T>(id: str, value: T) -> dict<str, T> {
+    inject out
+    when modified(id) && valid(value) { out[id] = value }
+}
+fn to_entry_twice<T>(id: str, value: T) -> dict<str, T> {
+    inject out
+    when modified(id) && valid(value) {
+        out[id] = value
+        if id == "z" { out["y"] = value }
+    }
+}
+fn is_set<T>(id: str, book: dict<str, T>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn set_once<T>(id: str, value: T) -> bool => is_set(id, to_entry(id, value))
+fn set_twice<T>(id: str, value: T) -> bool => is_set(id, to_entry_twice(id, value))
+test nothing_for_an_absent_entry {
+    let first = Quote(bid: 1, ask: 3)
+    assert eval to_entry<Quote>(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval to_entry_twice<Quote>(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval set_once<Quote>([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval set_twice<Quote>([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval set_once<list<i64, 2>>([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
+    assert eval set_twice<list<i64, 2>>([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
+}
+
+# eval-run: compiler, 12 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

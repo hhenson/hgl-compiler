@@ -10,14 +10,18 @@ mod composites;
 mod core_examples;
 mod format;
 mod graph_code;
+mod homes;
 mod hooks;
 mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod references;
+mod signals;
 mod sources;
 mod structs;
 mod traces;
+mod whole;
 mod windows;
 
 use std::fs;
@@ -30,9 +34,10 @@ use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
+use self::traces::in_order;
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
 use crate::program::{TestPiece, krate, main, pieces};
-use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
+use crate::{Output, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
 pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
@@ -80,12 +85,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
 fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
     let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
 }
@@ -114,6 +114,19 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
     })
 }
 
+/// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
+/// `source`.
+pub(crate) fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
+    })
+}
+
 /// `LINE: WHAT` of a report that the target does not write something yet.
 fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
     let what = report
@@ -129,6 +142,26 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     let (output, said) = written(&[("m.hgl", source)]);
     let text = output.files.first().map(|file| file.text.clone());
     (text.unwrap_or_default(), said)
+}
+
+/// The text of the crate `name`.
+pub(crate) fn crate_text<'a>(output: &'a Output, name: &str) -> &'a str {
+    let path = format!("crates/{name}/src/lib.rs");
+    let file = output.files.iter().find(|file| file.path == path);
+    &file.unwrap_or_else(|| panic!("no {path}")).text
+}
+
+/// `text` has each of `parts`.
+pub(crate) fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// Whether the crate `name`, one of `made`, uses the crate `used`.
+pub(crate) fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
 }
 
 pub(crate) fn golden(path: &str) -> String {
@@ -672,10 +705,9 @@ test unbound { eval client(1) }
     assert!(main.contains("::m::tests::runs"), "{main}");
 }
 
-/// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written. A refusal of
-/// `graphs.rs` or `graphs/loops.rs` carries its name in the catalogue, and one in free text
-/// has none.
+/// TYPE-14, UNIT-8, CTRL-12 and EXPR-17: label the unsupported argument or graph construct
+/// at the location it was written, by its name in the catalogue. FN-8, FN-17: `apply` and
+/// `collect`, which nothing calls, have no function of their own and are not refused.
 #[test]
 fn graph_refusals_name_the_construct() {
     let source = "module m
@@ -694,23 +726,62 @@ fn wait(x: i64, const again: bool) -> i64 {
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let said = lowered(&[("m.hgl", source)], |lowered| {
-        let mut diagnostics = Diagnostics::new();
-        transpile(lowered, &mut diagnostics);
-        let reports = diagnostics.as_slice().iter();
-        reports
-            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
-            .collect::<Vec<_>>()
-    });
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [(
+            Some("COMPREHENSION_COLLECTION"),
+            "7: a list comprehension over a collection in a graph"
+        ),]
+    );
+}
+
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
+#[test]
+fn a_part_refusal_carries_its_name() {
+    let said = refusals(
+        "module m
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+",
+    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
+}
+
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = refusals(source);
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            (None, "2: the callable parameter `callback` of `apply`"),
-            (None, "3: the pack parameter `items` of `collect`"),
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
             (
-                Some("COMPREHENSION_COLLECTION"),
-                "7: a list comprehension over a collection in a graph"
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
             ),
         ]
     );
@@ -1067,6 +1138,87 @@ test nullable {
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
 }
 
+/// TST-4, EXPR-13. The left trace, the options as they are written, and the right trace are
+/// evaluated in this order. With no option a trace is checked as the eval runs.
+#[test]
+fn a_trace_tolerance_is_given_to_the_host() {
+    let (tests, said) = evals(
+        "module m
+fn pass(x: f64) -> f64 => x
+test after { assert eval pass([1.0]) =={rel: 0.5, abs: 0.25} [1.0] }
+test before { assert [1.0] !={abs: 0.25} eval pass([1.0]) }
+test exact { assert eval pass([1.0]) == [1.0] }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    in_order(
+        &tests[0],
+        &[
+            "let _left = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
+            "test.reach(1);\nlet temp1: f64 = 0.5_f64;\nlet temp2: f64 = 0.25_f64;\n",
+            "_left.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, \
+             within: Some(::hgl_test_host::Within { abs: temp2, rel: temp1, at: crate::at(3) }) })?;",
+        ],
+    );
+    in_order(
+        &tests[1],
+        &[
+            "test.reach(1);\nlet temp1: f64 = 0.25_f64;\n",
+            "let _right = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
+            "_right.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: true, left: true, \
+             within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(4) }) })?;",
+        ],
+    );
+    in_order(
+        &tests[2],
+        &[
+            "test.evaluate::<f64>(1, None, Some(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, within: None }), |wiring| {",
+        ],
+    );
+}
+
+/// TST-3, TST-4, TST-16. Two evals are kept and compared, and share the names of a composite
+/// result. An option makes the runs of its own statements in its turn.
+#[test]
+fn two_evals_are_compared_after_their_options() {
+    let (tests, said) = evals(
+        "module m
+struct Quote { bid: f64 }
+fn pass(x: f64) -> f64 => x
+fn same(q: Quote) -> Quote => q
+test nested {
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.1
+    }} eval pass([3.0])
+}
+test parts { assert eval same([Quote(bid: 1.0)]) != eval same([Quote(bid: 2.0)]) }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    in_order(
+        &tests[0],
+        &[
+            "let _left = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
+            "(0, 1.0)",
+            "let temp1: f64 = ",
+            "test.eval::<f64>(1, |wiring| {",
+            "(0, 2.0)",
+            "let _right = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
+            "(0, 3.0)",
+            "_left.compare(&_right, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(6) }))?;",
+        ],
+    );
+    let record = |name: &str| {
+        let (_, kept) = tests[1]
+            .split_once(&format!("let {name} = test.keep::<"))
+            .unwrap();
+        kept.split_once(">(1, ").unwrap().0.to_owned()
+    };
+    assert_eq!(record("_left"), record("_right"));
+    assert!(tests[1].contains("_left.compare(&_right, true, None)?;"));
+}
+
 /// TST-7, ERR-19: construction fails inside raises, even for literal times.
 #[test]
 fn early_input_fails_during_wiring() {
@@ -1270,14 +1422,14 @@ fn test_x(x: i64) -> bool => differs<null>(x)
 }
 
 /// A refusal names the first unsupported form, and reaches a test through
-/// calls of the node. FN-16 remains outside node emission.
+/// calls of the node.
 #[test]
 fn written_nodes_name_their_first_unsupported_form() {
     let source = "module m
 fn optional(maybe: i64?) -> bool {
     when { return maybe != null }
 }
-fn pick(side: bool, a: f64, b: f64) -> ref f64 {
+fn pick(side: bool, b: f64, a: f64?) -> ref f64? {
     when modified(side) && valid(b, a) {
         if side { return a }
         return b
@@ -1298,7 +1450,7 @@ fn with_sum(x: i64) -> i64 {
     assert_eq!(
         said,
         [
-            "5: a `ref` result",
+            "8: a designation of an endpoint of another type",
             "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]
@@ -1603,12 +1755,17 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: list<i64>) { null_sink(xs) }
-fn again(xs: list<i64>) { keep(xs) }
-test t { eval again([[1]]) }
+export fn keep(xs: dict<str, i64>) { null_sink(map(row, xs)) }
+fn row(x: i64) -> dict<i64, i64> { inject out
+    when { out[x] = x } }
+fn again(xs: dict<str, i64>) { keep(xs) }
+test t { eval again([{\"a\": 1}]) }
 ",
     )]);
-    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
+    assert_eq!(
+        said,
+        ["2: the type `dict<str, dict<i64, i64>>` of the input `value`"]
+    );
     assert!(out.tests[0].blocked.is_some());
 }
 
@@ -1633,44 +1790,21 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
-/// written once, with the value it has without the application (#5296).
-#[test]
-fn a_modules_test_reads_its_constant_without_an_application() {
-    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
-    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
-    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
-    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
-    assert_eq!(tests, ["p::own", "z::alone"]);
-    // The first program is the modules alone, and the second the application's.
-    let files = output.files.iter();
-    let with_tests: Vec<_> = files
-        .filter(|file| file.text.contains("pub mod tests"))
-        .map(|file| file.path.as_str())
-        .collect();
-    let [alone, own] = with_tests.as_slice() else {
-        panic!("{with_tests:?}");
-    };
-    assert!(alone.contains("view0_z"), "{alone}");
-    assert!(own.contains("view1_p"), "{own}");
-}
-
-/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
-/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+/// Two applications `p` and `q` of the module `z`, each with a test (UNIT-14).
+/// The texts of `z`, `p` and `q`.
 fn two_applications() -> [String; 3] {
-    let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
-    let app = |name: &str, by: i64| {
+    let lib = "module z\nexport operator o<T>(x: T) -> i64\nimpl const fn o<T>(x: T) -> i64 => 3\nexport const base: i64 = o(3)\ntest shared { assert base == 3 }\n";
+    let app = |name: &str| {
         format!(
-            "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
+            "application {name}\nuse z::{{base}}\ntest own {{ assert base == 3 }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    [lib.to_owned(), app("p", 1), app("q", 7)]
+    [lib.to_owned(), app("p"), app("q")]
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
+/// UNIT-14, TST-1: each application has its tests and its run diagnostic. The module's own test is registered once.
 #[test]
-fn tests_of_applications_with_distinct_constants() {
+fn tests_of_two_applications_of_one_module() {
     let [z, p, q] = two_applications();
     let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();

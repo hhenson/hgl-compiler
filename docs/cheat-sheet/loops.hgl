@@ -150,6 +150,8 @@ fn looped(prices: dict<str, i64>) {
 fn listed(prices: list<i64>) -> list<i64> => [for price in prices: twice(price)]
 # MAP-7, FN-3: the two calls are made in the enclosing graph.
 fn fixed_prices(prices: list<i64, 2>) -> list<i64, 2> => map(twice, prices)
+# FN-17, GEN-34: the prices give `price` its type.
+fn raised(prices: list<i64, 2>) -> list<i64, 2> => map(fn(price) => price + 1, prices)
 # MAP-2, MAP-7, FN-1: each fixed position gets the same ordinary fee.
 fn add_fee(price: i64, const fee: i64) -> i64 => price + fee
 fn prices_with_fee(prices: list<i64, 2>) -> list<i64, 2> => map(add_fee, prices, fee: 3)
@@ -243,6 +245,12 @@ struct Prices {
     bid: i64
     ask: i64
 }
+# CTRL-15, CTRL-16: one pass for each field.
+const fn field_total(row: Prices) -> i64 {
+    var total = 0
+    for name, value in row { total += value }
+    return total
+}
 fn held_prices(pair: Prices, replacement: Prices, base: i64) -> i64 {
     var held = pair
     var total = base
@@ -260,6 +268,8 @@ fn atomic_prices(base: i64, held: atomic<Prices>?) -> i64 {
     for name, value in held { total = total + value }
     return total
 }
+
+test value_fields { assert field_total(Prices(bid: 1, ask: 2)) == 3 }
 
 test graph_fields {
     assert eval held_prices(pair: [Prices(bid: 1, ask: 2)], replacement: [Prices(bid: 10, ask: 20)], base: [0]) == [34]
@@ -336,6 +346,7 @@ test in_a_graph {
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
     assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
     assert eval fixed_prices(prices: [[1, 2]]) == [[2, 4]]
+    assert eval raised(prices: [[1, 2]]) == [[2, 3]]
     assert eval prices_with_fee(prices: [[1, 2]]) == [[4, 5]]
     assert eval doubled(prices: [{"a": 1}, {"b": 3}]) == [{"a": 2}, {"b": 6}]
     assert eval plus_pairs(lots: [[10, 20]], pair: [(1, 2)]) == [[13, 23]]

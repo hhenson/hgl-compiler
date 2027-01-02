@@ -188,6 +188,7 @@ pub fn new_module(path: String, application: bool, files: Vec<ModuleFile>) -> Mo
         decided: Default::default(),
         details: Vec::new(),
         dependent_packs: Default::default(),
+        requires: Vec::new(),
         bodies: Vec::new(),
         test_bodies: Vec::new(),
         constants: Vec::new(),

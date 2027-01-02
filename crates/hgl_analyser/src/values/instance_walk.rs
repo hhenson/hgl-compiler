@@ -15,6 +15,7 @@ use crate::values::instance_requests::InstanceRequests;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::tables::BranchTables;
 use crate::values::type_queries::InstanceQueries;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -28,12 +29,14 @@ use super::law_calls::{LexicalLaws, callback_law, function_laws};
 use super::part_equalities::compared_by_parts;
 use super::requirements::branch_types::{self, InstanceBranches};
 use super::requirements::instances::{
-    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceRoot, Made, MakingPath,
-    PACK_GROWTH, PackShape, Parent, answered_in, applied_in, applies_arguments, argument_fails,
-    body_already_reported, computed, contains_location, emit_instance_report, given_in,
-    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call, packs_pass_on,
-    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
-    rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
+    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceFaults, InstanceRoot,
+    Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ToldPaths,
+    answered_in, applied_in, applies_arguments, argument_fails, blames_outside_instance,
+    body_already_reported, computed, contains_location, emit_at_outer_calls, emit_instance_report,
+    emit_label_report, given_in, has_generic_value_label, instance_key, made_arguments,
+    made_inputs, make_call, name_other_routes, packs_pass_on, passes_on, past_pack_growth_limit,
+    past_the_limit, place_packs, project_members, rejected_instance, report_instance_result_uses,
+    spread_call, substitution_exceeded,
 };
 use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, rejected_call, required,
@@ -51,24 +54,19 @@ use crate::instance_set::{
     InstanceKey, bounded_instance_key, called_or_referenced, visit_anonymous_bodies,
     walk_nested_calls,
 };
-use crate::program::{DeclarationKind, LocalKind, Phase, Program};
+use crate::program::{DeclarationKind, Home, LocalKind, Phase, Program, Typed};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
 };
 use crate::values;
 
-/// How many instances one call is followed to ([`crate::INSTANCES`]). A
-/// recursion that gives new arguments each time, `grow<N * 2>` and
-/// `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances without
-/// end; what is past this many is not told, and is reported where it is
-/// called from (`generic.instance_limit`).
-use crate::INSTANCES;
-
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
-    for body in module.statement_bodies() {
-        made_in(program, module, None, body, given);
+    for (home, typed) in module.typed() {
+        if let (Home::Test(_) | Home::Store | Home::Bind(_), Typed::Body(body)) = (home, typed) {
+            made_in(program, module, None, body, given);
+        }
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -153,6 +151,50 @@ pub(crate) fn check_bind_instances(
     }
     let source = independent_source_bodies(program);
     instances_hold(program, given, &source, None, 0, diagnostics);
+}
+
+/// [`check_bind_instances`] for the one call of a `bind`. True where it
+/// rejects the call, also where `diagnostics` has the report already, from
+/// an earlier check of the same `bind` (ERR-9).
+pub(crate) fn bind_instance_rejected(
+    program: &Program,
+    call: &Expr,
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    let mut given = Vec::new();
+    made_by(program, call, &mut given);
+    if given.is_empty() {
+        return false;
+    }
+    let source = independent_source_bodies(program);
+    let is_error = |report: &Diagnostic| report.severity == Severity::Error;
+    // It tells into the caller's sink, where a fault that two instances of
+    // one `bind` have is told once and names both (GEN-7p).
+    let before = diagnostics.len();
+    instances_hold(program, given.clone(), &source, None, 0, diagnostics);
+    let told = diagnostics.as_slice().get(before..).unwrap_or_default();
+    if told.iter().any(is_error) {
+        return true;
+    }
+    if !diagnostics.has_errors() {
+        return false;
+    }
+    // The sink has errors, and one of them can be what this walk found. A walk
+    // into a sink of its own says so, wherever the fault is told. It keeps the
+    // caller's reports for `declaration_rejects`, which skips off-site instance
+    // reports on its own (`blames_outside_instance`).
+    let declared = diagnostics.as_slice().to_vec();
+    let mut found = Diagnostics::new();
+    walk_instances(
+        program,
+        given,
+        &source,
+        (false, None),
+        0,
+        Some(&declared),
+        &mut found,
+    );
+    found.has_errors()
 }
 
 /// GEN-7p, ERR-9: a call rejected as a generic constant is absent from
@@ -306,6 +348,7 @@ pub(in crate::values) fn instances_hold(
         source,
         (whole_program, store_keys),
         read,
+        None,
         diagnostics,
     );
 }
@@ -343,21 +386,30 @@ pub(in crate::values) fn check_requests(
     let source = independent_source_bodies(program);
     let read = diagnostics.len();
     let keys = (false, Some(store_keys));
-    walk_instances(program, given, &source, keys, read, diagnostics);
+    walk_instances(program, given, &source, keys, read, None, diagnostics);
 }
 
 /// [`instances_hold`], from `given` and, with `whole_program`, from every call
-/// the program makes.
+/// the program makes. `declared` is what the declarations reject, where that is
+/// not what `diagnostics` has at the start.
 fn walk_instances(
     program: &Program,
     mut given: Vec<Made>,
     source: &IndependentSourceBodies,
     (whole_program, store_keys): (bool, StoreKeys<'_>),
     read: usize,
+    declared: Option<&[Diagnostic]>,
     diagnostics: &mut Diagnostics,
 ) {
     let declared_reports = diagnostics.len();
-    let bodies = BodyCalls::collect(program, source, whole_program, &mut given, diagnostics);
+    let suppress_independent = whole_program || store_keys.is_some();
+    let bodies = BodyCalls::collect(
+        program,
+        source,
+        (whole_program, suppress_independent),
+        &mut given,
+        diagnostics,
+    );
     let reached = Reached::of(program, bodies);
     let roots = reached.group_roots(program, given, diagnostics);
     if roots.is_empty() {
@@ -375,11 +427,13 @@ fn walk_instances(
             reference: false,
         },
         module_constants: crate::constant::Constants::default(),
+        declared,
         declared_reports,
         read,
     };
     let mut reports = WalkReports {
         told: HashSet::new(),
+        faults: InstanceFaults::new(),
         rejected_calls: InstanceCallRejections::default(),
         store_keys,
         diagnostics,
@@ -453,6 +507,9 @@ struct CallSource {
     types_from: usize,
     /// What the declaration itself composes (CTRL-16).
     branches: InstanceBranches,
+    /// Whether settled calls of this declaration are already scheduled as
+    /// independent roots of this walk or of the whole-program pass before it.
+    suppress_independent: bool,
 }
 
 impl BodyCalls {
@@ -461,7 +518,7 @@ impl BodyCalls {
     fn collect(
         program: &Program,
         source: &IndependentSourceBodies,
-        whole_program: bool,
+        (whole_program, suppress_independent): (bool, bool),
         given: &mut Vec<Made>,
         diagnostics: &Diagnostics,
     ) -> Self {
@@ -469,7 +526,13 @@ impl BodyCalls {
         for (index, module) in program.modules.iter().enumerate() {
             for position in 0..module.declarations.len() {
                 let roots = whole_program.then_some(&mut *given);
-                found.read_declaration(program, source, (index, position), roots, diagnostics);
+                found.read_declaration(
+                    program,
+                    source,
+                    (index, position),
+                    (roots, suppress_independent),
+                    diagnostics,
+                );
             }
             if whole_program {
                 collect_module_roots(program, module, given);
@@ -485,7 +548,7 @@ impl BodyCalls {
         program: &Program,
         source: &IndependentSourceBodies,
         (index, position): (usize, usize),
-        given: Option<&mut Vec<Made>>,
+        (given, suppress_independent): (Option<&mut Vec<Made>>, bool),
         diagnostics: &Diagnostics,
     ) {
         let module = &program.modules[index];
@@ -548,6 +611,7 @@ impl BodyCalls {
             lines,
             types_from,
             branches,
+            suppress_independent,
         };
         self.sort_calls(program, (index, position), made, &from, given, diagnostics);
         if let Some(lines) = from.lines {
@@ -633,8 +697,9 @@ impl BodyCalls {
             // the `xs[0]` of `f(xs[0])` for an `xs: T`, gives the call a type
             // that is not known here. The instances, which read the brackets
             // again, make the call with the type it has there.
-            let of_element =
-                self.dependent_indices.contains(&(index, position)) && reads_pending_entry(&call);
+            // One whose own arguments are settled is checked here all the same.
+            let indexed = self.dependent_indices.contains(&(index, position));
+            let of_element = indexed && reads_pending_entry(program, &call, false);
             if of_element
                 || call.rejected_struct(program, diagnostics)
                 || awaits_pass(program, module, position, forwards, &call)
@@ -672,15 +737,14 @@ impl BodyCalls {
             if needs_instance || awaits_instance || call.depends_on_caller(declared) {
                 self.passed.entry((index, position)).or_default().push(call);
             } else {
-                let checks_const_inputs = call.constants.limit.is_some()
-                    || call.constants.outgrown
-                    || !call.constants.values.is_empty();
-                // A concrete reread checks the calls whose inputs changed.
-                // This call already has its own independent checking root.
-                // An instance reads its lines again wherever it is made.
-                if of_line.is_some()
-                    || call_index < body_calls && (independent.is_some() || checks_const_inputs)
-                {
+                // GEN-7, ERR-9: when this walk (or the whole-program pass
+                // before `check_requests`) checks the call as an independent
+                // root, a concrete reread of the body or its `expect` lines
+                // only needs to follow calls whose inputs changed. A roots-only
+                // walk into a fresh sink (such as adaptor admission) does not
+                // queue `given`, so it still follows settled calls reached from
+                // its roots.
+                if from.suppress_independent && (of_line.is_some() || call_index < body_calls) {
                     self.independent_roots
                         .entry((index, position))
                         .or_default()
@@ -866,6 +930,8 @@ struct InstanceWalk<'a> {
     empty: Signature,
     /// The constants the instances' arguments read a part of (GEN-8c).
     module_constants: crate::constant::Constants,
+    /// What the declarations reject, where the walk's sink does not have it.
+    declared: Option<&'a [Diagnostic]>,
     /// How many reports there were before the walk.
     declared_reports: usize,
     /// How many of them reading the declarations made.
@@ -884,6 +950,8 @@ struct WalkReports<'a> {
     /// starts a walk of its own that its root's walk can repeat. So each
     /// instance a walk follows carries the root's calls not yet told it.
     told: HashSet<(InstanceKey, Location)>,
+    /// The instances that are reported, for the other routes to each (GEN-7p).
+    faults: InstanceFaults,
     /// The rejected calls, told after the last walk.
     rejected_calls: InstanceCallRejections,
     store_keys: StoreKeys<'a>,
@@ -901,12 +969,28 @@ struct RootWalk<'a> {
     /// Each instance this one makes followed once, by what it is: its
     /// callee and its arguments, the root's own among them.
     seen: HashSet<InstanceKey>,
+    /// The other calls that make an instance already followed (GEN-7p).
+    repeated: Vec<RepeatedCall>,
     waiting: std::collections::VecDeque<Waiting>,
     parents: Vec<Parent>,
     /// The pack shape of each of `parents` (GEN-13).
     shapes: Vec<PackShape>,
+    /// The instance of each of `parents`. An omitted default has none.
+    keys: Vec<Option<InstanceKey>>,
     /// How many instances of each declaration this one has made.
     followed: HashMap<(usize, usize), usize>,
+}
+
+impl RootWalk<'_> {
+    /// The routes of the walk beside the first to each instance (GEN-7p).
+    fn other_routes(&self) -> OtherRoutes<'_> {
+        OtherRoutes {
+            roots: self.all_calls,
+            parents: &self.parents,
+            keys: &self.keys,
+            repeated: &self.repeated,
+        }
+    }
 }
 
 /// One instance on the walk, and the root's calls it is judged for.
@@ -919,6 +1003,10 @@ struct Visit<'a> {
     root_calls: &'a [InstanceRoot],
     /// Where each of `root_calls` is.
     from: &'a [Location],
+    /// What it is ([`instance_key`]).
+    key: &'a InstanceKey,
+    /// The paths its reports are given.
+    told: &'a RefCell<ToldPaths>,
 }
 
 /// One instance with its arguments in place, as its steps read it.
@@ -1026,11 +1114,14 @@ impl Rechecks {
             Detail::Callable(signature) if signature.generics.iter()
                 .any(|generic| generic.kind == GenericKind::Plain));
         // ERR-9: the declaration already rejects. Do not
-        // report a second reading of its instance.
+        // report a second reading of its instance. An off-site instance report
+        // blaming an outside making call (TYPE-18) is not a declaration error,
+        // while an independent concrete call inside the body is.
         (self.resultless || undetermined)
             && declared.iter().any(|report| {
                 let span = declaration.extent(program);
                 report.severity == Severity::Error
+                    && !blames_outside_instance(report)
                     && report.primary.file == declaration.at.file
                     && (span.start..span.end).contains(&report.primary.span.start)
             })
@@ -1072,16 +1163,40 @@ impl InstanceWalk<'_> {
         let mut walk = RootWalk {
             all_calls,
             seen: HashSet::from([root_key]),
+            repeated: Vec::new(),
             waiting: std::collections::VecDeque::from([(root, None, root_untold)]),
             parents: Vec::new(),
             shapes: Vec::new(),
+            keys: Vec::new(),
             followed: HashMap::new(),
         };
         while let Some(next) = walk.waiting.pop_front() {
-            if self.judge_instance(&mut walk, next, reports).is_break() {
+            let (parent, making) = (next.1, next.2.clone());
+            let told = RefCell::default();
+            reports.diagnostics.start_noting();
+            let ended = self.judge_instance(&mut walk, next, &told, reports);
+            let noted = reports.diagnostics.noted();
+            let told: ToldPaths = told.into_inner();
+            if !told.is_empty() {
+                let routes = walk.other_routes();
+                let callers: Vec<_> = (parent.into_iter())
+                    .flat_map(|parent| routes.keys_out(parent).cloned())
+                    .collect();
+                let roots: Vec<_> = making.iter().map(|&root| &all_calls[root]).collect();
+                let (diagnostics, faults) = (&*reports.diagnostics, &mut reports.faults);
+                told.add_faults(&callers, &roots, &noted, diagnostics, faults);
+            }
+            if ended.is_break() {
                 break;
             }
         }
+        name_other_routes(
+            self.program,
+            &walk.other_routes(),
+            &mut reports.faults,
+            &mut reports.rejected_calls,
+            reports.diagnostics,
+        );
     }
 
     /// Judges one instance and puts those its calls make in the queue. Breaks
@@ -1090,6 +1205,7 @@ impl InstanceWalk<'_> {
         &self,
         walk: &mut RootWalk<'_>,
         (made, parent, making): Waiting,
+        told: &RefCell<ToldPaths>,
         reports: &mut WalkReports<'_>,
     ) -> ControlFlow<()> {
         let program = self.program;
@@ -1109,7 +1225,11 @@ impl InstanceWalk<'_> {
             .extend(from.iter().map(|&at| (key.clone(), at)));
         let count = walk.followed.entry(made.callee).or_insert(0);
         *count += 1;
-        if *count > INSTANCES {
+        // GEN-13: a recursion that gives new arguments each time, `grow<N * 2>`
+        // and `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances
+        // without end. What is past the limit is not told, and is reported
+        // where it is called from.
+        if *count > program.most_instances() {
             past_the_limit(&from, made.callee, program, reports.diagnostics);
             return ControlFlow::Break(());
         }
@@ -1124,7 +1244,8 @@ impl InstanceWalk<'_> {
         });
         let unit = &program.modules[made.callee.0];
         let rechecks = Rechecks::of(program, body_calls, &made, inner, selecting);
-        let declared_reports = &reports.diagnostics.as_slice()[..self.declared_reports];
+        let declared_reports = (self.declared)
+            .unwrap_or_else(|| &reports.diagnostics.as_slice()[..self.declared_reports]);
         if rechecks.declaration_rejects(program, &made, declared_reports) {
             return ControlFlow::Continue(());
         }
@@ -1137,6 +1258,7 @@ impl InstanceWalk<'_> {
             from: &root_calls,
             parent,
             parents: &walk.parents,
+            told,
         };
         if chain.rejects_names(program, &generics, reports.diagnostics) {
             return ControlFlow::Continue(());
@@ -1151,7 +1273,9 @@ impl InstanceWalk<'_> {
         // GEN-7j: of the branches that a test of a type selects, only the
         // one this instance selects is judged, after the rest of the body.
         let places: Vec<_> = inner.iter().map(|call| call.at).collect();
-        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places);
+        // UNIT-8: one in a default is judged for the calls that take it.
+        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places)
+            .without_defaults(program, made.callee);
         let judged = |key| branches.leave_to_each_instance(program, key);
         let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
         if chain.rejects_types(program, &branches, project, reports.diagnostics)
@@ -1224,6 +1348,8 @@ impl InstanceWalk<'_> {
             making: &making,
             root_calls: &root_calls,
             from: &from,
+            key: &key,
+            told,
         };
         if self.follow_calls(walk, visit, calls, reports) || exhausted {
             past_the_limit(&from, made.callee, program, reports.diagnostics);
@@ -1329,7 +1455,7 @@ impl InstanceWalk<'_> {
                 }) {
                     continue;
                 }
-                emit_instance_report(report.clone(), &paths, diagnostics);
+                emit_label_report(report.clone(), &paths, diagnostics);
             }
             return None;
         }
@@ -1416,7 +1542,12 @@ impl InstanceWalk<'_> {
             );
         }
         if (rechecks.told || rechecks.resultless) && !rechecks.graph && !recheck_endpoints {
-            let paths = chain.paths(program, chain.from);
+            // A path is asked for only where there is something to report.
+            let paths = if body_reports.is_empty() {
+                Vec::new()
+            } else {
+                chain.paths(program, chain.from)
+            };
             for report in body_reports.as_slice() {
                 if rechecks.told && body_already_reported(diagnostics, report) {
                     continue;
@@ -1471,6 +1602,7 @@ impl InstanceWalk<'_> {
         let &Placement {
             made,
             from,
+            chain,
             declared,
             map,
             enclosing_packs,
@@ -1481,9 +1613,18 @@ impl InstanceWalk<'_> {
         let mut exhausted = false;
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
-            // TST-1, UNIT-14: use the same candidates for folding and selection.
+            // TST-1, UNIT-14: the call selects among the candidates that its
+            // caller sees. TST-26: its generic arguments are the body's own.
             let test_candidates = call.test_candidates.or(made.test_candidates);
-            self.module_constants.see(test_candidates);
+            let unit = &program.modules[made.callee.0];
+            let declaration = &unit.declarations[made.callee.1];
+            self.module_constants
+                .see(crate::TestCandidateScope::of_writer(
+                    program,
+                    test_candidates,
+                    unit,
+                    declaration,
+                ));
             let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
@@ -1554,6 +1695,14 @@ impl InstanceWalk<'_> {
                             })
                             .filter(|_| !rejected_there)
                     {
+                        // Two repeats in one argument have one message, and one
+                        // repeat names each instance that has it (GEN-7p).
+                        if crate::constant::repeated_places(&report).is_some() {
+                            let paths = chain.paths(program, chain.from);
+                            let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+                            emit_at_outer_calls(&report, &paths, diagnostics);
+                            continue;
+                        }
                         for &root in from {
                             let mut report = report.clone();
                             report.primary = root;
@@ -1799,6 +1948,8 @@ impl InstanceWalk<'_> {
             making,
             root_calls,
             from,
+            key: made_key,
+            told,
         } = visit;
         let mut exhausted = false;
         let mut link = None;
@@ -1819,7 +1970,9 @@ impl InstanceWalk<'_> {
         {
             // GEN-13: an argument past the bound on how long or how
             // deep it grows makes no instance.
-            if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
+            if bounded_instance_key(&program.limits, callee, &generics, &type_packs, &answers)
+                .is_none()
+            {
                 exhausted = true;
                 break;
             }
@@ -1862,6 +2015,7 @@ impl InstanceWalk<'_> {
                     from: root_calls,
                     parent,
                     parents: &walk.parents,
+                    told,
                 };
                 if chain.rejects_application(
                     &mut typer,
@@ -1882,24 +2036,55 @@ impl InstanceWalk<'_> {
                 continue;
             }
             program.record_call_fit(key.clone(), rejected);
-            let child_calls = untold(&reports.told, &key, making, walk.all_calls);
-            if !child_calls.is_empty() && walk.seen.insert(key) {
-                let mut caller = *link.get_or_insert_with(|| {
+            // GEN-7p: a call that makes an instance already followed for a
+            // root call is another route to it, which its reports name too.
+            if making.is_empty() {
+                continue;
+            }
+            let child_calls = if walk.seen.contains(&key) {
+                Vec::new()
+            } else {
+                untold(&reports.told, &key, making, walk.all_calls)
+            };
+            let repeated: Vec<usize> = if child_calls.len() == making.len() {
+                Vec::new()
+            } else {
+                let followed: HashSet<_> = child_calls.iter().collect();
+                (making.iter().copied())
+                    .filter(|root| !followed.contains(root))
+                    .collect()
+            };
+            let mut caller = *link.get_or_insert_with(|| {
+                let index = walk.parents.len();
+                walk.parents.push((made.making_call(program), parent));
+                walk.keys.push(Some(made_key.clone()));
+                index
+            });
+            if let Some(path) = via {
+                // The new instance is the first call on this path.
+                // Keep any omitted defaults between it and its body.
+                let defaults: Vec<_> = path.calls().skip(1).collect();
+                for default in defaults.into_iter().rev() {
                     let index = walk.parents.len();
-                    walk.parents.push((made.making_call(program), parent));
-                    index
-                });
-                if let Some(path) = via {
-                    // The new instance is the first call on this path.
-                    // Keep any omitted defaults between it and its body.
-                    let defaults: Vec<_> = path.calls().skip(1).collect();
-                    for default in defaults.into_iter().rev() {
-                        let index = walk.parents.len();
-                        walk.parents.push((default.clone(), Some(caller)));
-                        caller = index;
-                    }
+                    walk.parents.push((default.clone(), Some(caller)));
+                    walk.keys.push(None);
+                    caller = index;
                 }
-                walk.shapes.resize(walk.parents.len(), shape);
+            }
+            walk.shapes.resize(walk.parents.len(), shape);
+            if !repeated.is_empty() {
+                walk.repeated.push(RepeatedCall {
+                    key: key.clone(),
+                    callee,
+                    generics: generics.clone(),
+                    type_packs: type_packs.clone(),
+                    at,
+                    caller,
+                    roots: repeated,
+                });
+            }
+            if !child_calls.is_empty() {
+                walk.seen.insert(key);
                 walk.waiting.push_back((
                     Made {
                         rejected,
@@ -1936,7 +2121,7 @@ fn awaits_pass(
     forwarding: bool,
     call: &Made,
 ) -> bool {
-    if forwarding && reads_pending_entry(call) {
+    if forwarding && reads_pending_entry(program, call, true) {
         return true;
     }
     if call.generics.is_empty() && call.type_packs.is_empty() {
@@ -1983,14 +2168,39 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
     }
 }
 
-/// Whether a call's generic arguments hold a type not yet known: in a
-/// forwarding body, that of a pack entry read before the entries are, and
+/// Whether a call's generic arguments hold a type not yet known: in a body
+/// that is `forwarding`, that of a pack entry read before the entries are, and
 /// elsewhere that of an element whose base has its type in the instance.
-fn reads_pending_entry(call: &Made) -> bool {
-    let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+///
+/// GEN-10: a function's generic pack has its types in the call's pack table,
+/// and its own slot among the arguments stays unknown. That slot waits for
+/// nothing, unless the pack is completed from one that the body forwards.
+fn reads_pending_entry(program: &Program, call: &Made, forwarding: bool) -> bool {
+    let unknown = |ty: &Type| {
+        ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        })
+    };
+    let held = |pack: &hir::TypePackArgument| {
+        let completed = pack.forwarded_from.is_some()
+            || pack.key_source.is_some()
+            || pack.pending_keys.is_some();
+        !pack.infer_from_arguments && !(forwarding && completed)
+    };
+    // A struct's application writes its pack's types among the arguments
+    // (GEN-10c), so a place there is no slot.
+    let in_pack_table = |slot: usize| {
+        program.modules[call.callee.0].declarations[call.callee.1].kind != DeclarationKind::Struct
+            && (call.type_packs.iter()).any(|pack| pack.parameter == slot && held(pack))
+    };
     call.generics
         .iter()
-        .any(|argument| matches!(argument, Argument::Type(ty) if unknown(ty)))
+        .enumerate()
+        .any(|(slot, argument)| match argument {
+            Argument::Type(Type::Unknown | Type::Hole) => !in_pack_table(slot),
+            Argument::Type(ty) => unknown(ty),
+            _ => false,
+        })
         || call
             .type_packs
             .iter()
@@ -2094,7 +2304,7 @@ impl Resolved {
 /// GEN-13: whether the walk stops at an instance of the shape `next`, whose
 /// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
 /// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
-/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// walk ends long before [`crate::INSTANCES`]. `made` is the shape of the instance
 /// that makes it, and `parent` that one's place among `parents`, whose
 /// shapes are `shapes`. Reported at each call in `from`.
 fn stops_pack_growth(

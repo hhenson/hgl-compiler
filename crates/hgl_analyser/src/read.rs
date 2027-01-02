@@ -63,6 +63,7 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
+pub(crate) use applications::flat_struct_arity;
 pub(crate) use scan::{
     call_entries, entry_location, generic_entries, generic_location, written_type_range,
 };
@@ -154,6 +155,7 @@ pub(crate) fn complete(
             calls,
             field_name_arguments,
             dependent_packs,
+            argument_typed,
             delta_inputs,
             key_type_inputs,
             ordinary_inputs: pending_ordinary,
@@ -164,6 +166,8 @@ pub(crate) fn complete(
         } = reader;
 
         ordinary_inputs.extend(pending_ordinary);
+        program.argument_typed.extend(argument_typed);
+        let module = &program.modules[index];
 
         // File order, then source order.
         let position: HashMap<FileId, usize> = module
@@ -689,6 +693,8 @@ struct Reader<'a> {
     served: Vec<Served>,
     /// Which function and exclusions each dependent pack names (FN-8).
     dependent_packs: HashMap<Location, DependentPack>,
+    /// What [`Program::argument_typed`] gets from the module.
+    argument_typed: HashSet<Location>,
     /// The generic arguments of every call read in the module so far
     /// (GEN-8).
     calls: Vec<(crate::body::TermKey, CallArguments)>,
@@ -699,6 +705,9 @@ struct Reader<'a> {
     /// (UNIT-13).
     constants: Constants,
     diagnostics: &'a mut Diagnostics,
+    /// What was reported before each list of arguments being read whose
+    /// reports are kept apart, the innermost last (ERR-9).
+    set_aside: Vec<Diagnostics>,
 }
 
 impl<'a> Reader<'a> {
@@ -736,11 +745,13 @@ impl<'a> Reader<'a> {
             instantiation_checks: Vec::new(),
             served: Vec::new(),
             dependent_packs: HashMap::new(),
+            argument_typed: HashSet::new(),
             calls: Vec::new(),
             field_name_arguments: HashSet::new(),
             paired_default_names: HashMap::new(),
             constants: Constants::deferred(),
             diagnostics,
+            set_aside: Vec::new(),
         })
     }
 }

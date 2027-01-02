@@ -191,7 +191,9 @@ impl<'a> Typer<'a> {
         if !call.arguments.is_empty() {
             self.retain_read(Read::Generics, written.at(), written);
         }
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
+        // TYPE-10, TYPE-11: check explicit generic type arguments in instances
+        // too so a live window size in a selected branch is judged there (#5719).
+        if !self.modes.lexical_default_dependencies() {
             // GEN-8, ERR-9: the entries pair with the arguments in order.
             let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
             for (_, argument) in &call.arguments {
@@ -496,9 +498,24 @@ impl<'a> Typer<'a> {
         }
         match window_kind(size.at(), resolved.ty()) {
             Err(report) => PassSize::Refused(report),
-            Ok(kind) if live => PassSize::Live(kind),
+            Ok(_) if live => PassSize::Live,
             Ok(_) => PassSize::Constant,
         }
+    }
+
+    /// TYPE-11: the kind of the window's size `size` by the type of the
+    /// constant it is, known also where its value is not worked out (UNIT-13).
+    /// `None` where it is no constant of either kind, where its evaluation
+    /// fails, and where `read` has reported its form.
+    pub(super) fn constant_size_kind(&self, size: Written<'_>) -> Option<WindowSizeKind> {
+        if crate::read::no_size_form(size.body(), size.used) {
+            return None;
+        }
+        let read = self.typed_value(size, None).ok()?;
+        if read.evaluation_failed() {
+            return None;
+        }
+        window_kind(size.at(), read.ty()?).ok()
     }
 
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
@@ -547,12 +564,9 @@ impl<'a> Typer<'a> {
                 self.results.defer_list_size();
             }
             if category == ValueCategory::Connection {
-                let report = live_list_size(size.at());
                 // ERR-9: a size that reads a range's name has it already
-                // ([`Typer::pass_size`]).
-                if !self.results.diagnostics.as_slice().contains(&report) {
-                    self.results.diagnostics.emit(report);
-                }
+                // ([`Typer::pass_size`]), and `emit` drops an equal report.
+                self.results.diagnostics.emit(live_list_size(size.at()));
                 return true;
             }
         }
@@ -648,33 +662,75 @@ pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Di
     faults.collect()
 }
 
+/// The written sizes of the list or the window around the open size `open`:
+/// a list's size, or a window's maximum and minimum.
+pub(super) fn written_sizes<'a>(
+    program: &'a Program,
+    open: &super::SourceUse,
+) -> Option<[Option<Written<'a>>; 2]> {
+    let size = program.operand_use(open.owner, open.used).own();
+    let holder = (size.body().parents.ancestors(size.used.term))
+        .map(|around| size.to(around))
+        .find(|around| {
+            matches!(
+                around.constructor(),
+                Some(TypeConstructor::List | TypeConstructor::RollingWindow)
+            )
+        })?;
+    let mut sizes = holder.extent_slots().into_iter();
+    Some([sizes.next().flatten(), sizes.next().flatten()])
+}
+
+/// The sizes of a list or a window in a loop's pass: a list's size in the
+/// first slot, or a window's maximum and minimum.
+pub(super) struct GivenSizes {
+    /// Which of them the pass gives.
+    pub(super) given: [bool; 2],
+    /// The kind of one whose value does not tell it: one that stays live in
+    /// the pass, or a constant that is not worked out.
+    pub(super) kinds: [Option<WindowSizeKind>; 2],
+    /// Where each is written.
+    pub(super) places: [Location; 2],
+}
+
 /// CTRL-16, TYPE-10, TYPE-11: the fault in the own sizes of `holder`, a list
-/// or a window written at `at` whose sizes a loop's pass gives. `given` says
-/// which of them: a window's maximum and minimum, or a list's size first.
-/// `live` has the kind of a window's maximum and minimum that stays live in the
-/// pass, which its constant does not tell.
-pub(super) fn pass_fault(
-    at: Location,
-    holder: &Type,
-    given: (bool, bool),
-    live: (Option<WindowSizeKind>, Option<WindowSizeKind>),
-) -> Option<Diagnostic> {
-    let (code, rule, problem) = match holder {
+/// or a window, that `sizes` tells of this pass. It is reported at the size, as
+/// one written as a constant is where it is read (`read`).
+pub(super) fn pass_fault(holder: &Type, sizes: &GivenSizes) -> Option<Diagnostic> {
+    let [first, second] = sizes.places;
+    let mut related = None;
+    let (at, (code, rule, problem)) = match holder {
         Type::List {
             size: Some(size), ..
-        } if given.0 => (codes::LIST_SIZE, "TYPE-10", list_size_problem(&size.value)?),
+        } if sizes.given[0] => {
+            let problem = list_size_problem(&size.value)?;
+            (first, (codes::LIST_SIZE, "TYPE-10", problem))
+        }
         Type::RollingWindow {
             maximum, minimum, ..
-        } if given.0 || given.1 => {
-            let kind = |live: Option<WindowSizeKind>, size: &Constant| {
-                live.unwrap_or_else(|| WindowSizeKind::of(&size.value))
+        } if sizes.given[0] || sizes.given[1] => {
+            let kind = |slot: usize, size: &Constant| match WindowSizeKind::of(&size.value) {
+                WindowSizeKind::Unknown => sizes.kinds[slot].unwrap_or(WindowSizeKind::Unknown),
+                known => known,
             };
             let mixed = minimum
                 .as_ref()
-                .and_then(|minimum| mixed_kinds(kind(live.0, maximum), kind(live.1, minimum)));
-            match mixed {
-                Some(problem) => (codes::ROLLING_WINDOW_SIZE_KIND, "TYPE-11", problem),
-                None => window_problem((maximum, minimum.as_ref()), given)?,
+                .and_then(|minimum| mixed_kinds(kind(0, maximum), kind(1, minimum)));
+            if let Some(problem) = mixed {
+                related = Some(first);
+                let code = codes::ROLLING_WINDOW_SIZE_KIND;
+                (second, (code, "TYPE-11", problem))
+            } else {
+                let given = (sizes.given[0], sizes.given[1]);
+                let problem = window_problem((maximum, minimum.as_ref()), given)?;
+                // What is wrong without the minimum too is the maximum's fault.
+                let alone = window_problem((maximum, None), given);
+                let at = if alone.as_ref() == Some(&problem) {
+                    first
+                } else {
+                    second
+                };
+                (at, problem)
             }
         }
         _ => return None,
@@ -686,7 +742,11 @@ pub(super) fn pass_fault(
         rule,
         problem,
     };
-    Some(fault.report(at, "this pass of the loop", Some("this type")))
+    let report = fault.report(at, "this pass of the loop", Some("this type"));
+    Some(match related {
+        Some(maximum) => report.with_related(maximum, "the maximum"),
+        None => report,
+    })
 }
 
 /// The first fault in the sizes `declared` has once `given` is put in
@@ -1183,7 +1243,9 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
+        // OPS-12: a guard in it may compare by a candidate of the program.
+        let select = program.comparisons.compare;
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, select);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,
@@ -1480,8 +1542,8 @@ fn mixed_kinds(maximum: WindowSizeKind, minimum: WindowSizeKind) -> Option<Strin
 pub(super) enum PassSize {
     /// To be read as a constant, which can still find that it is none.
     Constant,
-    /// A window's size that stays a live connection, of this kind (TYPE-11).
-    Live(WindowSizeKind),
+    /// A window's size that stays a live connection (TYPE-11).
+    Live,
     /// No size of a list or a window, for this reason.
     Refused(Box<Diagnostic>),
 }

@@ -1,11 +1,9 @@
 /** Runs the shared strategy in real time. */
 application examples.backtest_and_live.live
 
-use examples.backtest_and_live::{cadence, session}
-
-impl const fn cadence(price: f64) -> duration => 500ms
+use examples.backtest_and_live::{session}
 
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "venue", "LIVE")
-run session(prices: [100.0, 101.0, 102.0])
+run session{cadence: 500ms}(prices: [100.0, 101.0, 102.0])

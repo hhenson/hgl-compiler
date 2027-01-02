@@ -111,8 +111,8 @@ impl Shape {
         }
     }
 
-    /// Whether the engine can have all of `parts`, the results of one selection, as the
-    /// members of one composite: it is held to the size of any other.
+    /// Whether the engine can have all of `parts`, the results of one selection or the null and
+    /// the V of a nullable, as the members of one composite: it is held to the size of any other.
     pub(crate) fn fits(parts: impl Iterator<Item = Self>) -> bool {
         let whole = Self::Members(parts.collect());
         whole.depth() <= DEPTH && whole.size() <= LEAVES
@@ -426,6 +426,42 @@ pub(crate) fn nullable_scalar(ty: &Type) -> Option<String> {
     Some(optional(scalar))
 }
 
+/// TYPE-9. The set, the dictionary or the growing list of scalars that `ty` is the nullable
+/// of. Its connection is that of its V: the engine's output says whether it holds a null.
+pub(crate) fn nullable_keyed(ty: &Type) -> Option<Keyed> {
+    match ty {
+        Type::Nullable(held) => Keyed::of(held),
+        _ => None,
+    }
+}
+
+/// TYPE-9. The shape of the struct that `ty` is the nullable of. Its connection has a wire
+/// for a null beside those of the fields ([`or_null`]), which counts as any other leaf.
+/// None of one with a window: a null would be no arrival (TYPE-14).
+pub(crate) fn nullable_shape(program: &Program, ty: &Type) -> Option<Shape> {
+    match ty {
+        Type::Nullable(held) if matches!(**held, Type::Named { .. }) => {
+            let shape = Shape::whole(program, held).filter(Shape::is_kept)?;
+            let whole = [Shape::Leaf("bool"), shape.clone()];
+            Shape::fits(whole.into_iter()).then_some(shape)
+        }
+        _ => None,
+    }
+}
+
+/// The Rust type of the parts of a nullable struct whose V has the parts `places`.
+pub(crate) fn or_null(places: &str) -> String {
+    format!("{PATH}::OrNull<{places}>")
+}
+
+/// The Rust type of what a connection of a `signal` carries (TYPE-12).
+pub(crate) const SIGNAL: &str = "::hgl_engine::Signal";
+
+/// Whether `ty` is a `signal`, or one that a call can leave out (TYPE-14).
+pub(crate) fn is_signal(ty: &Type) -> bool {
+    *ty.omission_removed() == Type::Signal
+}
+
 /// The Rust type of an `error`.
 pub(crate) const ERROR: &str = "::hgl_engine::CapturedError";
 
@@ -445,7 +481,8 @@ pub(crate) fn failure_type(ty: &Type) -> Option<String> {
 }
 
 /// The Rust type of what one connection of `ty` carries: a scalar, an enum, a nullable of
-/// one, an `error` or a `result`, a window, a set or a dictionary of some, a dictionary of
+/// one, a `signal`, an `error` or a `result`, a window, a set, a dictionary or a growing list
+/// of some or a nullable of these, a dictionary of
 /// composites, or the plain value of an `atomic`
 /// composite (TYPE-9). `None` for a type that is not written, and for a composite,
 /// which is a connection for each part.
@@ -456,13 +493,16 @@ pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     if let Some(nullable) = nullable_scalar(ty) {
         return Some(nullable);
     }
+    if is_signal(ty) {
+        return Some(SIGNAL.to_owned());
+    }
     if let Some(failure) = failure_type(ty) {
         return Some(failure);
     }
     if let Type::Atomic(whole) = ty {
         return atomic_type(program, whole).map(|(text, _)| text);
     }
-    if let Some(keyed) = Keyed::of(ty) {
+    if let Some(keyed) = Keyed::of(ty).or_else(|| nullable_keyed(ty)) {
         return Some(keyed.endpoint());
     }
     if let Some(entries) = Entries::of(program, ty) {

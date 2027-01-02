@@ -2,7 +2,7 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use super::{LIMITS, PASSES, program};
+use super::{LIMITS, PASSES, program, two_applications};
 use crate::limits::check;
 use crate::{Limits, Lowered};
 
@@ -27,18 +27,11 @@ fn the_default_limits() {
     );
 }
 
-/// FN-17, CTRL-5, UNIT-14: lowering keeps the limits it was given, for each
-/// application too, and the older entry gives the same value.
+/// FN-17, CTRL-5, UNIT-14: lowering keeps the limits it was given, and
+/// the older entry gives the same value.
 #[test]
 fn lowering_keeps_the_limits_it_is_given() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
-    let app = |name: &str, by: i64| {
-        format!(
-            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
-        )
-    };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let source = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let source = two_applications();
     let limits = Limits {
         callable: LIMITS,
         returning_passes: PASSES + 1,
@@ -47,10 +40,7 @@ fn lowering_keeps_the_limits_it_is_given() {
     let lowered = Lowered::of(&source, &limits, &mut reports);
     let older = crate::lower(&source, LIMITS, PASSES + 1, &mut older_reports);
     for lowered in [&lowered, &older] {
-        assert_eq!(lowered.other_applications.len(), 1);
-        for view in std::iter::once(lowered).chain(&lowered.other_applications) {
-            assert_eq!(numbers(view.limits()), numbers(&limits));
-        }
+        assert_eq!(numbers(lowered.limits()), numbers(&limits));
     }
     assert_eq!(reports, older_reports);
     let printed = |lowered: &Lowered| {

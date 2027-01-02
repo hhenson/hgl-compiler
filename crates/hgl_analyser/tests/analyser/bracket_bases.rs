@@ -592,39 +592,132 @@ fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
     );
 }
 
-/// GEN-7p, condition 3 (#5549): one call leads through two wrappers to two
-/// instances with the same fault. It is reported once, naming both routes.
+/// GEN-7p, condition 3, ERR-9 (#5549, #5809): one call leads through two
+/// wrappers to two instances with the same fault, or to one instance. It is
+/// reported once, naming both routes.
 #[test]
 fn a_graph_fault_reached_by_two_routes_names_both() {
-    let checked = module(concat!(
-        "operator build<T>() -> T\n",
-        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
-        "fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
-        "fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
-        "fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, str>(i)\n",
-        "fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n",
-        "fn probe(i: i64) -> i64 => both<list<bool>>(i)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:8:28 type/type.mismatch EXPR-5"],
-        "{}",
-        checked.report
-    );
-    for instance in [
-        "both<list<bool>>",
-        "left<list<bool>>",
-        "right<list<bool>>",
-        "sink<list<bool>, i64>",
-        "sink<list<bool>, str>",
+    for (given, sinks) in [
+        (
+            "str",
+            &[("sink<list<bool>, i64>", 1), ("sink<list<bool>, str>", 1)][..],
+        ),
+        ("i64", &[("sink<list<bool>, i64>", 2)][..]),
     ] {
-        let named = format!("this call makes the instance `{instance}`");
+        let checked = module(&format!(
+            "operator build<T>() -> T\n\
+             impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n\
+             fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n\
+             fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n\
+             fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, {given}>(i)\n\
+             fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n\
+             fn probe(i: i64) -> i64 => both<list<bool>>(i)\n"
+        ));
         assert_eq!(
-            checked.report.matches(&named).count(),
-            1,
+            checked.summary(),
+            ["m.hgl:8:28 type/type.mismatch EXPR-5"],
             "{}",
             checked.report
         );
+        let wrappers = ["both", "left", "right"].map(|name| (format!("{name}<list<bool>>"), 1));
+        let sinks = sinks.iter().map(|&(sink, calls)| (sink.to_owned(), calls));
+        for (instance, calls) in wrappers.into_iter().chain(sinks) {
+            let named = format!("this call makes the instance `{instance}`");
+            assert_eq!(
+                checked.report.matches(&named).count(),
+                calls,
+                "{instance}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-6, GEN-7e, GEN-10, GEN-19, ERR-9 (#5809, #6023): a call whose own
+/// arguments are settled is checked where the body is declared, whatever else
+/// in the body waits for an instance. It is told once where an instance is made
+/// too, including two-hop failures inside bodies reread for formatting or
+/// indexing, with or without a type pack.
+#[test]
+fn a_bracket_hides_no_settled_call_of_its_body() {
+    let check_case = |prefix: &str, body: &str, bad: &str, from: &str, to: &str| {
+        let rejected = module(&format!("{prefix}{body}"));
+        let found: Vec<_> = (rejected.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", bad)],
+            "{body}: {}",
+            rejected.report
+        );
+        let valid = module(&format!("{prefix}{}", body.replace(from, to)));
+        assert!(valid.findings.is_empty(), "{}", valid.report);
+    };
+    let pick = "const fn pick<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n\
+                const fn count<...Vs>(vs: ...Vs) -> i64 => 0\n";
+    let sized = "const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64";
+    let used = "const fn user(xs: list<i64, 2>) -> i64 => outer<2>(xs, 0)\n";
+    let open = "const fn outer<T>(xs: T, x: i64) -> i64 requires T in {list<i64>}";
+    let forwards = "const fn outer<...Us>(x: i64, us: ...Us) -> i64";
+    for (header, body, bad) in [
+        (sized, "=> pick<0>(x, (1,)) + 0", "pick<0>(x, (1,))"),
+        (sized, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            sized,
+            "{\nlet first = xs[0]\nreturn pick<0>(x, (1,)) + first\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return xs[0] }\nreturn pick<0>(x, (1,))\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return pick<0>(x, (1,)) }\nreturn xs[0]\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (sized, "=> pick<0>(xs[0], (1,))", "pick<0>(xs[0], (1,))"),
+        (sized, "=> pick<0>(x, (xs[0],))", "pick<0>(x, (xs[0],))"),
+        (open, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            forwards,
+            "=> pick<0>(x, (1,)) + count(...us)",
+            "pick<0>(x, (1,))",
+        ),
+    ] {
+        for user in ["", used] {
+            if header != sized && !user.is_empty() {
+                continue;
+            }
+            check_case(
+                pick,
+                &format!("{header} {body}\n{user}"),
+                bad,
+                "pick<0>",
+                "pick<1>",
+            );
+        }
+    }
+    let leaf = "const fn leaf<const K: i64>(x: i64) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n";
+    for (body, bad) in [
+        (
+            "const fn mid<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 => leaf<K>(x)\n\
+             const fn outer<const P: str>(x: i64) -> str => format(P, x) + format(\"{}\", mid<0>(x, (1,)))\n\
+             const fn user(x: i64) -> str => outer<\"{}\">(x)\n",
+            "mid<0>(x, (1,))",
+        ),
+        (
+            "const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)\n\
+             const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64 => xs[0] + mid<0>(x)\n\
+             const fn user() -> i64 => outer<2>([1, 2], 0)\n",
+            "mid<0>(x)",
+        ),
+    ] {
+        check_case(leaf, body, bad, "mid<0>", "mid<1>");
     }
 }
 

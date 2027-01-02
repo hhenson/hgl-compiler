@@ -2,13 +2,14 @@
 
 use super::modes::Modes;
 use crate::body::TokenSite;
+use crate::near_names::{among_given, among_names};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::operands::SourceOperands;
 use crate::values::tables::BranchTables;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location, Section};
 
 use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
@@ -156,6 +157,8 @@ pub(super) enum InputMatch {
 pub(super) struct OperatorFault {
     pub(super) callback: usize,
     pub(super) supplied: Vec<usize>,
+    /// The names that the pack's `without` keeps from the callback.
+    pub(super) without: Vec<String>,
     pub(super) fault: Fault,
 }
 
@@ -190,6 +193,20 @@ pub(super) fn operator_packs(
             continue;
         };
         let value = &given[callback].value;
+        // FN-8b, GEN-17: judged before any count, as the report names the input.
+        if let Some(missing) = missing_fixed_input(signature, (index, dependent), &value.ty, |at| {
+            (slots.iter().zip(given))
+                .filter(|(slot, _)| **slot == Some(at))
+                .map(|(_, argument)| argument.key.name())
+                .collect()
+        }) {
+            return Err(OperatorFault {
+                callback,
+                supplied: Vec::new(),
+                without: Vec::new(),
+                fault: Fault::Missing(missing),
+            });
+        }
         let mut reflected = reflect(template, &value.ty);
         if let Some(metadata) = matching
             && let Some(dependent) = dependent
@@ -222,6 +239,7 @@ pub(super) fn operator_packs(
                 OperatorFault {
                     callback,
                     supplied: supplied.clone(),
+                    without: without.iter().map(ToString::to_string).collect(),
                     fault,
                 }
             })?;
@@ -289,6 +307,7 @@ pub(super) fn operator_packs(
                 return Err(OperatorFault {
                     callback,
                     supplied: Vec::new(),
+                    without: Vec::new(),
                     fault: Fault::Cardinality {
                         parameter: index,
                         count,
@@ -308,6 +327,63 @@ pub(super) fn operator_packs(
         }
     }
     Ok(result)
+}
+
+/// FN-8b, GEN-17: the first fixed input of a callback that a call leaves out,
+/// by its position among the callback's parameters. `actual` is the callback
+/// given to the parameter at `slot`, and `names` has the name of each argument
+/// given to the value pack at a slot.
+///
+/// A callback that forwards a pack of the caller's, `const fn(a: f64, ...{Us})`,
+/// has the name `a` whatever `Us` is, so an ordinary named pack that shares its
+/// type pack has to give `a`. This is the rule of hgl_spec#748, which a ruling on
+/// #5830 puts in force before its pin. Only the first callback names the pack
+/// (GEN-17a).
+/// The pack at `dependent` is matched to its callback by [`bind`], and the names
+/// of a callback with no tail wait for #5669.
+fn missing_fixed_input<'n>(
+    signature: &Signature,
+    (slot, dependent): (usize, Option<usize>),
+    actual: &Type,
+    names: impl Fn(usize) -> Vec<Option<&'n str>>,
+) -> Option<usize> {
+    let (Type::Function(template), Type::Function(actual)) =
+        (&signature.parameters[slot].ty, actual)
+    else {
+        return None;
+    };
+    actual.named_pack.as_ref()?;
+    let pack = template.named_pack.as_ref()?.at;
+    if names_pack(signature.parameters.iter().map(|own| &own.ty), pack) != Some(slot) {
+        return None;
+    }
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(position, parameter)| {
+            parameter.pack == Some(Pack::Named)
+                && Some(*position) != dependent
+                && type_pack(parameter, &signature.generics)
+                    .is_some_and(|generic| signature.generics[generic].at == pack)
+        })
+        .find_map(|(position, _)| {
+            let given = names(position);
+            if given.contains(&None) {
+                return None;
+            }
+            // The template's own inputs come first and are not in the pack.
+            (actual.parameters.iter().enumerate())
+                .filter(|(_, input)| input.declared().is_none_or(|own| !own.configuration))
+                .skip(template.parameters.len())
+                .find(|(_, input)| {
+                    input.declared().is_none_or(must_be_given)
+                        && input
+                            .name()
+                            .is_some_and(|name| !given.contains(&Some(name)))
+                })
+                .map(|(index, _)| index)
+        })
 }
 
 /// The packs a written type names, by their generic parameters: each
@@ -443,25 +519,27 @@ impl<'a> Typer<'a> {
                 } else {
                     Vec::new()
                 };
-            let law_inputs =
-                if for_this.is_some() && assigned[position].value.ungrouped().reference() {
-                    self.callback_law_inputs(
-                        callable,
-                        defaulted,
-                        index,
-                        assigned
-                            .iter()
-                            .zip(values.iter())
-                            .filter_map(|(entry, value)| {
-                                let known = value
-                                    .as_ref()
-                                    .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
-                                Some((entry.slot?, &entry.value, known))
-                            }),
-                    )
-                } else {
-                    Vec::new()
-                };
+            // GEN-18, GEN-34.3: the trial of an anonymous function's inputs
+            // asks the laws of the other functions too.
+            let written = assigned[position].value.ungrouped();
+            let law_inputs = if for_this.is_some() && (written.reference() || written.lambda()) {
+                self.callback_law_inputs(
+                    callable,
+                    defaulted,
+                    index,
+                    assigned
+                        .iter()
+                        .zip(values.iter())
+                        .filter_map(|(entry, value)| {
+                            let known = value
+                                .as_ref()
+                                .or_else(|| entry.forwarded.as_ref().map(|(_, value)| value));
+                            Some((entry.slot?, &entry.value, known))
+                        }),
+                )
+            } else {
+                Vec::new()
+            };
             // FN-8d, ERR-9: while an exclusion is unknown the pack's keys are
             // not, so what the callback's selection reports is taken back;
             // the call reports that exclusion alone.
@@ -578,7 +656,7 @@ impl<'a> Typer<'a> {
                                 (at, entry.name_text())
                             })
                             .collect();
-                        self.dependent_fault((name, list), &callback, &sites, &fault)
+                        self.dependent_fault((name, list), &callback, (&sites, &excluded), &fault)
                     }
                 }
             }
@@ -599,7 +677,7 @@ impl<'a> Typer<'a> {
                 // cardinality check waits for the resolved reflection.
                 // ERR-9: a callback that failed to read has an unknown type
                 // and reflects nothing; its read reported the failure (#1762).
-                let read = !matches!(callback.ty, Type::Unknown);
+                let read = !matches!(callback.ty, Type::Unknown | Type::Hole);
                 if reflected.forwarded_from.is_none() && !unknown && read {
                     let count = reflected.types.len() as u64;
                     let counted = self.results.diagnostics.len();
@@ -647,6 +725,33 @@ impl<'a> Typer<'a> {
         }
         packs.sort_by_key(|pack| pack.parameter);
         (packs, rejected, (deferred, owned))
+    }
+
+    /// FN-8b, GEN-17: reports the first callback with a fixed input that the
+    /// call leaves out ([`missing_fixed_input`]), and whether there is one.
+    pub(super) fn leaves_out_fixed_input(
+        &mut self,
+        call: (&TokenSite, &SourceUse),
+        (module, _, signature): Candidate<'_>,
+        assigned: &[Assigned],
+        values: &[Option<Expr>],
+    ) -> bool {
+        let dependent = dependent_slot(&self.env.program.modules[module], signature);
+        let missing = assigned.iter().zip(values).find_map(|(entry, value)| {
+            let (slot, callback) = (entry.slot?, value.as_ref()?);
+            let index =
+                missing_fixed_input(signature, (slot, dependent), &callback.ty, |position| {
+                    (assigned.iter())
+                        .filter(|entry| entry.slot == Some(position))
+                        .map(Assigned::name_text)
+                        .collect()
+                })?;
+            Some((callback, index))
+        });
+        if let Some((callback, index)) = missing {
+            self.dependent_fault(call, callback, (&[], &[]), &Fault::Missing(index));
+        }
+        missing.is_some()
     }
 
     /// FN-8, GEN-17: reads the entries of the pack at `slot`, which is declared
@@ -1163,7 +1268,9 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|&index| (given[index].value.at, given[index].key.name()))
             .collect();
-        self.dependent_fault(call, &given[fault.callback].value, &sites, &fault.fault);
+        let without: Vec<&str> = fault.without.iter().map(String::as_str).collect();
+        let callback = &given[fault.callback].value;
+        self.dependent_fault(call, callback, (&sites, &without), &fault.fault);
     }
 
     /// Report callback matching problems at their original argument.
@@ -1171,7 +1278,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         callback: &Expr,
-        supplied: &[(Location, Option<&str>)],
+        (supplied, without): (&[(Location, Option<&str>)], &[&str]),
         fault: &Fault,
     ) {
         let call = Location::new(self.env.file, name.span);
@@ -1221,6 +1328,10 @@ impl<'a> Typer<'a> {
                     given_name(index)
                 ),
                 "FN-8",
+            )
+            .seeking(
+                given_name(index),
+                among_available(callback, list.owner, supplied, without),
             ),
             Fault::Duplicate(index) => error(
                 Category::Name,
@@ -1453,6 +1564,54 @@ pub(super) fn reflected_argument(
         });
     }
     pack
+}
+
+/// What an unknown name among the arguments `supplied` to `callback` may be: a
+/// parameter of it that neither another argument nor `without` takes (FN-8).
+fn among_available(
+    callback: &Expr,
+    owner: crate::body::OwnerId,
+    supplied: &[(Location, Option<&str>)],
+    without: &[&str],
+) -> Option<Among> {
+    let (ExprKind::StaticCallable(callee), Type::Function(actual)) = (&callback.kind, &callback.ty)
+    else {
+        return None;
+    };
+    let named = supplied.iter().filter_map(|(_, name)| *name);
+    let taken: Vec<String> = named
+        .chain(without.iter().copied())
+        .map(String::from)
+        .collect();
+    let positions = supplied.iter().filter(|(_, name)| name.is_none()).count();
+    let declared = match &**callee {
+        Callee::Function {
+            module,
+            declaration,
+            ..
+        } => (*module, *declaration),
+        // Its inputs have the names of the operator's parameters.
+        Callee::Candidate { operator, .. } => *operator,
+        // Its parameters are written in this call.
+        Callee::Anonymous(_) => {
+            let names = actual.parameters.iter().filter_map(|input| input.name());
+            let free = names.filter(|name| !taken.iter().any(|one| one == *name));
+            return Some(among_names(
+                "the callback",
+                "a parameter",
+                free.skip(positions),
+            ));
+        }
+        _ => return None,
+    };
+    let taken = (taken, positions);
+    Some(among_given(
+        "the callback",
+        declared,
+        owner,
+        Section::Callback,
+        taken,
+    ))
 }
 
 /// Match the compile-time arguments of a dependent call (FN-8). Input

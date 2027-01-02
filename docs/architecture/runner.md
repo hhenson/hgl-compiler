@@ -82,19 +82,20 @@ counts it (`rejection cases: N passed, M failed; K errors expected`) and
 `check --json` lists it with `expected: true`. An annotation no error
 met (`annotation.unmet`), an error in an owner no annotation expects,
 and invalid metadata (`annotation.invalid`) are errors. A production
-`build` or `run` analyses the surviving source in the production view: it
-checks test bodies, and leaves out what only tests see, their candidates
-(GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
-its tests and without its documentation examples. Either checks its cases
-in the tests' view, examples among them (SDOC-9). The driver keeps what the
-parser reports of the examples apart for them: an error in a rejection
-owner's example is its case's, and any other neither rejects the command
-nor stops a case (SDOC-6). Where that view rejects
-the surviving source and the command's own view does not, the command is
-not rejected by it: each case is still checked, and judged by its own
-errors, not by the surviving source's. The instrumentation commands
-`dump-typed-bodies`, `dump-body-tree` and `dump-lowered` read annotations as
-comments.
+`build` or `run` analyses the surviving source in the production view:
+it reports each error of the named tests and of their candidates
+(TST-24), and leaves them out of its program (TST-1). That takes no
+second analysis. `emit` analyses it with its tests and without its
+documentation examples. Either checks its cases in the tests' view,
+examples among them (SDOC-9). The driver keeps what the parser reports
+of the examples apart for them: an error in a rejection owner's example
+is its case's, and any other neither rejects the command nor stops a
+case (SDOC-6). Where the examples reject the surviving source in that
+view, the command is not rejected by it: each case is still checked, and
+judged by its own errors, not by the surviving source's. An error that
+an owner causes in an example of the surviving source is then no case's
+(TST-24). The instrumentation commands `dump-typed-bodies`,
+`dump-body-tree` and `dump-lowered` read annotations as comments.
 
 The runner knows no target. `hgl_runner::run` hands the selected tests,
 each named `module.path::name`, and the surviving source's analysed
@@ -184,7 +185,8 @@ where its item is, or changes:
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
 - a store key that the surviving source uses with another type in the same
-  application (TIME-12, UNIT-14): this case is read twice
+  program (TIME-12): this case is read twice. Another application is another
+  program (UNIT-14)
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
@@ -359,7 +361,8 @@ microseconds, and values:
   the order written (EXPR-2). For an input that is in the closure that wires the run.
 - `Running::keep` makes a run whose recording the test reads later: a `let` of an
   `eval`, one compared with such values, or one with a key that counts from a start
-  known only then. `Recording` is compared, replayed at its instants or given to a
+  known only then. So is one that is compared with another or after options (EXPR-13).
+  `Recording` is compared, replayed at its instants or given to a
   `const fn` (TST-16).
 - Declined, so that the test is `not run`: a trace taken from another `eval` in the
   call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
@@ -374,6 +377,8 @@ datetime keys relative to that start. The test host compares the publications
 of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
+A `Recording` that is made for a comparison with another has the changes alone. Any other
+has what the result held after each too.
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
 the first differing offset and both values after a successful run. A run that
@@ -414,6 +419,86 @@ test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
 excuse a difference between two runs of the same test. The entry fails the
 comparison if it excuses no difference and either record has a test of the
 same module.
+
+### The judge
+
+`hgl_build_tool judge --target NAME [--folder F] [--write-expected]` holds one
+target to records that belong to no target. Run it at the workspace's root, or
+give that with `--root`. `--hgl` names the compiler, by default the `hgl` on
+the `PATH`. `conformance/pack.toml` says what it runs. No pack is checked in
+yet. Its paths start at the workspace's root:
+
+```toml
+[[folder]]
+name = "baseline"
+root = "runtime/rust/tests/baseline"
+expected = "conformance/expected/baseline.txt"
+
+[pending]
+hgl-rust = "conformance/pending/hgl-rust.toml"
+```
+
+- **An expected record** has the form above, with `expected` as its first line.
+  Every case in it ends with `passed`. A folder of rejection cases alone has
+  that line and no more. `--write-expected` writes the records of the selected
+  folders from a run on hgraph, and refuses any other target. It writes only if
+  every case of them passed. Take a record once. After that, change it only in
+  a change that cites the rule.
+- **A pending list** has the form `"REASON" = ["module::case"]`, without tables.
+  The reason is the form that the target reports as unsupported. A case that
+  fails is not pending, so a list with the tables `rejections` and
+  `differences`, which `check-core` reads, is refused. Each target of the pack
+  has a list, which may be empty. A listed case needs an expected record, and
+  is pending only in the folder that has it.
+
+Every path of the pack starts at the root and has no `..`. The `root` of a
+folder is a directory inside the workspace, also through its links, or `.` for
+all of it. No two of the records and lists may be one file, also through a
+symbolic or hard link or by names that differ only in case. `--write-expected`
+writes only a regular file inside the root that is no source of the pack, or
+makes a new one there that neither becomes one nor gives one, as by a link from
+the sources that leads to a source once the file and its directories are there.
+Outside the directories of the sources it can have any name, also `*.hgl`. It
+follows a link, and refuses one by or to a directory that is not there. It
+checks this before the run, and again under the lock. It makes every new file
+beside its place before it replaces the first, each by a rename. A file keeps its permissions, and a link to one stays.
+If a file cannot be replaced, the command puts those before it back. For one
+that it cannot put back, it names the copy of the old file, which it keeps. So
+each file is whole at any time, but the files together are not one step: a
+command that is killed between two renames leaves some old and some new. Run it
+again. Writers of one pack wait for each other by a lock on
+`conformance/.judge.lock`, which stays. No two folders may have a case of one
+name, and nothing is written that would give a pack with two. Nor is anything
+written that would leave a listed case without its record, or without one of
+the lists, once every folder has a record: to rename a case, change the lists
+first.
+
+The judge refuses a link below a folder's root that leads outside the
+workspace, and names the folder and the link. A source there is not part of the
+commit, so a result that rests on it says nothing about the commit. It looks at
+the links of the selected folders before it runs any, and at those of each
+folder again after its run. A link that leads to another place inside the
+workspace is followed, and one that leads to nothing is skipped. Only the judge
+refuses: `hgl test` and `check-core` follow a link wherever it leads.
+
+Each folder is one `hgl test`. The judge reads its results and its record, and
+ignores which target the record names. Each of these is a fault:
+
+| Fault | Meaning |
+| --- | --- |
+| Failed | The case failed, listed or not |
+| Differs | It passed, and its record is not the expected one. The first difference is shown |
+| Pending, and passes | Take it off the list |
+| Not listed | It did not run, and the list does not give that reason for it |
+| Missing | It has an expected record, and the run has no result or record of it |
+| No expected record | It passed, or is listed as pending, and its folder has no record of it |
+| Disagree | The run's results and its record do not say the same of it: the results lack it or have it twice, or the outcomes differ |
+
+A case of the sources that the run does not report by its name and place is a
+fault too, as is an exit status that does not fit the results. Status 0 means
+no fault, 1 a fault, and 2 input that cannot be read or is refused, such as a
+pack without a list for the target, a root or link that leads outside the workspace or a
+record that is cut short, also with `--write-expected`.
 
 ### The baseline programs
 

@@ -339,7 +339,7 @@ impl Typer<'_> {
             }
             self.keep_rejected(rejected);
             for report in kept.into_iter().filter(|_| asked) {
-                if !self.results.diagnostics.as_slice().contains(&report) {
+                if !self.results.diagnostics.contains(&report) {
                     // An arm around this one keeps what this one's loops said.
                     if self.modes.field_loops().is_some() && !self.modes.admitting_branch() {
                         self.results.record_branch_admission(&report);
@@ -403,6 +403,7 @@ pub(super) fn closed(ty: &Type) -> bool {
                     | Type::StripNull(_)
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| constant.value.key().is_none(),

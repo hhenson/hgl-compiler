@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -165,6 +166,7 @@ TEST_CASE("a nullable scalar's published null is its delta, and no absent one (E
 /// delta<i64?>?. Only a null of the outer optional clears that payload.
 struct PublishOptionalDelta {
     static constexpr auto name = "test::publish_optional_delta";
+    static inline int evaluations = 0;
 
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<NullableDelta>>> out) {
@@ -177,13 +179,27 @@ struct PublishOptionalDelta {
             hglrt::publish(out, std::nullopt);
             CHECK_FALSE(hglrt::checked_whole(out).has_value());
         }
+        ++evaluations;
     }
 };
 
+/// A reader, without which the graph has no use for the writer.
+struct ReadOptionalDelta {
+    static constexpr auto name = "test::read_optional_delta";
+    static inline int wakes = 0;
+
+    static void eval(hgraph::In<"value", hgraph::TS<hgraph::Optional<NullableDelta>>>) { ++wakes; }
+};
+
 TEST_CASE("a nullable delta can be the payload of a nullable endpoint (TYPE-16b, TYPE-15)") {
+    PublishOptionalDelta::evaluations = 0;
+    ReadOptionalDelta::wakes = 0;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        hgraph::wire<ReadOptionalDelta>(
+            wiring, hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1})));
     });
+    CHECK(PublishOptionalDelta::evaluations == 2);
+    CHECK(ReadOptionalDelta::wakes == 2);
 }
 
 /// What `produce` saw of its own result after both its actions, where it
@@ -309,6 +325,59 @@ TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME
         // The evaluation has not ended, so the result is as it was.
         CHECK(held);
     }
+}
+
+TEST_CASE("a lent call that writes an invalidated result and fails leaves it not valid (TIME-7, FN-15, ERR-8)") {
+    bool held = false;
+    const OutputDouble out{&held};
+    hglrt::Invalidation invalidated;
+    const auto write_and_fail = [&] {
+        out.set(8);
+        throw std::runtime_error("the native failed");
+    };
+    // Before an invalidate the write stays, as any before a failure does.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK(held);
+    invalidated.mark();
+    hglrt::fn_invalidate(out);
+    // After it the call's own failure is passed on, and its write is not kept.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK_FALSE(held);
+}
+
+/// A valid output that fails where it is invalidated, and counts how often it was asked.
+struct StuckOutput {
+    using schema = hgraph::TS<i64>;
+
+    struct Mutation {
+        int* asked;
+        bool invalidate() const {
+            ++*asked;
+            throw std::logic_error("the clearing failed");
+        }
+    };
+
+    int* asked;
+
+    [[nodiscard]] bool valid() const { return true; }
+    [[nodiscard]] datetime evaluation_time() const { return start; }
+    [[nodiscard]] Mutation begin_mutation(datetime) const { return Mutation{asked}; }
+};
+
+TEST_CASE("a failure to clear a lent result does not replace the call's own (FN-15, ERR-8)") {
+    int asked = 0;
+    const StuckOutput out{&asked};
+    hglrt::Invalidation invalidated;
+    invalidated.mark();
+    SUBCASE("the call fails") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] { throw std::runtime_error("the native failed"); }),
+                        std::runtime_error);
+    }
+    SUBCASE("the call returns") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] {}), std::logic_error);
+    }
+    // Either way the result is cleared in one place alone.
+    CHECK(asked == 1);
 }
 
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {

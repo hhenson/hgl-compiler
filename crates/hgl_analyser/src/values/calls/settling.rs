@@ -19,10 +19,22 @@ use crate::values::shared_packs::{
 use crate::values::typer::Mark;
 
 /// GEN-13: sources of value arguments that must be checked once
-/// their parameter types settle in a graph instance.
+/// their parameter types settle, in a graph instance or a request (GEN-8).
 pub(in crate::values) struct DependentValues {
-    name: TokenSite,
-    supplied: Vec<(usize, SourceUse)>,
+    pub(in crate::values) callee: Box<str>,
+    pub(in crate::values) supplied: Vec<(usize, SourceUse)>,
+}
+
+impl DependentValues {
+    /// GEN-13: a provisional constant reserves a written slot, but its value
+    /// cannot be copied by an equality or default yet.
+    fn reserve(&self, found: &mut [Option<Argument>]) {
+        for (index, _) in &self.supplied {
+            if let Some(Argument::Constant(constant)) = &mut found[*index] {
+                constant.value = ConstantValue::Unevaluated;
+            }
+        }
+    }
 }
 
 /// CTRL-10: whether a field's `value` takes its type from tails, which
@@ -137,7 +149,7 @@ impl<'a> Typer<'a> {
                 // or default even when every pack is already known.
                 || signature.generics.iter().zip(generics.iter()).any(|(parameter, argument)| {
                     matches!(parameter.kind, GenericKind::Value(_))
-                        && matches!(argument, Argument::Type(Type::Unknown))
+                        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 }));
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
@@ -152,7 +164,7 @@ impl<'a> Typer<'a> {
                 } else {
                     return false;
                 }
-            } else if matches!(argument, Argument::Type(Type::Unknown)) {
+            } else if matches!(argument, Argument::Type(Type::Unknown | Type::Hole)) {
                 // GEN-10b, GEN-13: an equality can bind a value after a
                 // pack or an ordinary input gives its source a type.
                 if parameter.kind != GenericKind::Type && !pending {
@@ -434,6 +446,10 @@ impl<'a> Typer<'a> {
         *generics = resolved;
         *type_packs = packs;
         contextual.clear();
+        if self.results.diagnostics.len() != before {
+            let ty = std::mem::replace(&mut call.ty, Type::Unknown);
+            call.ty = rejected_call_of(&mut call.kind, ty);
+        }
         self.finished_call(
             &mut call.kind,
             false,
@@ -463,10 +479,12 @@ impl<'a> Typer<'a> {
             };
             // Settlement keeps the pack placeholder when values supply
             // its entries. A complete tuple supplies a tuple binding.
-            if !matches!(found[index], Some(Argument::Type(Type::Unknown)))
-                || !provisional
-                    .iter()
-                    .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+            if !matches!(
+                found[index],
+                Some(Argument::Type(Type::Unknown | Type::Hole))
+            ) || !provisional
+                .iter()
+                .any(|pack| pack.parameter == index && pack.infer_from_arguments)
             {
                 continue;
             }
@@ -1009,7 +1027,7 @@ impl<'a> Typer<'a> {
             if matches!(argument.value.kind, ExprKind::Unread)
                 && crate::values::inference::contextual_result(self.env.program, &node)
             {
-                source.offers = Some(Type::Unknown);
+                source.offers = Some(Type::Hole);
                 continue;
             }
             // The settled place judges its branches, and nothing before it.
@@ -1040,7 +1058,7 @@ impl<'a> Typer<'a> {
                     };
                     // EXPR-9: where the entries of a list fit the first one,
                     // its type is that of the list, if nothing else gives one.
-                    let offered = match offer(Some(&Type::Unknown)).0 {
+                    let offered = match offer(Some(&Type::Hole)).0 {
                         open if !whole(&open) => match offer(None) {
                             (alone, false) if whole(&alone) => {
                                 source.last = true;
@@ -1053,7 +1071,7 @@ impl<'a> Typer<'a> {
                     self.flow.replace_facts(previous);
                     offered
                 } else {
-                    Type::Unknown
+                    Type::Hole
                 },
             );
         }
@@ -1270,11 +1288,11 @@ impl<'a> Typer<'a> {
             let place = if callback {
                 // FN-17d: settled inputs can select the callback while
                 // the result it would supply is still unknown.
-                let unknown = Argument::Type(Type::Unknown);
+                let unknown = Argument::Type(Type::Hole);
                 let map = known_arguments(generics, found, Some(&unknown));
                 pack_types.project_known(&parameter.ty, &map, &open).0
             } else if type_pack(parameter, generics).is_some() {
-                Type::Unknown
+                Type::Hole
             } else {
                 let pattern = bind_packs(&parameter.ty, generics, &bound);
                 pack_types.project_known(&pattern, &known, &[]).0
@@ -1361,7 +1379,8 @@ impl<'a> Typer<'a> {
         let mut found: Vec<_> = generics
             .iter()
             .map(|argument| {
-                (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+                (!matches!(argument, Argument::Type(Type::Unknown | Type::Hole)))
+                    .then(|| argument.clone())
             })
             .collect();
         let listed = self.env.program.modules[*module].declarations[*declaration]
@@ -1448,11 +1467,11 @@ impl<'a> Typer<'a> {
                     found[pack.parameter] = Some(Argument::Type(Type::Unknown));
                     if tuple_fed[pack.parameter] {
                         // GEN-2b, item 4: parts of two inputs do not combine.
-                        pack.types.fill(Type::Unknown);
+                        pack.types.fill(Type::Hole);
                     }
                     if !self.fill_from_values(signature, listed, (arguments, contextual), pack) {
                         if tuple_fed[pack.parameter] {
-                            pack.types.fill(Type::Unknown);
+                            pack.types.fill(Type::Hole);
                         }
                         open.push(pack.parameter);
                         continue;
@@ -1677,6 +1696,34 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3c, GEN-13a: fits each of `values` whose place the `requires` of
+    /// the operator `callee` types, from what is `found` of its parameters.
+    /// One at `held` stays open (GEN-8a). Leaves the others in `values`. False
+    /// where one does not fit, which is reported.
+    pub(in crate::values) fn fit_by_requirement(
+        &mut self,
+        callee: &crate::program::Declaration,
+        signature: &Signature,
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        found: &mut [Option<Argument>],
+        values: &mut DependentValues,
+    ) -> bool {
+        let program = self.env.program;
+        let reported = self.results.diagnostics.len();
+        values.reserve(found);
+        loop {
+            self.bind_unheld(callee, &signature.generics, (packs, held), found);
+            let ready = ready_values(program, signature, &mut values.supplied, found, packs);
+            if ready.is_empty() {
+                return true;
+            }
+            self.generic_values(&values.callee, signature, &ready, packs, found);
+            if self.results.diagnostics.len() != reported {
+                return false;
+            }
+        }
+    }
+
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap. Gives
     /// the parameters, by position, that took one.
@@ -1694,14 +1741,8 @@ impl<'a> Typer<'a> {
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
         let reported = self.results.diagnostics.len();
-        // GEN-13: a provisional constant reserves a written slot, but
-        // its value cannot be copied by an equality or default yet.
         if let Some(values) = &values {
-            for (index, _) in &values.supplied {
-                if let Some(Argument::Constant(constant)) = &mut found[*index] {
-                    constant.value = ConstantValue::Unevaluated;
-                }
-            }
+            values.reserve(found);
         }
         let missing = |found: &[Option<Argument>]| found.iter().filter(|v| v.is_none()).count();
         loop {
@@ -1710,7 +1751,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = &mut values {
                 let ready = ready_values(program, signature, &mut values.supplied, found, packs);
                 if !ready.is_empty() {
-                    self.generic_values(&values.name, signature, &ready, packs, found);
+                    self.generic_values(&values.callee, signature, &ready, packs, found);
                     if self.results.diagnostics.len() != reported {
                         return taken;
                     }
@@ -1772,7 +1813,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = values
                 && !values.supplied.is_empty()
             {
-                self.generic_values(&values.name, signature, &values.supplied, packs, found);
+                self.generic_values(&values.callee, signature, &values.supplied, packs, found);
             }
             break;
         }
@@ -1844,7 +1885,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut values = DependentValues {
-            name: callee.name()?,
+            callee: callee.name()?.text,
             supplied: Vec::new(),
         };
         let positional = crate::read::generic_entries(call.body(), call.used);

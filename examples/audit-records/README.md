@@ -20,11 +20,13 @@ records a change of any type in one kind of record.
   ([GEN-32][generics], [FN-19][functions]).
 - Values of any type, `any`, equal only when type and value match, and
   `any?` for a tag that may be absent ([TYPE-8][types], [TYPE-14][types]).
+- Loops over the fields of a trade and over the names of a row
+  ([CTRL-15][control], [CTRL-16][control]).
 - Value tests ([TST-3][tests]).
 
 ## How it works
 
-Everything lives in `audit_records.hgl`, the module
+Most of it lives in `audit_records.hgl`, the module
 `examples.audit_records`.
 
 `audit_label` gives a row its leading label: the name of the first value
@@ -33,7 +35,10 @@ the first key that meets the equality, and a key of a named pack is a `str`
 ([GEN-10b][generics], [GEN-17a][generics]). The same `any` over a positional
 pack binds an `i64`, the position. `wide_column` uses that position to look up
 a width, and admits only a row with a cell in the column of width 24
-([EXPR-7][expressions]). When `labelled_position` forwards a pair,
+([EXPR-7][expressions]). `fits_layout` reads the widths from a tuple, which has
+one position for each column. Each cell must have a column, so a row of three
+cells is rejected with `tuple.index` ([EXPR-7][expressions],
+[GEN-10a][generics]). When `labelled_position` forwards a pair,
 the label fills the fixed input and the remaining cell has position 0
 ([FN-19][functions], [GEN-17][generics]).
 
@@ -52,6 +57,14 @@ const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
 const fn wide_column<...Ts>(cells: ...Ts) -> i64
     requires any key in arg_keys(Ts) { [8, 24][key] == 24 }
     => 24
+
+# EXPR-7, GEN-10a: the layout has two columns, so a third cell is rejected.
+const fn fits_layout<...Ts>(cells: ...Ts) -> bool
+    requires each key in arg_keys(Ts) { (8, 24)[key] != 0 }
+    => true
+
+# expect-error(type, "tuple.index")
+const fn overfull_row() -> bool => fits_layout("GBP", 500, "London")
 
 # FN-19b, GEN-17, GEN-10b: number the data cells after the row label.
 const fn data_position<const position: i64, ...Ts>(label: str, cells: ...Ts) -> i64
@@ -72,6 +85,7 @@ test an_audit_row_is_led_by_its_first_name {
     assert audit_label(currency: "GBP", minor: 500) == "currency"
     assert first_position(7) == 0
     assert wide_column("GBP", 500) == 24
+    assert fits_layout("GBP", 500)
     assert labelled_position("quantity", 7) == 0
 }
 ```
@@ -189,6 +203,29 @@ test records_a_count_and_a_change_of_symbols {
 }
 ```
 
+`audit_fields.hgl` writes a row from a trade. A loop over a struct has one pass
+for each field, with its name and its value at its own type
+([CTRL-15][control]). A loop over `arg_keys(Ts)` has one pass for each name,
+and a `return` in it leaves the function ([CTRL-16][control]). This file runs on
+both hgraph and hgl-rust:
+
+```hgl
+/** Each field of the trade as `name=value;`, in the order declared. */
+export const fn audit_fields(trade: Trade) -> str {
+    var row = ""
+    for name, value in trade { row += name + "=" + format("{}", value) + ";" }
+    return row
+}
+
+/** Whether a row has a cell named `column`. */
+export const fn has_column<...Ts>(column: str, cells: ...{Ts}) -> bool {
+    for key in arg_keys(Ts) {
+        if key == column { return true }
+    }
+    return false
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -210,4 +247,5 @@ no lock file.
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

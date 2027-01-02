@@ -37,7 +37,7 @@ test plain { assert eval run_now(fn(v) { return apply(fn(w) => w, v) }, [3]) == 
 /// open, nothing is guessed, for an operator, an anonymous function and a
 /// generic function alike, in an operand and in a generic body too.
 #[test]
-fn a_function_type_nothing_decides_is_unresolved() {
+fn a_function_type_nothing_decides_is_untold() {
     let checked = module(
         "const fn gid<T>(x: T) -> T => x
 const fn any_p<P, R>(f: const fn(P) -> R) -> i64 => 1

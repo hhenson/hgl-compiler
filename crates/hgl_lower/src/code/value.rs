@@ -7,6 +7,7 @@ use super::{
 };
 use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
+use crate::runs::Compared;
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
     Stmt, UnaryOperator, Value as Literal,
@@ -50,8 +51,11 @@ pub struct Value {
     pub compare: Option<Box<Compare>>,
     /// TYPE-5, EXPR-8. What a typed construction is made of.
     pub make: Option<Box<Make>>,
-    /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
+    /// EXPR-9, EXPR-17, TYPE-16. What a typed set, dictionary or change of one is, or a
+    /// list made by a loop.
     pub collection: Option<Box<Collection>>,
+    /// TYPE-7. The number or the name that a typed value of an enum is the member of.
+    pub enum_from: Option<Box<Value>>,
     /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
     /// read of this cycle's window change.
     pub result_op: Option<ResultOp>,
@@ -70,7 +74,7 @@ pub enum Waking {
 }
 
 /// ERR-2 to ERR-4, END-9, TST-16. An operation on a result or an error, what a window
-/// published or lost, or what an `eval` recorded.
+/// published or lost, or what an `eval` recorded and how that compares (TST-4).
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
@@ -95,9 +99,31 @@ pub enum ResultOp {
     /// TST-16. The publications of the trace that a test binds to this local, each with
     /// its time, for a `const fn`.
     Recorded(LocalId),
+    /// TST-4. Whether two traces of a test are the same, where that is a value.
+    Compared(Box<Compared>),
 }
 
 impl Value {
+    /// TYPE-14. The null of `ty`, for what the program leaves out at `at`.
+    pub(super) fn null(at: Location, ty: Type) -> Self {
+        Self {
+            at,
+            ty,
+            fails: false,
+            changes: false,
+            null_only: true,
+            kind: ValueKind::Literal(Constant::Written(Literal::Null)),
+            part: None,
+            member: None,
+            compare: None,
+            make: None,
+            collection: None,
+            enum_from: None,
+            result_op: None,
+            waking: None,
+        }
+    }
+
     /// FMT-2. The checked plan, if this is a resolved renderer.
     pub fn format(&self) -> Option<&Format> {
         match &self.kind {
@@ -171,9 +197,16 @@ impl Value {
         self.make.as_deref()
     }
 
-    /// EXPR-9, TYPE-16. The set, the dictionary or the change of one that it is.
+    /// EXPR-9, EXPR-17, TYPE-16. The set, the dictionary, the change of one or the list
+    /// made by a loop that it is.
     pub fn collection(&self) -> Option<&Collection> {
         self.collection.as_deref()
+    }
+
+    /// TYPE-7. The `i64` or the `str` of `Side(1)` or `Side("buy")`. Its member is this
+    /// value, and one that no member has fails with `enum.no_member`.
+    pub fn enum_from(&self) -> Option<&Value> {
+        self.enum_from.as_deref()
     }
 
     /// ERR-2 to ERR-4, ERR-14. What it does with a result or an error, or reads of this
@@ -273,7 +306,7 @@ impl Value {
     /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
-            || (self.ty == Type::Unknown
+            || (self.ty.is_untold()
                 && matches!(
                     self.kind,
                     ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
@@ -468,6 +501,9 @@ impl Values<'_> {
                 value.compare = self.compare(expr).map(Box::new);
                 value.make = self.make(expr).map(Box::new);
                 value.collection = self.collection(expr).map(Box::new);
+                if let ExprKind::EnumFrom { value: from, .. } = &expr.kind {
+                    value.enum_from = Some(Box::new(self.apart(from)));
+                }
                 selectors.close(before);
             }
             value
@@ -516,6 +552,9 @@ impl Values<'_> {
                 return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
             }
             ExprKind::Publications(trace) => return trace.local_read().map(ResultOp::Recorded),
+            ExprKind::TraceCompare { .. } => {
+                return Compared::of(expr, self).map(|of| ResultOp::Compared(Box::new(of)));
+            }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
         };
@@ -594,15 +633,17 @@ impl Values<'_> {
             compare: None,
             make: None,
             collection: None,
+            enum_from: None,
             result_op: None,
             waking: None,
         }
     }
 
-    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
     pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
-        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
+        let flow = self.flow(expr, block.statements.is_empty());
+        self.finish(expr, ValueKind::Do(block, None, flow))
     }
 
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {
@@ -680,7 +721,10 @@ impl Values<'_> {
                     K::Ask(*operation, inputs.clone())
                 }
             }
-            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::Widen(value) => {
+                crate::check::debug_widening(self.program, &value.ty, &expr.ty);
+                K::Convert(part(value))
+            }
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
             ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
             ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),

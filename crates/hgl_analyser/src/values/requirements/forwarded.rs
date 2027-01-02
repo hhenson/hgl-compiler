@@ -6,6 +6,7 @@
 use super::*;
 use crate::constant::Fault;
 use crate::declared::{forward_match, mentions};
+use crate::types::Scalar;
 
 /// GEN-8: recover the generic entry even inside a larger annotation.
 /// A constructor's recorded type ends at `>`, before its field values.
@@ -127,12 +128,15 @@ impl Typer<'_> {
         given: impl IntoIterator<Item = (usize, &'g Argument, F)>,
     ) -> bool {
         let mut found = false;
+        let size = Type::Scalar(Scalar::I64);
         for (slot, argument, at) in given {
             let slot = &generics[slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
-            let expected = substitute_within(ty, map);
+            // TYPE-10: a plain parameter that is the size of a list is an `i64`.
+            let sizes = slot.inferred_list_size && *ty == Type::Unknown;
+            let expected = substitute_within(if sizes { &size } else { ty }, map);
             let refused = match &value.value {
                 ConstantValue::Parameter { at: own, .. } => {
                     // The callee's parameters the call has still to infer.
@@ -178,15 +182,36 @@ impl Typer<'_> {
         if matches!(value, ConstantValue::Null) {
             return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
         }
+        let declared = |(module, declaration): (usize, usize)| match self.env.program.modules
+            [module]
+            .details
+            .get(declaration)?
+        {
+            Detail::Constant(ty) => Some(ty),
+            _ => None,
+        };
         // `const M: Base<i64>? = CHILD` is held as `CHILD`, and is a value of
         // its own declared type all the same.
         let actual = match value {
             ConstantValue::Named {
-                alias: Some(alias), ..
-            } => match self.env.program.modules[alias.0].details.get(alias.1)? {
-                Detail::Constant(ty) => ty.clone(),
-                _ => return None,
-            },
+                module,
+                declaration,
+                alias: Some(alias),
+                ..
+            } => {
+                let written = declared(**alias)?;
+                // ERR-9: a declaration whose value does not fit has been
+                // reported there. Its use makes no instance, and says no more.
+                // A `T?` read as a `T` is for the evaluation (ERR-12).
+                if let Some(root) = declared((*module, *declaration))
+                    && crate::constant::struct_place(root)
+                    && crate::constant::struct_place(written)
+                    && !self.admits(written, crate::constant::non_null(root))
+                {
+                    return Some(Fault::Reported);
+                }
+                written.clone()
+            }
             value => self.value_type_from_signature(value)?,
         };
         ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))

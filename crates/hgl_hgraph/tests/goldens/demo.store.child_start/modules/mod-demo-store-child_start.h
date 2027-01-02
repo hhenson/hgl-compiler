@@ -134,14 +134,14 @@ namespace w_::t_::helpers_011_
 
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__read_now_fn_read_now___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__increment_when_composed_fn_increment_when_composed___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::apply_graph_hgl
@@ -152,8 +152,8 @@ namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__failing_graph_fn_failing_graph___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current());
 }  // namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::packed_graph_hgl

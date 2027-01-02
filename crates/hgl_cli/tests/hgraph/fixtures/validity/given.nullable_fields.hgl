@@ -146,4 +146,88 @@ test a_parent_with_the_nullable_field {
     assert eval seen_on(x: [seen]) == ["s"]
 }
 
-# eval-run: compiler, 5 tests: the value bundle of a struct with a nullable struct field, registered as a child of its parents' #5343
+# TYPE-9, TYPE-14 (#5464): a nullable tuple field is held so too, its own or a
+# parent's, and of a struct with no parent.
+struct Line : Shape { cells: tuple<i64, str>? }
+
+abstract struct Celled : Shape { cells: tuple<i64, str>? }
+
+struct Part : Celled { n: i64 }
+
+struct Loose {
+    name: str
+    cells: tuple<i64, str>?
+}
+
+struct Blank { unit: tuple<>? }
+
+fn line_on(x: Line) -> str => on(x)
+
+fn is_line(s: Shape) -> bool => s is Line
+
+fn line_is_line(x: Line) -> bool => is_line(x)
+
+fn line_is_big(x: Line) -> bool => is_big(x)
+
+fn first_cell(cells: tuple<i64, str>?) -> i64 {
+    when modified(cells) {
+        if cells == null { return 0 }
+        if valid(cells[0]) { return cells[0] }
+    }
+}
+
+fn first_cell_of(s: Shape) -> i64 {
+    if s is Line { return first_cell(s.cells) }
+    return -1
+}
+
+fn line_first(x: Line) -> i64 => first_cell_of(x)
+
+fn celled_first(s: Celled) -> i64 => first_cell(s.cells)
+
+fn part_first(x: Part) -> i64 => celled_first(x)
+
+fn part_on(x: Part) -> str => on(x)
+
+test a_nullable_tuple_field_under_a_parent {
+    let line = Line(name: "l", cells: (5, "a"))
+    assert eval line_on(x: [Line(name: "r", cells: null)]) == ["r"]
+    assert eval line_on(x: [line, delta<Line>(name: "m")]) == ["l", "m"]
+    assert eval line_is_line(x: [line]) == [true]
+    assert eval line_is_big(x: [line]) == [false]
+    assert eval line_first(x: [line, delta<Line>(cells: delta<tuple<i64, str>?>())]) == [5, 0]
+    assert eval part_first(x: [Part(name: "p", cells: (7, "b"), n: 1)]) == [7]
+    assert eval part_on(x: [Part(name: "p", cells: null, n: 1)]) == ["p"]
+}
+
+fn loose_relay(x: Loose) -> Loose => x
+
+fn loose_name(x: Loose) -> str { when valid(x.name) { return x.name } }
+
+fn loose_first(x: Loose) -> i64 => first_cell(x.cells)
+
+const fn first_or_zero(x: Loose) -> i64 {
+    let cells = x.cells
+    if cells == null { return 0 }
+    return cells[0]
+}
+
+fn loose_whole(x: Loose) -> i64 => first_or_zero(x)
+
+fn atomic_whole(x: atomic<Loose>) -> i64 => first_or_zero(x)
+
+fn blank_null(x: Blank) -> bool { when modified(x.unit) { return x.unit == null } }
+
+test a_nullable_tuple_field_with_no_parent {
+    let held = Loose(name: "a", cells: (1, "b"))
+    let none = Loose(name: "c", cells: null)
+    assert eval loose_name(x: [none]) == ["c"]
+    assert eval loose_first(x: [held, delta<Loose>(cells: delta<tuple<i64, str>?>())]) == [1, 0]
+    assert eval loose_relay(x: [held, delta<Loose>(cells: delta<tuple<i64, str>?>())]) ==
+        [held, delta<Loose>(cells: delta<tuple<i64, str>?>())]
+    assert eval loose_whole(x: [held, none]) == [1, 0]
+    assert eval atomic_whole(x: [held, none]) == [1, 0]
+    assert eval blank_null(x: [Blank(unit: ()), Blank(unit: null)]) == [false, true]
+}
+
+# eval-run: compiler, 7 tests: the value bundle of a struct with a nullable struct or tuple field, registered as a child of its parents' #5343, #5464

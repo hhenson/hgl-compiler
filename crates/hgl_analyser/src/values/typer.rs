@@ -359,7 +359,7 @@ impl<'a> Typer<'a> {
         let _call = crate::program::WitnessAllowance::enter(self.env.program);
         let before = self.results.mark();
         let answer = read(self);
-        if self.env.program.witness_paths.get() != Some(0) {
+        if self.env.program.witness_paths.get() != Some(crate::program::WitnessPaths::PastLimit) {
             return Some(answer);
         }
         self.results.discard_selections(&before);
@@ -936,7 +936,7 @@ impl ReadOnlyType {
     }
 
     pub(super) fn is_unlisted(&self) -> bool {
-        self.ty == Type::Unknown
+        self.ty.is_untold()
     }
 
     /// Whether it is left wherever `other` is.

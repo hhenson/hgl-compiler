@@ -39,12 +39,16 @@ reader may also want to know which reading left.
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
+- The value that arrived, `delta_value`, read as a `result` whose success
+  can be null ([ERR-14][errors], [TYPE-14][types]).
 - An element of a window in a graph, counted from the oldest or, below
   zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
 - A slice of a window in a graph, by a count that ticks
   ([EXPR-35][expressions], [GEN-21][generics]).
 - A test that computes its readings and expectation in locals
   ([TST-3][tests]).
+- A comparison of a recorded trace within a tolerance, bound to a local
+  ([TST-4][tests], [NUM-4][numbers]).
 - Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
 - An application whose output shows the windows' exits
   ([RUN-3][execution]).
@@ -368,6 +372,27 @@ test a_full_window_drops_its_oldest {
 }
 ```
 
+`delta_value` gives the reading that arrived in this cycle, or an `err`
+where none did. The place says what an `ok` holds, here the `f64?` that
+the node returns ([ERR-14][errors], [TYPE-14][types]). The last `ask`
+comes with no reading, so its answer is null:
+
+```hgl
+fn arrived(ask: bool, readings: rolling_window<f64, 3, 2>) -> f64? {
+    when modified(ask) && valid(readings) {
+        let fresh: result<f64?, error> = delta_value(readings)
+        if is_ok(fresh) { return fresh.value }
+        return null
+    }
+}
+
+fn asked(ask: bool, reading: f64) -> f64? => arrived(ask, last_three(reading))
+
+test an_answer_is_the_new_reading_or_null {
+    assert eval asked(ask: [true, _, true, true], reading: [1.0, 2.0, 3.0, _]) == [1.0, _, 3.0, null]
+}
+```
+
 In a graph, brackets read one value of a window, once it holds its
 minimum ([GEN-21][generics]): `[0]` is the oldest, and `[-1]` the newest
 ([EXPR-7][expressions]).
@@ -555,6 +580,18 @@ test the_latest_readings_go_by_the_sensors_name {
 A test can select one of two recorded averages with an `if` and compare
 the selected recording ([TST-4][tests], [CTRL-10][control]).
 
+No short decimal is the mean of 1, 2 and 2. The test compares the recorded
+means within a tolerance. The comparison is a `bool`, so the test binds it
+and asserts it with another ([TST-4][tests], [NUM-4][numbers]):
+
+```hgl
+test a_mean_is_close_to_its_rounded_value {
+    let means = eval accepted_mean([1.0, 2.0, 2.0], [true, true, true])
+    let close = means =={abs: 0.01} [1.0, 1.5, 1.67]
+    assert close && means != [1.0, 1.5, 1.67]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -596,5 +633,6 @@ ran examples.rolling_average.replay on hgraph: 7 publications
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[numbers]: https://github.com/hhenson/hgl_core/blob/main/spec/numeric-operators.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-endpoints]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md

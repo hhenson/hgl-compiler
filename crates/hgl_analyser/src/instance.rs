@@ -145,18 +145,26 @@ pub struct DefaultInputs<'a> {
     pub generics: &'a [Argument],
     /// The types of its packs (GEN-10).
     pub type_packs: &'a [TypePackArgument],
-    /// The view of the program's candidates that the call has. A default is
-    /// part of the function a test calls, so its calls select among the
-    /// candidates of the module's tests too (TST-1).
+    /// The view of the program's candidates that the call has. Only a default
+    /// that a test writes is read in it (TST-26).
     pub test_candidates: Option<crate::TestCandidateScope>,
 }
 
 impl DefaultInputs<'_> {
-    /// TST-1: the tests' view in which `default` is read again: it may select
-    /// another candidate there. UNIT-14: application-specific defaults are
-    /// already typed in their own program by the pipeline.
-    pub(crate) fn tests_view(&self, default: &DefaultExpr) -> Option<crate::TestCandidateScope> {
-        self.test_candidates
+    /// TST-1: the tests' view in which `default`, which `owner` writes, is read
+    /// again: it may select another candidate there. TST-26: `None` for the
+    /// default of a module, which "has the value it has without the candidates
+    /// of tests". An application declares no candidate (UNIT-14, UNIT-16), so a
+    /// default selects in its view as in the ordinary one.
+    pub(crate) fn tests_view(
+        &self,
+        program: &Program,
+        (module, declaration): (usize, usize),
+        default: &DefaultExpr,
+    ) -> Option<crate::TestCandidateScope> {
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        crate::TestCandidateScope::of_writer(program, self.test_candidates, unit, declared)
             .filter(|view| view.is_tests() && default.may_select())
     }
 }
@@ -261,8 +269,8 @@ impl Program {
     /// Places a default in its defining callable's scope and fits it
     /// against the selected parameter type (UNIT-7, UNIT-8). A cold type
     /// query or pack-key guard receives the call's bound type packs
-    /// (GEN-10, TYPE-18, CTRL-16). In a test's view the default is read
-    /// again with the candidates of the module's tests (TST-1).
+    /// (GEN-10, TYPE-18, CTRL-16). In a test's view a default that a test
+    /// writes is read again with the candidates of the module's tests (TST-1).
     pub fn specialize_parameter_default(
         &self,
         default: &DefaultExpr,
@@ -271,7 +279,7 @@ impl Program {
         parameter: &Parameter,
         diagnostics: &mut Diagnostics,
     ) -> DefaultExpr {
-        let tests = given.tests_view(default);
+        let tests = given.tests_view(self, operator, default);
         let DefaultInputs {
             generics,
             type_packs,
@@ -583,7 +591,7 @@ impl Program {
             // reading reported, whatever the selected result is.
             let mut changed = Diagnostics::new();
             for report in reports.as_slice() {
-                if !body_diagnostics.as_slice().contains(report) {
+                if !body_diagnostics.contains(report) {
                     changed.emit(report.clone());
                 }
             }
@@ -982,7 +990,7 @@ impl Program {
             &|part| {
                 matches!(
                     part,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
                 )
             },
             &|constant| constant.value.key().is_none(),
@@ -1666,10 +1674,18 @@ fn place_callee(
             instance.project(ty)
         }
     };
-    // TST-1, UNIT-14: the instance supplies the comparison candidates.
+    // TST-26, UNIT-14: the declaration that writes the arguments says which
+    // comparison candidates count.
     let constants = std::cell::LazyCell::new(|| {
+        let (program, (module, declaration)) = (instance.program, instance.declaration);
+        let unit = &program.modules[module];
         let constants = crate::constant::Constants::default();
-        constants.see(instance.test_candidates);
+        constants.see(crate::TestCandidateScope::of_writer(
+            program,
+            instance.test_candidates,
+            unit,
+            &unit.declarations[declaration],
+        ));
         constants
     });
     let place = |argument: &Argument| match argument {

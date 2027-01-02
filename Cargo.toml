@@ -71,6 +71,8 @@ easy-ext = "1"
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 # More stack where the analyser runs low, as it tests requirements in turn.
 stacker = "0.1"
+# How near an unknown rule or code is to a known one.
+strsim = "0.11"
 rowan = "0.17"
 tempfile = "3.27"
 # The processor time of one child, where others run beside it.
