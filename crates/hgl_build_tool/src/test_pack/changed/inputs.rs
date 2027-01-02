@@ -57,6 +57,11 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
     },
     Reader {
+        program: DRIVER,
+        test: "tests::packs::the_passing_cases_are_written",
+        inputs: &["runtime/rust/ci/passing_cases.toml"],
+    },
+    Reader {
         program: TARGET,
         test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
         inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],
@@ -121,6 +126,7 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let passing = "the_passing_cases_are_written";
         let switch = "the_cheat_sheets_unmatched_switch_is_written";
         let prints = "the_program_that_prints_once";
         let enums = "the_program_with_two_enums_of_one_name";
@@ -130,6 +136,7 @@ mod tests {
                 b"crates/hgl_rust_driver/tests/goldens/windows.hgl\0",
                 &[records],
             ),
+            (b"runtime/rust/ci/passing_cases.toml\0", &[passing]),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\
                   examples/pricing/pricing.hgl\0",

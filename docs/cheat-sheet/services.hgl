@@ -23,6 +23,13 @@ struct BothPacks<const k: i64, H, G, ...Us> {
 }
 channel paired<const k: i64>(send: BothPacks<k, i64, atomic<Event>, i64>?)
 
+# GEN-10d, GEN-17, SVC-41. A struct declaring two packs follows both.
+struct TwoPacks<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+channel two_packs(send: TwoPacks<0, i64, list<i64>>?)
+
 # GEN-10d, GEN-17a, SVC-41. One key reads both variable-length packs from the
 # front. With i64 for H, key 0 or 1 is ordinary in both; with atomic<Event>,
 # the two fields need different offsets from that end and the declaration is

@@ -53,3 +53,16 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
+
+# TYPE-14, GEN-10d, GEN-17: `Split` declares two packs; `Ps[0]` exposes the
+# given atomic, so `?` marks omission. hgraph has no form of a second struct
+# pack.
+struct Split<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+fn split_arrives(xs: Split<0, i64, atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_second_pack_gives_an_atomic {
+    assert eval split_arrives(xs: null) == []
+}

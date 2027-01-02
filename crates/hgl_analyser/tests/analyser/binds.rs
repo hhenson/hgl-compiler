@@ -530,6 +530,47 @@ export adaptor bad<N, T> serves numbers<N, T> {{
     }
 }
 
+/// SVC-35, GEN-7, ERR-9 (#6023): a roots-only adaptor walk into a fresh sink
+/// (as admission runs via `check_adaptor_instances`) still follows a settled
+/// two-hop failing call reached by a reread adaptor body, while whole-program
+/// analysis reports that settled call once at its call site.
+#[test]
+fn a_roots_only_adaptor_reread_still_reports_a_settled_two_hop_failure() {
+    let module = r#"module m
+export feed numbers<const P: str>() -> str
+fn quiet<R>(x: str) -> R { when valid(x) { } }
+const fn leaf<const K: i64>(x: i64) -> i64 {
+    switch x {
+        case K: return 1
+        case 0: return 2
+        default: return 3
+    }
+}
+const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)
+export adaptor reread<const P: str> serves numbers<P> {
+    numbers = quiet(format(P, 1) + format("{}", mid<0>(0)))
+}
+"#;
+    let live = binds_open("reread");
+    let files = [("m.hgl", module), ("live.hgl", live.as_str())];
+    let mut declared = Diagnostics::new();
+    let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
+    let program = analyse(&parsed, &mut declared);
+    assert_eq!(codes(&declared), ["switch.duplicate_label"], "{declared:?}");
+
+    let pattern = [Argument::Constant(Constant {
+        text: "\"{}\"".to_string(),
+        value: ConstantValue::Str("{}".to_string()),
+    })];
+    let mut sink = Diagnostics::new();
+    let bind = applied(&program, &pattern, &mut sink).expect("the bind is admitted");
+    program.check_adaptor_instances(&[&bind.call], &mut sink);
+    assert_eq!(codes(&sink), ["switch.duplicate_label"], "{sink:?}");
+
+    program.check_adaptor_instance(&bind, true, &mut declared);
+    assert_eq!(codes(&declared), ["switch.duplicate_label"], "{declared:?}");
+}
+
 /// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is
 /// not asked of the adaptor's parameters where it is declared, and is asked
 /// of the arguments a `bind` writes, whether or not anything calls it.

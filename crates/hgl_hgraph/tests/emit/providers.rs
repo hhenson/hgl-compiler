@@ -1257,12 +1257,8 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
     let run = |source: &str, committed: Committed| {
         let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let files = ProviderFiles {
             root: &|_| Ok("/lib".to_string()),
             header: &|path| {
@@ -1361,12 +1357,8 @@ fn a_call_that_receives_deltas_is_written() {
         ] {
             let (_, program, mut diagnostics) = analysed(&[("m.hgl", &source(result, call))]);
             assert!(!diagnostics.has_errors(), "{result}: {diagnostics:?}");
-            let lowered = hgl_lower::lower(
-                &program,
-                hgl_hgraph::CALLABLE_LIMITS,
-                hgl_hgraph::RETURNING_PASSES,
-                &mut diagnostics,
-            );
+            let lowered =
+                hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
             let name = |_| "m.hgl".to_string();
             let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
             assert!(
@@ -1398,12 +1390,7 @@ fn a_build_asks_for_an_adaptors_make() {
          native adaptor socket serves ticks\n\
          test nothing { assert true }\n",
     )]);
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |_| "m.hgl".to_string();
     let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
     assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
@@ -1486,12 +1473,7 @@ fn a_call_is_of_the_providers_function() {
         ),
     ]);
     let before = diagnostics.as_slice().len();
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let files = ProviderFiles {
         root: &|_| Ok("/lib/native/hgraph".to_string()),
         ..kept()
@@ -1582,12 +1564,8 @@ fn a_call_with_no_provider_says_why() {
         (false, "`flags` (a value of `set<i64>`) yet"),
     ] {
         let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let root = |at| {
             if given {
                 no_provider(at)
@@ -1618,12 +1596,7 @@ fn a_call_with_no_provider_says_why() {
 fn written(source: &str, files: ProviderFiles) -> (Vec<String>, hgl_hgraph::Output) {
     let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |_| "m.hgl".to_string();
     let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
     let said = diagnostics.as_slice().iter();
@@ -2005,12 +1978,7 @@ eval present(values: [1])
 "#,
         ),
     ]);
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let output = hgl_hgraph::transpile_project(
         &lowered,
         &|_, _| None,
@@ -2112,12 +2080,8 @@ eval present(probe: Probe())
 "#,
             ),
         ]);
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let output = hgl_hgraph::transpile_project(
             &lowered,
             &|_, _| None,
