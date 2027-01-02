@@ -583,7 +583,7 @@ impl Program {
             // reading reported, whatever the selected result is.
             let mut changed = Diagnostics::new();
             for report in reports.as_slice() {
-                if !body_diagnostics.as_slice().contains(report) {
+                if !body_diagnostics.contains(report) {
                     changed.emit(report.clone());
                 }
             }

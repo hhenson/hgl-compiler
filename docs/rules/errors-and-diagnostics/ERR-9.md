@@ -8,6 +8,7 @@ analyser: partial
 
 - The diagnostics sink refuses a report equal to one it holds, so two passes that find the same fault tell it once. A second read of a file, or of an open `bind` with the same arguments, into one sink refuses what the first did (`recovery`, `binds`). Tests in `hgl_diagnostics`.
 - A generic type given too few or too many arguments supplies an unknown type each time it is read, also into a sink that has its `generic.argument_count` already, and is reported once (GEN-2, #5853). Test: `a_rejected_application_supplies_no_type_each_time_it_is_read` in `analyser_generics`.
+- An `instantiate` request that neither role of a pair admits is recorded for none each time it is read, also into a sink that has its report already (GEN-8, #5951). Test: `a_rejected_paired_request_is_not_recorded_each_time_it_is_read` in `resolution`.
 - A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
 - A type that is not known is reported once, and nothing is reported of its uses
 - A named test's helper that takes a name imported in any part is reported at its declaration (TST-2). It still binds in its test, so a use in a part without the import is of the helper and is not reported.
