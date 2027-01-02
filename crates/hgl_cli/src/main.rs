@@ -622,8 +622,8 @@ struct LoweringArgs {
     #[arg(long, value_name = "LEVELS", default_value_t = hgl_lower::Limits::default().callable.depth)]
     instance_depth_limit: usize,
 
-    /// Make no such instance where one chain of calls asks for the same
-    /// function, given ever deeper functions, more often than this.
+    /// Make no such instance where more than this many earlier calls of its
+    /// chain ask for the same function, each given a shallower function.
     #[arg(long, value_name = "REQUESTS", default_value_t = hgl_lower::Limits::default().callable.growth)]
     instance_growth_limit: usize,
 
@@ -889,7 +889,8 @@ fn main() -> ExitCode {
             .driver()
             .native_build_child(parent, &program, &arguments),
     };
-    // The summary of what the command did, after all it printed.
+    // The summary of what the command did, after all it printed. A failed
+    // check that names `hgl explain` has given it already, before that line.
     hgl_driver::progress::finish();
     hgl_driver::stdout::finish(status)
 }
@@ -1130,8 +1131,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
-            // The list fails the check.
-            explain::print_hint();
+            // The list fails the check, and has no code to explain.
             ExitCode::from(EXIT_REJECTED)
         } else {
             status
@@ -1200,10 +1200,12 @@ fn check(arguments: &CheckArgs) -> ExitCode {
 }
 
 /// Prints the diagnostics of `hgl check` and gives its exit status. Where
-/// the check failed, the last line says how to read the rule of a code.
+/// the check failed with a code that `hgl explain` knows, the last line names
+/// that command.
 fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
+    let explained = explain::knows_an_error(&diagnostics);
     let status = report(sources, diagnostics);
-    if status != ExitCode::SUCCESS {
+    if explained && status != ExitCode::SUCCESS {
         explain::print_hint();
     }
     status

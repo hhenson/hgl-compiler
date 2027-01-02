@@ -98,8 +98,8 @@ pub(crate) fn complete(
     program: &mut Program,
     indexed: &Index,
     diagnostics: &mut Diagnostics,
-) -> Vec<OrdinaryInput> {
-    let mut ordinary_inputs = Vec::new();
+) -> Left {
+    let mut left = Left::default();
     // Clone the Arc to keep the store while the program changes.
     let tree = program.body_tree.clone();
     let store = &tree;
@@ -157,14 +157,16 @@ pub(crate) fn complete(
             argument_typed,
             delta_inputs,
             key_type_inputs,
-            ordinary_inputs: pending_ordinary,
+            ordinary_inputs,
+            set_blocks,
             struct_applications,
             instantiation_checks,
             mut written,
             ..
         } = reader;
 
-        ordinary_inputs.extend(pending_ordinary);
+        left.ordinary_inputs.extend(ordinary_inputs);
+        left.set_blocks.extend(set_blocks);
         program.argument_typed.extend(argument_typed);
         let module = &program.modules[index];
 
@@ -198,7 +200,32 @@ pub(crate) fn complete(
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);
-    ordinary_inputs
+    left
+}
+
+/// What [`complete`] leaves to later passes.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// Judged once inherited fields are known.
+    pub(crate) ordinary_inputs: Vec<OrdinaryInput>,
+    /// Judged once the bodies are typed.
+    pub(crate) set_blocks: Vec<SetBlock>,
+}
+
+/// EXPR-9, CTRL-10: a block, `{a}`, refused as a generic argument where a set is
+/// expected. Its report gets the hint of the comma where `{a,}` is a constant,
+/// which a comparison in it says only once its candidate is selected (GEN-5).
+pub(crate) struct SetBlock {
+    pub(crate) owner: OwnerId,
+    pub(crate) used: Use,
+    /// Where it is reported.
+    pub(crate) at: Location,
+    /// What the report calls its place: `` `n` ``.
+    pub(crate) place: String,
+    /// The type of the set's members.
+    pub(crate) member: Type,
+    /// The generic value parameters in scope, each with its type.
+    pub(crate) parameters: Vec<(Location, Type)>,
 }
 
 /// A named type written where an ordinary value is required (TYPE-12).
@@ -684,6 +711,8 @@ struct Reader<'a> {
     key_type_inputs: Vec<KeyTypeInput>,
     /// Named types whose fields must be ordinary (TYPE-12).
     ordinary_inputs: Vec<OrdinaryInput>,
+    /// Refused arguments that a comma may make a set (EXPR-9).
+    set_blocks: Vec<SetBlock>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
     struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
@@ -737,6 +766,7 @@ impl<'a> Reader<'a> {
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),
             ordinary_inputs: Vec::new(),
+            set_blocks: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
             served: Vec::new(),

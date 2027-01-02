@@ -16,10 +16,12 @@ mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod references;
 mod signals;
 mod sources;
 mod structs;
 mod traces;
+mod whole;
 mod windows;
 
 use std::fs;
@@ -34,7 +36,7 @@ use hgl_source::SourceMap;
 
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
 use crate::program::{TestPiece, krate, main, pieces};
-use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
+use crate::{Output, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
 pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
@@ -82,12 +84,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
 fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
     let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
 }
@@ -1433,14 +1430,14 @@ fn test_x(x: i64) -> bool => differs<null>(x)
 }
 
 /// A refusal names the first unsupported form, and reaches a test through
-/// calls of the node. FN-16 remains outside node emission.
+/// calls of the node.
 #[test]
 fn written_nodes_name_their_first_unsupported_form() {
     let source = "module m
 fn optional(maybe: i64?) -> bool {
     when { return maybe != null }
 }
-fn pick(side: bool, a: f64, b: f64) -> ref f64 {
+fn pick(side: bool, b: f64, a: f64?) -> ref f64? {
     when modified(side) && valid(b, a) {
         if side { return a }
         return b
@@ -1461,7 +1458,7 @@ fn with_sum(x: i64) -> i64 {
     assert_eq!(
         said,
         [
-            "5: a `ref` result",
+            "8: a designation of an endpoint of another type",
             "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]

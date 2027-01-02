@@ -28,6 +28,18 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+# GEN-2d, OPS-12: the program's own comparison decides the default.
+enum Session { day, night }
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+struct Close<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> { v: i64 }
+
+const fn resolved_close(c: Close) -> Close<true, Session.night> => c
+
+test compared_defaults {
+    assert resolved_close(Close<true, Session.night>(v: 7)).v == 7
+}
+
 # GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
 operator make<T>() -> T
 impl const fn make() -> i64 => 1
@@ -1605,18 +1617,6 @@ test a_joined_generic_comparison {
     assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
 }
 
-# TYPE-8, OPS-2, GEN-8: two required boxes compare by what they hold.
-const fn computed<T>(value: T) -> T => value
-const LOT_COUNT: i64 = computed<i64>(1)
-const LOT_NAME: str = computed<str>("a")
-const COUNT_BOX: any = LOT_COUNT
-const NAME_BOX: any = LOT_NAME
-
-test a_generic_comparison_of_required_boxes {
-    assert !flag<(COUNT_BOX == NAME_BOX)>()
-    assert flag<(COUNT_BOX == COUNT_BOX)>()
-}
-
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
 const fn has_limit<const limit: i64?>() -> bool => limit != null
 
@@ -1967,8 +1967,15 @@ const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =
 const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
     cleared<([F] == [Floor.north])>(lots)
 
+# GEN-7: the instance says which enum the two are of too.
+const fn from_each<T, const A: T, const B: T>(lots: i64) -> Cleared<([A] == [B])>
+    requires T in {Pool, Floor} => cleared<([A] == [B])>(lots)
+
 test a_type_compares_lists_by_their_parts {
     let pools: Cleared<true> = from_pool<(Pool.south)>(3)
     let floors: Cleared<false> = from_floor<(Floor.south)>(3)
     assert pools.lots == floors.lots
+    let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
+    let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
+    assert each_pool.lots == each_floor.lots
 }

@@ -43,9 +43,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `day +{rolling_rule: Rolling.modified_following} 1M` | `Rolling.following`, `Rolling.preceding`<br>or `Rolling.modified_...` of each | not moved | [TEN-8][ten], [TYPE-7][types] |
 | `format{require_valid: false, not_valid: "-"}("{} {}", a, b)` | A missing value written, as this text | `true`, `"<not valid>"` | [FMT-8][fmt] |
 | `format{ticked: "!"}("{*} {*}", a, b)` | The mark `{*}` puts on what ticked | `"*"` | [FMT-9][fmt] |
-| `format{sample: 2}`, `format{trigger: beat}`, `format("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks, also with no inputs; with neither, one as the graph starts. The first two work on hgraph and `hgl-rust` | `1`; when an argument ticks | [FMT-6][fmt], [FMT-8][fmt], [FMT-9][fmt] |
+| `format{sample: 2}`, `format{trigger: beat}`, `format{sample: 1}("open {engine_time:%H:%M}")`, `format("open {engine_time:%H:%M}")` | Each second line; one as `beat` ticks, also with no inputs; with no inputs and no `trigger`, one as the graph starts. `hgl-rust` refuses the last, which has no option | `1`; when an argument ticks | [FMT-6][fmt], [FMT-8][fmt], [FMT-9][fmt] |
 | `format{print_delta: false}("{}", book)` | Whole, not the change; **not yet** ([core 423][c423]) | `true` | [FMT-8][fmt] |
 | `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked`. Works on hgraph and `hgl-rust`. `hgl check --deny debug-print` [rejects each call](../architecture/cli.md#checks-a-project-can-switch-on) | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
+| `debug_print("plain")`, `debug_print{sample: 1}("plain")` | In a graph, with no connection: one line as the graph is built; one each time it starts | `1`, once an option is given | [DBG-2][dbg], [DBG-4][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
 | `approve{timeout: 5s}(cost)` | How long to wait for the reply | the declaration's | [SVC-7][svc] |
 | `burst{max_burst: burst}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
@@ -70,9 +71,9 @@ An instance is the copy of a function made for the functions it is given.
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `hgl check --instance-size-limit 1` | No instance that copies more nodes than this | `200000` | [FN-17][fn] |
-| `hgl check --instance-total-limit 1` | No instance that would take the nodes all of them copy above this. A later one that still fits is made | `2000000` | [FN-17][fn] |
+| `hgl check --instance-total-limit 10` | No instance that would take the nodes all of them copy above this. A later one that still fits is made: `applied`, and not `applied_four_times` | `2000000` | [FN-17][fn] |
 | `hgl check --instance-depth-limit 512` | No instance whose body nests deeper | `512` | [FN-17][fn] |
-| `hgl check --instance-growth-limit 64` | At most so many requests of one chain of calls for the same function, given ever deeper functions | `64` | [FN-17][fn] |
+| `hgl check --instance-growth-limit 64` | No instance where more than this many earlier calls of its chain ask for the same function, each given a shallower function | `64` | [FN-17][fn] |
 | `hgl check --returning-passes-limit 2` | At most so many passes written out of a graph's loops that return, and so many extra copies of what follows its branches. A pass counts again for each path that writes it | `128` | [CTRL-5][ctrl] |
 
 [asg]: https://github.com/hhenson/hgl_core/blob/main/spec/compound-assignment.md

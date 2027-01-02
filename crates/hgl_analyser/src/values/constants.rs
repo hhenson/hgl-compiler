@@ -86,19 +86,20 @@ fn given_value_type(
     }
 }
 
-/// GEN-3: whether two operands of the `requires` of a declaration with
-/// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
-/// type of its value (GEN-10b, GEN-17).
-pub(super) fn equal_operands(
-    (left, right): (&SourceUse, &SourceUse),
+/// What `read` makes of the scope that an operand of a `requires`, written in
+/// `file`, is read in: `given` stands for the declaration's `generics` and for
+/// the keys that quantifiers bind. A key has the type of its value (GEN-10b,
+/// GEN-17). The scope borrows a closure, so it is lent and not returned.
+fn with_operand_scope<R>(
+    file: hgl_source::FileId,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     (program, constants): (&Program, &Constants),
-) -> Option<bool> {
-    let scope = Scope {
+    read: impl FnOnce(&Scope) -> R,
+) -> R {
+    read(&Scope {
         program,
-        file: left.at().file,
+        file,
         parameter: &|at| {
             given_value_type(generics, given, at)
                 .or_else(|| bound_constant_type(program, at, given.iter().copied()))
@@ -107,29 +108,35 @@ pub(super) fn equal_operands(
         type_packs: &[],
         present: &[],
         constants,
-    };
-    crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+    })
+}
+
+/// GEN-3: whether two operands of the `requires` of a declaration with
+/// these generic parameters are equal constants, `given` in their place
+/// ([`crate::constant::equal`]).
+pub(super) fn equal_operands(
+    (left, right): (&SourceUse, &SourceUse),
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    constants: (&Program, &Constants),
+) -> Option<bool> {
+    with_operand_scope(left.at().file, generics, given, constants, |scope| {
+        crate::constant::equal((left.owner, left.used), (right.owner, right.used), scope)
+    })
 }
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters.
+/// parameters and of the keys that quantifiers bind.
 pub(super) fn requirement_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
-    (program, constants): (&Program, &Constants),
+    constants: (&Program, &Constants),
 ) -> Option<crate::constant::OutsideTuple> {
-    let scope = Scope {
-        program,
-        file: condition.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
-        arguments: given,
-        type_packs: &[],
-        present: &[],
-        constants,
-    };
-    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
+        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    })
 }
 
 /// EXPR-7: the rejection of an index at `at` that selects no element of a
@@ -523,29 +530,10 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, expected) {
-            Err(Fault::NotConstant) => {}
-            read => return read,
-        }
         let expected = expected.filter(|expected| whole(expected));
-        let read = self.computed_value(node, expected)?;
-        // LEX-12: even an argument discarded by the function may contain
-        // a zone lookup. Its evaluation must survive until runtime.
-        if self
-            .constants
-            .reads_left_out(self.env.program, (node.owner, node.used))
-        {
-            return Err(Fault::NotConstant);
-        }
-        // ERR-9: required positions report a failed computation. Optional
-        // checks leave it for runtime, as for ordinary failed expressions.
-        if read.evaluation_failed() {
-            return Ok(ConstantValue::Unevaluated);
-        }
-        if matches!(read.value, ConstantValue::Unevaluated) {
-            return Err(Fault::NotConstant);
-        }
-        crate::constant::fit(read, expected, self.env.program)
+        self.value_scope(node, |used, scope| {
+            crate::constant::checked(used, expected, scope)
+        })
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -911,11 +899,13 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
+        let map: Vec<(Location, &Argument)> = (self.env.instance().iter())
+            .chain(self.flow.bound())
+            .map(|(declared, given)| (*declared, given))
+            .collect();
+        let read = crate::substitution::operand_types_placed(read, &map);
         let placed = read.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
+            map.iter()
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -1085,18 +1075,12 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: whether `sole`, the expression alone in a block
-    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
-    /// A comparison with no value here is none (GEN-8c), in a set too.
-    /// A block's last expression is written as a statement: the constant
-    /// reader goes by the expression's own place.
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`
+    /// ([`crate::constant::constant_member`]).
     pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
-        let sole = sole.to(Use {
-            at: sole.body().term_site(sole.used.term),
-            ..sole.used
-        });
-        self.checked_value(sole, Some(member)).is_ok_and(|value| {
-            crate::constant::worked_out(&value)
-                && !crate::constant::unsettled_comparison(&value, self.env.program, &self.constants)
+        let member = Some(member).filter(|member| whole(member));
+        self.value_scope(sole, |_, scope| {
+            crate::constant::constant_member(sole, member, scope)
         })
     }
 
@@ -1148,6 +1132,63 @@ impl<'a> Typer<'a> {
                 ))
             }
             _ => None,
+        }
+    }
+}
+
+/// EXPR-9, CTRL-10: gives the report of each of `blocks` the reason that names the
+/// comma, where that makes the block a constant set. Asked with the candidates
+/// that the block's owner sees (TST-1), once they are typed (GEN-5). A block whose
+/// report the reader took back has none to change.
+pub(crate) fn hint_set_blocks(
+    program: &Program,
+    blocks: &[crate::read::SetBlock],
+    diagnostics: &mut Diagnostics,
+) {
+    for block in blocks {
+        let told = |report: &Diagnostic| {
+            report.primary == block.at && report.code.as_str() == codes::GENERIC_ARGUMENT_CONSTANT
+        };
+        let Some(index) = diagnostics.as_slice().iter().position(told) else {
+            continue;
+        };
+        if !whole(&block.member) || names_parameter(&block.member) {
+            continue;
+        }
+        let set = Type::Set(Box::new(block.member.clone()));
+        let node = program.operand_use(block.owner, block.used);
+        let (Some((sole, member)), Some(module)) = (
+            crate::brackets::one_member(node, &set),
+            program.module_of(block.owner),
+        ) else {
+            continue;
+        };
+        let constants = Constants::default();
+        constants.see(super::type_queries::owner_view(
+            program,
+            module,
+            block.owner,
+        ));
+        let parameter = |at: Location| {
+            let found = (block.parameters.iter()).find(|(declared, _)| *declared == at);
+            found.map(|(_, ty)| ty.clone())
+        };
+        let scope = Scope {
+            program,
+            file: block.at.file,
+            parameter: &parameter,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        if crate::constant::constant_member(sole, Some(member), &scope) {
+            let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
+            let message = hint.report(block.at, &block.place).message;
+            diagnostics.amend(index, |mut report| {
+                report.message = message;
+                report
+            });
         }
     }
 }

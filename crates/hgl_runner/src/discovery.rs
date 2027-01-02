@@ -26,33 +26,46 @@ use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
 use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
 
-/// TST-12 to TST-15, TST-17: collect source positions before analysis or
-/// execution, including integration cases only when requested. Read owners
-/// from annotations independently of the list of cases sent for checking.
+/// TST-12 to TST-15, TST-17: collect the name and position of each case before
+/// analysis or execution, including integration cases only when requested. Read
+/// owners from annotations independently of the list of cases sent for checking.
+/// An example that no module declares has an empty name.
 pub fn inventory(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
     integration: bool,
-) -> Vec<(crate::CaseKind, crate::Place)> {
-    use crate::{CaseKind, Place};
+) -> Vec<(crate::CaseKind, crate::CaseSite)> {
+    use crate::{CaseKind, CaseSite, Place};
     use hgl_parser::HasSpan;
     use hgl_parser::ast::{AstNode, TestDecl};
 
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
-    let mut omitted = HashMap::<_, std::collections::HashSet<_>>::new();
+    let mut omitted = HashMap::<_, HashSet<_>>::new();
     for (index, _) in &parsed.owned {
         let owner = &parsed.candidates[*index];
         if omitted.entry(owner.file).or_default().insert(owner.span)
             && (integration || !owner.integration)
         {
-            cases.push((
-                CaseKind::Rejection,
-                Place::new(sources, owner.file, owner.start),
-            ));
+            cases.push((CaseKind::Rejection, parsed.site(sources, *index)));
         }
     }
+    // SDOC-9: an example is named after what its comment documents, and is
+    // numbered where its module has several of one name.
+    let has_examples = files
+        .iter()
+        .any(|file| !file.compiler_supplied && !file.examples.is_empty());
+    let named: HashMap<Location, String> = if has_examples {
+        let mut surviving = parsed.without(files, None);
+        surviving.retain(|file| !file.compiler_supplied);
+        hgl_analyser::declared_tests(&surviving)
+            .into_iter()
+            .map(|(_, name, at)| (at, name))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     for file in files.iter().filter(|file| !file.compiler_supplied) {
         // SDOC-9: a member's example belongs to the omitted outer item too.
         let left_out = omitted.get(&file.file);
@@ -72,18 +85,29 @@ pub fn inventory(
             .filter(|test| {
                 (integration || !test.is_integration()) && survives(test.syntax().span())
             })
-            .filter_map(|test| Some(test.name()?.span()));
+            .filter_map(|test| {
+                let name = test.name()?;
+                Some((name.span(), name.text().to_string()))
+            });
         // SDOC-9: an opening fence identifies its example even when two
         // declarations share a name.
         let examples = file
             .examples
             .iter()
             .filter(|example| survives(example.owner.span()))
-            .map(|example| example.at);
-        for at in tests.chain(examples) {
+            .map(|example| {
+                let name = named.get(&Location::new(file.file, example.at));
+                (example.at, name.cloned().unwrap_or_default())
+            });
+        let module = crate::unit_path(&file.root);
+        for (at, name) in tests.chain(examples) {
             cases.push((
                 CaseKind::Executable,
-                Place::new(sources, file.file, at.start),
+                CaseSite {
+                    module: module.clone(),
+                    name,
+                    place: Place::new(sources, file.file, at.start),
+                },
             ));
         }
     }

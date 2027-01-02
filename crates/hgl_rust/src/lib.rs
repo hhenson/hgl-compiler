@@ -42,6 +42,7 @@
 
 mod collections;
 mod composites;
+mod designations;
 mod graphs;
 mod homes;
 mod names;
@@ -60,19 +61,10 @@ mod windows;
 use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
-use hgl_lower::instances::CallableLimits;
-use hgl_lower::{Limits, Lowered};
+use hgl_lower::Lowered;
 
 /// The name `--target` takes for this target.
 pub const TARGET: &str = "hgl-rust";
-
-/// FN-17: lowering's default bounds on copied callable bodies. The target has
-/// none of its own.
-pub const CALLABLE_LIMITS: CallableLimits = Limits::DEFAULT.callable;
-
-/// CTRL-5: lowering's default number of passes of loops that return that one
-/// graph may hold.
-pub const RETURNING_PASSES: usize = Limits::DEFAULT.returning_passes;
 
 /// The codes of this target's own diagnostics, which are local to the compiler.
 pub mod codes {

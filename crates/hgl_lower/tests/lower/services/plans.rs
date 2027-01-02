@@ -746,6 +746,37 @@ fn a_service_call_past_a_limit_names_the_limit() {
     }
 }
 
+/// FN-17, SVC-11 item 7: the growth limit counts the earlier requests for the
+/// same function that are given a shallower one than the refused request is.
+#[test]
+fn a_service_call_past_the_growth_limit_names_the_comparison() {
+    let text = format!(
+        "{UNMADE}fn inner(f: fn(str) -> f64, s: str) -> f64 => beside(fn(t) => f(t), s)\n\
+         fn middle(f: fn(str) -> f64, s: str) -> f64 => \
+         beside(fn(t) => inner(fn(u) => f(u), t), s)\n\
+         fn entry(s: str) -> f64 => beside(fn(t) => middle(fn(u) => plain<2>(u), t), s)\n\
+         test t {{\n    bind fix\n    let seen = eval entry([\"x\"])\n}}\n"
+    );
+    let (_, program) = analysed(&[("m.hgl", &text)]);
+    let limits = CallableLimits {
+        growth: 0,
+        ..LIMITS
+    };
+    let mut diagnostics = Diagnostics::new();
+    hgl_lower::admit(&program, limits, &mut diagnostics);
+    let [report] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(report.code.as_str(), "admission.graph_unmade");
+    assert_eq!(
+        report.notes,
+        [
+            "more than 0 earlier calls of this chain ask for the same function, each given a \
+             shallower function than this call gives"
+        ]
+    );
+}
+
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one
 /// instance".
 #[test]

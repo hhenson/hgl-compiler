@@ -35,8 +35,9 @@ enum View {
     Production,
     /// The tests' view, all diagnostics.
     Tests,
-    /// The tests' view, for its errors only: the search for ties, which
-    /// can only warn (GEN-6h), is left out. The runner still reports the
+    /// The tests' view, for its errors only: the search for ties (GEN-6h) and
+    /// that for a `return` before a label (CTRL-6), which can only warn, are
+    /// left out. The runner still reports the
     /// warnings of brackets (EXPR-9).
     TestErrors,
 }
@@ -419,6 +420,7 @@ fn resolve_store(
 ) -> (Program, usize) {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     program.comparisons.compare = Some(values::part_equalities::compare_constants);
+    program.comparisons.has_order = Some(values::part_orders::has_order);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -539,12 +541,16 @@ fn check_ordinary_inputs(
     }
 }
 
-/// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// Read declarations up to the point where GEN-6 can judge a call. Gives the
+/// refused blocks whose hint waits for the typed bodies (EXPR-9).
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<read::SetBlock> {
     let selected = program.body_tree.clone();
     let store = &selected;
     let indexed = read::index(program, diagnostics);
-    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
+    let read::Left {
+        ordinary_inputs,
+        set_blocks,
+    } = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -576,6 +582,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     // GEN-3: once the types and constants in the clauses are settled.
     let requires = signatures::read_requires(program);
     program.keep_requires(requires);
+    set_blocks
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -596,7 +603,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics);
+    let set_blocks = prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }
@@ -614,13 +621,16 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
+    // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
+    values::hint_set_blocks(&program, &set_blocks, diagnostics);
     let (mut store_key_uses, separate) = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
-    // CTRL-6: asked while the program still has its tests.
-    let by_form = if asked.apart {
+    // CTRL-6: asked while the program still has its tests. A rejection case is
+    // judged by its errors (TST-13), and these only warn.
+    let by_form = if asked.apart || view == View::TestErrors {
         Vec::new()
     } else {
         warnings::names_before_labels(&program)

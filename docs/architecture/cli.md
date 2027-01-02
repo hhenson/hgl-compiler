@@ -219,7 +219,8 @@ status are unchanged.
 A plain line ends with the phase's time; a line printed while the phase
 goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
-build was reused, then each phase's time and the whole.
+build was reused, then each phase's time and the whole. Only the line of a
+failed check that [names `hgl explain`](#explaining-a-rule-or-a-code) follows it.
 
 In every form, `off` too, `hgl` says on standard error that a first stop
 waits for the native tool under way, and that it waits for another command
@@ -305,7 +306,7 @@ here is the copy of a function made for the functions it is given.
 | `--instance-size-limit` | 200000 | The nodes one instance copies |
 | `--instance-total-limit` | 2000000 | The nodes all instances copy |
 | `--instance-depth-limit` | 512 | The nesting of an instance's body |
-| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--instance-growth-limit` | 64 | Earlier requests of one chain for the same function, each given a shallower function than the request at hand |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
@@ -830,9 +831,10 @@ A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
 specification has it. A relative link in `text` is relative to the rule's
 `path`, and one in a row to the `path` of `catalogue`.
 
-A `hgl check` that fails ends its standard error with one line that names this
-command, also where the list of `--open-calls` fails it. `--json` does not
-have the line.
+A `hgl check` that fails with an error whose code is in the catalogue ends its
+standard error with one line that names this command, after the progress
+summary. A check that fails only with codes local to this compiler, or only by
+the list of `--open-calls`, does not have the line, and nor does `--json`.
 
 ## Native application debug launch
 

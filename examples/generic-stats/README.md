@@ -74,6 +74,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- An operator, `checked_rows`, whose rows have the order of the inputs of the
+  check it is given, in whatever order the call names the cells
+  ([FN-8][functions], [GEN-17][generics]).
 - A function written in place, `fn(minor) => minor + fee`, that captures a
   fee and is given to a value function ([FN-14][functions],
   [FN-17][functions]).
@@ -109,6 +112,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A struct, `ClosingPrice`, whose first generic argument has a default that
+  compares the second by the program's own `compare_`
+  ([GEN-2d][generics], [OPS-12][core-scalar]).
 - A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
   with `requires eq_(U, U) -> bool`: tagged lots are compared without their
   tags ([GEN-10][generics], [GEN-16][generics]).
@@ -226,6 +232,41 @@ impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
 const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
     let rows = opening_rows(amount)
     return rows
+}
+```
+
+A batch can also take its cells from a check of its rows, given as a function.
+`checked_rows` names each cell as the check names its input, and its rows have
+the order of those inputs ([FN-8][functions], [GEN-17][generics]).
+`starts_empty` knows only that the check takes a `label` first. It writes the
+amount before the label, and `no_rows_yet` still takes the rows, whose first
+cell has to be a `str`.
+
+```hgl
+operator checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>>
+
+impl const fn checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>> => []
+
+const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => len(labelled) == 0
+
+const fn starts_empty<...Us{1}>(
+    check: const fn(label: str, ...{Us}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {
+    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    return no_rows_yet(rows)
+}
+
+const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+
+test a_checked_batch_keeps_the_label_first {
+    assert starts_empty(has_amount, (150,))
 }
 ```
 
@@ -1062,6 +1103,38 @@ test the_type_of_a_trade_fixes_its_quote_and_its_fee {
     let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
     assert opening_cost(trade) == 1500
     assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
+}
+```
+
+The desk accepts the close of either session, so `Session` has a `compare_`
+that finds any two sessions equivalent. The default of `Official` uses that
+comparison on `Taken`, which is declared after it. The bare type
+`ClosingPrice` is therefore `ClosingPrice<true, Session.night>`
+([GEN-2d][generics], [OPS-12][core-scalar]):
+
+```hgl
+/** The session in which a closing price is taken. */
+enum Session { day, night }
+
+/** The desk accepts the close of either session for the other's. */
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+/** A closing price, and whether it counts as the day's. */
+struct ClosingPrice<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> {
+    price: Money
+}
+
+/** The price to report, in minor units: none for a close that does not count. */
+const fn reported_minor<const Official: bool, const Taken: Session>(close: ClosingPrice<Official, Taken>) -> i64? =>
+    if Official { close.price.minor } else { null }
+
+/** The bare type is `ClosingPrice<true, Session.night>`. */
+const fn nightly_minor(close: ClosingPrice) -> i64? => reported_minor<true, Session.night>(close)
+
+test a_night_close_counts_as_the_days {
+    let price = Money(currency: "GBP", minor: 150)
+    assert nightly_minor(ClosingPrice<true, Session.night>(price: price)) == 150
+    assert reported_minor(ClosingPrice<false, Session.night>(price: price)) == null
 }
 ```
 

@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
+use hgl_value_rules::once::once;
+
 use crate::piece::{Fault, Place};
 
 /// A value of the type that its key is bound to, or none yet.
@@ -103,6 +105,8 @@ impl Entries {
 /// type then fails with `store.key_type`. HGL's `i64?` is an `Option<i64>`, and another
 /// type than `i64`. All three operations fail with `store.reserved_key` for
 /// the run's own key `"run.output"` (CAP-6, CRUN-8, TIME-12).
+///
+/// A statement that is wired again makes each of these calls once (FN-3, CTRL-5).
 #[derive(Default)]
 pub struct Store {
     /// Nothing is borrowed from it for longer than a call.
@@ -151,9 +155,11 @@ impl Store {
     /// `has(global_state, key)`: whether the key has a value, whatever its type. A null
     /// is one.
     pub fn has(&self, key: &str, place: Place) -> Result<bool, Fault> {
-        check_key(key, place)?;
-        let entries = self.entries.borrow();
-        Ok(entries.0.get(key).is_some_and(|slot| (**slot).is_there()))
+        once(|| {
+            check_key(key, place)?;
+            let entries = self.entries.borrow();
+            Ok(entries.0.get(key).is_some_and(|slot| (**slot).is_there()))
+        })
     }
 
     /// `put(global_state, key, value)`, for the call at `place`.
@@ -170,9 +176,11 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        let value = entries.slot::<T>(key, of, place)?.clone();
-        value.ok_or(Fault::new("value.missing_key", place))
+        once(|| {
+            let mut entries = self.entries.borrow_mut();
+            let value = entries.slot::<T>(key, of, place)?.clone();
+            value.ok_or(Fault::new("value.missing_key", place))
+        })
     }
 
     /// [`put`](Self::put) of a value of the HGL type `of`, in the same way.
@@ -186,9 +194,11 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        *entries.slot(key, of, place)? = Some(value);
-        Ok(())
+        once(|| {
+            let mut entries = self.entries.borrow_mut();
+            *entries.slot(key, of, place)? = Some(value);
+            Ok(())
+        })
     }
 
     /// Whether a program may use `key`: that of the run itself fails at `place`. A `get`

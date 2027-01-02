@@ -12,6 +12,7 @@
 #include <chrono>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace hglrt_keyed_test {
 
@@ -52,6 +53,32 @@ auto seen_of(datetime at, const E& endpoint) {
     }
     return Seen<typename Form::type, Delta>{at, hglrt::fn_valid(endpoint), hglrt::fn_modified(endpoint),
                                             std::move(value), std::move(delta)};
+}
+
+/// Records each wake that a keyed result of the schema `S` gives its reader.
+template <class S>
+struct KeyedWatcher {
+    static constexpr auto name = "test::keyed_watcher";
+    using Record = Seen<typename hglrt::keyed_form<S>::type, typename hglrt::endpoint_read<S>::delta_type>;
+    static inline std::vector<Record> seen;
+
+    static void eval(hgraph::In<"book", S, hgraph::InputValidity::Unchecked> book, hgraph::DateTime now) {
+        seen.push_back(seen_of(now, book));
+    }
+};
+
+/// What a reader of `Writer`'s result, of the schema `S`, sees over `steps`. A writer that
+/// counts its `evaluations`, which need not wake the reader, counts those of this run.
+template <class S, class Writer>
+auto watched(const hglrt::testing::Dense<hglrt::i64>& steps) {
+    if constexpr (requires { Writer::evaluations; }) {
+        Writer::evaluations = 0;
+    }
+    KeyedWatcher<S>::seen.clear();
+    (void)hglrt::testing::run([&steps](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<KeyedWatcher<S>>(wiring, hgraph::wire<Writer>(wiring, hglrt_test::replayed(wiring, steps)));
+    });
+    return KeyedWatcher<S>::seen;
 }
 
 using hglrt::detail::ReadVisits;

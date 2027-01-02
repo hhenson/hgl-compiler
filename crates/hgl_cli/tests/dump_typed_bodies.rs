@@ -96,6 +96,63 @@ fn the_dump_refuses_what_the_check_refuses() {
     }
 }
 
+/// UNIT-14, SVC-11: where lowering refuses the first application, the second is
+/// lowered and dumped all the same.
+#[test]
+fn an_application_is_lowered_after_one_that_is_refused() {
+    let root = scratch("dump-refused-application");
+    write(
+        &root,
+        "z.hgl",
+        concat!(
+            "module z\n",
+            "export operator o(x: i64) -> i64\n",
+            "export const base: i64 = o(3)\n",
+            "export subscribe quotes(symbol: str) -> f64\n",
+            "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
+            "export adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
+        ),
+    );
+    write(
+        &root,
+        "p.hgl",
+        concat!(
+            "application p\n",
+            "use z::{o, quotes, fix}\n",
+            "impl const fn o(x: i64) -> i64 => x\n",
+            "fn plain(s: str) -> f64 => 1.0\n",
+            "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
+            "fn entry() -> f64 => beside(plain, \"x\")\n",
+            "bind fix\n",
+            "eval entry()\n",
+        ),
+    );
+    write(
+        &root,
+        "q.hgl",
+        concat!(
+            "application q\n",
+            "use z::{o, base}\n",
+            "impl const fn o(x: i64) -> i64 => x * 7\n",
+            "const fn id_q<T>(x: T) -> T => x\n",
+            "fn g() -> i64 => id_q(base)\n",
+            "eval g()\n",
+        ),
+    );
+    let root = argument(&root);
+    for (limit, refused) in [(&[][..], 0), (&["--instance-size-limit", "1"][..], 1)] {
+        let output = hgl(&[&["dump-typed-bodies", root.as_str()], limit].concat());
+        let (dump, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(refused), "{stderr}");
+        for error in ["error[", "error[phase/admission.graph_unmade]"] {
+            let told = stderr.matches(error).count();
+            assert_eq!(told, usize::from(refused == 1), "{stderr}");
+        }
+        let second = |line: &str| line.starts_with("--- q concrete ") && line.contains(" `id_q` @");
+        assert!(dump.lines().any(second), "{dump}");
+    }
+}
+
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
