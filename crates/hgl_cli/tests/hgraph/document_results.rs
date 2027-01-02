@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::executable::publish_executable;
@@ -24,6 +25,55 @@ test sets {
     assert eval pass(value: [{{1: true},}]) == [{{1: true},}]
 }
 ";
+
+/// Creates the scratch workspace layout that `documents::*` reads under `HGL_TEST_ROOT`.
+fn scratch_tree(name: &str) -> PathBuf {
+    let tree = scratch(&format!("document-results/{name}"));
+    for folder in [
+        "crates/hgl_cli",
+        "docs/cheat-sheet",
+        "docs/releases",
+        "examples",
+        "no-sdk",
+        "target/debug",
+    ] {
+        fs::create_dir_all(tree.join(folder)).unwrap();
+    }
+    tree
+}
+
+/// Runs `harness` in a child process with `HGL_TEST_ROOT` set to `tree`,
+/// `HGL_DOCUMENT_CASES` set to `cases` (or cleared when `None`), and extra `env`
+/// pairs, asserting that one test ran and returning whether it passed and its output.
+fn run_harness(
+    tree: &Path,
+    harness: &str,
+    cases: Option<&serde_json::Value>,
+    env: &[(&str, String)],
+) -> (bool, String) {
+    let mut command = Command::new(std::env::current_exe().expect("the test program's path"));
+    command
+        .args(["--ignored", "--exact", harness])
+        .env("HGL_TEST_ROOT", tree);
+    match cases {
+        Some(cases) => {
+            let path = write(tree, "cases.json", &cases.to_string());
+            command.env("HGL_DOCUMENT_CASES", path);
+        }
+        None => {
+            command.env_remove("HGL_DOCUMENT_CASES");
+        }
+    }
+    for (variable, value) in env {
+        command.env(variable, value);
+    }
+    let output = command.output().expect("the test program runs");
+    let printed = text(&output.stdout) + &text(&output.stderr);
+    let passed = output.status.success();
+    let ran = if passed { "1 passed" } else { "1 failed" };
+    assert!(printed.contains(ran), "{printed}");
+    (passed, printed)
+}
 
 /// A workspace with one source of one document, and the test in it to run.
 struct Selected<'a> {
@@ -45,17 +95,7 @@ impl Selected<'_> {
     /// prints. With `flags` the compiler gets those and the SDK is this process's.
     /// Without, `HGL_HGRAPH_SDK` names a folder that holds none.
     fn run(&self, flags: Option<&str>) -> (bool, String) {
-        let tree = scratch(&format!("document-results/{}", self.scratch));
-        for folder in [
-            "crates/hgl_cli",
-            "docs/cheat-sheet",
-            "docs/releases",
-            "examples",
-            "no-sdk",
-            "target/debug",
-        ] {
-            fs::create_dir_all(tree.join(folder)).unwrap();
-        }
+        let tree = scratch_tree(self.scratch);
         let hgl = hgl_test_paths::path!("CARGO_BIN_EXE_hgl");
         symlink(hgl, tree.join("target/debug/hgl")).unwrap();
         let source = format!("module {}\n{}", self.module, self.source);
@@ -69,28 +109,23 @@ impl Selected<'_> {
             "place": {"file": self.file, "line": line, "column": 6},
             "lines": {"start": line, "end": line},
         }]);
-        let cases = write(&tree, "cases.json", &cases.to_string());
         let (variable, value) = match flags {
             Some(flags) => ("HGL_CPP_FLAGS", flags.to_owned()),
             None => ("HGL_HGRAPH_SDK", tree.join("no-sdk").display().to_string()),
         };
-        let output = Command::new(std::env::current_exe().expect("the test program's path"))
-            .args(["--ignored", "--exact", self.harness])
-            .env("HGL_TEST_ROOT", &tree)
-            .env("HGL_DOCUMENT_CASES", cases)
-            .env("HGL_DOCUMENT_FILES", self.file)
-            .env(
-                "HGL_DOCUMENT_TESTS",
-                format!("{}::{}", self.module, self.test),
-            )
-            .env(variable, value)
-            .output()
-            .expect("the test program runs");
-        let printed = text(&output.stdout) + &text(&output.stderr);
-        let passed = output.status.success();
-        let ran = if passed { "1 passed" } else { "1 failed" };
-        assert!(printed.contains(ran), "{printed}");
-        (passed, printed)
+        run_harness(
+            &tree,
+            self.harness,
+            Some(&cases),
+            &[
+                ("HGL_DOCUMENT_FILES", self.file.to_owned()),
+                (
+                    "HGL_DOCUMENT_TESTS",
+                    format!("{}::{}", self.module, self.test),
+                ),
+                (variable, value),
+            ],
+        )
     }
 }
 
@@ -196,17 +231,7 @@ impl StubDocument<'_> {
     /// Runs `self.harness` in a scratch tree named `tag` with a stub `hgl`
     /// that writes `rows` to `--results-json` and exits 0.
     fn run(&self, tag: &str, rows: &serde_json::Value) -> (bool, String) {
-        let tree = scratch(&format!("document-results/{tag}"));
-        for directory in [
-            "crates/hgl_cli",
-            "docs/cheat-sheet",
-            "docs/releases",
-            "examples",
-            "no-sdk",
-            "target/debug",
-        ] {
-            fs::create_dir_all(tree.join(directory)).unwrap();
-        }
+        let tree = scratch_tree(tag);
         publish_executable(
             &tree.join("target/debug/hgl"),
             STUB_HGL.as_bytes(),
@@ -214,28 +239,29 @@ impl StubDocument<'_> {
         );
         write(&tree.join(self.folder), self.file, self.source);
         let results = write(&tree, "stub-results.json", &rows.to_string());
-        let mut command = Command::new(std::env::current_exe().expect("the test program's path"));
-        command
-            .args(["--ignored", "--exact", self.harness])
-            .env("HGL_TEST_ROOT", &tree)
-            .env("HGL_HGRAPH_SDK", tree.join("no-sdk"))
-            .env("HGL_STUB_RESULTS", &results);
-        match self.cases {
-            Some(cases) => {
-                let path = write(&tree, "cases.json", &cases.to_string());
-                command.env("HGL_DOCUMENT_CASES", path);
-            }
-            None => {
-                command.env_remove("HGL_DOCUMENT_CASES");
-            }
-        }
-        let output = command.output().expect("the test program runs");
-        let printed = text(&output.stdout) + &text(&output.stderr);
-        let passed = output.status.success();
-        let ran = if passed { "1 passed" } else { "1 failed" };
-        assert!(printed.contains(ran), "{printed}");
-        (passed, printed)
+        run_harness(
+            &tree,
+            self.harness,
+            self.cases,
+            &[
+                ("HGL_HGRAPH_SDK", tree.join("no-sdk").display().to_string()),
+                ("HGL_STUB_RESULTS", results),
+            ],
+        )
     }
+}
+
+/// A passing `--results-json` row for `module::name` of `kind` at `./m.hgl:line:column`.
+fn passed_row(kind: &str, module: &str, name: &str, line: u64, column: u64) -> serde_json::Value {
+    serde_json::json!({
+        "module": module,
+        "name": name,
+        "place": {"file": "./m.hgl", "line": line, "column": column},
+        "kind": kind,
+        "outcome": "passed",
+        "reason": null,
+        "cause": null,
+    })
 }
 
 /// TST-14, TST-15, #6083: a selected document case requires one result under
@@ -256,17 +282,7 @@ fn a_document_case_rejects_misnamed_duplicate_and_unexpected_results() {
         source: "module m\ntest later { assert true }\ntest other { assert true }\n",
         cases: Some(&selected),
     };
-    let row = |module: &str, name: &str, line: u64| {
-        serde_json::json!({
-            "module": module,
-            "name": name,
-            "place": {"file": "./m.hgl", "line": line, "column": 6},
-            "kind": "executable",
-            "outcome": "passed",
-            "reason": null,
-            "cause": null,
-        })
-    };
+    let row = |module: &str, name: &str, line: u64| passed_row("executable", module, name, line, 6);
 
     let (passed, printed) = document.run("exact", &serde_json::json!([row("m", "later", 2)]));
     assert!(passed, "{printed}");
@@ -316,17 +332,7 @@ fn a_whole_document_run_rejects_misnamed_and_duplicate_results() {
         source: "module m\ntest later { assert true }\n",
         cases: None,
     };
-    let row = |name: &str| {
-        serde_json::json!({
-            "module": "m",
-            "name": name,
-            "place": {"file": "./m.hgl", "line": 2, "column": 6},
-            "kind": "executable",
-            "outcome": "passed",
-            "reason": null,
-            "cause": null,
-        })
-    };
+    let row = |name: &str| passed_row("executable", "m", name, 2, 6);
 
     let (passed, printed) = document.run("whole-exact", &serde_json::json!([row("later")]));
     assert!(passed, "{printed}");
@@ -364,17 +370,7 @@ fn a_document_rejection_case_rejects_misnamed_and_duplicate_results() {
         source: "module m\n# expect-error(type, \"type.mismatch\")\nconst fn later() -> i64 => true\n",
         cases: Some(&selected),
     };
-    let row = |name: &str| {
-        serde_json::json!({
-            "module": "m",
-            "name": name,
-            "place": {"file": "./m.hgl", "line": 3, "column": 1},
-            "kind": "rejection",
-            "outcome": "passed",
-            "reason": null,
-            "cause": null,
-        })
-    };
+    let row = |name: &str| passed_row("rejection", "m", name, 3, 1);
 
     let (passed, printed) = document.run("rej-exact", &serde_json::json!([row("later")]));
     assert!(passed, "{printed}");
