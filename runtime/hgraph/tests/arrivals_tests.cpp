@@ -408,6 +408,94 @@ TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that an offer set is a s
     check_batch<MaybePairTS>(null, {one, removal}, conflated<MaybePairTS>({one, removal}), "(_ _)");
 }
 
+TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullable list is a step of its own (#6019)") {
+    SUBCASE("a fixed list") {
+        using Row = TSL<Int, 2>;
+        using MaybeRow = hglrt::null_or<Row>;
+        using RowD = Change<Row>;
+        using D = Change<MaybeRow>;
+        const D null{};
+        const D set{RowD{.updated = {{0, 7}}}};
+        const D remove{RowD{.removed = {0}}};
+        const D empty{RowD{}};
+        const D both{RowD{.updated = {{0, 1}, {1, 2}}}};
+        const D bad{RowD{.removed = {2}}};
+        CHECK(conflated<MaybeRow>({set, remove}) == std::vector<D>{set, remove});
+        // A null has nothing to lose and stays on an empty or removal-only delta (TIME-7, TYPE-16h).
+        CHECK(conflated<MaybeRow>({null, remove}) == std::vector<D>{null});
+        CHECK(conflated<MaybeRow>({null, empty}) == std::vector<D>{null});
+        // Invalid removals still survive conflation for publication to report (TYPE-16f).
+        CHECK(conflated<MaybeRow>({null, bad}) == std::vector<D>{null, bad});
+        const auto changes = conflated<MaybeRow>({null, set, remove});
+        CHECK(changes == std::vector<D>{null, set, remove});
+        check_batch<MaybeRow>(both, {null, set, remove}, changes, "_[_ _]");
+        check_merged<MaybeRow>(null, {set, remove}, "_[_ _]");
+    }
+    SUBCASE("an empty fixed list") {
+        using Zero = TSL<Int, 0>;
+        using MaybeZero = hglrt::null_or<Zero>;
+        using D = Change<MaybeZero>;
+        const D null{};
+        const D empty{Change<Zero>{}};
+        CHECK(conflated<MaybeZero>({null, empty}) == std::vector<D>{null, empty});
+        check_merged<MaybeZero>(null, {empty}, "[]");
+    }
+    SUBCASE("a fixed list of structs") {
+        using Row = TSL<PairTS, 2>;
+        using MaybeRow = hglrt::null_or<Row>;
+        using RowD = Change<Row>;
+        using D = Change<MaybeRow>;
+        const D null{};
+        const D set{RowD{.updated = {{0, PairD{.a = 7}}}}};
+        const D remove_field{RowD{.updated = {{0, PairD{.removed_ = {str{"a"}}}}}}};
+        const D empty_field{RowD{.updated = {{0, PairD{}}}}};
+        CHECK(conflated<MaybeRow>({set, remove_field}) == std::vector<D>{set, remove_field});
+        CHECK(conflated<MaybeRow>({null, empty_field}) == std::vector<D>{null});
+        check_merged<MaybeRow>(null, {set, remove_field}, "_[(_ _) (_ _)]");
+    }
+    SUBCASE("a tuple holding a fixed list") {
+        using Row = TSL<Int, 2>;
+        using Tuple = hgraph::UnNamedTSB<Field<"_0", Row>>;
+        using MaybeTuple = hglrt::null_or<Tuple>;
+        using RowD = Change<Row>;
+        using TupleD = Change<Tuple>;
+        using D = Change<MaybeTuple>;
+        const D null{};
+        const D set{TupleD{{RowD{.updated = {{0, 7}}}}}};
+        const D remove{TupleD{{RowD{.removed = {0}}}}};
+        CHECK(conflated<MaybeTuple>({set, remove}) == std::vector<D>{set, remove});
+        check_merged<MaybeTuple>(null, {set, remove}, "(_[_ _])");
+    }
+    SUBCASE("a growing list") {
+        using MaybeRows = hglrt::null_or<Rows>;
+        using D = Change<MaybeRows>;
+        const D null{};
+        const D sized_set{RowsD{.updated = {{0, 7}}, .size_modified = 1}};
+        const D remove{RowsD{.removed = {0}}};
+        CHECK(conflated<MaybeRows>({sized_set, remove}) == std::vector<D>{sized_set, remove});
+        check_merged<MaybeRows>(null, {sized_set, remove}, "_[_]");
+        // Shrinking to a positive length that drops the only valid element leaves an invalid list.
+        const D second{RowsD{.updated = {{1, 7}}}};
+        const D shrink{RowsD{.size_modified = 1}};
+        CHECK(conflated<MaybeRows>({second, shrink}) == std::vector<D>{second, shrink});
+        check_merged<MaybeRows>(null, {second, shrink}, "_[_]");
+        // Growing from an empty list that cleared null leaves an invalid list.
+        const D empty{RowsD{}};
+        const D zero{RowsD{.size_modified = 0}};
+        check_merged<MaybeRows>(null, {empty, shrink}, "_[_]");
+        check_merged<MaybeRows>(sized_set, {null, zero, shrink}, "_[_]");
+        // Repeated value-bearing or non-giving resizes stay bounded to one step.
+        std::vector<D> updates;
+        std::vector<D> resizes;
+        for (i64 value = 0; value < 100; ++value) {
+            updates.emplace_back(RowsD{.updated = {{0, value}}, .size_modified = 2});
+            resizes.emplace_back(RowsD{.size_modified = 1 + (value % 3)});
+        }
+        CHECK(conflated<MaybeRows>(std::move(updates)).size() == 1);
+        CHECK(conflated<MaybeRows>(std::move(resizes)).size() == 1);
+    }
+}
+
 TEST_CASE("CSVC-11: a field set and removed over and over holds one delta more, which adds the key (#5955)") {
     using D = Change<Pairs>;
     const auto given = [](const PairD& pair) { return D{{{1, pair}}, {}}; };

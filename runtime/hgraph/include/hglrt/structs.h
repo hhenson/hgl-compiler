@@ -38,6 +38,7 @@
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value_builder.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <concepts>
@@ -1300,12 +1301,13 @@ inline constexpr std::size_t part_count = [] {
 }();
 
 /// Whether `property`, a delta of a value of `F`, removes a part of it at any
-/// depth (TYPE-16i).
+/// depth (TYPE-16, TYPE-16i).
 template <class F, class P>
 bool removes_part_within(const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
         return property.value.has_value() && removes_part_within<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (struct_change<P> || is_tuple_delta<P>::value)) {
         return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
                 using Part = typename part_type<I, F>::type;
@@ -1313,19 +1315,24 @@ bool removes_part_within(const P& property) {
                 return given.has_value() && removes_part_within<Part>(*given);
             }() || ...);
         }(std::make_index_sequence<part_count<F>>{});
+    } else if constexpr ((is_fixed_list<F>::value || is_list<F>::value) && is_list_delta<P>::value) {
+        return !property.removed.empty() || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return removes_part_within<typename F::value_type>(entry.second);
+        });
     } else {
         return false;
     }
 }
 
 /// Whether `property`, a delta of a value of `F`, sets a part of it, at any
-/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct with no field is set
-/// by its delta, as an empty collection is.
+/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct or a fixed list
+/// with no part is set by its delta, as a growing collection is.
 template <class F, class P>
 bool sets_part(const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
         return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (struct_change<P> || is_tuple_delta<P>::value)) {
         return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
             return ([&] {
                 using Part = typename part_type<I, F>::type;
@@ -1333,6 +1340,10 @@ bool sets_part(const P& property) {
                 return given.has_value() && sets_part<Part>(*given);
             }() || ...);
         }(std::make_index_sequence<part_count<F>>{});
+    } else if constexpr (is_fixed_list<F>::value && is_list_delta<P>::value) {
+        return std::tuple_size_v<F> == 0 || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return sets_part<typename F::value_type>(entry.second);
+        });
     } else {
         return true;
     }

@@ -40,8 +40,9 @@
 // type can hold such a size also stays in its own step: the preceding changes
 // determine whether that position has a value when the removal is applied.
 //
-// And a removal from a nullable struct or tuple that an offer before it set: with
-// its last part gone it has no value, where a null held before them is one.
+// And a removal from a nullable struct, tuple or list that an offer before it set
+// (or a resize of a growing list in it that leaves no value): with its last part
+// gone it has no value, where a null held before them is one.
 //
 // Each also holds the tokens that came with the offers (connector.h; CSVC-9,
 // item 9), and lets none go itself: the end of a token is the provider's code,
@@ -236,6 +237,7 @@ struct Collapsing<S> {
 //                removes them again, so `between` can add a key with it
 //   after()      the last, which takes what is held: called last, and once
 //   gives()      whether its part has a value after the deltas, whatever it held
+//   may_give()   whether its part has a value if it started empty, as after null
 
 /// Of a delta that is all that its part then holds: the last.
 template <class D>
@@ -252,6 +254,7 @@ class Last {
     [[nodiscard]] std::optional<D> lost() const { return std::nullopt; }
     [[nodiscard]] D after() { return *std::move(last_); }
     [[nodiscard]] bool gives() const { return last_.has_value(); }
+    [[nodiscard]] bool may_give() const { return gives(); }
 
   private:
     std::optional<D> last_;
@@ -466,8 +469,20 @@ class MergedParts {
         return made;
     }
     [[nodiscard]] bool gives() const {
-        return std::apply(
-            [](const auto&... held) { return ((held.set.has_value() && held.set->gives()) || ...); }, parts_);
+        if constexpr (sizeof...(M) == 0) {
+            return true;
+        } else {
+            return std::apply(
+                [](const auto&... held) { return ((held.set.has_value() && held.set->gives()) || ...); }, parts_);
+        }
+    }
+    [[nodiscard]] bool may_give() const {
+        if constexpr (sizeof...(M) == 0) {
+            return true;
+        } else {
+            return std::apply(
+                [](const auto&... held) { return ((held.set.has_value() && held.set->may_give()) || ...); }, parts_);
+        }
     }
 
   private:
@@ -532,6 +547,7 @@ class MergedSet {
     [[nodiscard]] D after() { return std::move(net_); }
     /// A set with no member is a value (TIME-7).
     [[nodiscard]] bool gives() const { return true; }
+    [[nodiscard]] bool may_give() const { return true; }
 
   private:
     D net_{};
@@ -626,6 +642,7 @@ class MergedDict {
     }
     /// A dictionary with no key is a value (TIME-7).
     [[nodiscard]] bool gives() const { return true; }
+    [[nodiscard]] bool may_give() const { return true; }
 
   private:
     using Key = typename decltype(D::removed)::value_type;
@@ -832,9 +849,29 @@ class MergedList {
     /// A list with no position is a value, and one with positions has one where a
     /// position does (TYPE-16).
     [[nodiscard]] bool gives() const {
-        return size_ == std::size_t{0} || std::ranges::any_of(entries_, [](const auto& entry) {
-                   return entry.second.set.has_value() && entry.second.set->gives();
-               });
+        if constexpr (!Shape::growing && Shape::size == 0) {
+            return true;
+        } else {
+            return size_ == std::size_t{0} || std::ranges::any_of(entries_, [](const auto& entry) {
+                       return entry.second.set.has_value() && entry.second.set->gives();
+                   });
+        }
+    }
+    /// Whether the merged deltas give a value if the list started empty (as after
+    /// a null): an unresized growing list with no grown position stays empty and valid.
+    [[nodiscard]] bool may_give() const {
+        if constexpr (!Shape::growing && Shape::size == 0) {
+            return true;
+        } else {
+            if constexpr (Shape::growing) {
+                if ((!size_.has_value() && !grown_.has_value()) || size_ == std::size_t{0}) {
+                    return true;
+                }
+            }
+            return std::ranges::any_of(entries_, [](const auto& entry) {
+                return entry.second.set.has_value() && entry.second.set->may_give();
+            });
+        }
     }
 
   private:
@@ -895,7 +932,21 @@ class MergedNullable {
         if (set_.has_value() && hglrt::detail::removes_part_within<T>(*change.value)) {
             return false;
         }
-        return set_.has_value() ? set_->takes(*change.value) : M(fresh_ || null_).takes(*change.value);
+        if (!(set_.has_value() ? set_->takes(*change.value) : M(fresh_ || null_).takes(*change.value))) {
+            return false;
+        }
+        // A growing list resized to a positive length can likewise drop the last
+        // value an earlier offer gave, leaving V invalid rather than null (CSVC-11, TIME-7).
+        if constexpr (M::keeps_size) {
+            if (set_.has_value() && set_->may_give()) {
+                M copy = *set_;
+                copy.merge(typename D::delta_type{*change.value});
+                if (!copy.may_give()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
     void merge(D&& change) {
         if (!change.value.has_value()) {
@@ -935,6 +986,7 @@ class MergedNullable {
     [[nodiscard]] D after() { return set_.has_value() ? D{set_->after()} : D{}; }
     /// A null is a value.
     [[nodiscard]] bool gives() const { return null_ || (set_.has_value() && set_->gives()); }
+    [[nodiscard]] bool may_give() const { return null_ || (set_.has_value() && set_->may_give()); }
 
   private:
     /// Whether it had no value before the first delta, as after a removal.
