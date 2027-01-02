@@ -1206,13 +1206,14 @@ train, whose groups only compile for now, and runs only when it is dispatched. I
 and `run-changed-fixtures` unpack the SDK only if the change leaves them a file,
 which can be a companion module with no case.
 
-The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
-and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
+A run on main has `gate-core` and `gate-sdk` side by side on Linux, and
+`macos-gate-core` and `macos-gate-sdk` side by side on macOS. They can also
+be dispatched. A landing group runs none of them for now. The Core
 step also checks the Core documentation on Linux. The SDK step runs
-`gate.txt`. When the Core step has passed, `sdk-integration` or
-`macos-sdk-integration` runs `integration.txt` beside the rest of the SDK
-step. To run both gate selections together from a relocated pack, use
-`hgl_build_tool packed-sdk gate`.
+`gate.txt`. `sdk-integration` and `macos-sdk-integration` run
+`integration.txt` only when dispatched, once the Core step has passed,
+beside the rest of the SDK step. To run both gate selections together from a
+relocated pack, use `hgl_build_tool packed-sdk gate`.
 
 On an initial packed run, Core roots, Linux documentation and individual
 SDK cases share the step's `CMAKE_BUILD_PARALLEL_LEVEL` jobs (#5145).
