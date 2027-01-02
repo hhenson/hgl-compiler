@@ -25,6 +25,7 @@ use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
@@ -1165,9 +1166,9 @@ pub(crate) fn plain_struct(ty: &Type) -> bool {
     )
 }
 
-/// The constants held by their names that an application of `read` gives its
-/// value parameters: the place of each among `arguments`, and the type of its
-/// parameter there. GEN-13: that type can name another parameter of `read`,
+/// The constants held by their names, or that hold one, which an application
+/// of `read` gives its value parameters: the place of each among `arguments`,
+/// and the type of its parameter there. GEN-13: that type can name another parameter of `read`,
 /// the `T` of `<T, const s: T>`, which the application gives.
 pub(crate) fn named_arguments(
     read: &StructType,
@@ -1176,7 +1177,7 @@ pub(crate) fn named_arguments(
 ) -> Vec<(usize, Type)> {
     let named = |argument: &Argument| {
         matches!(argument, Argument::Constant(constant)
-            if matches!(constant.value, ConstantValue::Named { .. }))
+            if crate::constant::holds_name(&constant.value))
     };
     if !arguments.iter().any(named) {
         return Vec::new();
@@ -1197,10 +1198,49 @@ pub(crate) fn named_arguments(
         .collect()
 }
 
-/// UNIT-13, GEN-13: puts the fields of each constant of
-/// [`Program::struct_constants`] in the place of its name where an
-/// application in `ty` gives it to a parameter of a struct type.
-fn give_struct_fields(program: &Program, ty: &mut Type) {
+/// UNIT-13, GEN-13, EXPR-9: folds each struct constant in one struct
+/// application's `arguments` whose slot takes a struct. When `repeats` is
+/// `Some`, any EXPR-9 repeats revealed by folding are recorded there and the
+/// offending constant becomes [`ConstantValue::Unknown`]. When `repeats` is
+/// `None`, a constant with repeats is left untouched so its entry origins
+/// survive until a reporting check inspects the specialized type.
+fn fold_application_fields(
+    program: &Program,
+    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
+    read: &StructType,
+    arguments: &mut [Argument],
+    widths: Option<&[usize]>,
+    repeats: &mut Option<&mut Vec<crate::constant::Repeated>>,
+) {
+    for (place, slot) in named_arguments(read, arguments, widths) {
+        if let Argument::Constant(constant) = &mut arguments[place]
+            && crate::constant::holds_name(&constant.value)
+        {
+            let folded =
+                crate::constant::known_struct_argument(&constant.value, &slot, program, known);
+            if !folded.repeats.is_empty() {
+                if let Some(out) = repeats.as_mut() {
+                    out.extend(folded.repeats);
+                    constant.value = ConstantValue::Unknown;
+                }
+            } else if let Some(fields) = folded.value {
+                constant.value = fields;
+            }
+        }
+    }
+}
+
+/// UNIT-13, GEN-13, EXPR-9: puts the fields of each struct constant in the
+/// place of its name where an application in `ty` gives it to a parameter that
+/// takes a struct, at any depth of the value. `known` is
+/// [`Program::struct_constants`]. One that only an instance selects, by
+/// `XS[N]`, is not in it and is read here.
+fn give_struct_fields(
+    program: &Program,
+    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
+    ty: &mut Type,
+    repeats: &mut Option<&mut Vec<crate::constant::Repeated>>,
+) {
     if let Type::Named {
         module,
         declaration,
@@ -1211,28 +1251,32 @@ fn give_struct_fields(program: &Program, ty: &mut Type) {
     } = ty
         && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
     {
-        for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
-            if plain_struct(&slot)
-                && let Argument::Constant(constant) = &mut arguments[place]
-                && let ConstantValue::Named {
-                    module,
-                    declaration,
-                    ..
-                } = &constant.value
-                && let Some(fields) = program.struct_constants.get(&(*module, *declaration))
-            {
-                constant.value = fields.clone();
-            }
-        }
+        fold_application_fields(program, known, read, arguments, widths.as_deref(), repeats);
     }
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, ty),
+        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, known, ty, repeats),
         TypePart::Constant(constant) => {
             if let ConstantValue::Type(ty) = &mut constant.value {
-                give_struct_fields(program, ty);
+                give_struct_fields(program, known, ty, repeats);
             }
         }
     });
+}
+
+/// Shared implementation of [`Specialization::normalize_keys`] and
+/// [`Specialization::normalize_keys_with_repeats`].
+fn normalize_keys_in(
+    program: &Program,
+    mut ty: Type,
+    mut repeats: Option<&mut Vec<crate::constant::Repeated>>,
+) -> Type {
+    if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
+        normalize_named_keys(program, &mut ty);
+    }
+    if let Some(known) = &program.struct_constants {
+        give_struct_fields(program, known, &mut ty, &mut repeats);
+    }
+    ty
 }
 
 /// Puts what `rewrite` gives in the place of each constant in `ty`, at any
@@ -1280,14 +1324,44 @@ impl Program {
     ///
     /// UNIT-13: so is one that takes a struct constant by its name and by its
     /// fields, once the slot is known to be a struct's.
-    pub(crate) fn normalize_keys(&self, mut ty: Type) -> Type {
-        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            normalize_named_keys(self, &mut ty);
+    pub(crate) fn normalize_keys(&self, ty: Type) -> Type {
+        normalize_keys_in(self, ty, None)
+    }
+
+    /// [`Self::normalize_keys`], also collecting in `repeats` any EXPR-9
+    /// duplicate members or keys revealed when specialization resolves a
+    /// dependent struct slot.
+    pub(crate) fn normalize_keys_with_repeats(
+        &self,
+        ty: Type,
+        repeats: &mut Vec<crate::constant::Repeated>,
+    ) -> Type {
+        normalize_keys_in(self, ty, Some(repeats))
+    }
+
+    /// EXPR-9: collects any duplicate set members or dictionary keys revealed
+    /// by folding struct constants in one struct application's `arguments`.
+    pub(crate) fn application_struct_repeats(
+        &self,
+        struct_: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        repeats: &mut Vec<crate::constant::Repeated>,
+    ) {
+        let Some(known) = &self.struct_constants else {
+            return;
+        };
+        if !arguments.iter().any(|argument| {
+            matches!(argument, Argument::Constant(constant)
+                if crate::constant::holds_name(&constant.value))
+        }) {
+            return;
         }
-        if !self.struct_constants.is_empty() {
-            give_struct_fields(self, &mut ty);
-        }
-        ty
+        let Some(Detail::Struct(read)) = self.modules[struct_.0].details.get(struct_.1) else {
+            return;
+        };
+        let mut scratch = arguments.to_vec();
+        fold_application_fields(self, known, read, &mut scratch, widths, &mut Some(repeats));
     }
 
     /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean

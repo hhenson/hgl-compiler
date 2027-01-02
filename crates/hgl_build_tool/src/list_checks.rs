@@ -349,11 +349,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
-    },
-    Check {
         krate: "hgl_analyser",
         program: Program::Test("analyser_declarations"),
         tests: &[

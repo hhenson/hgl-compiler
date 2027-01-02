@@ -172,7 +172,7 @@ mod written_use;
 // can only be written in its own crate.
 pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
-pub use constant_values::ConstantTypes;
+pub use constant::ConstantTypes;
 pub use core_base::CoreBase;
 pub use instance::{DefaultInputs, InstanceDefaults};
 pub use layout_queries::LayoutChecks;

@@ -249,17 +249,33 @@ fn first_repeats(
     if read.iter().any(|part| fails_when_given(part, &|_| None)) {
         return None;
     }
-    let placed = read.iter().map(|part| part.substituted(&|_| None));
+    let placed: Vec<ConstantValue> = read
+        .iter()
+        .map(|part| part.substituted(&|_| None))
+        .collect();
+    let repeats = repeats_in(kind, &placed, places);
+    (!repeats.is_empty()).then_some(repeats)
+}
+
+/// EXPR-9: each member or key in `parts` that repeats an earlier written entry,
+/// ordered by where the entries appear in the source.
+pub(super) fn repeats_in(
+    kind: Keyed,
+    parts: &[ConstantValue],
+    places: &[EntryOrigin],
+) -> Vec<Repeated> {
     // The parts stand in one order however they are written: those that
     // repeat another are told in the order of the source.
-    let mut placed: Vec<_> = places.iter().copied().zip(placed).collect();
+    let mut placed: Vec<_> = places.iter().copied().zip(parts).collect();
     placed.sort_by_key(|(origin, _)| origin.at.span.start);
-    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed.into_iter().unzip();
-    let repeats: Vec<_> = (kind.repeats(&placed, &origins))
+    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed
+        .into_iter()
+        .map(|(origin, part)| (origin, part.clone()))
+        .unzip();
+    (kind.repeats(&placed, &origins))
         .filter_map(|(first, again)| {
             let places = (origins.get(first)?.at, origins.get(again)?.at);
             Some(Repeated { kind, places })
         })
-        .collect();
-    (!repeats.is_empty()).then_some(repeats)
+        .collect()
 }

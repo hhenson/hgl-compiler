@@ -454,6 +454,7 @@ impl<'a> Typer<'a> {
         check_requires: bool,
     ) {
         for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
+            self.check_struct_argument_repeats(*struct_, arguments, widths.as_deref());
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
                 Argument::Constant(constant) => {

@@ -59,6 +59,7 @@
 //! follows a call of a value function.
 
 use crate::substitution::Specialization;
+use easy_ext::ext;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -77,13 +78,14 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 pub(crate) use crate::constant_values::{
-    ConstantLiterals, ConstantSubstitution, ConstantTypes, Keyed, Written, box_value, braces_lost,
-    combined, contains_unknown, enum_type, fails_when_given, given_type, has_deferred_type_query,
+    ConstantLiterals, ConstantSubstitution, Keyed, Written, box_value, braces_lost, combined,
+    contains_unknown, enum_type, fails_when_given, given_type, has_deferred_type_query,
     negated_or_not, non_null, position, skipping, type_has_deferred_query, worked_out,
 };
 use crate::constant_values::{
-    awaits_left, box_read, fails, held_operand, member_of, needs_evaluation, one_type, ordered,
-    ordinary_type, typed_operand, with_type, worked_out_or_left_out,
+    awaits_left, box_read, fails, held_operand, known_after_substitution, member_of,
+    needs_evaluation, one_type, ordered, ordinary_type, typed_operand, with_type,
+    worked_out_or_left_out,
 };
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::near_names::among_members;
@@ -112,14 +114,15 @@ pub(crate) use comparisons::{
 };
 use comparisons::{has_comparison_operand, selected_in, settle_in_scope, told_in};
 pub(crate) use computed::{
-    computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument, waits_for_declarations,
+    checked, computed, computed_default, computed_dictionary, constant_member, contains_braces,
+    fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
     closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
     value_offer_eligible,
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};
+use given::repeats_in;
 pub(crate) use given::{
     default_failure, fails_beside_repeats, given_to, unreported_repeats, unvalued_when_given,
 };
@@ -1277,6 +1280,30 @@ fn named_list_sizes(
     Ok(known)
 }
 
+/// GEN-13, TYPE-10: whether a list declared with `declared` can be refined to
+/// the more precise fixed size of `expected`, keeping element types exact.
+pub(crate) fn refines_list_size(declared: &Type, expected: &Type) -> bool {
+    match (declared, expected) {
+        (Type::Nullable(a), Type::Nullable(b)) => refines_list_size(a, b),
+        (
+            Type::List {
+                element: a,
+                size: left,
+            },
+            Type::List {
+                element: b,
+                size: right,
+            },
+        ) => {
+            (left == right
+                || (left.is_none()
+                    && matches!(right, Some(size) if matches!(size.value, ConstantValue::Int(_)))))
+                && refines_list_size(a, b)
+        }
+        _ => declared == expected,
+    }
+}
+
 /// GEN-13, TYPE-10: a named list may stand at a more precise size in
 /// the instance only when its entries prove the size. Keep element types exact.
 pub(crate) fn sized_name(
@@ -1293,28 +1320,7 @@ pub(crate) fn sized_name(
     else {
         return false;
     };
-    fn refines(declared: &Type, expected: &Type) -> bool {
-        match (declared, expected) {
-            (Type::Nullable(a), Type::Nullable(b)) => refines(a, b),
-            (
-                Type::List {
-                    element: a,
-                    size: left,
-                },
-                Type::List {
-                    element: b,
-                    size: right,
-                },
-            ) => {
-                (left == right
-                    || (left.is_none()
-                        && matches!(right, Some(size) if matches!(size.value, ConstantValue::Int(_)))))
-                    && refines(a, b)
-            }
-            _ => declared == expected,
-        }
-    }
-    refines(declared, expected)
+    refines_list_size(declared, expected)
         && matches!(
             named_list_sizes(program, *module, *declaration, expected),
             Ok(true)
@@ -4155,7 +4161,38 @@ pub(crate) fn binary_type(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::{inherits, struct_argument};
+pub(crate) use parts::{
+    fold_struct_argument, held_names, holds_name, holds_struct, inherits, known_struct_argument,
+    read_struct_constants,
+};
 
+/// The type of a constant, and whether it is known.
+#[ext(ConstantTypes)]
+impl ConstantValue {
+    /// The type inferred for a generic value argument written without an
+    /// expected type (GEN-13b), where the value determines one.
+    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
+        given_type(program, self)
+    }
+
+    /// UNIT-13, GEN-13: whether this argument of a parameter of the type `slot`
+    /// still names a struct constant whose fields the analyser has read
+    /// ([`Program::read_struct_constants`]). It gives each such name its
+    /// fields, so that one value is one type: a target that is given one has
+    /// found an error in the compiler.
+    pub fn names_a_read_struct(&self, program: &Program, slot: &Type) -> bool {
+        parts::keeps_read_name(self, slot, program)
+    }
+
+    /// Gives the value after substituting known generic arguments (GEN-8),
+    /// including Boolean short-circuiting (EXPR-6). An expression or
+    /// aggregate that still needs a value at graph construction yields none.
+    pub fn known_after_substitution(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+    ) -> Option<ConstantValue> {
+        known_after_substitution(self, given)
+    }
+}
 #[cfg(test)]
 mod tests;

@@ -256,7 +256,7 @@ mod reports;
 pub(crate) use read_results::Reports;
 // Methods that the units outside `values` call too.
 pub(crate) use call_terms::SelectingTerms;
-pub(crate) use constants::{ConstantExpressions, FieldDefaults};
+pub(crate) use constants::{ConstantExpressions, FieldDefaults, hint_set_blocks};
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;

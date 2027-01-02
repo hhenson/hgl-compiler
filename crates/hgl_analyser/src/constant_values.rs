@@ -1174,46 +1174,36 @@ pub(crate) fn fails_when_given(
 
 // ---- Giving parameters values ----
 
-/// The type of a constant, and whether it is known.
-#[ext(ConstantTypes)]
-impl ConstantValue {
-    /// The type inferred for a generic value argument written without an
-    /// expected type (GEN-13b), where the value determines one.
-    pub fn inferred_type(&self, program: &Program) -> Option<Type> {
-        given_type(program, self)
-    }
-
-    /// Gives the value after substituting known generic arguments (GEN-8),
-    /// including Boolean short-circuiting (EXPR-6). An expression or
-    /// aggregate that still needs a value at graph construction yields none.
-    pub fn known_after_substitution(
-        &self,
-        given: &dyn Fn(Location) -> Option<ConstantValue>,
-    ) -> Option<ConstantValue> {
-        fn known(value: &ConstantValue) -> bool {
-            match value {
-                ConstantValue::Int(_)
-                | ConstantValue::Float(_)
-                | ConstantValue::Bool(_)
-                | ConstantValue::Str(_)
-                | ConstantValue::Null
-                | ConstantValue::Duration(_)
-                | ConstantValue::Tenor(_)
-                | ConstantValue::Temporal(_)
-                | ConstantValue::Member(_) => true,
-                ConstantValue::Struct(_, fields) => fields.iter().all(|(_, value)| known(value)),
-                ConstantValue::Boxed(_, value, _) => known(value),
-                ConstantValue::List(items)
-                | ConstantValue::Tuple(items)
-                | ConstantValue::Set(items, _)
-                | ConstantValue::Dict(items, _) => items.iter().all(known),
-                _ => false,
-            }
+/// Gives the value after substituting known generic arguments (GEN-8),
+/// including Boolean short-circuiting (EXPR-6). An expression or
+/// aggregate that still needs a value at graph construction yields none.
+pub(crate) fn known_after_substitution(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+) -> Option<ConstantValue> {
+    fn known(value: &ConstantValue) -> bool {
+        match value {
+            ConstantValue::Int(_)
+            | ConstantValue::Float(_)
+            | ConstantValue::Bool(_)
+            | ConstantValue::Str(_)
+            | ConstantValue::Null
+            | ConstantValue::Duration(_)
+            | ConstantValue::Tenor(_)
+            | ConstantValue::Temporal(_)
+            | ConstantValue::Member(_) => true,
+            ConstantValue::Struct(_, fields) => fields.iter().all(|(_, value)| known(value)),
+            ConstantValue::Boxed(_, value, _) => known(value),
+            ConstantValue::List(items)
+            | ConstantValue::Tuple(items)
+            | ConstantValue::Set(items, _)
+            | ConstantValue::Dict(items, _) => items.iter().all(known),
+            _ => false,
         }
-
-        let value = self.substituted(given);
-        known(&value).then_some(value)
     }
+
+    let value = value.substituted(given);
+    known(&value).then_some(value)
 }
 
 /// The set or dictionary of `parts`, once parameters among them are given

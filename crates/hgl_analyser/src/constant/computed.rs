@@ -43,6 +43,7 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as Funct
 use crate::substitution::{stored_type_weight, substitute_within};
 use crate::type_facts::symbolic;
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use crate::written_use::Written;
 use hgl_source::FileId;
 
 /// How many calls, and choices an instance makes, one expression is
@@ -243,6 +244,54 @@ pub(crate) fn computed(
     scope: &Scope,
 ) -> Result<Typed, Fault> {
     compute(used, expected, scope, None, false)
+}
+
+/// GEN-8c.3, UNIT-13: what `used` comes to as a value of `expected`. An ordinary
+/// reading is tried first, and the value functions that it calls are evaluated
+/// only where that gives none. Comparisons use the candidates of `scope`, so the
+/// declarations are read by now (GEN-5).
+pub(crate) fn checked(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<ConstantValue, Fault> {
+    let ordinary = super::typed(used, expected, scope)
+        .map(|read| super::compared_in(read, scope))
+        .and_then(|read| fit(read, expected, scope.program));
+    match ordinary {
+        Err(Fault::NotConstant) => {}
+        read => return read,
+    }
+    let read = super::compared_in(computed(used, expected, scope)?, scope);
+    // LEX-12: even an argument discarded by the function may contain
+    // a zone lookup. Its evaluation must survive until runtime.
+    if scope.constants.reads_left_out(scope.program, used) {
+        return Err(Fault::NotConstant);
+    }
+    // ERR-9: required positions report a failed computation. Optional
+    // checks leave it for runtime, as for ordinary failed expressions.
+    if read.evaluation_failed() {
+        return Ok(ConstantValue::Unevaluated);
+    }
+    if matches!(read.value, ConstantValue::Unevaluated) {
+        return Err(Fault::NotConstant);
+    }
+    fit(read, expected, scope.program)
+}
+
+/// EXPR-9: whether `sole`, the expression alone in a block
+/// ([`crate::brackets::one_member`]), is a constant of the type `member`.
+/// A comparison with no value here is none (GEN-8c), in a set too.
+pub(crate) fn constant_member(sole: Written<'_>, member: Option<&Type>, scope: &Scope) -> bool {
+    // A block's last expression is written as a statement: the constant
+    // reader goes by the expression's own place.
+    let used = Use {
+        at: sole.body().term_site(sole.used.term),
+        ..sole.used
+    };
+    checked((sole.owner, used), member, scope).is_ok_and(|value| {
+        worked_out(&value) && !super::unsettled_comparison(&value, scope.program, scope.constants)
+    })
 }
 
 /// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
