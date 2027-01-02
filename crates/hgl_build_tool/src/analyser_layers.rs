@@ -3,7 +3,7 @@
 //!
 //! `crates/hgl_analyser/layers.toml` records each analyser unit's layer, each
 //! dependency against the order with its number of uses, and some counts. The
-//! analyser's own `layers` test holds the table to the source exactly. This command
+//! crate `hgl_source_checks` holds the table to the source exactly. This command
 //! holds a change to the base's table: the number of rows, the number of uses and
 //! each held count may not rise. It compares totals, not rows: moving a thing down
 //! turns its own upward uses into rows of its new file, so a rule of "no new row"
