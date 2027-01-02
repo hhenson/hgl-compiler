@@ -101,6 +101,7 @@ hgl_lower::refusal_catalogue! {
     RESULT_TYPE = "the result type {}", Some("NATIVE-7"), None;
     RESULT_VALUE_TYPE = "a value of the type `{}` as the result", Some("TIME-9a"), None;
     RUN_BOUND = "a bound of a run that is no value of the test", Some("RUN-6"), None;
+    RUN_GIVEN = "{} in what another run is given", Some("TST-3"), None;
     RUN_INPUT = "a run input without a supplied argument", None, None;
     RUN_SERVICE = "a run that reaches a service", Some("SVC-11"), None;
     SCHEDULED_TIMER = "`scheduled()` without a timer", Some("TIME-9"), None;

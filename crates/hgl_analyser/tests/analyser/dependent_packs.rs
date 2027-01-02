@@ -1272,6 +1272,46 @@ export const fn probe<...Us{{{width}}}>(g: const fn(a: f64, ...{{Us}}) -> bool, 
     }
 }
 
+/// FN-8b, GEN-17a (#5994): the first callback alone names the inputs of a pack,
+/// so the names of a second one change no argument's place. Its types still hold.
+#[test]
+fn a_second_callback_does_not_name_the_inputs() {
+    let signature = "rows_of<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>>";
+    for declarations in [
+        format!("const fn {signature} => []"),
+        format!("operator {signature}\nimpl const fn {signature} => []"),
+    ] {
+        for (second, arguments, admitted) in [
+            ("x: str", "label: \"opening\", amount: rest[0]", true),
+            ("x: str", "amount: rest[0], label: \"opening\"", true),
+            // The second names its first input as the call names the tail.
+            ("amount: str", "label: \"opening\", amount: rest[0]", true),
+            ("amount: str", "amount: rest[0], label: \"opening\"", true),
+            ("x: str", "amount: \"opening\", label: rest[0]", false),
+            ("x: i64", "amount: rest[0], label: \"opening\"", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+const fn starts_with_text<...Vs>(rows: list<tuple<str, ...Vs>>) -> bool => true
+export const fn probe<...Us{{1}}>(
+    check: const fn(label: str, ...{{Us}}) -> bool,
+    other: const fn({second}, ...{{Us}}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {{
+    let rows = rows_of(check, other, {arguments})
+    return starts_with_text(rows)
+}}"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{second}; {arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-8b, EXPR-5, GEN-10b.5 (#5830): an `any` binds from the first match in the
 /// order of the callback's inputs, so `.buy` is a `Side` in whatever order the
 /// call writes the names.
@@ -1305,11 +1345,24 @@ const fn probe() -> bool => check_it(cb, {arguments})"
     }
 }
 
-/// FN-8b, GEN-17 (#5830): a call gives each fixed input of a callback that
-/// forwards the caller's pack, by its name. One it leaves out is reported alone,
-/// whatever the count and the types of the others are.
+/// FN-8b, GEN-17 (#5830, #6023): a call gives each fixed input of a callback
+/// that forwards the caller's pack, by its name — both directly and after a
+/// spread expands in an instance. One it leaves out is reported alone, whatever
+/// the count and the types of the others are.
 #[test]
 fn a_call_gives_each_fixed_input_of_a_forwarding_callback() {
+    let check_missing = |source: &str, code: Option<&str>| {
+        let checked = module(source);
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, Vec::from_iter(code), "{source}\n{}", checked.report);
+        assert!(
+            code.is_none() || checked.report.contains("given no `a`"),
+            "{}",
+            checked.report
+        );
+    };
     let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
     for declarations in [
         format!("const fn {signature} => true"),
@@ -1329,23 +1382,12 @@ fn a_call_gives_each_fixed_input_of_a_forwarding_callback() {
             } else {
                 ""
             };
-            let checked = module(&format!(
-                "{declarations}
+            check_missing(
+                &format!(
+                    "{declarations}
 export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool{condition} => sample(g, {arguments})"
-            ));
-            let codes: Vec<_> = (checked.findings.iter())
-                .map(|finding| finding.code.as_str())
-                .collect();
-            assert_eq!(
-                codes,
-                Vec::from_iter(code),
-                "{declarations}\n{arguments}: {}",
-                checked.report
-            );
-            assert!(
-                code.is_none() || checked.report.contains("given no `a`"),
-                "{}",
-                checked.report
+                ),
+                code,
             );
         }
         // `a` is given, and `c` stands in the tail, which takes an `i64`.
@@ -1359,41 +1401,22 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
             "{}",
             checked.report
         );
-    }
-}
-
-/// FN-8b, GEN-17 (#6023): once a spread is expanded in an instance, a call
-/// omitting a fixed named input of a forwarding callback is rejected for
-/// functions and operators alike.
-#[test]
-fn an_expanded_spread_checks_each_fixed_input_of_a_forwarding_callback() {
-    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
-    for declarations in [
-        format!("const fn {signature} => true"),
-        format!("operator {signature}\nimpl const fn {signature} => true"),
-    ] {
-        let common = format!(
+        // Once a spread expands in an instance, functions and operators check
+        // missing fixed callback inputs alike.
+        let forwarded = format!(
             "const fn cb(a: f64, b: i64) -> bool => a > 0.0\n\
              {declarations}\n\
              const fn forward<...Vs, ...Ks>(g: const fn(a: f64, ...{{Vs}}) -> bool, args: ...{{Ks}}) -> bool => sample(g, ...args)\n"
         );
-        let rejected = module(&format!(
-            "{common}const fn bad() -> bool => forward(cb, c: 1.5, b: 2)\n"
-        ));
-        let codes: Vec<_> = (rejected.findings.iter())
-            .map(|finding| finding.code.as_str())
-            .collect();
-        assert_eq!(codes, ["type/argument.missing"], "{}", rejected.report);
-        assert!(
-            rejected.report.contains("given no `a`"),
-            "{}",
-            rejected.report
-        );
-
-        let accepted = module(&format!(
-            "{common}const fn ok() -> bool => forward(cb, a: 1.5, b: 2)\n"
-        ));
-        assert!(accepted.findings.is_empty(), "{}", accepted.report);
+        for (arguments, code) in [
+            ("c: 1.5, b: 2", Some("type/argument.missing")),
+            ("a: 1.5, b: 2", None),
+        ] {
+            check_missing(
+                &format!("{forwarded}const fn run() -> bool => forward(cb, {arguments})\n"),
+                code,
+            );
+        }
     }
 }
 

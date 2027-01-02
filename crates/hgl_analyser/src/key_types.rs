@@ -972,10 +972,8 @@ pub(crate) fn storage_limit(at: Location) -> Diagnostic {
         Category::Type,
         codes::INSTANCE_LIMIT,
         at,
-        format!(
-            "checking stored generic types exceeds the compiler's {}-instance or type-size bound",
-            crate::INSTANCES
-        ),
+        "checking stored generic types exceeds the compiler's instance or type-size bound"
+            .to_string(),
         "GEN-13",
     )
 }
@@ -2019,12 +2017,14 @@ impl KeyWalk {
         };
         // GEN-13d bounds instances per declaration. Count a repeated
         // application once, including a recursive return to the root.
-        if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
+        let key =
+            crate::instance_set::bounded_instance_key(&program.limits, id, arguments, &[], &[]);
+        if let Some(key) = key {
             let instances = self.seen.entry(id).or_default();
             if !instances.insert((key, widths.clone())) {
                 return None;
             }
-            if instances.len() > crate::INSTANCES {
+            if instances.len() > program.most_instances() {
                 return Some(KeyFault::Limit);
             }
         } else if !self.path.is_empty() {

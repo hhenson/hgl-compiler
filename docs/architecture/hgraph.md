@@ -1184,21 +1184,27 @@ number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-After the fixtures, the same step runs the cases that the change adds or
-edits in the sources of the cheat sheet or of an example. A rejection case in
-the same sources can run with them, and no command of the document does
-([Where it is checked](../examples.md#where-it-is-checked)). The packer
-finds them by the lines that the runner gives each case, and the document's
-own test in `hgraph/documents.rs` runs them. A release note is not among them.
+After the fixtures, the same step runs each checked document of which the change
+touches a file, one harness for each, those with an edited case first
+([Where it is checked](../examples.md#where-it-is-checked)). An example or a
+release note runs whole. The cheat sheet has hundreds of generated units and does
+not fit in the limit on Linux. So a surviving source runs the cases that the
+change adds or edits, and all the ordinary cases of a source in which no case
+changed. Removing or moving a source out of the sheet passes an empty case list
+to the harness, running `hgl test . --rejections-only --target=hgraph` over the
+surviving sources so broken imports fail without compiling C++. A non-source
+file such as `hgl.toml` runs the cheat sheet whole, with any edited integration
+case run first because a whole run omits integration tests (TST-17). The packer
+finds them by the lines that the runner gives each case, and the document's own
+test in `hgraph/documents.rs` runs them.
 The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and the changed cases of the documents that they leave out. Of a
-document that they have it runs the changed integration tests, which its
-commands do not run (TST-17). It has a longer limit and the same two
-failures. It is paused on the landing train, whose groups only compile for
-now, and runs only when it is dispatched. It and `run-changed-fixtures`
-unpack the SDK only if the change leaves them a file, which can be a
-companion module with no case.
+leave out, and the documents that they leave out. Of a document that they have
+it runs the changed integration tests, which its commands need not run (TST-17).
+It has a longer limit and the same two failures. It is paused on the landing
+train, whose groups only compile for now, and runs only when it is dispatched. It
+and `run-changed-fixtures` unpack the SDK only if the change leaves them a file,
+which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
@@ -1614,8 +1620,8 @@ marks `output_flush` too, a process for each stream that `write` flushes
 
 On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
 the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
-adds or edits, and `runtime-changed-test` (`macos-runtime-changed-test`) runs
-their cases. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
+adds or edits. `runtime-changed-test` (`macos-runtime-changed-test`) runs their
+cases, during the temporary pause only on a manual start. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
 test program has. Without a base to compare with, or where the change only
 removes such files, every test is built and run. A landing group builds and runs
 none. A change to the library or to a test header alone is first built and

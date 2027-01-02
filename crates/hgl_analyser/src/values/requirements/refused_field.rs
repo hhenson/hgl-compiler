@@ -21,11 +21,15 @@ struct Spot {
     path: String,
     /// Whether it is all that the call gives, which is no field.
     whole: bool,
+    /// The type that is there, which the report gives.
+    ty: Type,
 }
 
-/// A part of the type that the call gives.
+/// A part of the type that the call gives, as a condition asks of it.
 struct Place {
     at: Spot,
+    /// The type that the condition is asked of: `f64?` for the operand `T?` of
+    /// a field that is an `f64`.
     ty: Type,
 }
 
@@ -91,21 +95,27 @@ fn bare(ty: &Type) -> &Type {
 /// it is written, as two parts can have one type.
 fn note_spots(pattern: &Type, at: Spot, spots: &mut Vec<(Type, Spot)>) {
     let pattern = bare(pattern);
-    let within = |path: String| Spot { path, whole: false };
+    let within = |path: String, held: &Type| Spot {
+        path,
+        whole: false,
+        ty: held.clone(),
+    };
     let path = &at.path;
-    match pattern {
-        Type::List { element, .. } => note_spots(element, within(format!("{path}[]")), spots),
-        Type::Dict { key, value } => {
-            note_spots(key, within(format!("keys({path})[]")), spots);
-            note_spots(value, within(format!("{path}[]")), spots);
+    match (pattern, bare(&at.ty)) {
+        (Type::List { element, .. }, Type::List { element: held, .. }) => {
+            note_spots(element, within(format!("{path}[]"), held), spots);
         }
-        Type::Tuple(positions) => {
-            for (position, ty) in positions.iter().enumerate() {
+        (Type::Dict { key, value }, Type::Dict { key: k, value: v }) => {
+            note_spots(key, within(format!("keys({path})[]"), k), spots);
+            note_spots(value, within(format!("{path}[]"), v), spots);
+        }
+        (Type::Tuple(positions), Type::Tuple(held)) => {
+            for (position, (ty, held)) in positions.iter().zip(held).enumerate() {
                 // What follows a pack has no position of its own here.
                 if matches!(ty, Type::Expansion { .. }) {
                     break;
                 }
-                note_spots(ty, within(format!("{path}[{position}]")), spots);
+                note_spots(ty, within(format!("{path}[{position}]"), held), spots);
             }
         }
         _ => {}
@@ -150,8 +160,8 @@ impl Typer<'_> {
         given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Diagnostic {
         let mut report = unmet(self.env.program, callee, at, condition);
-        if let Some(Place { at, ty }) = self.refused_field(callee, given, condition) {
-            let (path, ty) = (at.path, ty.with_article());
+        if let Some(Spot { path, ty, .. }) = self.refused_field(callee, given, condition) {
+            let ty = ty.with_article();
             report.message = format!("{}: `{path}` is {ty}", report.message);
         }
         report
@@ -163,7 +173,7 @@ impl Typer<'_> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
-    ) -> Option<Place> {
+    ) -> Option<Spot> {
         let looks_into = |node: &SourceUse| each_field(node) || node.constraint_call();
         if !conjuncts_of(condition).iter().any(looks_into) {
             return None;
@@ -182,8 +192,12 @@ impl Typer<'_> {
                     name: parameter.name.clone(),
                     at: parameter.at,
                 };
-                let path = ty.to_string();
-                Some((written, Spot { path, whole: true }))
+                let spot = Spot {
+                    path: ty.to_string(),
+                    whole: true,
+                    ty: ty.clone(),
+                };
+                Some((written, spot))
             })
             .collect();
         let asked = Asked {
@@ -207,7 +221,7 @@ impl Typer<'_> {
             .independent_selection(|typer| typer.refused_by(asked, condition, None, &mut search));
         self.take_back(mark, false);
         match found? {
-            Found::Field(place) => Some(*place),
+            Found::Field(place) => Some(place.at),
             Found::Repeat => None,
         }
     }
@@ -318,6 +332,7 @@ impl Typer<'_> {
             let at = Spot {
                 path: format!("{path}.{}", member.name),
                 whole: false,
+                ty: ty.clone(),
             };
             let field = Place { at, ty };
             let bound = Some((name, &field));
