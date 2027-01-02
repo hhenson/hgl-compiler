@@ -1808,7 +1808,7 @@ impl<'a> Typer<'a> {
                 // range's name (whose own loop was not unrolled) is still a
                 // constant in each pass unless it reads an omitted offset.
                 crate::body::walk::references(written.body(), written.used).any(|name| {
-                    self.local_use(written.to(name))
+                    self.local_use(written.view().to(name))
                         .is_some_and(|local| self.flow.unrolled_range_bindings().contains(&local))
                 }) && !self
                     .constants_at(written.view())
