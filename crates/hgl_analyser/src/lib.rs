@@ -194,5 +194,5 @@ pub use values::{
 };
 pub use values::{
     dispatch_signature, entry_name, held_type, infer_struct_from_parent, interface_signature,
-    interface_value, omission_removed, response_reply,
+    interface_value, native_signature, omission_removed, response_reply,
 };

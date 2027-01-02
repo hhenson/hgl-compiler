@@ -36,26 +36,33 @@ const PRIMITIVES: &[&str] = &[
 const DEPTH: u32 = 24;
 
 impl<'a> Crate<'a> {
-    /// Where `name` leads in module `m`: its own item or child, an import, a glob.
-    pub(crate) fn lookup_in_module(&self, m: ModId, name: &str, depth: u32) -> Res {
+    /// Where `name` leads in module `m`: its own item or child (or macro when `macro_ns`),
+    /// an import, a glob.
+    fn lookup_in_module_ns(&self, m: ModId, name: &str, macro_ns: bool, depth: u32) -> Res {
         if depth > DEPTH {
             return Res::None;
         }
         let module = &self.modules[m];
-        if let Some(&d) = module.items.get(name) {
-            return Res::Def(d);
-        }
-        if let Some(&c) = module.children.get(name) {
-            return Res::Module(c);
+        if macro_ns {
+            if let Some(&d) = module.macros.get(name) {
+                return Res::Def(d);
+            }
+        } else {
+            if let Some(&d) = module.items.get(name) {
+                return Res::Def(d);
+            }
+            if let Some(&c) = module.children.get(name) {
+                return Res::Module(c);
+            }
         }
         if let Some(path) = module.scope.imports.get(name) {
-            let (res, used) = self.resolve_from(m, None, &[], path, depth + 1);
+            let (res, used) = self.resolve_from_ns(m, None, &[], path, macro_ns, depth + 1);
             if matches!(res, Res::Extern) || (used == path.len() && !matches!(res, Res::None)) {
                 return res;
             }
         }
         for glob in &module.scope.globs {
-            if let Some(res) = self.through_glob(m, None, &[], glob, name, depth) {
+            if let Some(res) = self.through_glob(m, None, &[], glob, name, macro_ns, depth) {
                 return res;
             }
         }
@@ -63,6 +70,7 @@ impl<'a> Crate<'a> {
     }
 
     /// `name` through the glob `use glob::*` written in module `m`.
+    #[allow(clippy::too_many_arguments)]
     fn through_glob(
         &self,
         m: ModId,
@@ -70,6 +78,7 @@ impl<'a> Crate<'a> {
         overlays: &[Scope],
         glob: &[String],
         name: &str,
+        macro_ns: bool,
         depth: u32,
     ) -> Option<Res> {
         let (res, used) = self.resolve_from(m, self_ty, overlays, glob, depth + 1);
@@ -78,10 +87,10 @@ impl<'a> Crate<'a> {
         }
         match res {
             Res::Module(g) if g != m => {
-                let found = self.lookup_in_module(g, name, depth + 1);
+                let found = self.lookup_in_module_ns(g, name, macro_ns, depth + 1);
                 (!matches!(found, Res::None)).then_some(found)
             }
-            Res::Def(d) if self.variants.get(&d).is_some_and(|v| v.contains(name)) => {
+            Res::Def(d) if !macro_ns && self.variants.get(&d).is_some_and(|v| v.contains(name)) => {
                 Some(Res::Def(d))
             }
             _ => None,
@@ -96,6 +105,7 @@ impl<'a> Crate<'a> {
         self_ty: Option<DefId>,
         overlays: &[Scope],
         name: &str,
+        macro_ns: bool,
         depth: u32,
     ) -> Res {
         // A block's `use` paths are read as that block sees them, and no deeper: an
@@ -106,7 +116,8 @@ impl<'a> Crate<'a> {
         // `use` means. `Self` is the `impl`'s type.
         for (i, overlay) in overlays.iter().enumerate().rev() {
             if let Some(path) = overlay.imports.get(name) {
-                let (res, used) = self.resolve_from(m, self_ty, &overlays[..=i], path, depth + 1);
+                let (res, used) =
+                    self.resolve_from_ns(m, self_ty, &overlays[..=i], path, macro_ns, depth + 1);
                 if used == path.len() && !matches!(res, Res::None) {
                     return res;
                 }
@@ -121,17 +132,19 @@ impl<'a> Crate<'a> {
                 globs: Vec::new(),
             });
             for glob in &overlay.globs {
-                if let Some(res) = self.through_glob(m, self_ty, &seen, glob, name, depth) {
+                if let Some(res) = self.through_glob(m, self_ty, &seen, glob, name, macro_ns, depth)
+                {
                     return res;
                 }
             }
         }
-        let found = self.lookup_in_module(m, name, depth + 1);
+        let found = self.lookup_in_module_ns(m, name, macro_ns, depth + 1);
         if !matches!(found, Res::None) {
             return found;
         }
         // A crate's name is seen from every module, not from the root alone.
-        if name == LOWER
+        if !macro_ns
+            && name == LOWER
             && let Some(&lower) = self.modules[0].children.get(name)
         {
             return Res::Module(lower);
@@ -152,30 +165,56 @@ impl<'a> Crate<'a> {
         segs: &[String],
         depth: u32,
     ) -> (Res, usize) {
+        self.resolve_from_ns(m, self_ty, overlays, segs, false, depth)
+    }
+
+    /// Resolves a macro invocation path `segs` in the macro namespace.
+    pub(crate) fn resolve_macro_from(
+        &self,
+        m: ModId,
+        self_ty: Option<DefId>,
+        overlays: &[Scope],
+        segs: &[String],
+        depth: u32,
+    ) -> (Res, usize) {
+        self.resolve_from_ns(m, self_ty, overlays, segs, true, depth)
+    }
+
+    fn resolve_from_ns(
+        &self,
+        m: ModId,
+        self_ty: Option<DefId>,
+        overlays: &[Scope],
+        segs: &[String],
+        macro_ns: bool,
+        depth: u32,
+    ) -> (Res, usize) {
         self.resolutions.set(self.resolutions.get() + 1);
         if segs.is_empty() || depth > DEPTH {
             return (Res::None, 0);
         }
+        let first_macro = macro_ns && segs.len() == 1;
         let mut cur = match segs[0].as_str() {
             "crate" => Res::Module(0),
             "self" => Res::Module(m),
             "super" => self.modules[m].parent.map_or(Res::None, Res::Module),
             "Self" => self_ty.map_or(Res::None, Res::Def),
-            name => self.first_segment(m, self_ty, overlays, name, depth),
+            name => self.first_segment(m, self_ty, overlays, name, first_macro, depth),
         };
         for (i, seg) in segs.iter().enumerate().skip(1) {
+            let last_macro = macro_ns && i + 1 == segs.len();
             match cur {
                 Res::Module(x) => {
                     cur = if seg == "super" {
                         self.modules[x].parent.map_or(Res::None, Res::Module)
                     } else {
-                        self.lookup_in_module(x, seg, depth + 1)
+                        self.lookup_in_module_ns(x, seg, last_macro, depth + 1)
                     };
                     if matches!(cur, Res::None) {
                         return (Res::None, i);
                     }
                 }
-                Res::Def(d) => {
+                Res::Def(d) if !last_macro => {
                     let d = self.alias_target(d);
                     // `Type::method` or `Type::CONSTANT`; any other segment is a variant.
                     return match self.methods.get(&(d, seg.clone())) {
@@ -183,6 +222,7 @@ impl<'a> Crate<'a> {
                         None => (Res::Def(d), i + 1),
                     };
                 }
+                Res::Def(_) => return (Res::None, i),
                 Res::Extern => return (Res::Extern, segs.len()),
                 Res::None => return (Res::None, i),
             }

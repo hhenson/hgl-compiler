@@ -16,6 +16,8 @@ use crate::views::News;
 pub(crate) struct Publications {
     outputs: ByNumber<u64, News>,
     splits: ByNumber<u32, [News; MOST_SPLITS]>,
+    /// One bit per split whose entry arrived or left on this walk (MAP-8, TIME-10).
+    split_names: ByNumber<u32, u8>,
 }
 
 fn output<T: Stored>(slot: u32, link: Link<T>) -> u64 {
@@ -26,6 +28,7 @@ impl Publications {
     pub(crate) fn clear(&mut self) {
         self.outputs.clear();
         self.splits.clear();
+        self.split_names.clear();
     }
 
     pub(crate) fn record<T: Stored>(&mut self, slot: u32, link: Link<T>, news: News) {
@@ -48,6 +51,11 @@ impl Publications {
         if ports[split] != News::Value {
             ports[split] = news;
         }
+    }
+
+    /// Records that a member's split entry arrived or left on this walk (MAP-8, TIME-10).
+    pub(crate) fn split_name(&mut self, slot: u32, split: usize) {
+        *self.split_names.entry(slot).or_insert(0) |= 1 << split;
     }
 
     pub(crate) fn frame(&self, slot: u32) -> Report<'_> {
@@ -82,6 +90,14 @@ impl Report<'_> {
             .splits
             .get(&self.slot)
             .map_or(News::None, |ports| ports[split as usize])
+    }
+
+    /// Whether this split entry arrived or left on this walk (MAP-8, TIME-10).
+    pub(crate) fn split_name(self, split: u8) -> bool {
+        self.all
+            .split_names
+            .get(&self.slot)
+            .is_some_and(|bits| bits & (1 << split) != 0)
     }
 }
 

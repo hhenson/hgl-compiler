@@ -257,7 +257,7 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     assert!(messages.next().is_none(), "{errors}");
 }
 
-/// ERR-7, ERR-12: a graph reads the first nullable port inside the
+/// ERR-7, ERR-15: a graph takes a result as its `T?` inside the
 /// boundary. The reader runs once, in the child before the call (#1656).
 #[test]
 fn a_captured_reader_precedes_the_child_call() {
@@ -266,23 +266,30 @@ fn a_captured_reader_precedes_the_child_call() {
         &directory,
         "m.hgl",
         "module m
-fn twice(n: i64, k: i64) -> i64 => n + k
-fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
+fn twice(k: i64, n: i64?) -> i64 => k
+fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
 ",
     );
     let out = directory.join("out");
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
-    assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
-    let (_, after_read) = code
-        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);")
-        .expect("captured reader");
-    assert!(
-        after_read
-            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"),
-        "{after_read}"
-    );
+    // FN-16: `twice` gives `k` back, so `bounded` has a second body, with
+    // separate designations. ERR-15: each reads the held result as its
+    // nullable once, in a node of its own.
+    let reader = " = ::hglrt::result_nullable<read_";
+    let call = "return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, ";
+    assert_eq!(code.matches(reader).count(), 2, "{code}");
+    assert_eq!(code.matches(call).count(), 2, "{code}");
+    let pieces: Vec<_> = code.split(reader).collect();
+    for pair in pieces.windows(2) {
+        let (_, port) = pair[0].rsplit_once("const auto ").expect("the port read");
+        let (_, called) = pair[1]
+            .split_once(call)
+            .expect("the child call after the read");
+        let (given, _) = called.split_once(", [] {").expect("the call's place");
+        assert!(given.ends_with(&format!(", {port}")), "{given} in\n{code}");
+    }
 }
 
 /// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
@@ -355,33 +362,28 @@ fn a_refused_capture_is_reported_under_its_nullable_view() {
     check_input("17:31", &["a `capture` of a call of this"]);
 }
 
-/// ERR-12: a refused operand does not suppress a separate reader's schema.
+/// ERR-7, ERR-12: a refused capture of a nullable is reported, and its place
+/// takes the connection as it is, with no reader of its own.
 #[test]
-fn a_nullable_reader_keeps_its_refused_input() {
-    check_input(
-        "21:36",
-        &[
-            "a `capture` of a call of this",
-            "a temporal value of `ReadingBatch?`",
-        ],
-    );
+fn a_nullable_capture_reports_its_refusal_alone() {
+    check_input("22:31", &["a `capture` of a call of this"]);
 }
 
-/// ERR-15: both result projections report the form after the schema.
+/// ERR-15: each result taken as a nullable reports the form after the schema.
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
-        "26:30",
+        "29:30",
         &[
             "a temporal value of `ReadingBatch?`",
             "a result connection taken as its `T?`",
         ],
     );
     check_input(
-        "31:38",
+        "34:39",
         &[
-            "a temporal value of `list<set<set<i64>>>`",
-            "a call's result connection taken as its T",
+            "a temporal value of `list<set<set<i64>>>?`",
+            "a result connection taken as its `T?`",
         ],
     );
 }
@@ -389,8 +391,8 @@ fn unsupported_projections_identify_the_result_read() {
 /// TYPE-14, NATIVE-7: the nullable list schema adds no error after its producer fails.
 #[test]
 fn a_refused_native_call_stops_the_nullable_view() {
-    check_input("39:31", &["this call of connections"]);
-    check_input("39:9", &[]);
+    check_input("42:31", &["this call of connections"]);
+    check_input("42:9", &[]);
 }
 
 /// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops

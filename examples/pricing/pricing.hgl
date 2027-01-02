@@ -165,6 +165,28 @@ test the_opening_price_follows_its_venue {
     ) ==           [100.0,    _, 100.5]
 }
 
+/** Saves the bid of the venue active when `take` ticks. */
+fn saved_bid(take: bool, ref price: f64) -> ref f64 {
+    when modified(take) && valid(take) { return price }
+}
+
+/** Keeps following the opening venue's bid from a book of venue quotes across a key switch. */
+export fn opening_venue_bid(take: bool, venue: str, book: dict<str, Quote>) -> f64 =>
+    saved_bid(take, book[venue].bid)
+
+# FN-16, END-10: switching `venue` leaves the saved bid following the opening venue's entry.
+test the_opening_venue_bid_stays_with_its_venue {
+    assert eval opening_venue_bid(
+        take:  [true, _, _],
+        venue: ["XNYS", "XLON", _],
+        book:  [
+            {"XNYS": Quote(bid: 99.0, ask: 101.0), "XLON": Quote(bid: 98.0, ask: 102.0)},
+            _,
+            delta<dict<str, Quote>>(updated: {"XNYS": delta<Quote>(bid: 99.5)}),
+        ],
+    ) == [99.0, _, 99.5]
+}
+
 /** The price to buy at the selected venue. */
 export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
     let quote = venue_quote(backup, primary, secondary)

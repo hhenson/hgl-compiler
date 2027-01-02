@@ -177,13 +177,14 @@ test branch_entry_with_an_unset_input_waits_for_the_alarm {
     assert eval alarm_while(open: [true, _, _, _], a: [_, _, _, _]) == [_, _, _, "alarm"]
 }
 
-# TIME-3, TIME-9, TIME-11, ERR-12: hgraph also subscribes to the nullable
-# argument to detect failures. A successful check alone is no alarm wake.
-fn watched_alarm(passive: i64) -> str {
+# TIME-3, TIME-9, TIME-11, ERR-12: a null on the passive argument is read only
+# by the handler, at the alarm. One replaced before it fails nothing.
+fn watched_alarm(passive: i64?) -> str {
     inject alarm
     start { schedule(alarm, 3us) }
     when scheduled() && modified([]) && valid(passive) {
-        if passive == 2 { return "alarm" }
+        let held: i64 = passive
+        if held == 2 { return "alarm" }
         return "unexpected value"
     }
 }
@@ -193,6 +194,7 @@ fn checked_alarm(passive: i64?) -> str => watched_alarm(passive)
 test passive_checks_wait_for_the_alarm {
     assert eval checked_alarm(passive: [1, 2, _, _]) == [_, _, _, "alarm"]
     assert eval checked_alarm(passive: [1, _, _, 2]) == [_, _, _, "alarm"]
+    assert eval checked_alarm(passive: [1, null, 2, _]) == [_, _, _, "alarm"]
     assert raises("value.null") {
         eval checked_alarm(passive: [1, null, _, _])
     }
@@ -216,4 +218,4 @@ test empty_inputs {
     assert eval check_idle() == [_, true]
 }
 
-# eval-run: compiler, 15 tests: Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
+# eval-run: compiler, 15 tests: Hgraph sampled window links and generated timer guards for branch entry, active inputs, and passive inputs #1307 #1308

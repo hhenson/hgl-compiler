@@ -399,7 +399,7 @@ impl<T> Stamped<T> {
     }
 }
 
-impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
+impl<T: Stored + Clone + Default + Told + PartialEq> EntryParts for Stamped<T> {
     type Change = Moved<T>;
 
     fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
@@ -487,7 +487,7 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
         on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
         nth: &mut u32,
     ) {
-        wiring.entry_leaf::<K, W, T>(on, *nth);
+        wiring.select_leaf::<K, W, T>(on, *nth);
         *nth += 1;
     }
 

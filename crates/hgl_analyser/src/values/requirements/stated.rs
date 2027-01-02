@@ -398,8 +398,9 @@ impl super::PackPredicate {
                     let expected = crate::constant::given_type(program, &value_of(name)?);
                     crate::constant::read((node.owner, node.used), expected.as_ref(), &scope).ok()
                 },
-                equal: &|left, right, _| {
-                    crate::constant::equal(
+                compares: &|operator, (left, right), _| {
+                    crate::constant::compares(
+                        operator,
                         (left.owner, left.used),
                         (right.owner, right.used),
                         &scope,
@@ -2350,12 +2351,13 @@ fn declared_condition_with_field(
             used_value_type: None,
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
-            equal: &|left, right, given| {
+            compares: &|operator, (left, right), given| {
                 let scope = Scope {
                     arguments: given,
                     ..*scope
                 };
-                crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+                let (left, right) = ((left.owner, left.used), (right.owner, right.used));
+                crate::constant::compares(operator, left, right, &scope)
             },
             callable: &|_| None,
             quantified: &|_, _, _| None,

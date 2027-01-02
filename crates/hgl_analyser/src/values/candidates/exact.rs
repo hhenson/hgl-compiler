@@ -56,12 +56,27 @@ impl<'a> Typer<'a> {
                         (held_left, held_right) => {
                             let left_payload = held_left.as_ref().unwrap_or(left);
                             let right_payload = held_right.as_ref().unwrap_or(right);
-                            let outer =
+                            // GEN-5l.1: an argument taken as it is, or a T
+                            // as a `T?`, outranks one made a success.
+                            let made = |expected| {
+                                self.taken_given(expected, argument) == Some(Taken::Success)
+                            };
+                            let kept = |expected| match widens(expected) {
+                                Some(true) => matches!(expected, Type::Nullable(_)),
+                                Some(false) => true,
+                                None => false,
+                            };
+                            let outer = if made(right_payload) && kept(left_payload) {
+                                Specific::More
+                            } else if made(left_payload) && kept(right_payload) {
+                                Specific::Less
+                            } else {
                                 match widening_order(widens(left_payload), widens(right_payload)) {
                                     Specific::Same if lifted(left, right) => Specific::More,
                                     Specific::Same if lifted(right, left) => Specific::Less,
                                     outer => outer,
-                                };
+                                }
+                            };
                             // GEN-7: an instance reads what the body's candidate
                             // took it as, so the type it has alone tells what
                             // the entries are.

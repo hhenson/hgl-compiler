@@ -198,10 +198,9 @@ export fn pick(go: bool, a: i64) -> ref i64 {
     assert!(unit.contains("::hglrt::fn_is_active(go_hgl)"), "{unit}");
 }
 
-/// Checks the first read node of `unit`: where it `clears`, it runs without a
-/// valid input, holds each text of `guard` and invalidates its output, and
-/// otherwise it does none of these. `case` names it in a failure.
-fn assert_read_clears(unit: &str, guard: &[&str], clears: bool, case: &str) {
+/// Checks the first read node of `unit`: it runs without a valid input, holds
+/// each text of `guard` and invalidates its output. `case` names it in a failure.
+fn assert_read_clears(unit: &str, guard: &[&str], case: &str) {
     let node = unit
         .split("\"m:read:")
         .nth(1)
@@ -212,18 +211,13 @@ fn assert_read_clears(unit: &str, guard: &[&str], clears: bool, case: &str) {
         "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);",
     ];
     for written in shared.iter().chain(guard) {
-        assert_eq!(
-            node.contains(written),
-            clears,
-            "{case}: {written} in\n{node}"
-        );
+        assert!(node.contains(written), "{case}: {written} in\n{node}");
     }
 }
 
 /// ERR-15, END-4: the node that reads a held result as a `T?` runs without
 /// a valid input and clears its output (hgl-compiler#2155), where the
-/// success is nullable too. One that reads the plain T asks for a valid
-/// input, as it did.
+/// success is nullable too.
 #[test]
 fn a_held_result_read_as_nullable_is_cleared_with_the_result() {
     let unit = |success: &str, read: &str| {
@@ -241,13 +235,9 @@ export fn saved(x: i64) -> {read} {{
         keyed_unit(&source, read)
     };
     let cleared = "if (!::hglrt::fn_valid(input_))\n";
-    for (success, read, clears) in [
-        ("i64", "i64?", true),
-        ("i64?", "i64?", true),
-        ("i64", "i64", false),
-    ] {
+    for (success, read) in [("i64", "i64?"), ("i64?", "i64?")] {
         let unit = unit(success, read);
-        assert_read_clears(&unit, &[cleared], clears, &format!("{success} as {read}"));
+        assert_read_clears(&unit, &[cleared], &format!("{success} as {read}"));
     }
 }
 
@@ -279,7 +269,7 @@ export fn made(x: {ty}) -> result<{ty}, error> => ok(x)
             "if (!whole_.has_value())\n",
             "{*::std::move(whole_)}",
         ];
-        assert_read_clears(&unit, &guard, true, ty);
+        assert_read_clears(&unit, &guard, ty);
     }
 }
 

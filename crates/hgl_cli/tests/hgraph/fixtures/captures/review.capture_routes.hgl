@@ -35,7 +35,7 @@ fn checked(ref target: i64, permit: i64)
     when modified(target) && valid([]) { }
 }
 
-fn gate_error(sel: i64, a: i64, permit: i64) -> str {
+fn gate_error(sel: i64, a: i64, permit: i64) -> str? {
     let seen = capture(checked, pick(sel, a), permit)
     return seen.error.code
 }
@@ -55,7 +55,7 @@ test check_on_loss {
 }
 
 # Reordered named arguments keep each argument's route.
-fn named(sel: i64, a: i64, permit: i64) -> str {
+fn named(sel: i64, a: i64, permit: i64) -> str? {
     let seen = capture(checked, permit: permit, target: pick(sel, a))
     return seen.error.code
 }
@@ -69,12 +69,12 @@ test named_check_on_loss {
 }
 
 # A capture of a graph that itself captures.
-fn inner(target: i64, permit: i64) -> str {
+fn inner(target: i64, permit: i64) -> str? {
     let seen = capture(checked, target, permit)
     return seen.error.code
 }
 
-fn nested(sel: i64, a: i64, permit: i64) -> str {
+fn nested(sel: i64, a: i64, permit: i64) -> str? {
     let seen = capture(inner, pick(sel, a), permit)
     return seen.value
 }
@@ -88,7 +88,7 @@ test nested_check_on_loss {
 }
 
 # A branch outside the capture, and one inside the captured graph.
-fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str {
+fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str? {
     return if open {
         let seen = capture(checked, pick(sel, a), permit)
         seen.error.code
@@ -99,7 +99,7 @@ fn gated(open: bool, target: i64, permit: i64) {
     if open { checked(target, permit) }
 }
 
-fn inside(open: bool, sel: i64, a: i64, permit: i64) -> str {
+fn inside(open: bool, sel: i64, a: i64, permit: i64) -> str? {
     let seen = capture(gated, open, pick(sel, a), permit)
     return seen.error.code
 }

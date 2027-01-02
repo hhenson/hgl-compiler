@@ -6,10 +6,11 @@
 use super::*;
 use crate::body::Slot;
 
-/// Compares two operands as constants, given what the generic parameters
-/// and the names a quantifier binds stand for (GEN-3, GEN-10).
-pub(in crate::values) type EqualOperands<'a> =
-    dyn Fn(&SourceUse, &SourceUse, &[(Location, &Argument)]) -> Option<bool> + 'a;
+/// Whether `==` or `!=` holds of two operands as constants, given what the
+/// generic parameters and the names a quantifier binds stand for (GEN-3,
+/// GEN-10).
+pub(in crate::values) type ComparedOperands<'a> =
+    dyn Fn(BinaryOperator, (&SourceUse, &SourceUse), &[(Location, &Argument)]) -> Option<bool> + 'a;
 
 /// What a candidate's condition is checked against at a call.
 pub(in crate::values) struct Condition<'c> {
@@ -26,10 +27,10 @@ pub(in crate::values) struct Condition<'c> {
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
     pub(in crate::values) constant: &'c dyn Fn(&SourceUse, &str) -> Option<ConstantValue>,
-    /// Whether two operands are equal constants, computed ones included,
+    /// Whether `==` or `!=` holds of two constants, computed ones included,
     /// with the call's values and a quantifier's keys in place. `None`
-    /// where that is not told.
-    pub(in crate::values) equal: &'c EqualOperands<'c>,
+    /// where that is not told. A membership asks `==` of each member.
+    pub(in crate::values) compares: &'c ComparedOperands<'c>,
     /// What a generic parameter of the candidate stands for at the
     /// call. `None` for a name that is no generic parameter of it.
     pub(in crate::values) type_of: &'c dyn Fn(&str) -> Option<Type>,
@@ -208,8 +209,8 @@ pub(super) struct Told<'t> {
     /// the type given (`crate::constant`), read where the declaration
     /// is written. `None` where it is no constant read so.
     pub(super) constant: &'t dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue>,
-    /// See [`Condition::equal`], given every generic argument.
-    pub(super) equal: &'t EqualOperands<'t>,
+    /// See [`Condition::compares`], given every generic argument.
+    pub(super) compares: &'t ComparedOperands<'t>,
     /// Whether a named operator requirement holds (GEN-16). `None`
     /// when it cannot be told.
     pub(super) callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
@@ -543,8 +544,11 @@ pub(super) fn requires_holds(
         };
         (place.constant)(node, Some(&ty))
     };
-    let equal = |left: &SourceUse, right: &SourceUse, keys: &[(Location, &Argument)]| {
-        (place.equal)(left, right, &[asked.of(&[left, right]), keys].concat())
+    let compares = |operator: BinaryOperator,
+                    (left, right): (&SourceUse, &SourceUse),
+                    keys: &[(Location, &Argument)]| {
+        let given = [asked.of(&[left, right]), keys].concat();
+        (place.compares)(operator, (left, right), &given)
     };
     let caller_type = |node: &SourceUse| {
         (node.named_type())
@@ -589,7 +593,7 @@ pub(super) fn requires_holds(
         stated: &[],
         value_of: &value_of,
         constant: &constant,
-        equal: &equal,
+        compares: &compares,
         type_of: &type_of,
         declared: &|name| match given(name) {
             Some((_, ty, _)) => told(ty.clone()),
@@ -1161,9 +1165,20 @@ fn holds_subtree(
             // that it names one.
             let option = SourceUse::bare_name;
             // GEN-3: two operands of which one is computed, `n + 1 == 3`.
-            let equal = |left: &SourceUse, right: &SourceUse| {
+            let compares = |operator: BinaryOperator, left: &SourceUse, right: &SourceUse| {
                 let keys: Vec<_> = keys.iter().map(|key| (key.at, &key.argument)).collect();
-                (of.equal)(left, right, &keys)
+                (of.compares)(operator, (left, right), &keys)
+            };
+            let equal =
+                |left: &SourceUse, right: &SourceUse| compares(BinaryOperator::Equal, left, right);
+            // OPS-12: a `!=` is asked for itself, as a program can declare a
+            // `ne_` that is no complement of its `==`.
+            let related = || {
+                let operator = match node.predicate() {
+                    Some(Predicate::NotEqual) => BinaryOperator::NotEqual,
+                    _ => BinaryOperator::Equal,
+                };
+                compares(operator, left, right)
             };
             let within = node.predicate() == Some(Predicate::Membership);
             if within && right.category_operand() {
@@ -1207,7 +1222,7 @@ fn holds_subtree(
                 {
                     // OPS-12: by the candidate that the scope selects.
                     if crate::constant::compares_in_scope(of.program, known) {
-                        return equal(left, right).map(|same| same == wanted);
+                        return related();
                     }
                     return compared(known, &constant(operand)?, of).map(|same| same == wanted);
                 }
@@ -1218,7 +1233,12 @@ fn holds_subtree(
             // parameter is read as the type it stands for below.
             if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
                 let value = constant(left)?;
-                return one_of((right.parts()).map(|part| compared(&value, &constant(&part)?, of)));
+                // OPS-12: by the candidate that the scope selects for `==`.
+                let scoped = crate::constant::compares_in_scope(of.program, &value);
+                return one_of((right.parts()).map(|part| match scoped {
+                    true => equal(left, &part),
+                    false => compared(&value, &constant(&part)?, of),
+                }));
             }
             // TYPE-18: the type that a generic value parameter of `Type`
             // describes at the call.
@@ -1236,13 +1256,11 @@ fn holds_subtree(
             };
             // `K == i64` with `const K: Type`: "Two types are equal, by
             // `==`, where they are one type" (TYPE-18).
-            let equal = |left: &SourceUse, right: &SourceUse| {
-                equal(left, right).or_else(|| {
-                    let (ty, other) = described(left)
-                        .map(|ty| (ty, right))
-                        .or_else(|| described(right).map(|ty| (ty, left)))?;
-                    typed_alike(&written(other)?, &ty, of)
-                })
+            let described_alike = |left: &SourceUse, right: &SourceUse| {
+                let (ty, other) = described(left)
+                    .map(|ty| (ty, right))
+                    .or_else(|| described(right).map(|ty| (ty, left)))?;
+                typed_alike(&written(other)?, &ty, of)
             };
             if let Some(held) = scope.and_then(|scope| {
                 // GEN-13b: a value's type can be one that the caller names.
@@ -1378,6 +1396,19 @@ fn holds_subtree(
                     .and_then(|other| (of.value_of)(other))
                     .or_else(|| (of.constant)(operand, name))
             };
+            // OPS-12: `held`, the answer of the candidate that the scope
+            // selects for two constants. Where it has none for one that is
+            // not worked out, the condition is not taken to hold.
+            let in_scope =
+                |held: Option<bool>, value: &ConstantValue, other: &SourceUse, name: &str| {
+                    let unvalued = || {
+                        unworked(value) || operand(other, name).is_some_and(|one| unworked(&one))
+                    };
+                    if held.is_none() && unvalued() {
+                        of.note_unvalued(Unvalued::Constant);
+                    }
+                    held
+                };
             if matches!(
                 node.predicate(),
                 Some(Predicate::Equal | Predicate::NotEqual)
@@ -1399,16 +1430,21 @@ fn holds_subtree(
                 // holds is not either.
                 // OPS-12: one whose type a candidate of the program's may take
                 // is compared by the one that the scope selects.
-                named
-                    .and_then(|(name, constant)| {
-                        let value = (of.value_of)(name)?;
-                        if crate::constant::compares_in_scope(of.program, &value) {
-                            return None;
-                        }
-                        compared(&value, &operand(constant, name)?, of)
-                    })
-                    .or_else(|| equal(left, right))
-                    .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
+                let wanted = node.predicate() == Some(Predicate::Equal);
+                if let Some((name, constant)) = named
+                    && let Some(value) = (of.value_of)(name)
+                {
+                    if crate::constant::compares_in_scope(of.program, &value) {
+                        return in_scope(related(), &value, constant, name)
+                            .or_else(|| described_alike(left, right).map(|same| same == wanted));
+                    }
+                    if let Some(same) =
+                        operand(constant, name).and_then(|other| compared(&value, &other, of))
+                    {
+                        return Some(same == wanted);
+                    }
+                }
+                related().or_else(|| described_alike(left, right).map(|same| same == wanted))
             } else if within {
                 if !right.constraint_set() {
                     return None;
@@ -1416,12 +1452,24 @@ fn holds_subtree(
                 let named = option(left).and_then(|name| Some((name, (of.value_of)(name)?)));
                 // GEN-3: "the membership of a constant in a set of
                 // constants": it holds where it is one of them, and does
-                // not where it is known to be none.
+                // not where it is known to be none. Each is told by the `==`
+                // of the two (UNIT-13), as `left == member` is.
+                let scoped = (named.as_ref()).is_some_and(|(_, value)| {
+                    crate::constant::compares_in_scope(of.program, value)
+                });
                 one_of(right.parts().map(|member| {
-                    named
-                        .as_ref()
-                        .and_then(|(name, value)| compared(value, &operand(&member, name)?, of))
-                        .or_else(|| equal(left, &member))
+                    if let Some((name, value)) = named.as_ref() {
+                        if scoped {
+                            return in_scope(equal(left, &member), value, &member, name)
+                                .or_else(|| described_alike(left, &member));
+                        }
+                        if let Some(same) =
+                            operand(&member, name).and_then(|other| compared(value, &other, of))
+                        {
+                            return Some(same);
+                        }
+                    }
+                    equal(left, &member).or_else(|| described_alike(left, &member))
                 }))
             } else {
                 None

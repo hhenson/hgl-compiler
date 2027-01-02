@@ -73,18 +73,6 @@ impl Read {
     }
 }
 
-/// ERR-12, ERR-15: watch up to the outermost required read even if a
-/// handler does not otherwise use the input.
-pub fn watches_failure(reads: &[Read]) -> Option<&[Read]> {
-    let end = reads.iter().rposition(|r| {
-        matches!(
-            r.kind,
-            ReadKind::Raised(Raise::Reader) | ReadKind::NullRead(Raise::Reader)
-        )
-    })?;
-    Some(&reads[..=end])
-}
-
 pub(super) fn reader_chain(mut value: &Expr) -> Vec<Read> {
     let mut chain = Vec::new();
     while let Some((inner, kind)) = reader_read(value) {

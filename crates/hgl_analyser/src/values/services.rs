@@ -129,6 +129,22 @@ pub fn dispatch_signature(
     applied_signature(program, dispatch, generics, type_packs)
 }
 
+/// GEN-2, NATIVE-7: the signature of a native candidate with a call's generic
+/// arguments in place. A native has no body, so no instance gives it. `None`
+/// where `native` is no native candidate that was read.
+pub fn native_signature(
+    program: &Program,
+    native: Id,
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+) -> Option<Signature> {
+    let declared = &program.modules[native.0].declarations[native.1];
+    if !matches!(declared.kind, DeclarationKind::NativeCandidate(..)) {
+        return None;
+    }
+    applied_signature(program, native, generics, type_packs)
+}
+
 /// The signature of a declaration that no instance is made of.
 fn applied_signature(
     program: &Program,

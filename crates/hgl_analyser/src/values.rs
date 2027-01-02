@@ -85,9 +85,9 @@ pub(crate) mod calls;
 // A call by what its callee names, and the choice between a pair (FN-4).
 mod call_reads;
 mod candidate_contracts;
-#[cfg(test)]
-pub(crate) use candidate_contracts::take_core_searches;
 pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_ties};
+#[cfg(test)]
+pub(crate) use candidate_contracts::{take_admissions, take_core_searches};
 // The candidate of an operator a call selects (GEN-5).
 mod binds;
 mod candidates;
@@ -194,7 +194,9 @@ mod selected_calls;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
 pub(crate) use services::ServedArguments;
-pub use services::{dispatch_signature, interface_signature, interface_value, response_reply};
+pub use services::{
+    dispatch_signature, interface_signature, interface_value, native_signature, response_reply,
+};
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
@@ -662,8 +664,8 @@ pub(crate) fn check(
             (declarations, other)
         });
         let module = &program.modules[index];
-        declarations.lift_bodies(program, module);
-        other.lift(program);
+        declarations.lift_bodies(program, module, diagnostics);
+        other.lift(program, diagnostics);
         declarations.lift_conditions_and_defaults(program);
         if let Some(positions) = positions {
             for &position in positions {
@@ -1496,7 +1498,7 @@ impl DeclarationBodies {
         program.generic_field_loops.extend(self.generic_field_loops);
     }
 
-    fn lift_bodies(&mut self, program: &Program, module: &Module) {
+    fn lift_bodies(&mut self, program: &Program, module: &Module, diagnostics: &mut Diagnostics) {
         // What each expression is and which calls are lifted (FN-3,
         // FN-6), written on what was read for the stages after this
         // one. Only a graph's body composes.
@@ -1504,6 +1506,9 @@ impl DeclarationBodies {
             if let Some(body) = body {
                 let graph = module.phases.get(position) == Some(&Some(Phase::Graph));
                 lifting::record(program, body, graph);
+                if graph {
+                    lifting::connection_reads(program, body, diagnostics);
+                }
             }
         }
     }
@@ -1529,7 +1534,7 @@ impl DeclarationBodies {
 }
 
 impl OtherBodies {
-    fn lift(&mut self, program: &Program) {
+    fn lift(&mut self, program: &Program, diagnostics: &mut Diagnostics) {
         for body in self
             .test_bodies
             .iter_mut()
@@ -1538,6 +1543,8 @@ impl OtherBodies {
             .flatten()
         {
             lifting::record(program, body, false);
+            // FN-17: a callback given here can compose a graph of its own.
+            lifting::connection_reads(program, body, diagnostics);
         }
         if let Some(run) = &mut self.run_body {
             lifting::record_run(program, run);

@@ -3,6 +3,9 @@
 analyser: partial
 
 - A call or held result keeps its tag in a result place, gives its success or raises in a T place, and gives its success or null in a `T?` place. An unannotated `let` keeps the result. A nullable success type is itself the T form, but of a connection given where its `T?` is expected: that gives null for a failure too, and so does a comparison of one with `null` (#2919).
+- A connection is taken as ERR-15's table has it, at an argument, a pack entry, a `capture`, a typed binding, an assignment, a return, a field, an entry and a condition: whole, as a `T?`, or made a success. The success's payload is the type given itself, which may be a result. Every other pair rejects (`type.mismatch`), or rules the candidate out of an operator's call (GEN-5c, GEN-5d). A success its place makes is recorded as `ok` of the connection is, and ranks after the type the argument is and after its `T?` (GEN-5l, #2157). Tests: `connection_types`.
+- What an operator the graph requires gives may be a connection in one instance only (GEN-7). Each instance fits it to its place again, and makes the success there or rejects.
+- An operator given such a value is tried at the declaration as each instance can have it (GEN-7e, `operators/supposed.rs`). Where only some of them select a candidate, or their results differ, each instance selects and reports for itself, and a local that takes the result has the type selected there. Where none selects, the declaration rejects.
 - A `result<U?, error>` given where a U is expected raises its original error on failure and reads the success under ERR-12. The owner confirmed the two reads while the specification update was in review. [Compiler issue #345](https://github.com/hhenson/hgl-compiler/issues/345#issuecomment-7060418814)
 - In composition the analyser records whether a conversion belongs to the call's node or to a reader of a held connection. A field projection waits for an incomplete result type, then takes the success before reading the field (GEN-7, EXPR-7).
 - A candidate keeps operands whole where possible. Equal minimum arrangements of result reads are `operator.ambiguous`. [Compiler issue #356](https://github.com/hhenson/hgl-compiler/issues/356)
@@ -18,10 +21,11 @@ lowering: done
 
 hgraph: partial
 
-- C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the result whole and as its nullable, whichever a call takes (FN-3, #2156). One taken as its success is a node of its own. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
+- C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the result whole and as its nullable, whichever a call takes (FN-3, #2156). Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
 - A held or relayed result read as a `T?` is the nullable that its call publishes, in the graph that holds the call, also where a lifted call takes it (FN-3, #4585, #4826). The `optional` graph in `demo.nullable_collections.hgl` takes `result<list<i64>, error>` as `list<i64>?` and publishes null on failure (#2587). A lifted call reads the result itself where its `T?` has no connection. Elsewhere, in a branch for example, it has a node of its own. Either clears the `T?` when the result loses its value (END-4, #2155).
 - `ok(x)` of a connection publishes a success while `x` is whole (`hglrt::whole_if_held`), and clears the result with no failure while it is not (#4072). The SDK cases are a struct, a nested struct, a tuple, a fixed list, a gap of an unsized list and a dictionary's entry (`hgl_cli`'s `hgraph/fixtures/validity/demo.whole_success.hgl`).
-- Left: a connection of T given where `result<T, error>` is expected, without `ok`, is not verified. Nor is a success of a T that has a window in it: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
+- A connection of T or of a `T?` given where its result is expected, without `ok`, has the same node (#2157, the same fixture).
+- Left: a success of a T that has a window in it is not verified: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)
 
 hgl-rust: partial

@@ -1,4 +1,4 @@
-// Core's SET-1 dictionary key set and MAP-5 lifecycle key joins.
+// Core's SET-1 dictionary key set, SET-3 difference and MAP-5 lifecycle key joins.
 #pragma once
 
 #include <hglrt/calls.h>
@@ -116,6 +116,12 @@ hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary);
 /// alone. Where `dictionary` can come to be another one, hgraph's projection
 /// samples its reader at the change, so the set is a node's own.
 hgraph::WiringPortRef published_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary);
+
+/// SET-3: the members of `a` that `b` has not, as a set of its own. An input that
+/// is not valid has no members. The first wake publishes, even an empty set, and
+/// a later one only a change of membership.
+hgraph::WiringPortRef set_difference(hgraph::Wiring& wiring, const hgraph::WiringPortRef& a,
+                                     const hgraph::WiringPortRef& b);
 
 /// Whether `dictionary` is the whole output of the node that writes it, which
 /// is the same dictionary, with the same entries, for as long as its node lives.
@@ -252,6 +258,30 @@ hgraph::Port<hgraph::TSS<K>> wire_keys_dict_K__V_(
 ) {
     return hgraph::Port<hgraph::TSS<K>>{
         wiring, key_sets_detail::published_keys(wiring, dictionary.erased())
+    };
+}
+
+/// SET-3: the members `a` has and `b` has not, each the value that `a` holds.
+template <class T>
+set<T> difference_set_T__set_T_(const set<T>& a, const set<T>& b) {
+    set<T> result;
+    for (const T& member : a) {
+        if (!b.contains(member)) {
+            result.insert(member);
+        }
+    }
+    return result;
+}
+
+/// SET-3: the difference as either set changes.
+template <class T>
+hgraph::Port<hgraph::TSS<T>> wire_difference_set_T__set_T_(
+    hgraph::Wiring& wiring,
+    hgraph::Port<hgraph::TSS<T>> a,
+    hgraph::Port<hgraph::TSS<T>> b
+) {
+    return hgraph::Port<hgraph::TSS<T>>{
+        wiring, key_sets_detail::set_difference(wiring, a.erased(), b.erased())
     };
 }
 

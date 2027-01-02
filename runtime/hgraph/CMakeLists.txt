@@ -410,6 +410,7 @@ if(BUILD_TESTING)
         tests/structs_nullable_tests.cpp
         tests/structs_window_tests.cpp
         tests/structs_tests.cpp
+        tests/set_difference_tests.cpp
         tests/sources_tests.cpp
         tests/store_tests.cpp
         tests/temporal_tests.cpp

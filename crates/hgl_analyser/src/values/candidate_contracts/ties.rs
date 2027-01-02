@@ -529,6 +529,7 @@ fn pair_tied(ties: &Ties, left: (usize, usize), right: (usize, usize)) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SEARCHES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static NAMED_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -537,6 +538,12 @@ thread_local! {
 /// Take the GEN-6h searches performed on this test thread in order.
 pub(crate) fn take_core_searches() -> Vec<String> {
     SEARCHES.take()
+}
+
+#[cfg(test)]
+/// Take the admissions the tie search asked of the matcher on this test thread.
+pub(crate) fn take_admissions() -> usize {
+    ADMISSIONS.take()
 }
 
 /// Check typed witnesses in an ordinary value function and in composition.
@@ -2147,6 +2154,18 @@ fn witness_constants(
     choices
 }
 
+fn admit_for_tie<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    candidates: &[Candidate<'t>],
+    given: &[Given],
+    wanted: &Wanted<'_>,
+) -> (Vec<Chosen<'t>>, bool) {
+    #[cfg(test)]
+    ADMISSIONS.with(|admissions| admissions.set(admissions.get() + 1));
+    typer.admitted(operator, candidates, given, wanted, None)
+}
+
 fn judge_witness<'t>(
     typer: &mut Typer<'t>,
     operator: OperatorRef,
@@ -2190,12 +2209,23 @@ fn judge_witness<'t>(
         "GEN-6h.2: a witness asks the matcher for at most {MAX_WRITINGS} lists"
     );
     let mut first = None;
+    let mut probed = told.selection;
     let mut mark = Some(mark);
     for said in &writings {
-        let wanted = trial_request(said, place, among.clone());
-        let mark = mark.take().unwrap_or_else(|| typer.mark());
-        let (selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
-        let outcome = if !typer.take_back(mark, false) || unknown {
+        let repeated = told.probes == 1 && said.iter().all(Option::is_none) && probed.is_some();
+        let (selected, unknown, clean) = if repeated {
+            let probe = probed.take().expect("the preliminary admission is present");
+            // Still roll back the outer mark around `argument_output_requested`.
+            let outer_clean = mark.take().is_none_or(|mark| typer.take_back(mark, false));
+            (probe.selected, probe.unknown, probe.clean && outer_clean)
+        } else {
+            let wanted = trial_request(said, place, among.clone());
+            let mark = mark.take().unwrap_or_else(|| typer.mark());
+            let (selected, unknown) = admit_for_tie(typer, operator, candidates, given, &wanted);
+            let clean = typer.take_back(mark, false);
+            (selected, unknown, clean)
+        };
+        let outcome = if !clean || unknown {
             CachedOutcome::Unknown
         } else {
             surviving(typer, operator, public, witness, (given, said), selected)
@@ -2239,8 +2269,16 @@ fn trial_request<'w>(
     }
 }
 
+/// The preliminary admission that learns omitted defaults, for a writing that
+/// asks the same call again.
+struct Probed<'t> {
+    selected: Vec<Chosen<'t>>,
+    unknown: bool,
+    clean: bool,
+}
+
 /// What a witness says of the operator's parameters.
-struct Told {
+struct Told<'t> {
     /// One list of arguments for each way that the candidates take the call.
     arguments: Vec<Vec<Option<Argument>>>,
     /// The types of the inputs that the call leaves out.
@@ -2248,6 +2286,8 @@ struct Told {
     /// How many calls the matcher judged to tell this. They count toward
     /// [`MAX_WRITINGS`].
     probes: usize,
+    /// The admission made to learn the defaults, for a writing that asks it again.
+    selection: Option<Probed<'t>>,
 }
 
 /// GEN-6, GEN-8d: what the witness with the inputs `supplied` says of the
@@ -2262,7 +2302,7 @@ fn told_by_candidate<'t>(
     (given, supplied): (&[Given], &[Option<&Type>]),
     wanted: &Wanted<'_>,
     known: Vec<Option<Argument>>,
-) -> Told {
+) -> Told<'t> {
     let left_out: Vec<_> = (public.parameters.iter().zip(supplied))
         .map(|(parameter, supplied)| supplied.is_none() && parameter.pack.is_none())
         .collect();
@@ -2271,13 +2311,14 @@ fn told_by_candidate<'t>(
         arguments: Vec::new(),
         omitted: Vec::new(),
         probes: 0,
+        selection: None,
     };
     if by_name && left_out.contains(&true) {
         // The matcher knows the types that a default or a `requires` settles.
         let mark = typer.mark();
-        let (selected, _) = typer.admitted(operator, candidates, given, wanted, None);
+        let (selected, unknown) = admit_for_tie(typer, operator, candidates, given, wanted);
         told.probes += 1;
-        typer.take_back(mark, false);
+        let clean = typer.take_back(mark, false);
         for &(module, index, signature) in candidates {
             let chosen = (selected.iter())
                 .find(|chosen| (chosen.module, chosen.declaration) == (module, index));
@@ -2313,6 +2354,11 @@ fn told_by_candidate<'t>(
                 told.arguments.push(arguments);
             }
         }
+        told.selection = Some(Probed {
+            selected,
+            unknown,
+            clean,
+        });
     }
     if told.arguments.is_empty() {
         told.arguments.push(known);
@@ -2388,7 +2434,7 @@ fn parts_of(types: &[Type]) -> Vec<Type> {
 fn witness_writings(
     program: &Program,
     declaration: &Declaration,
-    (public, told): (&Signature, &Told),
+    (public, told): (&Signature, &Told<'_>),
     candidates: &[Candidate<'_>],
 ) -> Vec<Vec<Option<Argument>>> {
     // How many of the lists in `told` leave each parameter to its name.
@@ -3168,6 +3214,8 @@ fn extract_relation_domains(
                 ctx.constant_value(left, None),
                 ctx.constant_value(right, None),
             )
+            // OPS-12: the call matcher asks the candidate that decides these.
+            && !crate::constant::compares_in_scope(ctx.typer.env.program, &left_val.value)
             && let Some(same) = left_val.value.equals(&right_val.value)
             && same != eq
         {

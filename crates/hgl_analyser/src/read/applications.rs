@@ -375,6 +375,17 @@ struct TargetParameters {
 }
 
 impl TargetParameters {
+    /// Where the parameters with nothing in `bound` are declared, but for a
+    /// pack.
+    fn left_open(&self, bound: &[Option<Argument>]) -> Vec<Location> {
+        (self.slots.iter().zip(&self.given.parameters))
+            .filter(|(slot, (_, kind))| {
+                *kind != Kind::Pack && bound.get(**slot).is_some_and(Option::is_none)
+            })
+            .filter_map(|(slot, _)| self.places.get(*slot).copied())
+            .collect()
+    }
+
     /// True where the type `ty` of the value parameter at `slot` mentions
     /// another parameter that has no argument yet: one after it, one whose
     /// argument is in `deferred`, or one with nothing in `bound`. So
@@ -1780,42 +1791,14 @@ impl Reader<'_> {
                     }
                 }
             } else {
-                // A type slot also admits a pack (GEN-10).
-                let position = match want {
-                    Kind::Type | Kind::Pack => Position {
-                        value: position.value,
-                        struct_argument: position.struct_argument,
-                        ..Position::PACK
-                    },
-                    Kind::Value | Kind::Unknown => position,
-                };
-                // A lone name given to a parameter of the target whose
-                // kind nothing has settled says nothing of what the
-                // name is (GEN-13).
-                let unsettled = parameter.is_some() && want == Kind::Unknown;
-                let ty = self.keyed_argument(argument, position, unsettled);
-                // A name that is not known may yet be a constant; one
-                // known to be a type is not: a declared type, or a
-                // generic parameter settled as a type.
-                let is_type = !self.named_type(argument)
-                    || matches!(
-                        ty,
-                        Type::TypeValue | Type::Named { .. } | Type::Expansion { .. }
-                    )
-                    || self.is_type_parameter(&ty);
-                // Where its place is known, the parameter there takes a
-                // value; where the packs before leave several, every
-                // one of them is a value slot (GEN-14).
-                if is_type && let Some((name, _)) = value_slots {
-                    let at = self.diagnostics.len();
-                    let message = format!(
-                        "`{target_name}` takes a value for `{name}`, and `{}` is a type",
-                        self.text(argument)
-                    );
-                    if self.argument_kind(argument, Some(message)) {
-                        tries.misplaced.push(at);
-                    }
-                }
+                let ty = self.read_type_argument(
+                    argument,
+                    want,
+                    position,
+                    parameter.is_some(),
+                    (value_slots.map(|(name, _)| name.as_str()), target_name),
+                    &mut tries.misplaced,
+                );
                 arguments.push(Argument::Type(ty));
             }
             let own_kind =
@@ -1869,17 +1852,64 @@ impl Reader<'_> {
         // every parameter in the same `<...>` list has been read.
         // GEN-3c, GEN-13a: what an `instantiate` leaves out can still be
         // given by the `requires` of its callable, once that is read.
-        let omitted: Vec<_> = (slots.iter().zip(&given.parameters))
-            .filter(|(slot, (_, kind))| {
-                self.has_signature(target)
-                    && *kind != Kind::Pack
-                    && bound.get(**slot).is_some_and(Option::is_none)
-            })
-            .filter_map(|(slot, _)| places.get(*slot).copied())
-            .collect();
+        let omitted = if self.has_signature(target) {
+            parameters.left_open(&bound)
+        } else {
+            Vec::new()
+        };
         let known = (places.as_slice(), omitted.as_slice());
         self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
+    }
+
+    /// Reads one generic type or pack argument and records a kind mismatch
+    /// when every slot it can land in requires a value (GEN-10, GEN-13, GEN-14).
+    fn read_type_argument(
+        &mut self,
+        argument: Use,
+        want: Kind,
+        position: Position,
+        has_parameter: bool,
+        (value_slot, target_name): (Option<&str>, &str),
+        misplaced: &mut Vec<usize>,
+    ) -> Type {
+        // A type slot also admits a pack (GEN-10).
+        let position = match want {
+            Kind::Type | Kind::Pack => Position {
+                value: position.value,
+                struct_argument: position.struct_argument,
+                ..Position::PACK
+            },
+            Kind::Value | Kind::Unknown => position,
+        };
+        // A lone name given to a parameter of the target whose
+        // kind nothing has settled says nothing of what the
+        // name is (GEN-13).
+        let unsettled = has_parameter && want == Kind::Unknown;
+        let ty = self.keyed_argument(argument, position, unsettled);
+        // A name that is not known may yet be a constant; one
+        // known to be a type is not: a declared type, or a
+        // generic parameter settled as a type.
+        let is_type = !self.named_type(argument)
+            || matches!(
+                ty,
+                Type::TypeValue | Type::Named { .. } | Type::Expansion { .. }
+            )
+            || self.is_type_parameter(&ty);
+        // Where its place is known, the parameter there takes a
+        // value; where the packs before leave several, every
+        // one of them is a value slot (GEN-14).
+        if is_type && let Some(name) = value_slot {
+            let at = self.diagnostics.len();
+            let message = format!(
+                "`{target_name}` takes a value for `{name}`, and `{}` is a type",
+                self.text(argument)
+            );
+            if self.argument_kind(argument, Some(message)) {
+                misplaced.push(at);
+            }
+        }
+        ty
     }
 
     /// Gives the reader a sink of its own, which says whether what is read
@@ -2937,54 +2967,12 @@ impl Reader<'_> {
                 Form::Value => default_of(body, parameter)?,
                 Form::Plain | Form::Pack(..) => return None,
             };
-            let expected = types
-                .get(position)
-                .cloned()
-                .flatten()
-                .filter(|ty| !matches!(ty, Type::Parameter { .. }));
-            let read = {
-                let scope = Scope {
-                    program: self.program,
-                    file,
-                    parameter: &|at| types.get(own.iter().position(|own| *own == at)?)?.clone(),
-                    arguments: &[],
-                    type_packs: &[],
-                    present: &[],
-                    constants,
-                };
-                let used = (owner, default);
-                match crate::constant::read(used, expected.as_ref(), &scope) {
-                    // GEN-2d.8, GEN-8c: a default that a value function or an
-                    // `if` computes has one value, as an argument written so has.
-                    Err(Fault::NotConstant) => {
-                        crate::constant::computed(used, expected.as_ref(), &scope).and_then(
-                            |read| crate::constant::fit(read, expected.as_ref(), self.program),
-                        )
-                    }
-                    read => read,
-                }
-            };
-            // What is wrong with a default is reported where it is
-            // written (`signatures`), and says nothing more (ERR-9).
-            let value = match read {
-                Ok(value) if crate::constant::has_deferred_type_query(&value) => waiting(default),
-                Ok(value) => value,
-                Err(Fault::NotConstant) => ConstantValue::Unevaluated,
-                Err(_) => ConstantValue::Unknown,
-            };
-            // One that waits does not hold the parameters it names.
-            let waits = crate::constant::has_deferred_type_query(&value);
-            let written: Vec<_> = (waits.then_some((owner, default)).into_iter())
-                .flat_map(|used| crate::constant::generic_reads(self.program, used))
-                .collect();
-            let dependencies: Vec<_> = own
-                .iter()
-                .enumerate()
-                .filter_map(|(index, at)| {
-                    (value.names_one_of(&[*at]) || written.contains(at)).then_some(index)
-                })
-                .collect();
-            defaults.push((default, value, dependencies));
+            defaults.push(self.read_bare_default(
+                (owner, default, file),
+                (position, &types, &own),
+                constants,
+                at_name,
+            ));
         }
         // GEN-2d, GEN-8: as at a call, a default may name a later
         // parameter. A cycle leaves the dependent slots unresolved.
@@ -3068,6 +3056,70 @@ impl Reader<'_> {
             }
         }
         arguments.into_iter().collect()
+    }
+
+    /// Reads one bare generic value parameter default and collects the earlier
+    /// or later parameter indices it depends on (GEN-2d, GEN-8c).
+    fn read_bare_default(
+        &self,
+        (owner, default, file): (OwnerId, Use, hgl_source::FileId),
+        (position, types, own): (usize, &[Option<Type>], &[Location]),
+        constants: &crate::constant::Constants,
+        at_name: Location,
+    ) -> (Use, ConstantValue, Vec<usize>) {
+        let expected = types
+            .get(position)
+            .cloned()
+            .flatten()
+            .filter(|ty| !matches!(ty, Type::Parameter { .. }));
+        let read = {
+            let scope = Scope {
+                program: self.program,
+                file,
+                parameter: &|at| types.get(own.iter().position(|own| *own == at)?)?.clone(),
+                arguments: &[],
+                type_packs: &[],
+                present: &[],
+                constants,
+            };
+            let used = (owner, default);
+            match crate::constant::read(used, expected.as_ref(), &scope) {
+                // GEN-2d.8, GEN-8c: a default that a value function or an
+                // `if` computes has one value, as an argument written so has.
+                Err(Fault::NotConstant) => {
+                    crate::constant::computed(used, expected.as_ref(), &scope).and_then(|read| {
+                        crate::constant::fit(read, expected.as_ref(), self.program)
+                    })
+                }
+                read => read,
+            }
+        };
+        // What is wrong with a default is reported where it is
+        // written (`signatures`), and says nothing more (ERR-9).
+        let value = match read {
+            Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                let applied_at =
+                    crate::constant_terms::names_generic_parameter(self.program, (owner, default))
+                        .then_some(at_name);
+                waiting_value(self.program, (owner, default), applied_at)
+            }
+            Ok(value) => value,
+            Err(Fault::NotConstant) => ConstantValue::Unevaluated,
+            Err(_) => ConstantValue::Unknown,
+        };
+        // One that waits does not hold the parameters it names.
+        let waits = crate::constant::has_deferred_type_query(&value);
+        let written: Vec<_> = (waits.then_some((owner, default)).into_iter())
+            .flat_map(|used| crate::constant::generic_reads(self.program, used))
+            .collect();
+        let dependencies: Vec<_> = own
+            .iter()
+            .enumerate()
+            .filter_map(|(index, at)| {
+                (value.names_one_of(&[*at]) || written.contains(at)).then_some(index)
+            })
+            .collect();
+        (default, value, dependencies)
     }
 
     /// The type each generic parameter of `target` is declared with, as

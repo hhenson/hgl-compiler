@@ -210,8 +210,8 @@ calls `activate` marks it switched (END-5). Common validity includes
 only inputs every surviving handler requires and every evaluation check
 reads (TIME-4, FN-20). With no handler it is empty. A reference counts
 only under explicit validity (TIME-10). Each check keeps the typed line
-and its inputs. With none it runs at start. Only infallible conversions
-belong to `Input::reads`. The failure watches for #2157, startup filter,
+and its inputs. With none it runs at start. `Input::reads` holds the
+conversions of ERR-15's table, none of which fails. The startup filter,
 loss records, designation and fixed-list observers stay in hgraph.
 
 ## Value functions

@@ -93,8 +93,8 @@ const fn chained_arithmetic<...Ps>(f: const fn(...{Ps}) -> i64, a: Ps[item_key])
 
 const fn arithmetic_via_local<...Ps>(f: const fn(...{Ps}) -> i64, a: Ps[item_key]) -> Ps[item_key]
     requires Ps[item_key] in {i64, f64} {
-    let difference = a - a
-    return difference - a
+    let gone = a - a
+    return gone - a
 }
 
 test reflected_member_arithmetic {

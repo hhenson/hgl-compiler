@@ -554,6 +554,143 @@ fn a_door_covers_a_call_however_it_is_written() {
     }
 }
 
+/// A function that `use` brings in is a use as well where a macro is given its name alone,
+/// beside the one call that the door allows. What only looks like the name is none,
+/// including a discarded macro tag and a local macro sharing the function's name.
+#[test]
+fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
+    let guarded = |extra_defs: &str, given: &str, uses: u64| {
+        let files = cycle_sources(&format!(
+            "use crate::high::top;\n\
+             {extra_defs}\
+             macro_rules! keep {{ ($f:expr => $tag:ident) => {{{{ let _ = $f; }}}}; }}\n\
+             macro_rules! tagged {{ ($tag:ident => $e:expr) => {{{{ let _ = $e; }}}}; }}\n\
+             pub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
+        ));
+        // A second use keeps the two units in a cycle without the door's call.
+        let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", uses)];
+        let table = table_text(UP_LAYERS, &[("low", "high", uses)], &counts);
+        let table = with_door(&table, "up", "top");
+        let report = guard(&files, &table, &Foreign::default());
+        assert_eq!(report.problems, Vec::<String>::new(), "{given}");
+        broken(&report)
+    };
+    for given in [
+        "keep!(top => tag)",
+        "keep!(crate::high::top => tag)",
+        "tagged!(a => top::<i64>)",
+        "tagged!(a => top)",
+        "m!(a => top::<i64>)",
+        "m!(a => top)",
+        "m!(top => tag)",
+        "m!(a => f(top))",
+        "m!(a => top == own)",
+        "m!(a => top != own)",
+        "m!(a => 0..top)",
+    ] {
+        let found = guarded("", given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "tagged!(top => own)",
+        "tagged!(a => own)",
+        "m!(a => own)",
+        "m!(a => own.top)",
+        "m!(a => S { top: own })",
+        "m!(a => let top = own)",
+        "m!(a => $top)",
+        "{ let top = own; m!(a => top) }",
+    ] {
+        assert_eq!(guarded("", other, 1), Vec::<String>::new(), "{other}");
+    }
+    // A local `macro_rules! top` lives in the macro namespace: it does not shadow the
+    // imported function `top`, and invoking `top!(...)` does not count as using the function.
+    let shared_macro = "macro_rules! top { () => { () }; ($e:expr) => { $e }; }\n";
+    for given in [
+        "keep!(top => tag)",
+        "m!(a => top)",
+        "tagged!(a => top!(top))",
+        "m!(a => top!(top))",
+    ] {
+        let found = guarded(shared_macro, given, 2);
+        let refused = has(&found, "is no door's call: 2 upward uses");
+        assert!(refused, "{given}: {found:?}");
+    }
+    for other in [
+        "top!()",
+        "tagged!(tag => top!())",
+        "m!(tag => top!())",
+        "m!(tag => top![])",
+        "m!(tag => top!{})",
+    ] {
+        assert_eq!(
+            guarded(shared_macro, other, 1),
+            Vec::<String>::new(),
+            "{other}"
+        );
+    }
+    // An earlier repetition arm cannot be ruled out by the simple matcher, so the whole
+    // call falls back and counts `top` rather than trusting a later discarding arm.
+    let earlier_rep =
+        "macro_rules! pick { ($($e:expr),+) => {{ $(let _ = $e;)+ }}; ($tag:ident) => { () }; }\n";
+    let found = guarded(earlier_rep, "pick!(top)", 2);
+    assert!(
+        has(&found, "is no door's call: 2 upward uses"),
+        "pick!(top): {found:?}"
+    );
+    // A second `macro_rules!` of the same name in one module shadows the first only
+    // textually after it, so calls before the second definition still scan their arguments.
+    let shadowed_files = cycle_sources(
+        "use crate::high::top;\n\
+         macro_rules! dup { ($e:expr) => {{ let _ = $e; }}; }\n\
+         pub fn up() {\n    dup!(top());\n}\n\
+         macro_rules! dup { ($e:expr) => { () }; }\n",
+    );
+    let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", 1)];
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &counts),
+        "up",
+        "top",
+    );
+    let report = guard(&shadowed_files, &table, &Foreign::default());
+    assert_eq!(report.problems, Vec::<String>::new());
+    assert_eq!(broken(&report), Vec::<String>::new());
+    // Fallback token scanning routes nested `path!` tokens through the macro namespace.
+    let nested_macro = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "pub fn up() { outer!(a => crate::high::helper!()); }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&nested_macro, "low", "high"), 1);
+    // A block-local `macro_rules!` shadows an imported macro in both direct calls and
+    // nested fallback token scans, while a qualified path still reaches the higher layer.
+    let local_macro_shadow = uses(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        (
+            "low.rs",
+            "use crate::high::helper;\n\
+             macro_rules! outer { ($($t:tt)*) => { $($t)* }; }\n\
+             pub fn up() {\n\
+                 macro_rules! helper { () => { () }; }\n\
+                 helper!();\n\
+                 outer!(a => helper!());\n\
+             }\n",
+        ),
+        (
+            "high.rs",
+            "macro_rules! helper { () => { () }; }\npub(crate) use helper;\n",
+        ),
+    ]);
+    assert_eq!(use_count(&local_macro_shadow, "low", "high"), 0);
+}
+
 /// The generic arguments of a call among a macro's tokens are uses of their own.
 #[test]
 fn a_type_given_to_a_generic_call_in_a_macro_is_a_use() {
