@@ -414,6 +414,12 @@ impl<'a> Results<'a> {
         self.diagnostics.remove(index)
     }
 
+    /// The diagnostics sink, for a function outside the read that may add
+    /// reports to it.
+    pub(super) fn report_sink(&mut self) -> &mut Diagnostics {
+        self.diagnostics
+    }
+
     /// [`Diagnostics::name_callee`] for the reports of this read.
     pub(super) fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
         self.diagnostics.name_callee(from, call, callee);

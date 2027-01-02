@@ -78,8 +78,9 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    /// The least that holds what is in either.
-    fn or(self, other: Reach) -> Reach {
+    /// The least that holds what is in either. Not named `or`: the layer guard takes an
+    /// `or` on a value whose type it cannot tell for the one method of that name here.
+    fn nearest(self, other: Reach) -> Reach {
         Reach {
             front: self.front.min(other.front),
             back: self.back.min(other.back),
@@ -129,7 +130,7 @@ impl Choice {
                         // Each asks for a member of its own. One where
                         // either looks is the less that both ask.
                         member: match (way.member, choice.member) {
-                            (Some(one), Some(other)) => Some(one.or(other)),
+                            (Some(one), Some(other)) => Some(one.nearest(other)),
                             (one, other) => one.or(other),
                         },
                     });
@@ -927,7 +928,7 @@ impl Given {
             front: area.front.0,
             back: area.back.0,
         })
-        .reduce(Reach::or)
+        .reduce(Reach::nearest)
     }
 
     /// The places of the struct's pack whose types an expansion puts in

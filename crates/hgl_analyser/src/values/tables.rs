@@ -319,8 +319,8 @@ impl Projected {
     }
 
     /// ERR-9, GEN-7j: makes each type unknown that is written in an arm of
-    /// `owner` that a test of a type selects, and whose size is at fault with
-    /// what `map` gives the generic parameters (TYPE-10, TYPE-11). The reader
+    /// `owner` that a test of a type selects, and whose size is `at_fault` with
+    /// the instance's arguments in place (TYPE-10, TYPE-11). The reader
     /// of the arm tells the fault where the type is written. That a value does
     /// not fit such a type only follows from it, and is not told. The type
     /// itself stays in [`Self::faulty_sizes`].
@@ -328,7 +328,7 @@ impl Projected {
         &mut self,
         program: &Program,
         owner: OwnerId,
-        map: &[(Location, &Argument)],
+        at_fault: impl Fn(&WrittenType) -> bool,
     ) {
         if self.annotations.is_empty() {
             return;
@@ -336,10 +336,7 @@ impl Projected {
         for branch in unjudged_branches(program, owner) {
             let read = |key: TermKey| self.annotations.iter().any(|(at, _)| *at == key);
             let mut faulty = program.types_in_branch(branch, read).types;
-            // The name is for the message alone, which the arm's reader writes.
-            faulty.retain(|(_, written)| {
-                super::sizes::branch_size(program, written, map, "").is_some()
-            });
+            faulty.retain(|(_, written)| at_fault(written));
             for (key, ty) in &mut self.annotations {
                 let key = *key;
                 // Arms nest, and one met before has its type kept already.

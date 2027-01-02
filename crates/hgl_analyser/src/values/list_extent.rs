@@ -175,8 +175,9 @@ impl Extent {
         }
     }
 
-    /// Drops a tail of length `-count`, clamping the size at zero (TYPE-16e).
-    pub(super) fn reduce(&mut self, count: i64) {
+    /// Drops a tail of length `-count`, clamping the size at zero (TYPE-16e). Not named
+    /// `reduce`, which the layer guard would take an iterator's for.
+    pub(super) fn shorten(&mut self, count: i64) {
         let reduce = |size: i64| size.saturating_add(count).max(0);
         let upper = self.upper.map(reduce);
         self.resize(self.size.map(reduce).or(upper.filter(|&upper| upper == 0)));

@@ -1198,7 +1198,7 @@ impl Handler<'_> {
     fn resized(&self, arguments: &[Argument], mut held: Extent) -> Extent {
         if let Some(size) = self.property(arguments, 2) {
             match self.constant(size) {
-                Some(count) if count < 0 => held.reduce(count),
+                Some(count) if count < 0 => held.shorten(count),
                 size => held.resize(size),
             }
         } else if let Some(entries) = self.property(arguments, 0) {

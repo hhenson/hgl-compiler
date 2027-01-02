@@ -45,7 +45,7 @@ impl<'a> Typer<'a> {
             self.env.program,
             (read, name),
             arguments,
-            Some(&mut *self.results.diagnostics),
+            Some(self.results.report_sink()),
             &mut QueryPass::default(),
         );
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
