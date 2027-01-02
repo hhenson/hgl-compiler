@@ -481,15 +481,24 @@ fn a_failed_check_names_the_command_once() {
     assert_eq!(text(&hgl(&["check", &right]).stderr), "");
 }
 
-/// A copy of the program in an empty directory explains a rule.
+/// The program in an empty directory explains a rule.
 /// `scripts/package-release.sh` asks the same of a release's own.
+///
+/// It is a hard link where one can be made. A program that another test starts
+/// while this one writes a copy inherits the open file, and the copy cannot run
+/// ("Text file busy", #5714).
 #[test]
 fn the_program_alone_explains_a_rule() {
     let root = scratch("alone");
     let name = if cfg!(windows) { "hgl.exe" } else { "hgl" };
-    let copy = root.join(name);
-    std::fs::copy(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"), &copy).unwrap();
-    let output = std::process::Command::new(argument(&copy))
+    let alone = root.join(name);
+    let program = hgl_test_paths::path!("CARGO_BIN_EXE_hgl")
+        .canonicalize()
+        .unwrap();
+    if std::fs::hard_link(&program, &alone).is_err() {
+        std::fs::copy(&program, &alone).unwrap();
+    }
+    let output = std::process::Command::new(argument(&alone))
         .args(["explain", "EXPR-5"])
         .current_dir(&root)
         .env_clear()

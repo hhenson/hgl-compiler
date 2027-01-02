@@ -835,6 +835,7 @@ impl<'a> Typer<'a> {
         // instance rereads (#3065).
         let mut requested = found.clone();
         let mut fixed = supplied.clone();
+        let mut callback_generics = Vec::new();
         for argument in given {
             if argument.explicit.is_none()
                 && (argument.by_place
@@ -844,6 +845,26 @@ impl<'a> Typer<'a> {
                 && let Some(index) = argument.key.public_parameter(public)
             {
                 fixed[index] = None;
+                if argument.by_function {
+                    for generic in &public.generics {
+                        if mentions(&public.parameters[index].ty, &[generic.at]) {
+                            callback_generics.push(generic.at);
+                        }
+                    }
+                }
+            }
+        }
+        // TYPE-14, GEN-5: `L?` collapses `L = T` and `L = T?` into the same
+        // nullable type, so a later nullable parameter cannot settle `L` ahead
+        // of a callback parameter that still waits for candidate selection.
+        if !callback_generics.is_empty() {
+            for (index, parameter) in public.parameters.iter().enumerate() {
+                if let Type::Nullable(inner) = &parameter.ty
+                    && let Type::Parameter { at, .. } = inner.as_ref()
+                    && callback_generics.contains(at)
+                {
+                    fixed[index] = None;
+                }
             }
         }
         self.infer_operator_inputs(public, &mut requested, &fixed);

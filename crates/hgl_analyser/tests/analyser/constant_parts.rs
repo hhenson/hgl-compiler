@@ -2378,11 +2378,23 @@ impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .unordered"#;
         found(&source("Settings", "settings", &local)),
         ["30 type/list.size"]
     );
-    // TST-1: the same candidate is visible to the instance made inside.
+    // TST-26: a module function's generic value argument keeps its production
+    // candidates even when called from a test; a test's own function sees the
+    // test's candidate (TST-1).
     let inside = source("Settings", "settings", &local)
         .replace("const fn trigger() -> bool => build_it<settings>()", "")
         .replace("assert true", "assert build_it<settings>()");
-    assert_eq!(found(&inside), [""; 0]);
+    assert_eq!(found(&inside), ["33 type/list.size"]);
+    let own_local = format!(
+        "test local {{\n    {custom}\n    \
+         const fn own_build<const X: Settings>() -> bool {{\n        \
+         let xs = wide<chosen(X)>()\n        \
+         return true\n    }}\n    \
+         assert own_build<settings>()\n}}"
+    );
+    let own_inside = source("Settings", "settings", &own_local)
+        .replace("const fn trigger() -> bool => build_it<settings>()", "");
+    assert_eq!(found(&own_inside), [""; 0]);
     // NUM-5: a nested NaN compares unequal even through the same name.
     let nested = r#"struct Reading { value: f64 }
 struct Sample { reading: Reading }

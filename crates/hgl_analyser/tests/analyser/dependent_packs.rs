@@ -455,8 +455,8 @@ fn a_block_of_an_unsettled_comparison_is_not_told_to_be_a_set() {
     ] {
         let checked = module(&format!(
             r#"
-const fn given<T>(value: T) -> T => value
-const NUMBER: i64 = given<i64>(1)
+const fn given(n: i64) -> i64 => if n <= 0 {{ 1 }} else {{ given(n - 1) }}
+const NUMBER: i64 = given(1000)
 const LEFT: any = NUMBER
 const MAYBE: any? = NUMBER
 const fn sized<const S: set<bool>>() -> i64 => len(S)

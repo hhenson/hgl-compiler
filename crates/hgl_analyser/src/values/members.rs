@@ -1516,6 +1516,7 @@ impl<'a> Typer<'a> {
         };
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
+        let fitted = self.results.diagnostics.len();
         value = self.fit_index_operand(value, &base.ty);
         if !readable {
             return (ExprKind::Unread, Type::Unknown);
@@ -1530,7 +1531,12 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
-            self.tuple_index(&base.ty, &mut value, Some(index), true)
+            self.tuple_index(
+                &base.ty,
+                &mut value,
+                Some(index),
+                self.results.diagnostics.len() == fitted,
+            )
         } else {
             self.check_list_index(&base.ty, &mut value, Some(index));
             index_result(&base.ty, None).cloned().unwrap_or(stated)

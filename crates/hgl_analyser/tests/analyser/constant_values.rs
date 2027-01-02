@@ -672,10 +672,14 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
             }
         });
         let (module, declaration, generics, requirements) = called.expect("a call");
-        // GEN-13, UNIT-13: a named field leaves the call key whole.
+        // GEN-13, UNIT-13, TYPE-3: a named struct constant inside a field
+        // folds to its fields so equal values share one call key.
         if name == "billed" {
             let key = hgl_analyser::instance_set::GenericArg::of(&checked.program, &generics[0]);
-            assert_eq!(key.text().as_deref(), Some("m::Bill(fee: m::FEE)"));
+            assert_eq!(
+                key.text().as_deref(),
+                Some("m::Bill(fee: m::Amount<\"GBP\">(minor: 25))")
+            );
         }
         let (_, instance) = crate::common::instance(
             &checked.program,
@@ -1817,8 +1821,8 @@ fn a_requires_is_told_where_a_passed_on_parameter_is_given() {
         "fn temporal_outer<const Y: f64>(v: f64) -> f64 requires Y == 1.0 => one_only<Y>(v)\n",
         "const fn int_only<const X: i64>(v: i64) -> i64 requires X == 1 => v * X\n",
         "const fn int_outer<const Y: i64>(v: i64) -> i64 requires Y in {1} => int_only<Y>(v)\n",
-        "const fn two<T>(x: T) -> T => x\n",
-        "const C: f64 = two(2.0)\n",
+        "const fn two(n: i64) -> f64 => if n <= 0 { 2.0 } else { two(n - 1) }\n",
+        "const C: f64 = two(1000)\n",
         "struct FBox<const X: f64> { v: i64 }\n",
         "const fn not_two<T>(x: T) -> i64 requires !(T == FBox<2.0>) => 1\n",
         "const fn wrap<const X: f64>(fb: FBox<X>) -> i64 requires X in {1.0, 3.0} => not_two(fb)\n",

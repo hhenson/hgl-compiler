@@ -186,7 +186,7 @@ fn boxed_comparisons_keep_their_operations_key_and_read() {
     }
 
     let checked = module(
-        r#"const fn missing<T>() -> T? => null
+        r#"const fn missing<T>(n: i64 = 70) -> T? => if n == 0 { null } else { missing<T>(n - 1) }
 const I: i64? = missing<i64>()
 const S: str? = missing<str>()
 const A: any? = I

@@ -250,7 +250,8 @@ fn negated_scalar_calls_keep_short_circuit_presence_facts() {
 }
 
 /// ERR-12 and FN-3/6: scalar facts do not protect the wrong binding,
-/// the wrong branch, an earlier read, or a separate temporal argument.
+/// the wrong branch, an earlier read, or a separate temporal operand;
+/// a temporal null test in a plain `||` guards its own binding on the RHS.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
 fn negated_calls_still_require_their_own_presence_fact() {
@@ -259,7 +260,10 @@ fn negated_calls_still_require_their_own_presence_fact() {
         ("const a: i64?", "a != null || !positive(a)"),
         ("const a: i64?", "!positive(a) || a == null"),
         ("const a: i64?, const b: i64?", "a == null || !positive(b)"),
-        ("a: i64?", "a == null || !positive(a)"),
+        (
+            "tick: bool, const a: i64?",
+            "a == null || (tick && !positive(a))",
+        ),
     ] {
         let checked = module(&format!(
             "const fn positive<T>(value: T) -> bool requires T in {{i64}} => value > 0\n\
@@ -273,6 +277,11 @@ fn negated_calls_still_require_their_own_presence_fact() {
             checked.report
         );
     }
+    let checked = module(concat!(
+        "const fn positive<T>(value: T) -> bool requires T in {i64} => value > 0\n",
+        "fn guarded(a: i64?) -> bool => a == null || !positive(a)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// FN-6: a value helper "with temporal arguments in composition is

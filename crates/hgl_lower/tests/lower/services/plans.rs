@@ -231,11 +231,11 @@ fn a_test_with_no_bind_fails() {
     );
 }
 
-/// A module whose `VENUE` is a constant (UNIT-13) that a generic helper
-/// gives, which the constant reader does not follow.
+/// A module whose `VENUE` is a constant (UNIT-13) supplied by a native
+/// provider (NATIVE-7), so the compiler does not work it out.
 const UNREAD: &str = r#"module m
-const fn same<T>(value: T) -> T => value
-const VENUE: str = same("venue.a")
+native const fn unknown_str() -> str
+const VENUE: str = unknown_str()
 subscribe quotes(symbol: str) -> f64
 channel wire(send: i64) -> i64
 fn all(keys: set<str>) -> dict<str, f64> { when { } }
@@ -882,8 +882,8 @@ fn a_skipped_burst_must_resolve_which_queue_limit_applies() {
     let market = with(
         MARKET,
         "export adaptor fix serves ticks, quotes, place {",
-        r#"const fn same<T>(value: T) -> T => value
-const UNKNOWN: str = same("venue.a")
+        r#"native const fn unknown_str() -> str
+const UNKNOWN: str = unknown_str()
 export adaptor fix serves ticks, quotes, place {
     while false {
         let skipped = burst{max_burst: 2}(fix_channel{path: UNKNOWN}(outbound(place.requests, quotes.keys)))
@@ -1443,8 +1443,8 @@ fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
     let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
         format!(
             r#"{header}
-const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 feed numbers<T, const K: i64>() -> T
 fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
@@ -1493,8 +1493,8 @@ fn entry() -> {ty} => numbers<{ty}, {arg}>()
     let channels = |bind: &str, arg: &str| {
         format!(
             r#"module m
-const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 feed heard<const K: i64, const M: i64>() -> i64
 channel wire(send: i64) -> i64
 adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{

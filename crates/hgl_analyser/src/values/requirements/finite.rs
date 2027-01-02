@@ -112,9 +112,18 @@ impl Typer<'_> {
         expected: Option<&Type>,
         place: Option<&str>,
     ) -> ConstantValue {
-        self.resolve_deferred_constant_with(expr_at, written, expected, place, |typer, local| {
-            typer.captured_local_type(local)
-        })
+        self.resolve_deferred_constant_with(
+            expr_at,
+            written,
+            expected,
+            place,
+            (
+                |typer, local| typer.captured_local_type(local),
+                |typer, node, text, place, at| {
+                    typer.report_repeated_argument(node, text, place, at)
+                },
+            ),
+        )
     }
 
     /// TYPE-9, TYPE-14, GEN-7d: a generic input whose admitted shapes are

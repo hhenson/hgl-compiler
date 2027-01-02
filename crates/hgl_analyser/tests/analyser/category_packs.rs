@@ -567,15 +567,20 @@ fn input_known(value: i64) -> i64 => select(fixed<0>, value)
 
 #[test]
 fn a_nonbinding_argument_still_has_to_fit_the_type_its_sibling_supplies() {
-    // GEN-2, GEN-3 and FN-17: y decides T=str, but the non-binding i64
-    // alternative cannot make the original i64 argument a str.
-    rejects(
-        r#"module m
+    // GEN-34.5, GEN-2, GEN-3 and FN-17: the non-binding `i64` alternative
+    // supplies no type by itself, so `y: str` decides `T = str` and `As[x]`
+    // (`i64`) satisfies `i64 in {str, i64}`. Two binding arguments with
+    // conflicting types still reject.
+    let shared = r#"module m
 fn pair<T>(x: T, y: T) -> T => x
 fn select<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], i64} } => 3
-fn invalid(x: i64, y: str) -> i64 => select(pair, x, y)
-"#,
+"#;
+    accepts(&format!(
+        "{shared}fn allowed(x: i64, y: str) -> i64 => select(pair, x, y)\n"
+    ));
+    rejects(
+        &format!("{shared}fn invalid(x: f64, y: str) -> i64 => select(pair, x, y)\n"),
         "type/generic.unresolved",
     );
 }

@@ -2,27 +2,30 @@
 
 use super::emit_with;
 
-/// EXPR-14, EXPR-20, FN-6: both links are eager calls. Only the ordinary
-/// parameter can take a connection. Neither option proves a later read.
+/// EXPR-14, EXPR-20, FN-6, ERR-12: both links are eager calls. Only the
+/// ordinary parameter can take a connection. Neither option proves a later
+/// read, so a structural child (`q.bid`, TIME-9) is emitted eagerly while a
+/// plain `i64?` connection is rejected at compile time (ERR-12).
 #[test]
 fn configured_links_in_graphs_are_calls() {
     let emitted = emit_with(
         &[(
             "m.hgl",
             r#"module m
+struct Quote { bid: i64 }
 impl const fn and_{flip: bool}(lhs: bool, rhs: bool) -> bool =>
     if flip { !(lhs && rhs) } else { lhs && rhs }
 impl const fn and_(lhs: bool, rhs: bool, invert: bool) -> bool =>
     and_{flip: invert}(lhs, rhs)
 const fn positive(n: i64) -> bool => n > 0
-fn by_name(x: i64?) -> bool => and_{flip: true}(x != null, positive(x))
-fn by_link(x: i64?) -> bool => (x != null) &&{flip: true} positive(x)
-fn by_setting(flag: bool, x: i64?) -> bool => flag &&{invert: x != null} positive(x)
-fn grouped(flag: bool, x: i64?) -> bool => ((x != null) &&{flip: true} flag) && positive(x)
-test named { let r = eval by_name(x: [1]) }
-test linked { let r = eval by_link(x: [1]) }
-test setting { let r = eval by_setting(flag: [true], x: [1]) }
-test nested { let r = eval grouped(flag: [true], x: [1]) }
+fn by_name(q: Quote?) -> bool => and_{flip: true}(q != null, positive(q.bid))
+fn by_link(q: Quote?) -> bool => (q != null) &&{flip: true} positive(q.bid)
+fn by_setting(flag: bool, q: Quote?) -> bool => flag &&{invert: q != null} positive(q.bid)
+fn grouped(flag: bool, q: Quote?) -> bool => ((q != null) &&{flip: true} flag) && positive(q.bid)
+test named { let r = eval by_name(q: [Quote(bid: 1)]) }
+test linked { let r = eval by_link(q: [Quote(bid: 1)]) }
+test setting { let r = eval by_setting(flag: [true], q: [Quote(bid: 1)]) }
+test nested { let r = eval grouped(flag: [true], q: [Quote(bid: 1)]) }
 "#,
         )],
         &hgl_hgraph::runtime::provides,

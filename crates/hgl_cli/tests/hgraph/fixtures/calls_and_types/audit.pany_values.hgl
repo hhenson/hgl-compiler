@@ -329,8 +329,9 @@ test generic_box_payloads {
 }
 
 # TYPE-14, ERR-12: lift a call before reading the required box.
-# Generic calls keep these reads deferred until the instance runs.
-const fn deferred_absence<T>() -> T? => null
+# Recursion past the compile-time depth limit keeps these reads deferred until
+# the instance runs.
+const fn deferred_absence<T>(n: i64 = 70) -> T? => if n == 0 { null } else { deferred_absence<T>(n - 1) }
 const ABSENT_NUMBER: i64? = deferred_absence<i64>()
 const ABSENT_TEXT: str? = deferred_absence<str>()
 const LIFTED_I: any? = ABSENT_NUMBER
