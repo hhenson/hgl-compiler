@@ -41,7 +41,7 @@ use super::moves::{Written, computed, moves_of};
 use super::repr::{BYTES, Repr};
 use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
-use crate::composites::{self, Shape};
+use crate::composites::{self, Shape, nullable_keyed};
 use crate::graphs::Piece;
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
@@ -72,7 +72,7 @@ enum Publishes {
     /// A struct, a tuple or a fixed list: what becomes of each part. `late` says that a
     /// `yield` computes which part that is, so that what waits can fail (TYPE-16f).
     Parts { shape: Shape, late: bool },
-    /// A set or a dictionary of scalars, whole or as a change.
+    /// A set, a dictionary or a growing list of scalars, whole or as a change.
     Keyed(Keyed),
     /// A dictionary whose entries have parts, in the same way.
     Entries(Entries),
@@ -116,7 +116,10 @@ impl Publishes {
             Self::Parts { late: true, .. } => {
                 "temp0.publish(temp2.take(temp3)?, temp3)?;".to_owned()
             }
-            Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
+            Self::Keyed(keyed) => {
+                let [whole, change] = keyed.publishes();
+                either(&keyed.made("Edit"), whole, change)
+            }
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),
                 "replace_wholes",
@@ -388,6 +391,12 @@ impl Writer<'_> {
                 result,
                 joined: Some(format!("let temp0 = wiring.parts(temp0);\n    {made}")),
             };
+        }
+        if nullable_keyed(ty).is_some() {
+            self.decline(
+                at,
+                format_args!("the type `{ty}` of the result of a source"),
+            );
         }
         let wire = self.port(ty, at, "result");
         let result = format!("Wire<{wire}>");
@@ -737,17 +746,15 @@ impl Writer<'_> {
                 format!("{LATE}::new({change})")
             }
             Publishes::Keyed(keyed) => {
-                let held = |ty| Box::new(Repr::Scalar(ty));
-                let (form, repr) = match *keyed {
-                    _ if delta => ("Delta", Repr::Delta(*keyed)),
-                    Keyed::Set(member) => ("Whole", Repr::Members(held(member))),
-                    Keyed::Dict(key, of) => ("Whole", Repr::Entries(held(key), held(of))),
+                let (form, repr) = if delta {
+                    ("Delta", Repr::Delta(*keyed))
+                } else {
+                    ("Whole", Repr::whole(*keyed))
                 };
                 let from = self.fitted(value, Some(&repr), DEPTH);
-                let from = if delta {
-                    from
-                } else {
-                    format!("({from}).into_vec()")
+                let from = match keyed.sequence() {
+                    made if !delta && !made.is_empty() => format!("({from}){made}"),
+                    _ => from,
                 };
                 format!("{}::{form}({from})", keyed.made("Edit"))
             }
