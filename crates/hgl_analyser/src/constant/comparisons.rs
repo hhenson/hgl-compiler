@@ -80,13 +80,60 @@ pub(crate) fn unselected(value: &ConstantValue) -> bool {
     })
 }
 
-/// GEN-5, OPS-12: `read` with its comparisons of two scalars worked out by the
-/// candidates that `scope` sees, once the declarations are read.
+/// GEN-5, OPS-12: `read` with its comparisons of two scalars or collections
+/// worked out by the candidates that `scope` sees, once the declarations are
+/// read.
 pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
-    if scope.constants.defer_type_queries || !awaits_selection(&read.value) {
+    if scope.constants.defer_type_queries
+        || scope.constants.defer_comparisons
+        || !awaits_instance(&read.value)
+    {
         return read;
     }
     compared_in(read, scope)
+}
+
+/// UNIT-13, TST-1: settle comparisons in a constant's declaring view before
+/// caching it, and replace any comparison that remains unsettled there with
+/// [`ConstantValue::Unevaluated`] so another view cannot select for it later.
+pub(super) fn settle_in_scope(read: Typed, scope: &Scope) -> Typed {
+    if scope.constants.defer_type_queries
+        || scope.constants.defer_comparisons
+        || scope.program.comparisons.compare.is_none()
+    {
+        return read;
+    }
+    let mut read = compared_in(read, scope);
+    if unsettled_comparison(&read.value, scope.program, scope.constants) {
+        read.value = drop_unsettled(read.value, scope.program, scope.constants);
+    }
+    read
+}
+
+/// Replace unsettled comparisons with [`ConstantValue::Unevaluated`] while
+/// keeping settled sibling entries intact.
+fn drop_unsettled(value: ConstantValue, program: &Program, constants: &Constants) -> ConstantValue {
+    if !unsettled_comparison(&value, program, constants) {
+        return value;
+    }
+    let part = |value| drop_unsettled(value, program, constants);
+    match value {
+        ConstantValue::List(parts) => ConstantValue::List(parts.into_iter().map(part).collect()),
+        ConstantValue::Tuple(parts) => ConstantValue::Tuple(parts.into_iter().map(part).collect()),
+        ConstantValue::Set(parts, written) => {
+            ConstantValue::Set(parts.into_iter().map(part).collect(), written)
+        }
+        ConstantValue::Dict(parts, written) => {
+            ConstantValue::Dict(parts.into_iter().map(part).collect(), written)
+        }
+        ConstantValue::Struct(ty, fields) => {
+            ConstantValue::Struct(ty, fields.into_iter().map(|(k, v)| (k, part(v))).collect())
+        }
+        ConstantValue::Boxed(ty, inner, lifted) => {
+            ConstantValue::Boxed(ty, Box::new(part(*inner)), lifted)
+        }
+        _ => ConstantValue::Unevaluated,
+    }
 }
 
 /// OPS-2, OPS-12, CTRL-10: `read`, a guard, with its comparisons of constructed
@@ -102,7 +149,6 @@ pub(super) fn told_in(read: Typed, scope: &Scope) -> Typed {
     }
     compared_in(read, scope)
 }
-
 /// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
@@ -364,9 +410,12 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => {
-                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
-                    }
+                    false => operator_calls::may_compare(
+                        program,
+                        BinaryOperator::NotEqual,
+                        pair,
+                        Some(view.candidates()),
+                    ),
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

@@ -53,6 +53,11 @@ pub(crate) const READERS: &[Reader] = &[
     },
     Reader {
         program: DRIVER,
+        test: "tests::generated::captures::the_cheat_sheets_unmatched_switch_is_written",
+        inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
+    },
+    Reader {
+        program: DRIVER,
         test: "tests::packs::the_passing_cases_are_written",
         inputs: &["runtime/rust/ci/passing_cases.toml"],
     },
@@ -70,6 +75,17 @@ pub(crate) const READERS: &[Reader] = &[
         program: TARGET,
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
+    },
+    // These two are compiled from the kept text.
+    Reader {
+        program: "hgl_rust_driver-test-printed_once",
+        test: "a_generated_graph_prints_once_and_in_order",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.inc"],
+    },
+    Reader {
+        program: "hgl_rust_driver-test-listed_enums",
+        test: "each_list_has_the_text_of_its_own_enum",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/listed_enums.inc"],
     },
 ];
 
@@ -111,6 +127,9 @@ mod tests {
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
         let passing = "the_passing_cases_are_written";
+        let switch = "the_cheat_sheets_unmatched_switch_is_written";
+        let prints = "the_program_that_prints_once";
+        let enums = "the_program_with_two_enums_of_one_name";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
@@ -127,18 +146,33 @@ mod tests {
                 b"examples/pricing/README.md\0examples/pricing/backtest.hgl\0",
                 &[],
             ),
+            // #5959: the kept programs, their text and the cheat sheet's file.
             (
-                b"crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.hgl\0",
-                &[records, "the_program_that_prints_once"],
+                b"crates/hgl_rust_driver/tests/goldens/listed_enums/right.hgl\0",
+                &[records, enums],
             ),
             (
                 b"crates/hgl_rust_driver/tests/goldens/listed_enums/listed_enums.inc\0",
-                &[records, "the_program_with_two_enums_of_one_name"],
+                &[records, enums, "each_list_has_the_text_of_its_own_enum"],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.hgl\0",
+                &[records, prints],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.inc\0",
+                &[
+                    records,
+                    prints,
+                    "a_generated_graph_prints_once_and_in_order",
+                ],
             ),
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
                 &[records, "the_golden_is_what_is_written_but_for_its_nodes"],
             ),
+            (b"docs/cheat-sheet/unmatched_switch.hgl\0", &[switch]),
+            (b"docs/cheat-sheet/values.hgl\0", &[]),
             (b"crates/hgl_rust_driver/tests/goldens.hgl\0", &[]),
             (b"", &[]),
         ] {

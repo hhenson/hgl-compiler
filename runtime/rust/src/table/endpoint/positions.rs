@@ -14,8 +14,10 @@ use crate::table::WAS_HELD;
 use crate::types::Str;
 use crate::views::{In, News, Out, Time};
 
-/// ERR-1. Growing past the table's slot limit fails cleanly without allocating gaps or
-/// panicking; the specification has no execution code for this limit.
+/// Local diagnostic (ERR-1, uncoded execution failure): growing past the table's slot limit
+/// fails cleanly without allocating gaps or panicking. The specification catalogues no
+/// execution code for this engine limit, so the local failure carries no code and satisfies
+/// no coded expectation.
 fn table_slot_limit(at: Place) -> Fault {
     CapturedError::made(Str::from("the list exceeds the table slot limit"), None).raised_at(at)
 }
@@ -168,13 +170,17 @@ impl<V: Stored> Out<'_, Dict<i64, V>> {
 
 impl<'c, V: Stored> In<'c, Dict<i64, V>> {
     /// The size of a list before the cycle and now. To a graph that started in the cycle
-    /// it was empty (CTRL-2).
+    /// it was empty (CTRL-2), and a nullable list leaving a held null starts from no
+    /// published positions even if gap-only growth left empty slots behind the null
+    /// (TIME-9, TYPE-16e).
     pub(crate) fn sizes(self) -> (i64, i64) {
         let Some(dict) = self.place().map(|place| place.inside()) else {
             return (0, 0);
         };
         let size = dict.length();
-        if self.first_seen() {
+        let left_null =
+            each!(dict, table => table.open == self.now() && table.was_null && !table.null);
+        if self.first_seen() || left_null {
             return (0, size);
         }
         let changes = dict
@@ -227,7 +233,8 @@ mod tests {
         line: 1,
     };
 
-    /// ERR-1, TYPE-16e, TYPE-16f: writing past the table's slot limit fails before
+    /// Local diagnostic (ERR-1, uncoded execution failure), TYPE-16e, TYPE-16f, TIME-7:
+    /// writing past the table's slot limit fails with a local uncoded error before
     /// allocating gap entries or panicking, leaving the list unchanged.
     #[test]
     fn a_write_past_the_table_slot_limit_fails_without_allocating_gaps() {

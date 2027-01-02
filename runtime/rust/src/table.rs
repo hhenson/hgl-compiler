@@ -308,6 +308,9 @@ pub struct Table<K, E = ()> {
     /// TYPE-9. Whether the nullable that this is holds a null. It has no valid entry then
     /// (a nullable list grown with empty slots alone can still hold those empty positions).
     null: bool,
+    /// TYPE-9, TYPE-16e. Whether the nullable held a null before this cycle's first walk,
+    /// so leaving null reports list sizes relative to no published positions.
+    was_null: bool,
 }
 
 registered! {
@@ -315,7 +318,7 @@ registered! {
         Self {
             identity, revision, slots, index, free, free_count, vacated, held, valid, open,
             keys_at, entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
-            null,
+            null, was_null,
         }
     }
 }
@@ -397,6 +400,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             invalidated: false,
             barred: false,
             null: false,
+            was_null: false,
         }
     }
 
@@ -430,6 +434,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             invalidated: self.invalidated,
             barred: self.barred,
             null: self.null,
+            was_null: self.was_null,
         }
     }
 
@@ -449,6 +454,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         if !self.again {
             self.drain(release);
             self.open = now;
+            self.was_null = self.null;
         } else {
             for at in &self.later.touched {
                 record(Field::Touched, at);

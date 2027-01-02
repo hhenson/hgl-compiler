@@ -403,11 +403,11 @@ mod tests {
         let empty = NullEdit::Held(ListEdit::Delta(ListDelta::default()));
         assert_eq!(cycle::<ListRecord<i64>, _>(&mut list, 4, &empty), "");
         assert_eq!(In::new(&list, 4).null(), Some(true));
-        // Shrinking to 0 publishes a valid empty list and drops the null mark.
+        // Shrinking to 0 leaves null for a valid empty list; relative to the last
+        // published null (0 positions), no tail removal or size change is emitted.
         assert_eq!(
             cycle::<ListRecord<i64>, _>(&mut list, 5, &resize(0)),
-            "delta<list<i64>?>(value: delta<list<i64>>(removed: {0,}, size_modified: 0)), \
-             holding []"
+            "delta<list<i64>?>(value: delta<list<i64>>()), holding []"
         );
         assert_eq!(In::new(&list, 5).null(), Some(false));
         // Resizing directly from null to zero also publishes a valid empty list.
@@ -418,6 +418,37 @@ mod tests {
             "delta<list<i64>?>(value: delta<list<i64>>()), holding []"
         );
         assert_eq!(In::new(&zeroed, 2).null(), Some(false));
+        // Leaving null after gap-only growth preserves the full size in the emitted delta
+        // so a relay that only observed null reaches the same length.
+        let mut source = Stamped::never(Dict::<i64, i64>::default());
+        let mut relay = Stamped::never(Dict::<i64, i64>::default());
+        cycle::<ListRecord<i64>, ListEdit<i64>>(&mut source, 1, &NullEdit::Null);
+        cycle::<ListRecord<i64>, ListEdit<i64>>(&mut relay, 1, &NullEdit::Null);
+        assert_eq!(cycle::<ListRecord<i64>, _>(&mut source, 2, &resize(3)), "");
+        assert_eq!(In::new(&source, 2).position_delta(), None);
+        let first = NullEdit::Held(ListEdit::Delta(ListDelta {
+            updated: vec![(0, 7)],
+            ..ListDelta::default()
+        }));
+        assert_eq!(
+            cycle::<ListRecord<i64>, _>(&mut source, 3, &first),
+            "delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 7}, size_modified: 3))"
+        );
+        let emitted = In::new(&source, 3).position_delta().unwrap();
+        assert_eq!(emitted.size_modified, Some(3));
+        let forwarded = NullEdit::Held(ListEdit::Delta(emitted));
+        assert_eq!(
+            cycle::<ListRecord<i64>, _>(&mut relay, 3, &forwarded),
+            "delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 7}, size_modified: 3))"
+        );
+        let (src, dst) = (In::new(&source, 3), In::new(&relay, 3));
+        assert_eq!(src.null(), Some(false));
+        assert_eq!(dst.null(), Some(false));
+        assert_eq!(src.value().unwrap().listed_length(true), Some(3));
+        assert_eq!(dst.value().unwrap().listed_length(true), Some(3));
+        assert_eq!(dst.at_position(0).value(), Some(&7));
+        assert!(!dst.at_position(1).valid());
+        assert!(!dst.at_position(2).valid());
         // Within one evaluation, null followed by gap-only growth still ticks with null.
         let mut same = Stamped::never(Dict::<i64, i64>::default());
         {
