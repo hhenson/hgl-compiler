@@ -1154,8 +1154,22 @@ test beside {
     );
 }
 
-/// OPS-2 (#6002): a `null` in one position of a tuple, list or dictionary does
-/// not erase the declared type of another position.
+/// Checks that comparing `comparison` in a generic argument is rejected with
+/// `generic.argument_constant`.
+fn rejects_constant_argument(declared: &str, comparison: &str) {
+    let text = format!("{declared}const fn c0() -> Truth<true> => flag<({comparison})>()\n");
+    let found = codes(&text);
+    assert!(
+        found
+            .iter()
+            .any(|code| code == "type/generic.argument_constant"),
+        "{text}{found:?}"
+    );
+}
+
+/// OPS-2, EXPR-9, TYPE-10 (#6002): a `null` or `[]` sibling in a tuple, list
+/// or dictionary does not erase the declared type of another position or copy
+/// a fixed size onto `[]`, and empty typed collections keep their element types.
 #[test]
 fn a_null_sibling_preserves_the_declared_type_of_another_position() {
     let declared = "const L: list<str?> = [\"a\"]
@@ -1169,6 +1183,7 @@ impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivale
             ("(L, null) == (R, null)", false),
             ("(L, null) != (R, null)", true),
             ("[(L, null)] == [(R, null)]", false),
+            ("[(L, null), ([], null)] == [(R, null), ([], null)]", false),
             ("{\"k\": (L, null)} == {\"k\": (R, null)}", false),
         ],
     );
@@ -1179,7 +1194,35 @@ impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivale
 const R: list<str?> = [\"b\"]
 impl const fn compare_(lhs: tuple<list<str>, i64?>, rhs: tuple<list<str>, i64?>) -> CmpResult => .equivalent
 ",
-        &[("(L, null) == (R, null)", false)],
+        &[
+            ("(L, null) == (R, null)", false),
+            ("[(L, null), ([], null)] == [(R, null), ([], null)]", false),
+        ],
+    );
+    // TYPE-10, OPS-2: inferring `[]`'s element type from a fixed-size sibling
+    // must not copy the fixed size onto `[]`, in either orientation.
+    holds(
+        "const L: list<str, 1> = [\"a\"]
+impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .equivalent
+",
+        &[
+            ("(L, null) == ([], null)", false),
+            ("([], null) == (L, null)", false),
+        ],
+    );
+    // OPS-2, TYPE-10: empty typed collections still rule out candidates for
+    // incompatible element or entry types.
+    holds(
+        "const E: list<str> = []
+impl const fn compare_(lhs: tuple<list<i64>, i64?>, rhs: tuple<list<i64>, i64?>) -> CmpResult => .less
+",
+        &[("(E, null) == (E, null)", true)],
+    );
+    holds(
+        "const D: dict<str, str> = {:}
+impl const fn compare_(lhs: tuple<dict<str, i64>, i64?>, rhs: tuple<dict<str, i64>, i64?>) -> CmpResult => .less
+",
+        &[("(D, null) == (D, null)", true)],
     );
 }
 
@@ -1193,18 +1236,7 @@ fn an_unselectable_eq_does_not_bypass_the_open_order_check() {
         "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => true\n",
         "impl const fn eq_<T>(lhs: T, rhs: T) -> bool requires T == str => true\n",
     ] {
-        let text = format!(
-            "{GREATER}{extra}const fn c0() -> Truth<true> => flag<((1, []) == (1, []))>()\n"
-        );
-        let checked = case(&text);
-        let codes: Vec<_> = (checked.findings.iter())
-            .map(|found| found.code.as_str())
-            .collect();
-        assert!(
-            codes.contains(&"type/generic.argument_constant"),
-            "{text}{}",
-            checked.report
-        );
+        rejects_constant_argument(&format!("{GREATER}{extra}"), "(1, []) == (1, [])");
     }
 }
 
@@ -1215,18 +1247,7 @@ fn an_inequality_candidate_does_not_block_open_equality() {
     let declared =
         "impl const fn ne_(lhs: tuple<str, i64?>, rhs: tuple<str, i64?>) -> bool => true\n";
     holds(declared, &[("(\"a\", null) == (\"a\", null)", true)]);
-    let text = format!(
-        "{declared}const fn c0() -> Truth<false> => flag<((\"a\", null) != (\"a\", null))>()\n"
-    );
-    let checked = case(&text);
-    let codes: Vec<_> = (checked.findings.iter())
-        .map(|found| found.code.as_str())
-        .collect();
-    assert!(
-        codes.contains(&"type/generic.argument_constant"),
-        "{text}{}",
-        checked.report
-    );
+    rejects_constant_argument(declared, "(\"a\", null) != (\"a\", null)");
 }
 
 /// TYPE-10 (#6002): a fixed-length list candidate of another length cannot take
@@ -1239,17 +1260,9 @@ fn a_fixed_list_of_another_length_does_not_block_an_open_comparison() {
         "const TWO: i64 = 2\nimpl const fn compare_(lhs: list<tuple<str, i64?>, TWO>, rhs: list<tuple<str, i64?>, TWO>) -> CmpResult => .equivalent\n",
     ] {
         holds(declared, &[("[(\"a\", null)] == [(\"a\", null)]", true)]);
-        let text = format!(
-            "{declared}const fn c0() -> Truth<true> => flag<([(\"a\", null), (\"b\", null)] == [(\"a\", null), (\"b\", null)])>()\n"
-        );
-        let checked = case(&text);
-        let codes: Vec<_> = (checked.findings.iter())
-            .map(|found| found.code.as_str())
-            .collect();
-        assert!(
-            codes.contains(&"type/generic.argument_constant"),
-            "{text}{}",
-            checked.report
+        rejects_constant_argument(
+            declared,
+            "[(\"a\", null), (\"b\", null)] == [(\"a\", null), (\"b\", null)]",
         );
     }
 }

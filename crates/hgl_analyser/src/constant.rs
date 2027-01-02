@@ -3780,9 +3780,13 @@ fn operand_types(
 
 /// OPS-2: the type of `read` as far as its parts tell it, recovering known
 /// element or position types from `read.parts` when a sibling `null` or `[]`
-/// left an enclosing collection partly untold.
+/// left an enclosing collection partly untold. A bare `null` is kept as
+/// `Unknown?` so merging it with a non-nullable sibling does not drop `?`.
 fn open_type(read: &Typed) -> Option<Type> {
-    let ty = read.ty.as_ref()?;
+    let Some(ty) = read.ty.as_ref() else {
+        return matches!(read.value, ConstantValue::Null)
+            .then(|| Type::Nullable(Box::new(Type::Unknown)));
+    };
     if !ty.any_part(&Type::is_untold, &|_| false) || read.parts.is_empty() {
         return Some(ty.clone());
     }
@@ -3848,10 +3852,17 @@ fn open_type(read: &Typed) -> Option<Type> {
     }
 }
 
-/// The type positions where `left` and `right` agree, leaving positions that
-/// differ as [`Type::Unknown`].
+/// EXPR-9, OPS-2: the type positions where `left` and `right` agree, keeping a
+/// known sibling type where the other is untold (such as an empty `[]`), and
+/// leaving incompatible positions as [`Type::Unknown`].
 fn common_open_type(left: &Type, right: &Type) -> Type {
     if left == right {
+        return left.clone();
+    }
+    if left.is_untold() {
+        return right.clone();
+    }
+    if right.is_untold() {
         return left.clone();
     }
     match (left, right) {

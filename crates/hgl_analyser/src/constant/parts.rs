@@ -984,12 +984,23 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
-        && !super::may_compare(
-            program,
-            operator,
-            [&left_type, &right_type],
-            Some(candidates),
-        )
+        && !match (left, right) {
+            (ConstantValue::List(_), ConstantValue::List(_)) => {
+                super::operator_calls::may_take_whole(
+                    program,
+                    operator,
+                    [left, right],
+                    [Some(&left_type), Some(&right_type)],
+                    candidates,
+                )
+            }
+            _ => super::may_compare(
+                program,
+                operator,
+                [&left_type, &right_type],
+                Some(candidates),
+            ),
+        }
     {
         // OPS-2: core compares two lists of one element type, whatever their
         // sizes. One type is asked for below, so where a program declares a
@@ -1212,11 +1223,11 @@ fn equal_positions(
         let ty = super::non_null(types?[side]);
         match (ty, index) {
             (Type::Tuple(parts), Some(index)) => parts.get(index),
-            (Type::List { element, .. }, None) => Some(&**element),
+            (Type::List { element, .. }, _) => Some(&**element),
             (Type::Dict { value, .. }, None) => Some(&**value),
             _ => None,
         }
-        .filter(|ty| !ty.is_untold())
+        .filter(|ty| !super::non_null(ty).is_untold())
     };
     let position = |pair: [&V; 2], index: Option<usize>| {
         let pair_types = [child_type(0, index), child_type(1, index)];
@@ -1231,39 +1242,48 @@ fn equal_positions(
                 return Some(super::combined(equality, pair[0], pair[1]));
             }
         }
-        // OPS-2: preserve each position's known declared type when present so a
-        // `null` or `[]` elsewhere cannot replace it with a value-inferred one.
+        // OPS-2, TYPE-10: preserve each position's known declared type when
+        // present so a `null` or `[]` elsewhere cannot replace it with a
+        // value-inferred one. A bare `[]` beside a typed list takes only its
+        // element type, not its fixed size.
         let bare_list =
             |ty: &Type| matches!(ty, Type::List { element, size: None } if element.is_untold());
+        let inferred_list = |other: &Type| match super::non_null(other) {
+            Type::List { element, .. } => Type::List {
+                element: element.clone(),
+                size: None,
+            },
+            _ => other.clone(),
+        };
         let typed_pair = match pair_types {
             [Some(left_ty), Some(right_ty)]
                 if bare_list(right_ty)
-                    && matches!(left_ty, Type::List { .. })
+                    && matches!(super::non_null(left_ty), Type::List { .. })
                     && !left_ty.any_part(&Type::is_untold, &|_| false) =>
             {
-                Some([left_ty, left_ty])
+                Some([left_ty.clone(), inferred_list(left_ty)])
             }
             [Some(left_ty), Some(right_ty)]
                 if bare_list(left_ty)
-                    && matches!(right_ty, Type::List { .. })
+                    && matches!(super::non_null(right_ty), Type::List { .. })
                     && !right_ty.any_part(&Type::is_untold, &|_| false) =>
             {
-                Some([right_ty, right_ty])
+                Some([inferred_list(right_ty), right_ty.clone()])
             }
-            [Some(left_ty), Some(right_ty)] => Some([left_ty, right_ty]),
+            [Some(left_ty), Some(right_ty)] => Some([left_ty.clone(), right_ty.clone()]),
             [Some(ty), None] | [None, Some(ty)]
                 if !ty.any_part(&Type::is_untold, &|_| false)
                     && !matches!(pair[0], V::Null)
                     && !matches!(pair[1], V::Null) =>
             {
-                Some([ty, ty])
+                Some([ty.clone(), ty.clone()])
             }
             _ => None,
         };
         let part = match typed_pair {
             Some([left_ty, right_ty]) => {
-                let left = super::with_type(left_ty.clone(), pair[0].clone(), None);
-                let right = super::with_type(right_ty.clone(), pair[1].clone(), None);
+                let left = super::with_type(left_ty, pair[0].clone(), None);
+                let right = super::with_type(right_ty, pair[1].clone(), None);
                 compare(equality, [&left, &right], program, constants, select)
             }
             None => compare(equality, pair, program, constants, select).or_else(|| {
@@ -1276,19 +1296,7 @@ fn equal_positions(
         matches!(part, V::Bool(_) | V::Entry(..)).then_some(part)
     };
     let equal = match operands {
-        [V::List(left), V::List(right)] => {
-            let mut equal = V::Bool(left.len() == right.len());
-            if left.len() == right.len() {
-                for (left, right) in left.iter().zip(right) {
-                    if let Some(answer) = decided(position([left, right], None)?) {
-                        equal = answer;
-                        break;
-                    }
-                }
-            }
-            equal
-        }
-        [V::Tuple(left), V::Tuple(right)] => {
+        [V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)] => {
             let mut equal = V::Bool(left.len() == right.len());
             if left.len() == right.len() {
                 for (index, (left, right)) in left.iter().zip(right).enumerate() {

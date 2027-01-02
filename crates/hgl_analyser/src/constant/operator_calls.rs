@@ -32,7 +32,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{ConstantValue, NamedKind, Scalar, Type};
+use crate::types::{Constant, ConstantValue, NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -254,16 +254,13 @@ pub(super) fn may_equate_directly(
     operands: [&Type; 2],
     candidates: &Candidates,
 ) -> bool {
-    candidate_takes(
+    let order = compare_operator(program);
+    may_compare_by(
         program,
         BinaryOperator::Equal,
-        false,
+        operands,
         Some(candidates),
-        &|_, _| true,
-        &|side, of, used| {
-            written_type(program, of, used)
-                .is_none_or(|taken| may_take(taken.shape, operands[side]))
-        },
+        &|operator, _| Some(operator) != order,
     )
 }
 
@@ -299,33 +296,24 @@ fn may_compare_by(
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
 ) -> bool {
-    candidate_takes(
-        program,
-        operator,
-        operator != BinaryOperator::Compare,
-        candidates,
-        counts,
-        &|side, of, used| {
-            written_type(program, of, used)
-                .is_none_or(|taken| may_take(taken.shape, operands[side]))
-        },
-    )
+    candidate_takes(program, operator, candidates, counts, &|side, of, used| {
+        written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
+    })
 }
 
 /// Whether one of the `candidates` declared outside core that a plain `a op b`
-/// (`name`, plus `compare_` when `compares`) may call takes the two operands.
-/// With no `candidates`, one of any view counts. `counts` keeps some of them,
-/// each given with the operator it implements. `takes` says it of one operand,
-/// by its side and the type written for it.
+/// may call takes the two operands. With no `candidates`, one of any view
+/// counts. `counts` keeps some of them, each given with the operator it
+/// implements. `takes` says it of one operand, by its side and the type written
+/// for it.
 fn candidate_takes(
     program: &Program,
     name: BinaryOperator,
-    compares: bool,
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
     takes: &TakesOperand<'_>,
 ) -> bool {
-    comparison_operators(program, name, compares).any(|operator| {
+    comparison_operators(program, name, name != BinaryOperator::Compare).any(|operator| {
         let listed = match candidates {
             Some(seen) => seen.of(program, operator),
             None => outside_core(program, operator)[..].into(),
@@ -358,7 +346,6 @@ pub(super) fn may_take_whole(
     candidate_takes(
         program,
         operator,
-        true,
         Some(candidates),
         &|_, _| true,
         &|side, of, used| {
@@ -440,7 +427,7 @@ fn may_hold(
                         let resolved_part = resolved_parts.and_then(|parts| parts.get(at));
                         let part_ty = value_parts
                             .and_then(|parts| parts.get(at))
-                            .filter(|ty| !ty.is_untold());
+                            .filter(|ty| !super::non_null(ty).is_untold());
                         // TYPE-14: a nullable tuple position requires a nullable slot.
                         if matches!(part_ty, Some(Type::Nullable(_)))
                             && !holds(at, resolved_part, &V::Null, None)
@@ -459,12 +446,24 @@ fn may_hold(
                 _ => None,
             };
             let value_element = match value_ty_inner {
-                Some(Type::List { element, .. }) if !element.is_untold() => Some(&**element),
+                Some(Type::List { element, .. }) if !super::non_null(element).is_untold() => {
+                    Some(&**element)
+                }
                 _ => None,
             };
-            // TYPE-10, TYPE-14: `list<T?>` cannot fit `list<T>`.
-            if matches!(value_element, Some(Type::Nullable(_)))
-                && !holds(0, resolved_element, &V::Null, None)
+            // OPS-2, TYPE-10, TYPE-14: check a known element type even for an
+            // empty list (for example `const E: list<str> = []`) and reject
+            // `list<T?>` for `list<T>`.
+            if let Some(element_ty) = value_element
+                && !inputs.first().is_none_or(|input| {
+                    may_hold_type(
+                        program,
+                        of,
+                        (input.value, resolved_element),
+                        element_ty,
+                        !values.is_empty(),
+                    )
+                })
             {
                 return false;
             }
@@ -479,13 +478,35 @@ fn may_hold(
             };
             let (value_key, value_val) = match value_ty_inner {
                 Some(Type::Dict { key, value }) => (
-                    (!key.is_untold()).then_some(&**key),
-                    (!value.is_untold()).then_some(&**value),
+                    (!super::non_null(key).is_untold()).then_some(&**key),
+                    (!super::non_null(value).is_untold()).then_some(&**value),
                 ),
                 _ => (None, None),
             };
-            if matches!(value_val, Some(Type::Nullable(_)))
-                && !holds(1, resolved_value, &V::Null, None)
+            let has_entries = value.entries().next().is_some();
+            if let Some(key_ty) = value_key
+                && !inputs.first().is_none_or(|input| {
+                    may_hold_type(
+                        program,
+                        of,
+                        (input.value, resolved_key),
+                        key_ty,
+                        has_entries,
+                    )
+                })
+            {
+                return false;
+            }
+            if let Some(val_ty) = value_val
+                && !inputs.get(1).is_none_or(|input| {
+                    may_hold_type(
+                        program,
+                        of,
+                        (input.value, resolved_value),
+                        val_ty,
+                        has_entries,
+                    )
+                })
             {
                 return false;
             }
@@ -495,6 +516,118 @@ fn may_hold(
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
         (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
+}
+
+/// OPS-2, TYPE-10, TYPE-14: whether a parameter slot written as `used` (with
+/// optional resolved `Type`) may hold a value of known type `value_ty`, even
+/// when an empty collection has no stored elements to inspect. When `widen_int`
+/// is true, an `i64` element type inferred from integer literals may still fit
+/// an `f64` slot (EXPR-5).
+fn may_hold_type(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    (used, resolved): (Use, Option<&Type>),
+    value_ty: &Type,
+    widen_int: bool,
+) -> bool {
+    use TypeConstructor as Of;
+    if super::non_null(value_ty).is_untold() {
+        return true;
+    }
+    let (_, body) = of;
+    let used = walk::own(body, used);
+    let resolved = resolved.map(|ty| match ty {
+        Type::Atomic(inner) => &**inner,
+        ty => ty,
+    });
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Type(constructor)),
+        inputs,
+    } = body.term(used.term)
+    else {
+        let Some(taken) = written_type(program, of, used) else {
+            return true;
+        };
+        if matches!(value_ty, Type::Nullable(_)) {
+            return false;
+        }
+        if widen_int
+            && taken.shape == Shape::Scalar(Scalar::F64)
+            && *value_ty == Type::Scalar(Scalar::I64)
+        {
+            return true;
+        }
+        return may_take(taken.shape, value_ty);
+    };
+    let holds = |input: usize, resolved: Option<&Type>, ty: &Type| {
+        (inputs.get(input))
+            .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty, widen_int))
+    };
+    let pack = || inputs.iter().any(Input::is_expansion);
+    match constructor {
+        Of::Atomic => holds(0, resolved, value_ty),
+        Of::Nullable => {
+            let inner = match resolved {
+                Some(Type::Nullable(inner)) => Some(&**inner),
+                _ => None,
+            };
+            holds(0, inner, super::non_null(value_ty))
+        }
+        Of::Tuple => match value_ty {
+            Type::Tuple(parts) => {
+                let resolved_parts = match resolved {
+                    Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+                    _ => None,
+                };
+                pack()
+                    || inputs.len() == parts.len()
+                        && parts.iter().enumerate().all(|(at, part)| {
+                            holds(at, resolved_parts.and_then(|p| p.get(at)), part)
+                        })
+            }
+            _ => false,
+        },
+        Of::List => match value_ty {
+            Type::List { element, size } => {
+                if let Some(Constant {
+                    value: ConstantValue::Int(len),
+                    ..
+                }) = size
+                    && let Ok(len) = usize::try_from(*len)
+                    && !list_size_fits(body, inputs, resolved, len)
+                {
+                    return false;
+                }
+                let resolved_element = match resolved {
+                    Some(Type::List { element, .. }) => Some(&**element),
+                    _ => None,
+                };
+                holds(0, resolved_element, &**element)
+            }
+            _ => false,
+        },
+        Of::Dict => match value_ty {
+            Type::Dict { key, value } => {
+                let (resolved_key, resolved_value) = match resolved {
+                    Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                    _ => (None, None),
+                };
+                holds(0, resolved_key, &**key) && holds(1, resolved_value, &**value)
+            }
+            _ => false,
+        },
+        Of::Set => match value_ty {
+            Type::Set(element) => {
+                let resolved_element = match resolved {
+                    Some(Type::Set(element)) => Some(&**element),
+                    _ => None,
+                };
+                holds(0, resolved_element, &**element)
+            }
+            _ => false,
+        },
         _ => true,
     }
 }
