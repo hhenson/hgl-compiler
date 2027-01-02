@@ -57,6 +57,13 @@ pub(crate) const READERS: &[Reader] = &[
     },
     Reader {
         program: DRIVER,
+        test: "tests::generated::captures::an_ended_capture_of_a_chosen_dictionary_is_written",
+        inputs: &[
+            "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl",
+        ],
+    },
+    Reader {
+        program: DRIVER,
         test: "tests::generated::captures::the_cheat_sheets_unmatched_switch_is_written",
         inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
     },
@@ -79,6 +86,11 @@ pub(crate) const READERS: &[Reader] = &[
         program: TARGET,
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
+    },
+    Reader {
+        program: TARGET,
+        test: "tests::composites::a_nullable_struct_can_hold_a_list_and_a_nullable",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/book.hgl"],
     },
     Reader {
         program: CLI_RUST,
@@ -145,6 +157,7 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let book = "a_nullable_struct_can_hold_a_list_and_a_nullable";
         let scalar = "the_golden_is_what_is_written_but_for_its_nodes";
         let continuation_limit = "a_test_is_not_run_past_a_limit_of_the_command";
         let passing = "the_passing_cases_are_written";
@@ -201,6 +214,10 @@ mod tests {
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
                 &[records, scalar],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/book.hgl\0",
+                &[records, book],
             ),
             (b"docs/cheat-sheet/unmatched_switch.hgl\0", &[switch]),
             (b"docs/cheat-sheet/values.hgl\0", &[]),

@@ -57,6 +57,8 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+  So do a comparison, a lifted call and a tuple, a list or a struct that is put together
+  (CTRL-14, `graphs::rebinds`, #5868). Tested in `an_operand_is_read_before_the_next_rebinds_it`.
 - A graph call works out each ordinary argument in the order written, and reads a `var` in
   its turn where another argument is worked out. One that is written before a connection is
   worked out before what wires that: lowering says how many producers come before it
@@ -464,6 +466,7 @@ analyser: done
 
 - A range binds one `i64` in each pass. In composition a bound is any ordinary value fixed when the graph is built, a local or a `const` parameter among them, in a statement and in a loop form (#2605). A live connection cannot supply a bound (`connection.as_constant`).
 - In composition, where both bounds are compile-time constants, the name is a constant in each pass (CTRL-16, #1277).
+- One question decides the kind of a bound, the size of the list and the passes (`Typer::bound_value`, #2944). An operator of the program's own, or a function with a loop, is run on constants as the typed bound selects it (GEN-8c). A bound that needs the offset the run's provider finds is no compile-time constant (LEX-12). Left: an operator of the program's own on a generic value parameter or the name of a pass. Tests: `range_passes`.
 
 lowering: done
 
@@ -481,7 +484,7 @@ parser: done
 
 analyser: partial
 
-- A range bound computed by a direct value call on constants supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
+- A range bound computed by a value call or an operator on constants, whoever declares it, supplies both the fixed count and the constant index of each graph pass (EXPR-16, CTRL-16, #4867).
 - A loop passed to a function or operator with a `list<T, N>` input supplies `N` from its constant pass count. A fixed iterable can forward its generic size. A runtime bound supplies no count. Written lists inside a loop entry or a connected list supply their own counts independently (GEN-2, GEN-5d, #2466, #2087).
 - Types each entry in the iteration scope. A fixed result gets the range's constant length or its fixed iterable's extent, which must agree with the destination after selection.
 - When the iterable is missing, the body tree keeps the entry after the colon in the iterator's scope for name resolution. When the entry is missing, the iterable is read in the enclosing scope, so `[for item in item: ]` has no `item` there.

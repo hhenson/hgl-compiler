@@ -228,6 +228,53 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("broken example"), "{log}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn remaining_batches_select_exact_cases_and_reject_a_missing_case() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let lists = root.join("crates/hgl_cli/tests/hgraph");
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(
+        lists.join("remaining.txt"),
+        "documents::example\nfixtures::full\nordinary\n",
+    )
+    .unwrap();
+    let harness = root.join("harness");
+    script(
+        &harness,
+        r#"test "$5" = --exact
+           test "$#" = 7
+           if [ "$7" = "$EXPECTED" ]; then
+               printf 'test %s ... ok\n' "$7"
+               echo 'test result: ok. 1 passed; 0 failed;'
+           else
+               echo 'test result: ok. 0 passed; 0 failed;'
+           fi"#,
+    );
+    let runner =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../scripts/check-hgraph-sdk.sh");
+    let run = |mode, expected| {
+        Command::new(&runner)
+            .current_dir(root)
+            .env("EXPECTED", expected)
+            .args(["1", "1", mode, "--packed"])
+            .arg(&harness)
+            .output()
+            .unwrap()
+    };
+    for (mode, expected) in [
+        ("--remaining-fixtures", "fixtures::full"),
+        ("--remaining-tests", "ordinary"),
+        ("--remaining-documents", "documents::example"),
+    ] {
+        let output = run(mode, expected);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let output = run("--remaining-tests", "missing");
+    assert!(!output.status.success(), "{output:?}");
+}
+
 /// A stop addressed to the job leader alone must reach the waiting SDK.
 #[cfg(target_os = "linux")]
 #[test]
@@ -567,6 +614,14 @@ impl Steps {
                        beside=" $include/../config.h"
                    fi
                fi
+               if [ "${OPTIONAL-}" ]; then
+                   if [ -f "$include/../config.h" ]; then
+                       cat "$include/../config.h" >> unit.o
+                       beside=" $include/../config.h"
+                   else
+                       echo one >> unit.o
+                   fi
+               fi
                echo "unit.o: unit.cpp $include/sdk.h$beside" > unit.d"#,
         );
         Some(Self { root })
@@ -808,6 +863,68 @@ fn a_step_keeps_no_object_that_read_a_file_outside_the_key() {
                 .contains("not kept for a file outside the searched folders: 1"),
             "{way}: {}",
             second.log
+        );
+    }
+}
+
+/// #6047: an absent `__has_include` target leaves no dependency. Adding that
+/// header outside every searched folder must not take the old object.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_header_that_becomes_available_is_compiled_again() {
+    for (case, header) in [
+        (
+            "direct",
+            "#if __has_include(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "spliced",
+            "#if __has_\\\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "spaced-splice",
+            "#if __has_\\ \ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-splice",
+            "#if __has_??/\ninclude(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "pasted",
+            "#define HAS_INCLUDE __has_ ## include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "digraph-paste",
+            "#define HAS_INCLUDE __has_ %:%: include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+        (
+            "trigraph-paste",
+            "#define HAS_INCLUDE __has_ ??= include\n#if HAS_INCLUDE(\"../config.h\")\n#include \"../config.h\"\n#endif\n",
+        ),
+    ] {
+        let Some(steps) = Steps::new(case) else {
+            return;
+        };
+        let run = |name: &str, config: Option<&str>| {
+            let sdk = steps.root.path().join(name).join("sdk");
+            fs::create_dir_all(&sdk).unwrap();
+            if let Some(config) = config {
+                fs::write(sdk.join("config.h"), config).unwrap();
+            }
+            steps.run(name, "int x;\n", header, "-O0", &[("OPTIONAL", "yes")])
+        };
+        let first = run("first", None);
+        assert_eq!(first.calls, 1, "{case}");
+        assert_eq!(first.object, format!("int x;\n{header}one\n"), "{case}");
+        let second = run("second", Some("two\n"));
+        assert_eq!(second.object, format!("int x;\n{header}two\n"), "{case}");
+        assert_eq!((second.calls, steps.entries().len()), (1, 0), "{case}");
+        assert!(
+            first
+                .log
+                .contains("not kept for an optional header probe: 1"),
+            "{case}: {}",
+            first.log
         );
     }
 }

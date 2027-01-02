@@ -14,7 +14,10 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$jobs
 mode=--gate
 sanitized=false
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) sanitized=true; mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full|--release-runtime) mode=$1; shift ;; esac
+case "${1:-}" in
+    --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full|--release-runtime|--remaining-fixtures|--remaining-tests|--remaining-documents)
+        mode=$1; shift ;;
+esac
 if [[ $mode = --full-parallel && $sanitized = true ]]; then
     echo 'SDK --full-parallel needs a plain build' >&2
     exit 2
@@ -100,9 +103,7 @@ run_logged() {
     [[ $stop -eq 0 ]] || return "$stop"
     worker_log=$log
     : > "$log"
-    (
-        cd "$cwd" && exec "${command[@]}" "$@"
-    ) > "$log" &
+    (cd "$cwd" && exec "${command[@]}" "$@") > "$log" &
     worker=$!
     if [[ $stop -ne 0 ]]; then cancel "$stop"; fi
     wait "$worker" || status=$?
@@ -135,7 +136,20 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --release-runtime ]]; then
+if [[ $mode = --remaining-* ]]; then
+    remaining=${gate%/*}/remaining.txt
+    [[ -s $remaining ]] || { echo 'missing or empty SDK remaining list' >&2; exit 1; }
+    case "$mode" in
+        --remaining-fixtures) awk '/^fixtures::/' "$remaining" ;;
+        --remaining-documents) awk '/^documents::/' "$remaining" ;;
+        --remaining-tests) awk '!/^(documents|fixtures)::/' "$remaining" ;;
+    esac > "$results/expected"
+    [[ -s $results/expected ]] || { echo "no SDK cases for $mode" >&2; exit 1; }
+    LC_ALL=C sort -cu "$results/expected"
+    names=()
+    while IFS= read -r name; do names+=("$name"); done < "$results/expected"
+    check_run "$results/log" "$cases" --exact -- "${names[@]}"
+elif [[ $mode = --release-runtime ]]; then
     printf '%s\n' "$release_runtime" > "$results/expected"
     check_run "$results/log" 1 --exact -- "$release_runtime"
 elif [[ $mode = --case ]]; then

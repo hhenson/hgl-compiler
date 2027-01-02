@@ -88,6 +88,8 @@ mod graph_wiring;
 mod indexed_writes;
 #[path = "emit/input.rs"]
 mod input;
+#[path = "emit/key_parts.rs"]
+mod key_parts;
 #[path = "emit/keyed_fields.rs"]
 mod keyed_fields;
 #[path = "emit/left_out_inputs.rs"]

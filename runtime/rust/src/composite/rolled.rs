@@ -86,8 +86,8 @@ impl<W: Rolling> Placed for Rolled<W> {
         self.0.take_leaf(at.window(), part)
     }
 
-    fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
-        Stamped::<W>::leaves(at.window(), show);
+    fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
+        Stamped::<W>::leaves(at.window(), nth, show);
     }
 
     fn wires(next: &mut PartWires) -> Wire<W> {
@@ -211,12 +211,8 @@ impl<W: Rolling> EntryParts for Rolled<W> {
         part.map_or_else(In::absent, |part| entry.part(&part.0))
     }
 
-    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
-        if *nth == 0 {
-            return Some(&self.0);
-        }
-        *nth -= 1;
-        None
+    fn leaf(&self, nth: u32) -> Option<&dyn Any> {
+        (nth == 0).then_some(&self.0)
     }
 
     fn select<K: Key, P: EntryParts>(
@@ -273,6 +269,31 @@ mod tests {
     type Counted = Recent<CountWindow<i64, 3, 2>>;
     type Timed = Recent<TimeWindow<i64, 2, 0>>;
     type Change = <Counted as EntryParts>::Change;
+
+    /// TYPE-5, TYPE-11. A window occupies one leaf beside the scalar depth.
+    #[test]
+    fn indexed_window_and_depth() {
+        use crate::memory::{Layout, Node};
+
+        let mut layout = Layout::new(crate::Settings::default());
+        let at = layout.place::<Node<InPlace<Counted>, ()>>().link();
+        let mut offsets = Vec::new();
+        InPlace::parts(at, None, &mut |offset, _| offsets.push(offset));
+        assert_eq!(offsets.len(), 2);
+        let mut selected = Vec::new();
+        for nth in [1, 0] {
+            InPlace::parts(at, Some(nth), &mut |offset, _| selected.push(offset));
+        }
+        assert_eq!(selected, [offsets[1], offsets[0]]);
+        let entry = Counted::never();
+        assert!(
+            entry
+                .leaf(0)
+                .unwrap()
+                .is::<Stamped<CountWindow<i64, 3, 2>>>()
+        );
+        assert!(entry.leaf(1).unwrap().is::<Leaf<i64>>());
+    }
 
     fn change(price: Moved<i64>, depth: Moved<i64>) -> Change {
         let rest = Both {

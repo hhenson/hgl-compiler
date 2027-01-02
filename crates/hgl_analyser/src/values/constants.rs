@@ -498,33 +498,135 @@ impl<'a> Typer<'a> {
         Some(self.substitute_given(value, node))
     }
 
-    /// GEN-13: normalize a named struct once its generic slot and field
-    /// layout are available, even if the declaration reader lacked them.
-    pub(super) fn normalize_struct_argument(
+    /// EXPR-9: emit each duplicate member or key revealed by folding struct
+    /// constants, skipping any already reported at the same places.
+    pub(super) fn emit_struct_repeats(&mut self, repeats: &[crate::constant::Repeated]) {
+        for repeated in repeats {
+            if !repeated.reported_in(self.results.diagnostics.as_slice(), repeated.again()) {
+                self.results.diagnostics.emit(repeated.report_direct());
+            }
+        }
+    }
+
+    /// GEN-13, EXPR-9: folds struct constants inside `value` for a slot of type
+    /// `expected`, returning the normalized value and any EXPR-9 repeats
+    /// revealed by folding. Diagnostic emission belongs to the caller.
+    pub(super) fn fold_struct_argument(
         &self,
         node: Written<'_>,
         value: ConstantValue,
         expected: Option<&Type>,
-    ) -> ConstantValue {
-        let (ConstantValue::Named { .. }, Some(expected)) = (&value, expected) else {
-            return value;
+    ) -> (ConstantValue, Vec<crate::constant::Repeated>) {
+        let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
+            return (value, Vec::new());
         };
-        self.value_scope(node, |_, scope| {
-            crate::constant::struct_argument(&value, expected, scope.program, scope.constants)
-        })
-        .unwrap_or(value)
+        let folded = self.value_scope(node, |_, scope| {
+            crate::constant::fold_struct_argument(&value, expected, scope.program, scope.constants)
+        });
+        let normalized = if !folded.repeats.is_empty() {
+            ConstantValue::Unknown
+        } else {
+            folded.value.unwrap_or(value)
+        };
+        (normalized, folded.repeats)
     }
 
-    /// UNIT-13: a struct constant that a parameter takes by default is the
-    /// argument that the same constant written out is.
+    /// [`Self::fold_struct_argument`], also emitting any EXPR-9 duplicates
+    /// revealed by folding.
+    pub(super) fn normalize_struct_argument(
+        &mut self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        let (normalized, repeats) = self.fold_struct_argument(node, value, expected);
+        self.emit_struct_repeats(&repeats);
+        normalized
+    }
+
+    /// UNIT-13, EXPR-9: a struct constant that a parameter takes by default is
+    /// the argument that the same constant written out is. Returns any repeated
+    /// member or key revealed by folding for the caller to report.
     pub(super) fn normalize_default(
         &self,
         default: &SourceUse,
         constant: &mut Constant,
         expected: &Type,
-    ) {
+    ) -> Vec<crate::constant::Repeated> {
         let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
-        constant.value = self.normalize_struct_argument(default.view(), value, Some(expected));
+        let (normalized, repeats) =
+            self.fold_struct_argument(default.view(), value, Some(expected));
+        constant.value = normalized;
+        repeats
+    }
+
+    /// [`Program::normalize_keys_with_repeats`], emitting any EXPR-9 duplicates
+    /// revealed when specialization resolves a dependent struct slot.
+    pub(super) fn normalize_keys_reporting(&mut self, ty: Type) -> Type {
+        let mut repeats = Vec::new();
+        let ty = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty, &mut repeats);
+        self.emit_struct_repeats(&repeats);
+        ty
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed by
+    /// folding struct constants inside `ty` once its dependent slots are known.
+    pub(super) fn report_type_struct_repeats(&mut self, ty: &Type) {
+        if self.env.program.struct_constants.is_none()
+            || !ty.any_part(&|_| false, &|constant| {
+                crate::constant::holds_name(&constant.value)
+            })
+        {
+            return;
+        }
+        let mut repeats = Vec::new();
+        let _ = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty.clone(), &mut repeats);
+        self.emit_struct_repeats(&repeats);
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed
+    /// when a struct application supplies concrete types to a dependent value
+    /// slot, directly or inside the struct's own dependent fields.
+    pub(super) fn check_struct_argument_repeats(
+        &mut self,
+        struct_: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+    ) {
+        if self.env.program.struct_constants.is_none() || arguments.is_empty() {
+            return;
+        }
+        let mut repeats = Vec::new();
+        self.env
+            .program
+            .application_struct_repeats(struct_, arguments, widths, &mut repeats);
+        if let Some(Detail::Struct(read)) =
+            self.env.program.modules[struct_.0].details.get(struct_.1)
+        {
+            for member in &read.members {
+                if names_parameter(&member.ty)
+                    && member.ty.any_part(&|_| false, &|constant| {
+                        crate::constant::holds_name(&constant.value)
+                    })
+                    && let Some(placed) = self
+                        .env
+                        .program
+                        .checked_struct_type_in(read, arguments, widths, &member.ty)
+                {
+                    let _ = self
+                        .env
+                        .program
+                        .normalize_keys_with_repeats(placed, &mut repeats);
+                }
+            }
+        }
+        self.emit_struct_repeats(&repeats);
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
@@ -931,6 +1033,31 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
+    /// GEN-8, GEN-13a: what `node` comes to as a value of `expected`, a type
+    /// that an open `_` can leave unknown in part: the rest of it is checked.
+    /// The value functions that it calls are evaluated (UNIT-13).
+    pub(super) fn read_in_open_type(
+        &self,
+        node: Written<'_>,
+        expected: &Type,
+    ) -> Result<ConstantValue, Fault> {
+        let fitted = |read| crate::constant::fit(read, Some(expected), self.env.program);
+        match self.typed_value(node, Some(expected)).and_then(fitted) {
+            Err(Fault::NotConstant) => self.computed_value(node, Some(expected)).and_then(fitted),
+            read => read,
+        }
+    }
+
+    /// The type of the constant `node` with no type expected of it, where it
+    /// says one: `null` does not.
+    pub(super) fn own_constant_type(&self, node: Written<'_>) -> Option<Type> {
+        let read = match self.typed_value(node, None) {
+            Err(Fault::NotConstant) => self.computed_value(node, None),
+            read => read,
+        };
+        read.ok()?.ty().cloned()
+    }
+
     /// [`Self::checked_value`] of a place that takes a T and no null: a
     /// constant of a `T?` is read there as the T it holds, and one that
     /// holds none comes to [`ConstantValue::Null`], for which that read
@@ -1054,16 +1181,100 @@ impl<'a> Typer<'a> {
     pub(super) fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
         let domain = ungrouped(domain.clone());
         let bound = |slot| self.range_bound(&domain, slot);
-        let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
-        match (&lower, &upper) {
+        self.passes_between(&bound(Operand::Lower)?, &bound(Operand::Upper)?)
+    }
+
+    /// The passes of a range from `lower` up to `upper`.
+    fn passes_between(&self, lower: &ConstantValue, upper: &ConstantValue) -> Option<RangePasses> {
+        match (lower, upper) {
             (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
                 Some(RangePasses::Known(*lower..(*upper).max(*lower)))
             }
-            _ if self.left_to_instances(&lower) || self.left_to_instances(&upper) => {
+            _ if self.left_to_instances(lower) || self.left_to_instances(upper) => {
                 Some(RangePasses::InInstance)
             }
             _ => None,
         }
+    }
+
+    /// EXPR-16, GEN-8c: the value of the bound `slot` of the range `domain`,
+    /// which was read as `read`. Sizing, unrolling and the kind of the range
+    /// all ask here.
+    ///
+    /// The constant reader has the value where core has the operators. Any
+    /// other operator or function is run as the typed bound selects it: GEN-8c
+    /// admits one whoever declares it.
+    pub(super) fn bound_value(
+        &self,
+        domain: &SourceUse,
+        slot: Operand,
+        read: &Expr,
+    ) -> Option<ConstantValue> {
+        let folded = if self.answered_by_core(read) {
+            self.range_bound(domain, slot)
+                .filter(crate::constant::worked_out)
+        } else {
+            None
+        };
+        folded.or_else(|| {
+            let node = domain.operand(slot)?;
+            self.names_constants(node.view())
+                .then(|| self.evaluated_bound(read))?
+        })
+    }
+
+    /// Whether `written` names no local and no `const` parameter. The name of
+    /// a pass over a constant range is itself a constant (CTRL-16). An instance
+    /// can hold a `const` parameter's value in place of its name, so the names
+    /// are those written.
+    pub(super) fn names_constants(&self, written: Written<'_>) -> bool {
+        walk::references(written.body(), written.used)
+            .filter_map(|name| self.local_use(written.to(name)))
+            .all(|local| self.flow.unrolled_range_bindings().contains(&local))
+    }
+
+    /// The value of a bound that the constant reader does not work out, run
+    /// with the bodies its calls select. What an instance or a pass gives a
+    /// name is no part of where it is written, so only a value read outside
+    /// both is kept for the next question.
+    fn evaluated_bound(&self, read: &Expr) -> Option<ConstantValue> {
+        let program = self.env.program;
+        let evaluate = program.comparisons.evaluate?;
+        let mut called = false;
+        read.walk(&mut |part| {
+            called |= matches!(
+                part.kind,
+                ExprKind::Call { .. } | ExprKind::Construct { .. }
+            );
+        });
+        if !called {
+            return None;
+        }
+        if self.env.instance().is_empty() && self.flow.range_counts().is_empty() {
+            let at = (read.at, self.env.test_candidates);
+            program
+                .comparisons
+                .evaluate_once(at, || evaluate(program, read))
+        } else {
+            evaluate(program, read)
+        }
+    }
+
+    /// [`Typer::range_bounds`] of `domain`, read as `sequence`, with the
+    /// bounds that the program's own code gives too.
+    pub(super) fn passes_over(&self, domain: &SourceUse, sequence: &Expr) -> Option<RangePasses> {
+        if self.bounds_answered_by_core(sequence)
+            && let Some(passes) = self.range_bounds(domain)
+        {
+            return Some(passes);
+        }
+        let ExprKind::Range { lower, upper } = &sequence.kind else {
+            return None;
+        };
+        let domain = ungrouped(domain.clone());
+        let lower = self.bound_value(&domain, Operand::Lower, lower)?;
+        let upper = self.bound_value(&domain, Operand::Upper, upper)?;
+        self.passes_between(&lower, &upper)
     }
 
     /// True where `value` names a generic argument or a loop's name

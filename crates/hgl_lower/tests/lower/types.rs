@@ -1,11 +1,12 @@
 //! Canonical identity and the fields and whole-read requirements of types.
 
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{Argument, Scalar, Type};
 
 use hgl_lower::canonical::{canonical, canonical_argument};
 use hgl_lower::types::{
-    ancestors, empty_struct, fields_of, holds_atomic, holds_itself, holds_window, inherited,
-    inherits, parent_structs, property_type, read_whole_all_valid, recursive_struct, structs_in,
+    KeyBy, ancestors, empty_struct, fields_of, has_key_parts, holds_atomic, holds_itself,
+    holds_window, inherited, inherits, key_by, parent_structs, plain_arguments, property_type,
+    read_whole_all_valid, recursive_struct, structs_in,
 };
 
 use super::{declaration, program, signature};
@@ -288,4 +289,81 @@ fn read(w: Box<rolling_window<i64, 3>>, a: Box<atomic<list<i64>>>, l: Box<list<i
         let fields = fields_of(&program, &boxed.ty).unwrap();
         assert_eq!(property_type(&program, &fields[0].1), expected.ty);
     }
+}
+
+/// TYPE-25.1,2,9,10: a key's parts as positions of fields, a parent's first,
+/// whatever order they are written in. A collection in a key goes by its own.
+#[test]
+fn a_key_goes_by_the_places_of_its_parts() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Asset { id: str }
+struct Bond : Asset { rate: f64
+    kind: i64 }
+struct Leg { size: i64
+    what: Bond? }
+const fn read(a: set<Bond with key {.kind, type, .id}>, b: set<Leg with key {.what.kind}>,
+        c: set<tuple<str, Bond? with key {.id}>>, d: set<dict<str, list<Bond with key {.id}>>>,
+        e: set<set<Bond with key {.id}>>, f: set<str>) {}
+"#,
+    )]);
+    let read = signature(&program, "m", "read");
+    let by = |index: usize| {
+        let Type::Set(element) = &read.parameters[index].ty else {
+            panic!("a set");
+        };
+        (has_key_parts(element), key_by(&program, element).unwrap())
+    };
+    let parts = |actual, paths: &[&[usize]]| KeyBy::Parts {
+        actual,
+        paths: paths.iter().map(|path| path.to_vec()).collect(),
+    };
+    let inside = |by| KeyBy::Inside(Box::new(by));
+    assert_eq!(by(0), (true, parts(true, &[&[0], &[2]])));
+    assert_eq!(by(1), (true, parts(false, &[&[1, 2]])));
+    assert_eq!(
+        by(2),
+        (
+            true,
+            KeyBy::Positions(vec![KeyBy::Whole, inside(parts(false, &[&[0]]))])
+        )
+    );
+    assert_eq!(
+        by(3),
+        (
+            true,
+            KeyBy::Entries(Box::new(inside(parts(false, &[&[0]]))))
+        )
+    );
+    assert_eq!(by(4), (false, KeyBy::Whole));
+    assert_eq!(by(5), (false, KeyBy::Whole));
+}
+
+/// TYPE-25.7: a type parameter has a key's parts where it stands in a key of
+/// the function, and is the plain struct in any other.
+#[test]
+fn an_argument_is_plain_where_its_parameter_is_no_key() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str
+    rate: f64 }
+const fn given(held: set<Bond with key {.id}>) {}
+const fn kept<T>(held: set<T>, item: T) {}
+const fn listed<T>(items: list<T>, item: T) {}
+const fn paired<K, V>(book: dict<tuple<str, K>, V>, value: V) {}
+"#,
+    )]);
+    let Type::Set(keyed) = &signature(&program, "m", "given").parameters[0].ty else {
+        panic!("a set");
+    };
+    let plain = keyed.without_key_parts();
+    let given = Argument::Type((**keyed).clone());
+    let types = |name: &str, count: usize| {
+        plain_arguments(signature(&program, "m", name), &vec![given.clone(); count])
+    };
+    assert_eq!(types("kept", 1), std::slice::from_ref(&given));
+    assert_eq!(types("listed", 1), [Argument::Type(plain.clone())]);
+    assert_eq!(types("paired", 2), [given.clone(), Argument::Type(plain)]);
 }

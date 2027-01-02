@@ -7,8 +7,9 @@ use std::fs;
 use crate::Result;
 
 const PRODUCER: &str = "test-programs";
-// A single change runs only its own tests (owner, 1 January 2027). Put `check-lists`,
-// `check-lists-pins` and `check-analyser-layers` back once main passes them.
+// The steps of a single change, for when `OCCASION` runs them again: only its own tests
+// (owner, 1 January 2027). Put `check-lists`, `check-lists-pins` and
+// `check-analyser-layers` back once main passes them.
 const CHECKS: &[&str] = &[
     "test-changed",
     "check-examples-layout",
@@ -16,8 +17,9 @@ const CHECKS: &[&str] = &[
     "run-changed-fixtures",
     "macos-run-changed-fixtures",
 ];
-/// The lander names each merge of a landing group like this. The members' own builds ran their
-/// tests, so the group's build and tests stop here (owner, 31 December 2026).
+/// The lander names each merge of a landing group like this. During the pause a member's
+/// build only compiles, and the group's tests run on landed main, so its build and tests
+/// stop here (owner, 2 January 2027).
 pub(crate) const GROUP: &str = "git log -1 --format=%s | grep -q '^Batch: merge #'";
 /// When the generated steps run. Single changes only compile too until the open changes are in
 /// (owner, 2 January 2027); `pull-request` here brings their own tests back.
@@ -199,7 +201,9 @@ fn variants(input: &str, names: &[&str]) -> Result<String> {
             } else if line == "set -eu" {
                 group_pack()
             } else if line.starts_with("needs = ") {
+                // `source-checks` has no copy for pull requests; every test-pack producer shares it.
                 line.replace("step:", "step:pr-")
+                    .replace("step:pr-source-checks", "step:source-checks")
             } else {
                 pull_request(line)
             })
@@ -277,6 +281,12 @@ pub(crate) fn check(build: &str, tests: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6055: a group's tests run on landed main, and its build says so.
+    #[test]
+    fn a_landing_group_defers_the_full_tests_to_landed_main() {
+        assert!(group_pack().contains("A landing group runs no tests: they run on landed main."));
+    }
 
     #[test]
     fn an_engine_test_is_named_in_the_recipe_alone() -> Result<()> {

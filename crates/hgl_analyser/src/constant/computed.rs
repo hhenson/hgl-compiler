@@ -37,6 +37,7 @@ use crate::body::terms::{
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::{Form, default_of, generic_forms};
+pub(super) use crate::constant_values::{copied_parts, failing, is_failure, sure_parts};
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
 use crate::substitution::{stored_type_weight, substitute_within};
@@ -231,54 +232,6 @@ pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scop
         Calls::spend(&calls.spent.copied, stored_type_weight(&ty, given), COPIED).ok()?;
     }
     Some(substitute_within(&ty, given))
-}
-
-/// The payloads copied with a constant, including the outer value.
-/// The iterator keeps the pending children between calls to `next`.
-pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
-    parts_of(value, false)
-}
-
-/// The [`copied_parts`] that every instance evaluates: not the right side of
-/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
-/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
-pub(super) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
-    parts_of(value, true)
-}
-
-fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
-    let mut waiting = vec![value];
-    std::iter::from_fn(move || {
-        let value = waiting.pop()?;
-        match value {
-            ConstantValue::Unary(_, of)
-            | ConstantValue::Boxed(_, of, _)
-            | ConstantValue::BoxRead(_, of)
-            | ConstantValue::Compared(of, _)
-            | ConstantValue::Field(of, _, _)
-            | ConstantValue::Octets { read: of, .. }
-            | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
-            ConstantValue::Binary(operator, left, _)
-                if sure && super::skipping(*operator).is_some() && symbolic(left) =>
-            {
-                waiting.push(left)
-            }
-            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
-            ConstantValue::Binary(_, left, right)
-            | ConstantValue::Entry(left, right, _)
-            | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
-            ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
-            ConstantValue::Struct(_, fields) => {
-                waiting.extend(fields.iter().map(|(_, value)| value))
-            }
-            ConstantValue::List(values)
-            | ConstantValue::Tuple(values)
-            | ConstantValue::Set(values, _)
-            | ConstantValue::Dict(values, _) => waiting.extend(values),
-            _ => {}
-        }
-        Some(value)
-    })
 }
 
 /// What the constant expression `used` comes to, as [`super::typed`] reads
@@ -1269,22 +1222,6 @@ fn after(
         End::Done(value) => End::Done(owing(owed, value, scope)?),
         End::Fails => End::Fails,
     })
-}
-
-/// What fails where it is evaluated, as an entry of an empty list does, and
-/// only there (`parts::read_out`).
-pub(super) fn failing() -> ConstantValue {
-    ConstantValue::Entry(
-        Box::new(ConstantValue::List(Vec::new())),
-        Box::new(ConstantValue::Int(0)),
-        Default::default(),
-    )
-}
-
-/// The failure kept by [`failing`] has no value for any instance.
-pub(super) fn is_failure(value: &ConstantValue) -> bool {
-    matches!(value, ConstantValue::Entry(of, _, _)
-        if matches!(&**of, ConstantValue::List(items) if items.is_empty()))
 }
 
 /// What a statement that ends so owes, its own value dropped: `true`, or an
