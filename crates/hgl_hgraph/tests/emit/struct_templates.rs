@@ -259,7 +259,6 @@ test concrete {
         concat!(
             "module m\n",
             "struct Two<...Ts, ...Us> { cells: tuple<...Ts> }\n",
-            "struct Pick<const key: i64, ...Ts> { value: Ts[key] }\n",
             "struct Token<const K: Type> { n: i64 }\n",
             "const fn empty<T>() -> list<T> => []\n",
             "struct Queried<T, ...Ts> {\n",
@@ -283,13 +282,84 @@ test concrete {
         refused.reported,
         [
             format!("m.hgl:2:8 {kind}"),
-            format!("m.hgl:3:8 {kind}"),
-            format!("m.hgl:6:8 {kind}"),
+            format!("m.hgl:5:8 {kind}"),
             // `Split`, whose pack can give `Ended` its `T`.
-            "m.hgl:12:35 the hgraph target does not write the type `_` yet".to_string(),
-            format!("m.hgl:15:8 {kind}"),
+            "m.hgl:11:35 the hgraph target does not write the type `_` yet".to_string(),
+            format!("m.hgl:14:8 {kind}"),
         ]
     );
+}
+
+/// GEN-10, GEN-17, TYPE-9, TYPE-14 (#5956, #5988, #6026): a struct with a
+/// generic value beside a type pack indexes the pack by that value and
+/// forwards the pack to another struct, with a nominal bundle schema. `Given`
+/// omits on bare `null`, while `Own` holds a nullable struct with an atomic
+/// list field and takes `[null]`.
+#[test]
+fn a_value_and_pack_struct_supports_omission_and_nullable_atomic_list() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Nth<const k: i64, ...Us> { value: Us[k] }\n",
+                "struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }\n",
+                "struct Own<T> { held: Led<0, T> }\n",
+                "struct Given<T> { held: Led<1, T> }\n",
+                "fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }\n",
+                "fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }\n",
+                "test own_null {\n",
+                "    assert eval own_is_null(xs: [null]) == [true]\n",
+                "}\n",
+                "test given_omitted {\n",
+                "    assert eval given_arrives(xs: null) == []\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let types = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .expect("types header")
+        .text;
+    for expected in [
+        "::hglrt::member_t<k_p_, Us_p_...> value_hgl;",
+        "::hglrt::nominal_struct_name<\"Nth\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+        "::hgraph::BundleArguments<::hglrt::bundle_value<Us_p_>...>",
+        "Nth_hgl<k_p_, ::hglrt::list<::hgraph::Int>, Us_p_...> inner_hgl;",
+        "::hglrt::nominal_struct_name<\"Led\", ::hglrt::value_arg<k_p_>, ::hglrt::pack_arg_slot<Us_p_>...>",
+    ] {
+        assert!(
+            types.contains(expected),
+            "missing `{expected}` in:\n{types}"
+        );
+    }
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/"))
+        .map(|file| file.text.as_str())
+        .collect();
+    for expected in [
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hgraph::NominalTSB<::hglrt::parted<::hglrt::applied_t<::hgl::m_hgl::m_::Given_hgl<::hglrt::list<::hgraph::Int>>,",
+        "::hglrt::null_or<",
+        "::hglrt::never<",
+        "::hglrt::testing::Dense<::std::optional<::hgl::m_hgl::m_::Own_hgl<::hglrt::list<::hgraph::Int>>>, ::hglrt::nullable_delta<",
+    ] {
+        assert!(
+            written.contains(expected),
+            "missing `{expected}` in:\n{written}"
+        );
+    }
 }
 
 /// GEN-1a, GEN-17, TYPE-16 (#5241): a window given to a struct that has the

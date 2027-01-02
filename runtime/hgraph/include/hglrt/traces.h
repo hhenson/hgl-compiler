@@ -1334,6 +1334,55 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     dict<K, Writer<V, DV>> entries_{};
     bool given_ = false;
 };
+
+/// A nullable whose payload's HGL delta `DV` is not `delta_t<V>` (for example
+/// a generic struct applied to an atomic, TYPE-3, TYPE-14, TYPE-16): a null
+/// clears what was held, and a present value or delta delegates to
+/// `Writer<V, DV>`.
+template <class V, class DV>
+    requires(!publishes_whole<std::optional<V>> &&
+             !std::is_same_v<nullable_delta<V, DV>, delta_t<std::optional<V>>>)
+class Writer<std::optional<V>, nullable_delta<V, DV>> {
+  public:
+    using D = nullable_delta<V, DV>;
+
+    D operator()(const Cell<std::optional<V>, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const std::optional<V>& value) {
+        if (!value.has_value()) {
+            return null();
+        }
+        null_ = false;
+        return D{held_.whole(*value)};
+    }
+
+    void changed(const D& change) {
+        if (!change.value.has_value()) {
+            static_cast<void>(null());
+            return;
+        }
+        held_.changed(*change.value);
+        null_ = null_ && !held_.valid();
+    }
+
+    [[nodiscard]] bool valid() const { return null_ || held_.valid(); }
+
+  private:
+    D null() {
+        held_ = Writer<V, DV>{};
+        null_ = true;
+        return {};
+    }
+
+    Writer<V, DV> held_{};
+    bool null_ = false;
+};
 } // namespace detail
 
 /// The items core's `replay` is given for the dense trace `trace` of a run

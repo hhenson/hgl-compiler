@@ -238,7 +238,8 @@ input whole, of a position of a fixed list, a field, a tuple position and an ent
 branch, a member of a `map` and a step of a `reduce`, and beside a timer. Reported with their place: a reference to a
 composite, to a collection or to a `str?`, a child of a `ref` parameter, a position of a list that grows, a
 designated input beside one that is switched, a `capture` that gives a connection to a `ref` parameter
-or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step.
+or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step, a part of an
+entry that a key selects in a graph, or an entry that a member of a `map` can lack (#5965).
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

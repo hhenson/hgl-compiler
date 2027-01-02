@@ -21,9 +21,9 @@
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, the optional that is `delta<T?>`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | A cell of a trace of it (TST-5) | a `std::optional<T>`: a nullable publishes whole, a published null among it; a cell written as its delta, the optional the delta holds. Of a `V?` with parts, a `Cell<std::optional<V>>` of the delta or of the whole |
 //!
-//! A nullable of a struct with an optional struct field or a list field (at
-//! any depth, including behind an atomic field), a nullable of a tuple with
-//! a collection or an atomic position, a nullable
+//! A nullable of a struct with an optional struct field or a plain list field
+//! (at any depth, including inside an atomic struct field), a nullable of a
+//! tuple with a collection or an atomic position, a nullable
 //! collection that is a part of another value, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
@@ -138,10 +138,11 @@ pub(super) fn holds_with_parts(program: &Program, ty: &Type) -> bool {
 /// True where every field of the bundled struct `ty`, at any depth, is
 /// supported inside a nullable struct: scalars, enums,
 /// optional scalars or enums, service IDs, request keys, nested structs,
-/// and atomic structs. Optional
+/// atomic structs, and atomic lists. Optional
 /// struct fields (which `structs::bundle_field` holds in a struct's bundle,
-/// but whose nullable this family does not write yet, TYPE-14) and list fields
-/// (at any depth, including behind an atomic field) are declined. Results are memoized by concrete struct type so shared
+/// but whose nullable this family does not write yet, TYPE-14) and plain list
+/// fields (at any depth, including inside an atomic struct field) are declined.
+/// Results are memoized by concrete struct type so shared
 /// nested types are visited once per distinct type rather than once per field.
 fn nullable_struct_fields(program: &Program, ty: &Type) -> bool {
     let mut expansions = 0;
@@ -174,19 +175,18 @@ fn nullable_struct_fields_cached(
     if limit.is_some_and(|max| *expansions > max) {
         return false;
     }
-    // TYPE-16: a struct given an atomic has a delta that its C++ type does not
-    // say, and the trace of a nullable of one has no name for it.
-    let supported = !changes_whole(ty)
-        && fields_of(program, ty).is_some_and(|fields| {
-            fields.iter().all(|(_, field)| {
-                // CSVC-6, TYPE-9, TYPE-14: required service IDs and the
-                // ordered key are fields of the held struct. The library
-                // applies the key's delta position by position.
-                id(program, field)
-                    || request_key(program, field)
-                    || nullable_struct_field(program, field, checked, expansions, limit)
-            })
-        });
+    // TYPE-9, TYPE-14, TYPE-16: traces of a nullable generic struct applied to
+    // an atomic carry its exact delta type (`tests::held_and_delta`).
+    let supported = fields_of(program, ty).is_some_and(|fields| {
+        fields.iter().all(|(_, field)| {
+            // CSVC-6, TYPE-9, TYPE-14: required service IDs and the
+            // ordered key are fields of the held struct. The library
+            // applies the key's delta position by position.
+            id(program, field)
+                || request_key(program, field)
+                || nullable_struct_field(program, field, checked, expansions, limit)
+        })
+    });
     checked.push((ty.clone(), supported));
     supported
 }
@@ -215,15 +215,16 @@ fn nullable_struct_field(
                 || structs_enumeration(program, inner)
                 || is_native_value(program, inner)
         }
-        Type::Atomic(inner) => {
-            matches!(
-                **inner,
-                Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-            ) && nullable_struct_fields_cached(program, inner, checked, expansions, limit)
-        }
+        Type::Atomic(inner) => match &**inner {
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => nullable_struct_fields_cached(program, inner, checked, expansions, limit),
+            // TYPE-9, TYPE-14: an atomic list is one whole-value endpoint
+            // (`TS<L>`), unlike a plain list or a struct holding one.
+            Type::List { .. } => super::types::cpp_type(program, inner).is_some(),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -401,10 +402,11 @@ impl Family for Nullables {
             let testing = names::testing("");
             let testing = testing.trim_end_matches("::");
             let held = format!("::std::optional<{written}>");
+            let types = emitter.held_and_delta(ty, held.clone(), value.at)?;
             return Some(if delta {
-                format!("{testing}::Cell<{held}>{{{value}}}")
+                format!("{testing}::Cell<{types}>{{{value}}}")
             } else {
-                format!("{testing}::Cell<{held}>{{{testing}::Whole<{held}>{{{held}{{{value}}}}}}}")
+                format!("{testing}::Cell<{types}>{{{testing}::Whole<{held}>{{{held}{{{value}}}}}}}")
             });
         }
         Some(if delta {
