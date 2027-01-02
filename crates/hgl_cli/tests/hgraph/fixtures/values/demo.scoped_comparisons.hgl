@@ -6,8 +6,17 @@ const fn flag<const b: bool>() -> bool => b
 const fn less(a: i64, b: i64) -> bool => a < b
 const fn below<const N: i64>() -> bool => flag<(N < 3)>()
 const fn guarded<const N: i64>() -> i64 => if N < 3 { 1 } else { 2 }
+const fn lists<T, const A: T, const B: T>() -> bool
+    requires T in {str, bool} => flag<([A] == [B])>()
+const fn tuples<T, const A: T, const B: T>() -> bool
+    requires T in {str, bool} => flag<((A, 1.0) == (B, 1.0))>()
+const fn dictionaries<T, const A: T, const B: T>() -> bool
+    requires T in {str, bool} => flag<({1: A} == {1: B})>()
 
 enum Tone { dark, light }
+
+# It has no `compare_`, so a tuple that holds one has none either (OPS-14).
+enum Marker { ready }
 
 test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
@@ -34,6 +43,16 @@ test scoped {
     assert !("a" != "b")
     assert !flag<("a" != "b")>()
 
+    # OPS-2: each position of a tuple is equal as its own type's `==` has it.
+    assert ("a", Marker.ready) == ("b", Marker.ready)
+    assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
+    assert (1, Marker.ready) == (1, Marker.ready)
+    assert flag<((1, Marker.ready) == (1, Marker.ready))>()
+    assert ("a", "c") == ("b", "d")
+    assert flag<(("a", "c") == ("b", "d"))>()
+    assert flag<(("a", null) == ("b", null))>()
+    assert flag<([("a", null)] == [("b", null)])>()
+
     assert Tone.dark < Tone.dark
     assert flag<(Tone.dark < Tone.dark)>()
     assert !(Tone.dark == Tone.dark)
@@ -53,6 +72,11 @@ test scoped {
     assert flag<(("a", 1.0) == ("b", 1.0))>()
     assert {1: "a"} == {1: "b"}
     assert flag<({1: "a"} == {1: "b"})>()
+    # GEN-7: also where the instance gives the type of the part.
+    assert lists<str, "a", "b">()
+    assert tuples<str, "a", "b">()
+    assert dictionaries<str, "a", "b">()
+    assert !lists<bool, true, false>()
     # COLL-11: a key is found by its own equality.
     assert {"a": 1} != {"b": 1}
     assert flag<({"a": 1} != {"b": 1})>()

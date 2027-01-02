@@ -639,6 +639,11 @@ pub type CompareConstants = fn(
     &ComparisonSelections,
 ) -> Comparison;
 
+/// OPS-14: whether a part of the type is compared by an order, its own or that
+/// of its parts, and not by its `==`. `None` where candidates take it, or a
+/// part of it, with no one of them selected (GEN-5).
+pub type HasOrder = fn(&Program, &Type, Option<crate::TestCandidateScope>) -> Option<bool>;
+
 /// A scoped selection reused by all comparisons of one type.
 #[derive(Clone, Debug)]
 pub enum ComparisonSelection {
@@ -698,6 +703,9 @@ type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
 pub struct ConstantComparisons {
     /// Given by the pipeline, so that a constant's reader names no later pass.
     pub compare: Option<CompareConstants>,
+    /// Given by the pipeline too: `values::part_orders` answers it with the
+    /// equalities of `values::part_equalities`, which asks it here.
+    pub has_order: Option<HasOrder>,
     /// The signatures are read: what is selected from now on stays so.
     settled: bool,
     /// By the key of the type too, which finds it among any number of types.

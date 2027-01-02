@@ -70,7 +70,7 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    Input, ParameterTypes, StatedValue, Unpaired, callback_result, guarantees_success,
     homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
@@ -1825,7 +1825,7 @@ impl<'a> Typer<'a> {
                         template.result.clone_from(&reading.template.result);
                     }
                     let mut law_inputs = Vec::new();
-                    if source.ungrouped().reference() {
+                    if anonymous || source.ungrouped().reference() {
                         if let Some(public_slot) = given.key.public_parameter(public) {
                             law_inputs.extend(typer.callback_law_inputs(
                                 (operator.module, operator.declaration, public),
@@ -1871,7 +1871,7 @@ impl<'a> Typer<'a> {
                         // is not read: a dictionary form would type `x` as the
                         // whole list, and the calls inside would be read again for
                         // that type.
-                        let Some((completed, false)) =
+                        let Ok((completed, false)) =
                             typer.reflected_template(&source.ungrouped(), &template, &inputs)
                         else {
                             return None;

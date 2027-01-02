@@ -38,6 +38,8 @@ impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As f
 const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, args: ...{As for f}) -> i64 => 1
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
+# FN-17, GEN-34: the argument gives `n` its type.
+const fn one_more_by_argument(lots: i64) -> i64 => applied(fn(n) => n + 1, lots)
 
 # GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
 operator mark_missing<T>(value: T?) -> i64
@@ -100,6 +102,7 @@ test a_function_written_in_place {
     # With the result open, transform(fn(n) => ([], n), lots) rejects at [].
     # EXPR-1, FN-17: grouping preserves the named callee.
     assert (one_more)(3) == 4
+    assert one_more_by_argument(3) == 4
 }
 
 # FN-1, FN-17: a callback holds no `state`, `cache` or hook, of either kind.
@@ -124,6 +127,13 @@ test written_value {
     assert count_units<4>(1.0) == 1
     assert read_units(count_units<4>) == 1
 }
+
+# GEN-6b: what a candidate's requires states is the type of its generic value.
+operator tagged_lots<const tag: tuple<i64, str>>(lots: i64) -> i64
+impl const fn tagged_lots<const tag: tuple<...Ts>, ...Ts>(lots: i64) -> i64 requires tuple<...Ts> == tuple<i64, str> => lots
+operator capped_lots<const N: i64>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn capped_lots<N>(lots: i64) -> i64 requires type(N) == str => lots
 
 # GEN-6, GEN-8d: no parameter and no result names Level, so only a call says
 # what it is, and a candidate takes it by its name.
@@ -191,6 +201,11 @@ test an_operator_takes_a_place {
     raise_twice(n, 2)
     assert n == 9
 }
+
+# LEX-9, GEN-16: before settings and a call, `const` is a name and no modifier.
+operator const<T>{by: i64}(value: T) -> T
+# expect-error(constraint, "requirement.operand")
+const fn raise_by_call<T>(by: T) -> i64 requires raise_by(const{by: 1}(1), T) => 1
 
 # EXPR-2, FN-15. The next operand reads the updated local.
 test a_call_in_an_expression {
@@ -269,6 +284,21 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}
+
+# GEN-10c, UNIT-8: a call that leaves the default out counts the pack in it.
+struct QuotePair<A, B> {
+    bid: A
+    ask: B
+}
+const fn count_kind<T>() -> i64 => 1
+const fn quote_kinds<...Ts>(row: tuple<...Ts>, n: i64 = count_kind<QuotePair<...Ts>>()) -> i64 => n
+# expect-error(type, "generic.argument_count")
+const fn short_quote() -> i64 => quote_kinds((1,))
+
+test a_pack_in_a_default {
+    assert quote_kinds((1, 2.0)) == 1
+    assert quote_kinds((1,), 7) == 7
 }
 
 # GEN-10, GEN-13a, EXPR-5: the point supplies the pack for a forwarded constant.

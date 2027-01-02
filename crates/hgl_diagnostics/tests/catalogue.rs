@@ -4,9 +4,16 @@
 //! chapter it was copied from, so that a pin which adds, removes or moves
 //! a row fails here and shows which.
 
+// The reader of `hgl explain`, so that one reading of the tables' layout serves
+// both. `#[path]` takes the file in as a module of this program.
+#[allow(dead_code)]
+#[path = "../../hgl_cli/src/explain/table.rs"]
+mod table;
+
 use std::fs;
 
 use hgl_diagnostics::{Category, catalogue};
+use table::{Kind, entries};
 
 /// The pinned `errors-and-diagnostics.md`.
 fn chapter() -> String {
@@ -21,20 +28,21 @@ fn chapter() -> String {
     })
 }
 
-/// The first two cells of each table row of `document` whose second cell
-/// is a code in backquotes: `| parse | `string.unclosed` | ... |` gives
-/// `("parse", "string.unclosed")`.
-fn rows(document: &str) -> Vec<(String, String)> {
-    document
-        .lines()
-        .filter_map(|line| {
-            let mut cells = line.strip_prefix('|')?.split('|').map(str::trim);
-            let first = cells.next()?;
-            let second = cells.next()?;
-            let code = second.strip_prefix('`')?.strip_suffix('`')?;
-            Some((first.to_string(), code.to_string()))
-        })
-        .collect()
+/// The chapter's rows of one kind, in order, each with its category, which is
+/// empty where the table gives none.
+fn rows(kind: Kind) -> Vec<(String, String)> {
+    let rows: Vec<_> = entries(&chapter())
+        .into_iter()
+        .filter(|entry| entry.kind == kind)
+        .map(|entry| (entry.category.unwrap_or_default(), entry.code))
+        .collect();
+    assert!(!rows.is_empty(), "no {} in the chapter", kind.name());
+    rows
+}
+
+/// The codes of [`rows`] alone.
+fn codes(kind: Kind) -> Vec<String> {
+    rows(kind).into_iter().map(|(_, code)| code).collect()
 }
 
 /// ERR-1 and the catalogue: "Source categories: `parse`, `name`, ..."
@@ -76,17 +84,11 @@ fn the_categories_are_the_chapters_list() {
 /// GEN-50, UNIT-16 and UNIT-17 and the fixed list diagnostic of ERR-18.
 #[test]
 fn the_source_codes_are_the_chapters_rows() {
-    let chapter = chapter();
-    let source_rows: Vec<(String, String)> = rows(&chapter)
-        .into_iter()
-        .filter(|(category, _)| Category::from_name(category).is_some())
-        .collect();
-    assert!(!source_rows.is_empty());
     let known: Vec<(String, String)> = catalogue::SOURCE_CODES
         .iter()
         .map(|(category, code)| (category.as_str().to_string(), code.to_string()))
         .collect();
-    assert_eq!(known, source_rows);
+    assert_eq!(known, rows(Kind::Rejection));
 }
 
 /// ERR-10: "Other strings are checked against the warning catalog". The
@@ -94,17 +96,7 @@ fn the_source_codes_are_the_chapters_rows() {
 /// is a source code. This includes `mesh.no_ask` (MESH-10).
 #[test]
 fn the_warning_codes_are_the_chapters_rows() {
-    let chapter = chapter();
-    let warnings: Vec<String> = chapter
-        .lines()
-        .skip_while(|line| !line.starts_with("| Warning code"))
-        .take_while(|line| line.starts_with('|'))
-        .filter_map(|line| {
-            let cell = line.strip_prefix('|')?.split('|').next()?.trim();
-            Some(cell.strip_prefix('`')?.strip_suffix('`')?.to_string())
-        })
-        .collect();
-    assert!(!warnings.is_empty());
+    let warnings = codes(Kind::Warning);
     assert_eq!(catalogue::WARNING_CODES, warnings);
     for code in warnings {
         assert!(catalogue::is_warning(&code));
@@ -117,17 +109,7 @@ fn the_warning_codes_are_the_chapters_rows() {
 /// TIME-8 uses separate source and execution codes for scheduler bounds.
 #[test]
 fn only_listed_execution_codes_are_source_codes() {
-    let chapter = chapter();
-    let execution: Vec<String> = chapter
-        .lines()
-        .skip_while(|line| !line.starts_with("| Execution code"))
-        .take_while(|line| line.starts_with('|'))
-        .filter_map(|line| {
-            let cell = line.strip_prefix('|')?.split('|').next()?.trim();
-            Some(cell.strip_prefix('`')?.strip_suffix('`')?.to_string())
-        })
-        .collect();
-    assert!(!execution.is_empty());
+    let execution = codes(Kind::Failure);
     // ERR-18 and ERR-19 add execution codes for size changes and early inputs.
     assert_eq!(catalogue::EXECUTION_CODES, execution);
     let both = ["store.key_type", "store.reserved_key", "key.unstable"];

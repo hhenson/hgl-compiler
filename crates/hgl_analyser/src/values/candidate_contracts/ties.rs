@@ -280,7 +280,7 @@ pub(crate) fn warn_ties(
         .filter(|module| tests && declares_test_candidates(module))
         .filter_map(|module| TestCandidateScope::of(program, module, true))
         .map(|scope| (Some(scope), Some(test_body_uses(program, scope.module()))));
-    // UNIT-14: the candidates of two applications are never in one call.
+    // UNIT-14: a tie can need a type that only one application declares.
     let applications = TestCandidateScope::applications(program).map(|scope| (Some(scope), None));
     let core = program.core();
     let views: Vec<_> = std::iter::once((None, None))
@@ -1980,7 +1980,7 @@ fn guarded_options(
             signature,
             (&proposal, &[]),
             &typer.constants,
-            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition),
+            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition, &[]),
         ) == Some(false)
     {
         return None;

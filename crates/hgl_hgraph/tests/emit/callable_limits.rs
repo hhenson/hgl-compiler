@@ -19,15 +19,19 @@ test first { assert apply(identity, 1) == 1 }
 test crossing { assert apply(twice, 2) == 4 }
 test reused { assert apply(identity, 3) == 3 }
 "#;
-    let limits = hgl_lower::instances::CallableLimits {
-        total: 7,
-        ..hgl_hgraph::CALLABLE_LIMITS
+    let default = hgl_lower::Limits::default();
+    let limits = hgl_lower::Limits {
+        callable: hgl_lower::instances::CallableLimits {
+            total: 7,
+            ..default.callable
+        },
+        ..default
     };
     let emitted = emit_under(
         analysed(&[("m.hgl", source)]),
         &hgl_hgraph::runtime::provides,
         false,
-        limits,
+        &limits,
     );
     let expected = "m.hgl:6:24 the hgraph target does not write a function argument to `apply` whose specialization would take the total above 7 copied nodes yet";
     assert_eq!(emitted.reported, [expected]);

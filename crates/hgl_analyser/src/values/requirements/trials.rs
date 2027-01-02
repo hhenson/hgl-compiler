@@ -571,10 +571,11 @@ impl<'a> Typer<'a> {
         // comes to. One that names no parameter is reported where it is
         // written (ERR-9).
         let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let index_rejects = outside.is_some();
         let report = match (outside, held) {
             (Some(None), _) => return true,
             (Some(Some(report)), _) => report,
-            (None, Some(false)) => unmet(program, callee, at, &condition),
+            (None, Some(false)) => self.unmet_with_field(callee, at, &condition, (generics, packs)),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance. A
             // call rejected already is not told of the bound too (ERR-9).
@@ -597,10 +598,7 @@ impl<'a> Typer<'a> {
             },
             (None, Some(true)) => return false,
         };
-        let rejected = matches!(
-            report.code,
-            Code::Catalogued(codes::REQUIRES_UNMET | codes::TUPLE_INDEX)
-        );
+        let rejected = index_rejects || report.code == Code::Catalogued(codes::REQUIRES_UNMET);
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let applied = format!(
             "`{name}` is called here, with the generic arguments this call gives the \

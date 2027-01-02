@@ -2193,14 +2193,16 @@ fn declared_requirement(
 }
 
 /// [`declared_requirement`] of `condition` alone, a part of the `requires` of
-/// the declaration `owner`.
+/// the declaration `owner`. `value_types` has the values known by their type
+/// alone, by slot (GEN-13b).
 pub(in crate::values) fn declared_condition(
     scope: &Scope,
     owner: (usize, usize),
     given: (&[Argument], &[TypePackArgument]),
     condition: &SourceUse,
+    value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    declared_condition_with_field(scope, owner, given, (condition, None), &[])
+    declared_condition_with_field(scope, owner, given, (condition, None), value_types)
 }
 
 /// A relation of a condition, and whether it holds or is denied.
