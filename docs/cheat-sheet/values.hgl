@@ -1202,8 +1202,28 @@ test paired_fees_compare_by_amount {
     assert paired(a, b)
 }
 
+# GEN-3, OPS-12: the condition compares two amounts as `==` does elsewhere.
+const NET: Money = Money(amount: 1, note: "net")
+const GROSS: Money = Money(amount: 1, note: "gross")
+const DOUBLED: Money = Money(amount: 2, note: "net")
+const fn same_amount<const a: Money, const b: Money>() -> bool requires a == b => true
+# expect-error(constraint, "requires.unmet")
+const fn other_amount() -> bool => same_amount<NET, DOUBLED>()
+
+test a_condition_compares_by_amount {
+    assert same_amount<NET, GROSS>()
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
+
+# TYPE-3, GEN-13: a child given for its parent is read through the parent.
+const DISC: Round = Round(area: 4.0, radius: 2.0)
+const fn shape_area<const s: Shape>() -> f64 => s.area
+
+test a_child_given_for_its_parent {
+    assert shape_area<DISC>() == 4.0
+}
 
 # TYPE-3, TYPE-9
 fn current_area(shape: atomic<Shape>) -> f64 {

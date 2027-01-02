@@ -1995,6 +1995,13 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
             "i64",
             &[],
         ),
+        (
+            "const fn",
+            "L == delta<tuple<T, T>>",
+            "delta<tuple<i64, i64>>",
+            "i64",
+            &[],
+        ),
         ("const fn", "T in {L, list<L>}", "list<i64>", "i64", open),
         ("const fn", "L == T?", "i64?", "i64", open),
         ("const fn", "T? == L", "i64?", "i64", open),
@@ -2050,6 +2057,24 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
     ] {
         expect(source, expected);
     }
+    // Deeply nested packless tuples scan each item once even when the target
+    // parameter is absent from the type (32 levels would otherwise be 2^32).
+    let deep = |leaf: &str| (0..32).fold(leaf.to_string(), |inner, _| format!("tuple<{inner}>"));
+    let deep_t = deep("T");
+    let deep_i64 = deep("i64");
+    for (generics, expected) in [("<L, T>", &[][..]), ("<L, T, U>", open)] {
+        let source = format!(
+            "operator deep{generics}(x: L) -> i64 requires L == {deep_t}\n\
+             impl const fn deep(x: {deep_i64}) -> i64 => 1\n"
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        let text = source.clone();
+        std::thread::spawn(move || send.send(found(&module(&text))));
+        let got = receive
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|stopped| panic!("{stopped}: {source}"));
+        assert_eq!(got, expected, "{source}");
+    }
     // Returning `L` does not excuse ignoring a written `T` when `L = i64`
     // chooses an alternative of `L in {i64, list<T>}` that leaves `T` open.
     for (written, expected) in [
@@ -2063,6 +2088,22 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
                  const fn go() -> i64 => leading<{written}>(1)\n"
             ),
             expected,
+        );
+    }
+}
+
+/// Checks candidate tie warnings for an operator with two candidates built
+/// from `template` by filling each `(first, second)` guard pair.
+fn check_tie_cases(template: impl Fn(&str, &str) -> String, cases: &[(&str, &str, bool)]) {
+    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
+    for &(first, second, ties) in cases {
+        let checked = module(&template(first, second));
+        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            if ties { tie } else { &[] },
+            "{first}, {second}\n{}",
+            checked.report
         );
     }
 }
@@ -2088,25 +2129,20 @@ fn a_collapsing_nullable_equality_leaves_its_parameter_to_the_call() {
         );
         assert_eq!(lines_chosen(&checked, "go"), [line], "{written}");
     }
-    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
-    for (first, second, expected) in [
-        (" requires T == i64", " requires T == i64?", &[][..]),
-        (" requires T == i64", " requires T == i64", tie),
-        ("", "", tie),
-    ] {
-        let checked = module(&format!(
-            "operator leading<L, T>(x: L) -> i64 requires L == T?\n\
-             impl const fn leading<T>(x: i64?) -> i64{first} => 1\n\
-             impl const fn leading<T>(x: i64?) -> i64{second} => 2\n"
-        ));
-        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
-        assert_eq!(
-            found(&checked),
-            expected,
-            "{first}, {second}\n{}",
-            checked.report
-        );
-    }
+    check_tie_cases(
+        |first, second| {
+            format!(
+                "operator leading<L, T>(x: L) -> i64 requires L == T?\n\
+                 impl const fn leading<T>(x: i64?) -> i64{first} => 1\n\
+                 impl const fn leading<T>(x: i64?) -> i64{second} => 2\n"
+            )
+        },
+        &[
+            (" requires T == i64", " requires T == i64?", false),
+            (" requires T == i64", " requires T == i64", true),
+            ("", "", true),
+        ],
+    );
 }
 
 /// GEN-6h.2, GEN-8d (#5981): when two admitting alternatives of a membership
@@ -2114,44 +2150,39 @@ fn a_collapsing_nullable_equality_leaves_its_parameter_to_the_call() {
 /// trials still try the written bindings for `T`.
 #[test]
 fn disagreeing_alternatives_in_a_result_membership_still_witness_a_tie() {
-    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
-    for (first, second, expected) in [
-        ("", "", tie),
-        (" requires T == str", " requires T == str", tie),
-        (" requires T == str", " requires T == i64", &[][..]),
-    ] {
-        let checked = module(&format!(
-            "operator pick<L, T>(x: L) -> L requires L in {{tuple<T, i64>, tuple<str, T>}}\n\
-             impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{first} => x\n\
-             impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{second} => x\n"
-        ));
-        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
-        assert_eq!(
-            found(&checked),
-            expected,
-            "{first}, {second}\n{}",
-            checked.report
-        );
-    }
+    check_tie_cases(
+        |first, second| {
+            format!(
+                "operator pick<L, T>(x: L) -> L requires L in {{tuple<T, i64>, tuple<str, T>}}\n\
+                 impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{first} => x\n\
+                 impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{second} => x\n"
+            )
+        },
+        &[
+            ("", "", true),
+            (" requires T == str", " requires T == str", true),
+            (" requires T == str", " requires T == i64", false),
+        ],
+    );
 }
 
 /// GEN-6h.2, GEN-8d (#5981): the trial calls for a tie write the types that the
 /// operator's `requires` makes of the input.
 #[test]
 fn candidates_for_one_type_made_of_an_input_tie() {
-    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
-    for (first, second, expected) in [
-        ("U == list<T>", "U == list<T>", tie),
-        ("U == T", "U == list<T>", &[]),
-    ] {
-        let checked = module(&format!(
-            "operator pick<U, T>(x: T) -> i64 requires U in {{T, list<T>}}\n\
-             impl const fn pick<U, T>(x: T) -> i64 requires {first} => 1\n\
-             impl const fn pick<U, T>(x: T) -> i64 requires {second} => 2\n"
-        ));
-        assert!(!checked.rejected, "{}", checked.report);
-        assert_eq!(found(&checked), expected, "{first}\n{}", checked.report);
-    }
+    check_tie_cases(
+        |first, second| {
+            format!(
+                "operator pick<U, T>(x: T) -> i64 requires U in {{T, list<T>}}\n\
+                 impl const fn pick<U, T>(x: T) -> i64 requires {first} => 1\n\
+                 impl const fn pick<U, T>(x: T) -> i64 requires {second} => 2\n"
+            )
+        },
+        &[
+            ("U == list<T>", "U == list<T>", true),
+            ("U == T", "U == list<T>", false),
+        ],
+    );
 }
 
 /// An operator whose membership names `U` in one alternative alone (#5940).

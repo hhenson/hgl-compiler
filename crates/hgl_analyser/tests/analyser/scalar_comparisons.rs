@@ -4,7 +4,6 @@
 use crate::common;
 
 use common::{Checked, check};
-use hgl_analyser::InstanceKey;
 
 const NONE: [&str; 0] = [];
 
@@ -32,45 +31,52 @@ fn holds(declared: &str, cases: &[(&str, bool)]) {
     assert_eq!(checked.summary(), NONE, "{declared}{}", checked.report);
 }
 
-/// The key of each instance of `told` of module `m`, which each call of it is a
-/// request for.
-fn told_instances(checked: &Checked) -> Vec<InstanceKey> {
+/// The generic arguments of each instance of `name` in module `m`, which each
+/// call of it is a request for.
+fn instances_of(checked: &Checked, name: &str) -> Vec<String> {
     let program = &checked.program;
     common::monomorphise(program);
     let module = program.modules.iter().position(|unit| unit.path == "m");
     let module = module.expect("the module is there");
-    let told = (program.modules[module].declarations.iter())
-        .position(|declaration| declaration.name == "told")
-        .expect("`told` is declared");
-    let made = program.instances().of_declaration((module, told)).to_vec();
+    let target = (program.modules[module].declarations.iter())
+        .position(|declaration| declaration.name == name)
+        .unwrap_or_else(|| panic!("`{name}` is declared"));
+    let made = program
+        .instances()
+        .of_declaration((module, target))
+        .to_vec();
     (made.into_iter())
-        .map(|id| program.instance(id).key().clone())
+        .map(|id| format!("{:?}", program.instance(id).key().generics))
         .collect()
 }
 
-/// The generic arguments of each of [`told_instances`].
+/// The generic arguments of each instance of `told` in module `m`.
 fn told_keys(checked: &Checked) -> Vec<String> {
-    (told_instances(checked).iter())
-        .map(|key| format!("{:?}", key.generics))
-        .collect()
+    instances_of(checked, "told")
 }
 
-/// Checks that `text` reports nothing, and that `told` is given `ordinary` in
-/// ordinary code alone, and the other value in the test alone (TST-1).
+/// Checks that `text` reports nothing, that `told` (called by the module's
+/// declaration) gets only `ordinary`, and that `own_told` (called by the
+/// test's declaration) gets only `!ordinary` (TST-1, TST-26).
 fn told_apart(text: &str, ordinary: bool) {
-    let checked = case(text);
+    let checked = case(&format!(
+        "const fn own_told<const B: bool>() -> bool => B\n{text}"
+    ));
     assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
-    let mut told: Vec<_> = (told_instances(&checked).iter())
-        .map(|key| {
-            let in_test = key.scope.is_some_and(|scope| scope.is_tests());
-            let value = format!("{:?}", key.generics);
-            assert_ne!(value.contains("true"), value.contains("false"), "{value}");
-            (in_test, value.contains("true"))
-        })
-        .collect();
-    told.sort_unstable();
-    told.dedup();
-    assert_eq!(told, [(false, ordinary), (true, !ordinary)], "{text}");
+    for (name, expected) in [("told", ordinary), ("own_told", !ordinary)] {
+        let keys = instances_of(&checked, name);
+        assert!(!keys.is_empty(), "no `{name}` instance in {text}");
+        let (want, forbid) = if expected {
+            ("true", "false")
+        } else {
+            ("false", "true")
+        };
+        assert!(
+            keys.iter()
+                .all(|key| key.contains(want) && !key.contains(forbid)),
+            "`{name}` expected `{want}`, got {keys:?} in {text}"
+        );
+    }
 }
 
 /// OPS-12: the outcome of the selected `compare_` decides each comparison.
@@ -313,7 +319,7 @@ const fn calls() -> bool => below<2>()
         &format!(
             "{text}test scoped {{
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
-    const fn own<const N: i64>() -> bool => told<(N < 3)>()
+    const fn own<const N: i64>() -> bool => own_told<(N < 3)>()
     assert below<2>()
     assert !own<2>()
 }}
@@ -1161,7 +1167,7 @@ test scoped {{
         let keys = told_keys(&checked);
         assert!(keys.iter().all(|key| key.contains("false")), "{keys:?}");
         let own = format!(
-            "const fn own<{generics}>() -> bool => told<({written})>()
+            "const fn own<{generics}>() -> bool => own_told<({written})>()
     assert own<{given}>()
 "
         );
@@ -1216,7 +1222,7 @@ fn an_argument_a_test_declares_compares_by_the_tests_candidate() {
 const fn ordinary() -> bool => told<({written})>()
 test scoped {{
     impl const fn compare_{candidate}
-    const fn own() -> bool => told<({written})>()
+    const fn own() -> bool => own_told<({written})>()
     assert !own()
 }}
 "

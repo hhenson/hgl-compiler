@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::body::terms::Predicate;
-use crate::declared::{atomic_may_unwrap, delta_may_normalize, same_type};
+use crate::declared::{atomic_may_unwrap, delta_may_normalize_with, same_type};
 use crate::types::FunctionParameter;
 use crate::values::quantifiers::admitting_alternatives;
 use crate::values::requests::{ordinary_arguments, written_packs};
@@ -438,15 +438,17 @@ impl Side {
 }
 
 /// Whether an instantiation of `ty` can normalize to a nullable type (TYPE-14).
-fn may_be_nullable(ty: &Type) -> bool {
+fn may_be_nullable(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
     match ty {
         Type::Nullable(_)
         | Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Unknown
         | Type::Hole => true,
-        Type::Atomic(inner) | Type::Keyed(inner, _) => may_be_nullable(inner),
-        Type::Delta(inner) => may_be_nullable(inner) || delta_may_normalize(inner),
+        Type::Atomic(inner) | Type::Keyed(inner, _) => may_be_nullable(inner, is_pack),
+        Type::Delta(inner) => {
+            may_be_nullable(inner, is_pack) || delta_may_normalize_with(inner, is_pack)
+        }
         _ => false,
     }
 }
@@ -463,8 +465,11 @@ fn is_pack_type(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
 /// True where an item strictly before the first pack or strictly after the
 /// last pack satisfies `check`: those positions do not move with a pack split.
 fn in_fixed_ends<T>(items: &[T], is_pack: impl Fn(&T) -> bool, check: impl Fn(&T) -> bool) -> bool {
-    items.iter().take_while(|item| !is_pack(item)).any(&check)
-        || items
+    let Some(first_pack) = items.iter().position(&is_pack) else {
+        return items.iter().any(&check);
+    };
+    items[..first_pack].iter().any(&check)
+        || items[first_pack + 1..]
             .iter()
             .rev()
             .take_while(|item| !is_pack(item))
@@ -525,14 +530,16 @@ fn recovers(ty: &Type, at: Location, is_pack: &dyn Fn(Location) -> bool) -> bool
         // TYPE-14, GEN-3d: `T?` and `strip_null(T)` collapse `i64` and `i64?`
         // unless `inner` can never be nullable (such as `list<T>?`).
         Type::Nullable(inner) | Type::StripNull(inner) => {
-            !may_be_nullable(inner) && recovers(inner, at, is_pack)
+            !may_be_nullable(inner, is_pack) && recovers(inner, at, is_pack)
         }
         // TYPE-9: `atomic<T>` collapses `T` and `atomic<T>` when `inner` may be
         // its own atomic.
         Type::Atomic(inner) => !atomic_may_unwrap(inner) && recovers(inner, at, is_pack),
         // TYPE-16: `delta<T>` collapses `T` and `delta<T>` when `inner` may
         // normalize under `delta`.
-        Type::Delta(inner) => !delta_may_normalize(inner) && recovers(inner, at, is_pack),
+        Type::Delta(inner) => {
+            !delta_may_normalize_with(inner, is_pack) && recovers(inner, at, is_pack)
+        }
         _ => false,
     }
 }

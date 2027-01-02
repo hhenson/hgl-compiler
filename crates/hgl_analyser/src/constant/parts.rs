@@ -664,6 +664,55 @@ fn mentions_any_choice(
             .any(mentioned)
 }
 
+/// Outcome of indexing an aggregate literal at one read step.
+enum AggregateStep {
+    /// No element can be selected for this key value.
+    Skip,
+    /// The index falls outside a tuple literal.
+    Outside(OutsideTuple),
+    /// Descend into the input at this position when further reads follow.
+    Select(usize),
+}
+
+/// Evaluates one indexing step `at` against an aggregate literal `node`,
+/// binding only the unbound keys of `at`'s index and deduplicating repeated
+/// selections whose keys do not appear in the chosen element or `rest`.
+fn outside_of_aggregate<'k>(
+    node: At<'_>,
+    at: At<'_>,
+    rest: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+    choose: impl Fn(&Typed, Location) -> AggregateStep,
+) -> Option<OutsideTuple> {
+    let key_at = at.to(operand(at, Operand::Key)?.value);
+    let inputs = written_inputs(node);
+    let choices = unbound_keys(key_at, scope, keys);
+    // When `choices` do not appear in the selected element or later reads,
+    // checking that element once covers every value landing on it.
+    let mut checked_independent = HashSet::new();
+    with_bound_keys(scope, &choices, &mut |scope| {
+        let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
+            return None;
+        };
+        let selected = match choose(&key, key_at.location(scope.file)) {
+            AggregateStep::Skip => return None,
+            AggregateStep::Outside(found) => return Some(found),
+            AggregateStep::Select(selected) => selected,
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let element = node.to(inputs[selected].value);
+        if !mentions_any_choice(scope.program, element, rest, &choices)
+            && !checked_independent.insert(selected)
+        {
+            return None;
+        }
+        outside_of_node(element, rest, scope, keys)
+    })
+}
+
 /// Follows `reads` (innermost first) from `node`, binding only the quantifier
 /// keys needed at each step and descending only into the selected element.
 fn outside_of_node<'k>(
@@ -674,45 +723,30 @@ fn outside_of_node<'k>(
 ) -> Option<OutsideTuple> {
     let (&at, rest) = reads.split_first()?;
     let node = node.own();
-    if let Some((literal, mut inner_reads)) = required_literal(node) {
+    if let Some((literal, mut inner_reads)) = required_literal(node)
+        && !inner_reads.is_empty()
+    {
         inner_reads.reverse();
         inner_reads.extend_from_slice(reads);
         return outside_of_node(literal, &inner_reads, scope, keys);
     }
     if constructs(node, Aggregate::Product) {
-        let key_at = at.to(operand(at, Operand::Key)?.value);
-        let inputs = written_inputs(node);
-        let choices = unbound_keys(key_at, scope, keys);
-        // When `choices` do not appear in the selected element or later reads,
-        // checking that element once covers every value landing on it.
-        let mut checked_independent = HashSet::new();
-        return with_bound_keys(scope, &choices, &mut |scope| {
-            let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
-                return None;
-            };
-            if !index(&key) || key.failed {
-                return None;
+        let count = written_inputs(node).len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, key_loc| {
+            if !index(key) || key.failed {
+                return AggregateStep::Skip;
             }
             let ConstantValue::Int(chosen) = key.value else {
-                return None;
+                return AggregateStep::Skip;
             };
-            let Some(selected) = position(chosen, inputs.len()) else {
-                return Some(OutsideTuple {
-                    at: key_at.location(scope.file),
+            match position(chosen, count) {
+                Some(selected) => AggregateStep::Select(selected),
+                None => AggregateStep::Outside(OutsideTuple {
+                    at: key_loc,
                     index: chosen,
-                    length: inputs.len() as u64,
-                });
-            };
-            if rest.is_empty() {
-                return None;
+                    length: count as u64,
+                }),
             }
-            let element = node.to(inputs[selected].value);
-            if !mentions_any_choice(scope.program, element, rest, &choices)
-                && !checked_independent.insert(selected)
-            {
-                return None;
-            }
-            outside_of_node(element, rest, scope, keys)
         });
     }
     if constructs(node, Aggregate::Sequence) {
@@ -731,29 +765,18 @@ fn outside_of_node<'k>(
             let elem = node.to(input.value).own();
             !(constructs(elem, Aggregate::Sequence) && written_inputs(elem).is_empty())
         })?;
-        let key_at = at.to(operand(at, Operand::Key)?.value);
-        let choices = unbound_keys(key_at, scope, keys);
-        let mut checked_independent = HashSet::new();
-        return with_bound_keys(scope, &choices, &mut |scope| {
-            let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
-                return None;
-            };
-            if !index(&key) {
-                return None;
+        let count = inputs.len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, _| {
+            if !index(key) {
+                return AggregateStep::Skip;
             }
             let selected = match key.value {
                 ConstantValue::Int(chosen) if !key.failed => {
-                    position(chosen, inputs.len()).unwrap_or(fallback)
+                    position(chosen, count).unwrap_or(fallback)
                 }
                 _ => fallback,
             };
-            let element = node.to(inputs[selected].value);
-            if !mentions_any_choice(scope.program, element, rest, &choices)
-                && !checked_independent.insert(selected)
-            {
-                return None;
-            }
-            outside_of_node(element, rest, scope, keys)
+            AggregateStep::Select(selected)
         });
     }
     // Any other base (constant, conditional, call, field read) evaluates whole
