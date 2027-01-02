@@ -361,3 +361,52 @@ test parameter_option {
     let kept: Vec<_> = kept.map(|(_, body)| body.is_some()).collect();
     assert_eq!(kept, [false, false]);
 }
+
+/// GEN-6, TST-24, UNIT-16: no application beside a module hides that a test's
+/// candidate gives an option another kind than an ordinary candidate that
+/// nothing calls. An application that declares a candidate has its own refusal
+/// beside that report (#5839).
+#[test]
+fn an_application_hides_no_option_kind_of_a_test() {
+    let taste = "module demo.a
+
+export operator taste<T>(value: T) -> i64
+
+impl const fn taste<T>(value: T) -> i64 => 0
+
+impl const fn taste{mode: i64 = 4}(value: str) -> i64 => mode
+
+test generic_option {
+    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode
+    assert true
+}
+";
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+test own { assert base == 3 }
+";
+    let kind = "a.hgl:7:21 operator/impl.option_kind GEN-6";
+    let refused = "p.hgl:3:15 operator/application.implementation UNIT-16";
+    let calls = "const fn f(x: i64) -> i64 => o(x)";
+    let candidate = "impl const fn o(x: i64) -> i64 => x * 2";
+    for (items, expected) in [
+        (format!("use lib::{{o}}\n{calls}"), vec![kind]),
+        (
+            format!("use lib::{{o}}\n{candidate}\n{calls}"),
+            vec![kind, refused],
+        ),
+    ] {
+        let p = application("p", &items);
+        let mut files = [("a.hgl", taste), ("lib.hgl", lib), ("p.hgl", &*p)];
+        for _ in 0..2 {
+            for checked in [check(&files), check_production(&files)] {
+                let mut found = checked.summary();
+                found.sort();
+                assert_eq!(found, expected, "{}", checked.report);
+            }
+            files.reverse();
+        }
+    }
+}

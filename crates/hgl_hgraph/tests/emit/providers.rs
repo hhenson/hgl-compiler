@@ -352,10 +352,10 @@ fn a_call_gives_the_description_of_its_type() {
     }
 }
 
-/// NATIVE-7, TYPE-5, TYPE-9, TYPE-25.6: nullable fields (including atomic and
-/// generic nullable fields) report `has_default = true`, generic struct type
-/// arguments strip `atomic<...>` and share one description, and reflected
-/// `with key {...}` arguments keep declaration order.
+/// NATIVE-7, TYPE-5, TYPE-9, TYPE-16, TYPE-25.6: nullable fields (including
+/// atomic and generic nullable fields) report `has_default = true`, generic
+/// struct type arguments strip `atomic<...>` except where used inside `delta`,
+/// and reflected `with key {...}` arguments keep declaration order.
 #[test]
 fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
     let source = "module demo.shapes\n\
@@ -363,6 +363,7 @@ fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
          struct Leg { qty: i64 }\n\
          struct Fill {\n    price: f64\n    note: str?\n    held: atomic<Leg?>\n}\n\
          struct Box<T> { item: T }\n\
+         struct Change<T> { value: delta<T> }\n\
          struct Pair {\n    b: i64\n    a: i64\n}\n\
          const KEYED: Type = type({ var x: set<Pair with key {.a, .b}>\n    x })\n\
          struct Tagged<const K: Type> { x: i64 }\n\
@@ -370,6 +371,7 @@ fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
          const fn g() -> str => outline<Box<i64?>>()\n\
          const fn a() -> str => outline<Box<atomic<Leg>>>()\n\
          const fn a2() -> str => outline<Box<Leg>>()\n\
+         const fn c() -> str => outline<Change<atomic<Leg>>>()\n\
          const fn b() -> str => outline<Tagged<KEYED>>()\n";
     let (said, output) = written(source, kept());
     assert_eq!(said, [""; 0]);
@@ -378,8 +380,10 @@ fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
         "{\"price\", hgl_described_",
         "{\"note\", ",
         "{\"held\", ",
+        "{\"value\", ",
         ".text = \"Box<i64?>\"",
         ".text = \"Box<Leg>\"",
+        ".text = \"Change<atomic<Leg>>\"",
         ".text = \"Tagged<set<Pair with key {.b, .a}>>\"",
     ] {
         assert!(text.contains(expected), "`{expected}` in {text}");
@@ -387,6 +391,10 @@ fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
     assert!(
         !text.contains("Box<atomic<Leg>>"),
         "atomic wrapper remained in {text}"
+    );
+    assert!(
+        !text.contains("delta<Leg>"),
+        "delta-aware atomic argument stripped in {text}"
     );
     assert!(
         !text.contains("{.a, .b}"),

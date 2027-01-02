@@ -458,6 +458,91 @@ test asked {
     );
 }
 
+/// TIME-1, TIME-7, END-5, END-6, END-8, END-11, IDX-7, TYPE-16f, SOURCE-1, ERR-8: what a node writes
+/// at a position of a list that grows, a position with no value, a source of one, one that a
+/// graph writes out, and one in a `capture`.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_list_that_grows_has_positions() {
+    passes(
+        "module m
+fn placed(i: i64, x: i64) -> list<i64> {
+    inject out
+    when {
+        if x < 0 { invalidate(out[i]) } else { out[i] = x }
+    }
+}
+fn totals(x: f64) -> list<f64> {
+    inject out
+    when {
+        if !valid(out) { return [x] }
+        out[-1] = x
+        out[len(out)] = out[-1] * 2.0
+    }
+}
+fn twice_at_first(x: f64) -> list<f64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
+    }
+}
+fn same(xs: list<f64>) -> list<f64> { when { return xs } }
+fn gaps(xs: list<f64>) -> i64 { when { return len(xs) } }
+fn length(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn all_there(xs: list<i64>) -> bool { when valid(xs) { return all_valid(xs) } }
+const fn sum(xs: list<i64>) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+fn summed(xs: list<i64>) -> i64 => sum(xs)
+fn made() -> i64 => length([1, 2, 3])
+fn counting(const n: i64) -> list<i64> {
+    yield 1us: [n]
+    yield 1us: delta<list<i64>>(updated: {1: n + 1})
+}
+fn counted() -> list<i64> => counting(4)
+fn halves(xs: list<i64>, by: i64) -> list<i64> { when { return [for_each(xs[0], by)] } }
+const fn for_each(x: i64, by: i64) -> i64 => x // by
+fn held_back(xs: list<i64>, by: i64) -> list<i64> => capture(halves, xs, by).value
+test positions {
+    assert eval placed([0, 2, 0, 0], [5, 7, 6, -1]) == [
+        [5],
+        delta<list<i64>>(updated: {2: 7}, size_modified: 3),
+        delta<list<i64>>(updated: {0: 6}),
+        delta<list<i64>>(removed: {0,}),
+    ]
+    assert raises(\"value.index_out_of_range\") { eval placed([-1], [5]) }
+    assert eval totals([1.0, 2.0]) == [[1.0], [2.0, 4.0]]
+    assert eval twice_at_first([1.0, 2.0]) == [[1.0, 1.0], delta<list<f64>>(updated: {0: 2.0})]
+}
+test a_gap {
+    assert eval gaps([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [1, 3]
+    assert eval same([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [
+        [1.0],
+        delta<list<f64>>(updated: {2: 3.0}, size_modified: 3),
+    ]
+    assert eval all_there([[1], delta<list<i64>>(updated: {2: 3}), delta<list<i64>>(updated: {1: 2})])
+        == [true, false, true]
+    assert raises(\"value.unset_read\") {
+        eval length([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+    assert raises(\"value.unset_read\") {
+        eval summed([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+}
+test sources {
+    assert eval made() == [3]
+    assert eval counted() == [_, [4], delta<list<i64>>(updated: {1: 5}, size_modified: 2)]
+}
+test captured {
+    assert eval held_back([[8]], [2, 4]) == [[4], [2]]
+}
+",
+    );
+}
+
 /// EXPR-3, COLL-1 to COLL-4. State growth and cache edits across evaluations.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

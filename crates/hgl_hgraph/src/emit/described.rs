@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use hgl_analyser::{
     Argument, ConstantValue, DeclarationKind, Detail, NamedKind, Program, Role, Scalar, Type,
+    held_value,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::code::Call;
@@ -54,47 +55,51 @@ pub(super) fn parameter(name: &str) -> String {
     )
 }
 
-/// `ty` as an ordinary value holds it: with no `atomic` (TYPE-9), one null
-/// where that leaves two (TYPE-14), and no size of a list of any length.
-fn held(ty: &Type) -> Type {
-    let inner = |ty: &Type| Box::new(held(ty));
+/// `ty` as an ordinary value holds it: with no `atomic` except where a struct
+/// uses the parameter inside a `delta` (TYPE-9, TYPE-16), one null where that
+/// leaves two (TYPE-14), and no size of a list of any length (TYPE-10).
+/// Windows stay unexpanded so [`undescribed`] still refuses them.
+fn held(program: &Program, ty: &Type) -> Type {
+    let mut current = held_value(program, ty, true, &Type::clone);
+    // `held_value` returns an `atomic<V>` payload as-is; repeat until fixed
+    // point if unwrapping exposes another `atomic` (e.g. `atomic<Box<atomic<Leg>>>`).
+    loop {
+        let next = held_value(program, &current, true, &Type::clone);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    strip_unbounded_sizes(&mut current);
+    current
+}
+
+/// Drops explicit `unbounded` list sizes in place so growing lists share one
+/// description regardless of spelling (TYPE-10).
+fn strip_unbounded_sizes(ty: &mut Type) {
     match ty {
-        Type::Atomic(value) => held(value),
-        Type::Nullable(payload) => match held(payload) {
-            nullable @ Type::Nullable(_) => nullable,
-            payload => Type::Nullable(Box::new(payload)),
-        },
-        Type::List { element, size } => Type::List {
-            element: inner(element),
-            size: fixed_list_size(size.as_ref()).cloned(),
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key: inner(key),
-            value: inner(value),
-        },
-        Type::Tuple(positions) => Type::Tuple(positions.iter().map(held).collect()),
-        Type::Named {
-            widths,
-            name,
-            module,
-            declaration,
-            arguments,
-            kind,
-        } => Type::Named {
-            widths: widths.clone(),
-            name: name.clone(),
-            module: *module,
-            declaration: *declaration,
-            arguments: arguments
-                .iter()
-                .map(|argument| match argument {
-                    Argument::Type(ty) => Argument::Type(held(ty)),
-                    other => other.clone(),
-                })
-                .collect(),
-            kind: *kind,
-        },
-        other => other.clone(),
+        Type::Atomic(inner) | Type::Nullable(inner) => strip_unbounded_sizes(inner),
+        Type::List { element, size } => {
+            strip_unbounded_sizes(element);
+            *size = fixed_list_size(size.as_ref()).cloned();
+        }
+        Type::Dict { key, value } => {
+            strip_unbounded_sizes(key);
+            strip_unbounded_sizes(value);
+        }
+        Type::Tuple(positions) => {
+            for position in positions {
+                strip_unbounded_sizes(position);
+            }
+        }
+        Type::Named { arguments, .. } => {
+            for argument in arguments {
+                if let Argument::Type(given) = argument {
+                    strip_unbounded_sizes(given);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -153,7 +158,7 @@ fn undescribed(program: &Program, ty: &Type, root: &str) -> Option<(String, Type
     let mut seen: Vec<Type> = Vec::new();
     let mut left = vec![(root.to_string(), ty.clone())];
     while let Some((path, ty)) = left.pop() {
-        let ty = held(&ty);
+        let ty = held(program, &ty);
         // What `ty` holds, in order. `None` where it has no description.
         let parts = match &ty {
             Type::Scalar(scalar) => scalar_kind(*scalar).map(|_| Vec::new()),
@@ -239,7 +244,7 @@ impl Emitter<'_> {
                 return None;
             };
             // TYPE-25.6: reflected key parts follow declaration order.
-            let whole = held(ty).reflected_spelling(program);
+            let whole = held(program, ty).reflected_spelling(program);
             if let Some((path, ty)) = undescribed(program, ty, &whole) {
                 let subject = if path == whole {
                     format!("`{whole}`")
@@ -279,7 +284,7 @@ impl Emitter<'_> {
     /// The number of the description of `ty`. A type with none yet takes the
     /// next, and [`Emitter::description_of`] then writes it.
     fn description_number(&mut self, ty: &Type) -> usize {
-        let ty = held(ty);
+        let ty = held(self.program, ty);
         if let Some(index) = self.descriptions.iter().position(|known| known.ty == ty) {
             return index;
         }

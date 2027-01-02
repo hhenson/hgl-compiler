@@ -388,8 +388,9 @@ fn hits(book: dict<str, Shape>, probes: list<str>) -> list<bool> {
     has(&unit, "::hglrt::structure(", 0);
 }
 
-/// EXPR-2, COLL-2, TIME-9a.3, CTRL-13: `structural_has` evaluates `store`
-/// at its turn in written argument order rather than ahead of `key`.
+/// EXPR-2, EXPR-3, COLL-2, TIME-9a.3, CTRL-13: `structural_has` evaluates
+/// `store` at its turn in written argument order rather than ahead of `key`,
+/// and nested fallible selectors block hoisting an outer selector's return.
 #[test]
 fn structural_has_preserves_named_argument_order() {
     let key_first = emit_with(
@@ -398,19 +399,19 @@ fn structural_has_preserves_named_argument_order() {
             "module m
 abstract struct Shape { id: i64 }
 struct Leaf : Shape { extra: i64 }
-fn key_early(book: dict<str, Shape>, stop: bool) -> i64 {
-    when book {
+fn key_early(book: dict<str, Shape>, quit: bool) -> i64 {
+    when {
         let hit = has(
-            key: if stop { return 0 } else { \"k\" },
+            key: if quit { return 0 } else { \"k\" },
             store: book,
         )
         return if hit { 1 } else { 2 }
     }
 }
-fn store_first(books: list<dict<str, Shape>>, stop: bool) -> i64 {
-    when books {
+fn store_first(books: list<dict<str, Shape>>, quit: bool) -> i64 {
+    when {
         let hit = has(
-            books[if stop { return 0 } else { 0 }],
+            books[if quit { return 0 } else { 0 }],
             \"k\",
         )
         return if hit { 1 } else { 2 }
@@ -429,15 +430,15 @@ fn store_first(books: list<dict<str, Shape>>, stop: bool) -> i64 {
         .expect("a module unit");
     has(&unit.text, "::hglrt::structural_has(", 2);
 
-    // An early-returning `if` in `store` written after `key` with side effects
-    // must not hoist ahead of `key`, whether `books` is an input or a `for` view.
+    // An early-returning `if` must not hoist ahead of an earlier `key` with
+    // side effects or ahead of an earlier fallible selector (input or `for`).
     for source in [
         "module m
 abstract struct Shape { id: i64 }
 struct Leaf : Shape { extra: i64 }
 fn probe(books: list<dict<str, Shape>>) -> i64 {
     state seen: i64 = 0
-    when books {
+    when {
         let hit = has(
             key: {
                 seen = 1
@@ -454,7 +455,7 @@ abstract struct Shape { id: i64 }
 struct Leaf : Shape { extra: i64 }
 fn probe(groups: list<list<dict<str, Shape>>>) -> i64 {
     state seen: i64 = 0
-    when groups {
+    when {
         for books in groups {
             let hit = has(
                 key: {
@@ -468,6 +469,31 @@ fn probe(groups: list<list<dict<str, Shape>>>) -> i64 {
             }
         }
         return seen
+    }
+}
+",
+        "module m
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { extra: i64 }
+fn nested_input(groups: list<list<dict<str, Shape>>>, const i: i64, quit: bool) -> i64 {
+    when {
+        let hit = has(groups[i][if quit { return 7 } else { 0 }], \"k\")
+        return if hit { 1 } else { 2 }
+    }
+}
+",
+        "module m
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { extra: i64 }
+fn nested_shown(outer: list<list<list<dict<str, Shape>>>>, const i: i64, quit: bool) -> i64 {
+    when {
+        for nested in outer {
+            let hit = has(nested[i][if quit { return 7 } else { 0 }], \"k\")
+            if hit {
+                return 1
+            }
+        }
+        return 2
     }
 }
 ",

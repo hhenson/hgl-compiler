@@ -16,6 +16,7 @@ TEST_CASE("CSVC-11, END-5: what is published once is what the offers publish in 
         merges_as_in_order<TSD<i64, hgraph::UnNamedTSB<Field<"_0", PairTS>, Field<"_1", PairTS>>>>();
     }
     SUBCASE("a dictionary of fixed lists of structs") { merges_as_in_order<TSD<i64, TSL<PairTS, 3>>>(); }
+    SUBCASE("a dictionary of nullable fixed lists") { merges_as_in_order<TSD<i64, hglrt::null_or<TSL<Int, 3>>>>(); }
     SUBCASE("a tuple of a tuple with a list") {
         using Inner = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
         merges_as_in_order<hgraph::UnNamedTSB<Field<"_0", Inner>, Field<"_1", Int>>>();
@@ -140,6 +141,20 @@ TEST_CASE("CSVC-11, TIME-7: a nested key set and then left with no part in one b
         const std::vector<D> offers{position({.b = 2}), position({.removed_ = {str{"b"}}}), D{{{1, cleared}}, {}}};
         check_merged<Keyed>(D{}, offers, "{1:_[(_ _) (_ _)]}");
         check_merged<Keyed>(position({.a = 9, .b = 8}), offers, "{1:_[(_ _) (_ _)]}");
+    }
+    SUBCASE("a dictionary of nullable fixed lists (#6019)") {
+        using Row = TSL<Int, 2>;
+        using MaybeRow = hglrt::null_or<Row>;
+        using Keyed = TSD<i64, MaybeRow>;
+        using RowD = Change<Row>;
+        using D = Change<Keyed>;
+        const D set{{{1, Change<MaybeRow>{RowD{.updated = {{0, 7}}}}}}, {}};
+        const D cleared{{{1, Change<MaybeRow>{RowD{.removed = {0}}}}}, {}};
+        const D null_entry{{{1, Change<MaybeRow>{}}}, {}};
+        check_merged<Keyed>(D{}, {set, cleared}, "{1:_[_ _]}");
+        check_merged<Keyed>(null_entry, {set, cleared}, "{1:_[_ _]}");
+        check_merged<Keyed>(set, {D{{}, {1}}, set, cleared}, "{1:_[_ _]}");
+        check_merged<Keyed>(D{}, {null_entry, cleared}, "{1:null}");
     }
 }
 

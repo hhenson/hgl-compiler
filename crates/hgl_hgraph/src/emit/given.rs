@@ -124,6 +124,8 @@ impl Emitter<'_> {
             // TIME-9: a held null fails the read of a child of V.
             ExprKind::NullRead { value: read, .. } if has_members(&value.ty) => {
                 let view = self.shown_view(scope, read)?;
+                scope.read = true;
+                scope.acted = true;
                 let at = self.source_location(value.at);
                 Some(format!("::{lib}::non_null_view({view}, {at})"))
             }
@@ -152,11 +154,17 @@ impl Emitter<'_> {
                 Type::List { .. } => {
                     let view = self.shown_view(scope, base)?;
                     let index = self.expression(scope, index);
+                    // EXPR-2, EXPR-3: record the bounds-checked selection
+                    // before any outer selector runs.
+                    scope.read = true;
+                    scope.acted = true;
                     Some(format!("::{lib}::child({view}, {index})"))
                 }
                 Type::Dict { .. } => {
                     let view = self.shown_view(scope, base)?;
                     let index = self.expression(scope, index);
+                    scope.read = true;
+                    scope.acted = true;
                     Some(format!("::{lib}::keyed_child({view}, {index})"))
                 }
                 _ => None,

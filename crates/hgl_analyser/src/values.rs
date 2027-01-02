@@ -62,7 +62,7 @@ pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_lab
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
-    instance_name, warn_unmatched,
+    instance_name, past_the_limit, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
@@ -445,8 +445,9 @@ fn pattern_helpers(program: &Program) -> EarlyBodies {
 
 /// GEN-8c, OPS-12: a comparison of constants can be a generic argument, whose
 /// value a call needs as it is read. Publish each `compare_` and `eq_` the
-/// program declares, with the value functions they call, before the bodies
-/// that may compare so. A generic one is not evaluated there.
+/// program declares, with the value functions and the program's own candidates
+/// of the operators that they call, before the bodies that may compare so. A
+/// generic one is not evaluated there.
 fn comparison_helpers(program: &Program) -> EarlyBodies {
     let compares = |declaration: &Declaration| {
         matches!(
@@ -463,7 +464,11 @@ fn comparison_helpers(program: &Program) -> EarlyBodies {
         })
         .collect();
     with_called(program, declared, |declaration| {
-        declaration.kind == DeclarationKind::Function(Role::Value) || compares(declaration)
+        matches!(
+            declaration.kind,
+            DeclarationKind::Function(Role::Value)
+                | DeclarationKind::Implementation(Role::Value, _)
+        )
     })
 }
 
@@ -471,7 +476,9 @@ fn comparison_helpers(program: &Program) -> EarlyBodies {
 type EarlyBodies = std::collections::BTreeMap<usize, HashSet<usize>>;
 
 /// The declarations `pending` that `takes` admits and that have no generic
-/// parameter, and those that their bodies name, through any number of them.
+/// parameter, and those that their bodies name, through any number of them. A
+/// body that names an operator names each value candidate of it outside core:
+/// which one a call selects is known once the body is typed (GEN-5).
 fn with_called(
     program: &Program,
     mut pending: Vec<(usize, usize)>,
@@ -481,9 +488,24 @@ fn with_called(
     // Index each reached module once. A helper may call another helper
     // declared in a later module, or refer back to itself.
     let mut dependencies = HashMap::new();
+    let mut operators = HashSet::new();
     while let Some((index, position)) = pending.pop() {
         let module = &program.modules[index];
         let declaration = &module.declarations[position];
+        if declaration.kind == DeclarationKind::Operator {
+            if operators.insert((index, position)) {
+                let operator = crate::program::OperatorRef {
+                    module: index,
+                    declaration: position,
+                };
+                pending.extend(
+                    crate::test_candidates::operator_candidates(program, operator, false)
+                        .map(|(module, declaration, _)| (module, declaration))
+                        .filter(|(module, _)| Some(*module) != program.core()),
+                );
+            }
+            continue;
+        }
         if !takes(declaration)
             || !matches!(&module.details[position], Detail::Callable(s) if s.generics.is_empty())
             || !helpers.entry(index).or_default().insert(position)

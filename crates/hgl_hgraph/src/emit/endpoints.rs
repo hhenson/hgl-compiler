@@ -217,16 +217,23 @@ impl Emitter<'_> {
         let Some(step) = path.steps.pop() else {
             return match path.root {
                 Root::Local(local) => self.view(&scope.body.locals, local),
-                // TIME-9: a null on the way to it fails a read of its value.
-                Root::Bound(local) if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) => {
-                    Some(format!("{}({where_}, true)", scope.local(local)))
+                // TIME-9, ERR-14: a bound child checks its captured selectors
+                // and nulls when read, before any outer selector runs (EXPR-2).
+                Root::Bound(local) => {
+                    if captures.is_none() {
+                        scope.read = true;
+                        scope.acted = true;
+                    }
+                    Some(
+                        if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) {
+                            format!("{}({where_}, true)", scope.local(local))
+                        } else if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) {
+                            format!("{}({where_}, {READS})", scope.local(local))
+                        } else {
+                            format!("{}({where_})", scope.local(local))
+                        },
+                    )
                 }
-                Root::Bound(local)
-                    if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) =>
-                {
-                    Some(format!("{}({where_}, {READS})", scope.local(local)))
-                }
-                Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
             };
         };
         let lib = runtime::NAMESPACE;
@@ -234,19 +241,28 @@ impl Emitter<'_> {
         match read {
             Read::Payload(raise) => {
                 let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                Some(match (nulls, raise) {
+                let view = match (nulls, raise) {
                     (Nulls::Pass, _) | (_, None) => format!("::{lib}::held_view({parent})"),
                     (Nulls::AsUsed, Some(raise)) => {
                         let returns = raise == Raise::Return;
                         format!("::{lib}::used_view<{returns}>({parent}, {READS}, {where_})")
                     }
                     (Nulls::Fail, Some(Raise::Return)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
                         format!("::{lib}::propagate_non_null_view({parent})")
                     }
                     (Nulls::Fail, Some(_)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
                         format!("::{lib}::non_null_view({parent}, {where_})")
                     }
-                })
+                };
+                Some(view)
             }
             Read::Field(member) => {
                 let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
@@ -279,6 +295,10 @@ impl Emitter<'_> {
                     }
                     let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                     let view = select(&parent, &selected);
+                    // EXPR-2, EXPR-3: record this fallible selection before any
+                    // outer selector runs.
+                    scope.read = true;
+                    scope.acted = true;
                     return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
                 }
                 let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
@@ -292,15 +312,21 @@ impl Emitter<'_> {
                     return Some(select(&parent, &held));
                 }
                 // EXPR-2: the parent is written first here.
-                if self.held_read(scope, step.base, index) {
+                let view = if self.held_read(scope, step.base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());
                     let view = select(&held, &selected);
-                    return Some(format!(
+                    format!(
                         "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
-                    ));
-                }
-                Some(select(&parent, &index_code))
+                    )
+                } else {
+                    select(&parent, &index_code)
+                };
+                // EXPR-2, EXPR-3: a list or dictionary selection can fail
+                // (bounds or unstable key) before any outer selector runs.
+                scope.read = true;
+                scope.acted = true;
+                Some(view)
             }
         }
     }

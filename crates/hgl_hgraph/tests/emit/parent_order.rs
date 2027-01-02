@@ -487,7 +487,7 @@ fn non_comparison_native_candidates_skip_parent_order() {
         "m.hgl",
         r#"module m
 struct Grade { rank: i64 }
-impl const fn eq_(a: Grade, b: Grade) -> bool => a.rank == b.rank
+impl const fn compare_(a: Grade, b: Grade) -> CmpResult => a.rank <=> b.rank
 abstract struct Shape { id: i64 }
 struct Leaf : Shape { g: Grade }
 const fn count_if_same(a: Shape, b: Shape, xs: list<Shape>, s: set<Shape>) -> i64 {
@@ -499,11 +499,12 @@ const fn count_if_same(a: Shape, b: Shape, xs: list<Shape>, s: set<Shape>) -> i6
 }
 "#,
     );
-    let unit = output.module_cpp("m");
+    let orders = tables(&output);
     assert!(
-        unit.contains("::hglrt::declared_order declared[]"),
-        "{unit}"
+        orders.iter().any(|table| table.contains("Grade_hgl")),
+        "{orders:#?}"
     );
+    let unit = output.module_cpp("m");
     for native in [
         "::hglrt::len_list_T_<",
         "::hglrt::len_set_T_<",
