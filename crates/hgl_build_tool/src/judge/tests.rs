@@ -550,6 +550,47 @@ fn a_lock_that_is_a_link_is_refused() {
     assert!(publish::Lock::of(&at("lock")).is_err());
 }
 
+/// The lock is opened at its own place. What a link there names is not that
+/// place, so one that is made after the checks is refused too.
+#[cfg(unix)]
+#[test]
+fn the_place_of_the_lock_is_not_what_a_link_there_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    std::fs::create_dir(at("real")).unwrap();
+    std::os::unix::fs::symlink("real", at("linked")).unwrap();
+    std::os::unix::fs::symlink("../made", at("real/lock")).unwrap();
+    let place = publish::itself(&at("linked/lock")).unwrap();
+    // The directory is the one that its link names.
+    let real = publish::resolved(&at("real")).unwrap();
+    assert_eq!(place, real.join("lock"));
+    assert!(publish::Lock::of(&place).is_err());
+    assert!(!at("made").exists());
+}
+
+/// A named pipe that takes the place of a file after the checks is refused as
+/// it is opened, and no writer is waited for. One that waits fails by the limit.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_as_it_is_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let pipe = directory.path().join("pipe");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let root = directory.path().to_path_buf();
+    std::thread::spawn(move || {
+        let opened = publish::open_regular(&pipe).unwrap_err().to_string();
+        sender.send(opened).unwrap();
+        sender.send(published(&root, &["pipe"], "text", &[]).unwrap())
+    });
+    for _ in 0..2 {
+        let said = receiver
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
+        assert!(said.contains("is no regular file"), "{said}");
+    }
+}
+
 /// Takes the lock on the file `path`, which its writer has given back. A test
 /// beside this one that starts a process has a copy of every open file in the
 /// child until that runs its program, and the lock is held for so long.

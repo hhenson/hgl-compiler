@@ -9,7 +9,7 @@ use std::process::ExitStatus;
 
 use clap::Args;
 
-use super::publish::{Lock, distinct, inside, publish, rename, writable};
+use super::publish::{Lock, distinct, inside, itself, open_regular, publish, rename, writable};
 use super::{
     Folder, Layout, Pack, REFERENCE, Ran, Read, Recorded, case_names, expected_of, judge,
     known_cases, pending_of, recorded,
@@ -26,13 +26,9 @@ const PACK: &str = "conformance/pack.toml";
 /// would take it from a writer that holds it.
 const LOCK: &str = "conformance/.judge.lock";
 
-/// The text of the regular file at `path`, through its links. The kind is
-/// looked at first: opening a named pipe would wait for a writer.
+/// The text of the regular file at `path`, through its links.
 fn read_regular(path: &Path) -> io::Result<String> {
-    match fs::metadata(path)?.is_file() {
-        true => fs::read_to_string(path),
-        false => Err(io::Error::other("is no regular file")),
-    }
+    io::read_to_string(open_regular(path)?)
 }
 
 /// Arguments of `hgl_build_tool judge`.
@@ -119,6 +115,15 @@ impl Options {
         Ok(Layout::read(&text).map_err(|error| Unreadable(format!("{PACK}: {error}")))?)
     }
 
+    /// Refuses a `pack.toml` that no longer says `layout`, by which the run was
+    /// made: by another, a place could be that of another file now.
+    fn check_unchanged(&self, layout: &Layout) -> Result<()> {
+        if self.layout()? != *layout {
+            return Err(Unreadable(format!("{PACK}: it changed during the run")).into());
+        }
+        Ok(())
+    }
+
     /// Refuses a pack with two names of one file, or with sources that are not
     /// in a directory of the workspace.
     fn check_places(&self, layout: &Layout) -> Result<()> {
@@ -163,15 +168,14 @@ impl Options {
             clean &= problems.is_empty();
         }
         if clean {
-            // A link may have changed while the compiler ran. The lock is a
-            // new file too, so its place is checked before it is made.
+            // The pack or a link may have changed while the compiler ran. The
+            // lock is a new file too, so its place is checked before it is
+            // made, by the sources that the pack has now.
+            self.check_unchanged(layout)?;
             let (_, lock) = self.places(layout, folders)?;
             let held = Lock::of(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
-            // By another layout, a place could be that of another file now.
-            if self.layout()? != *layout {
-                return Err(Unreadable(format!("{PACK}: it changed during the run")).into());
-            }
             // What is checked here is what is written.
+            self.check_unchanged(layout)?;
             self.check_places(layout)?;
             let (places, _) = self.places(layout, folders)?;
             // The other records are read under the lock too: a writer of
@@ -196,6 +200,8 @@ impl Options {
 
     /// Where the records of `folders` go, and the lock, which is written as
     /// they are. Refuses one that may not be written, and a lock that is a link.
+    /// The lock's own place is given, and not what a link there names: one that
+    /// is made after this check is then refused as the lock is opened.
     /// The sources are those of every folder: each is as lost as another.
     fn places(&self, layout: &Layout, folders: &[&Folder]) -> Result<(Vec<PathBuf>, PathBuf)> {
         let mut all = Sources::default();
@@ -207,16 +213,19 @@ impl Options {
             all.dangling.extend(found.dangling);
         }
         let lock = self.root.join(LOCK);
+        let lock = itself(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
         if lock.is_symlink() {
             return Err(Unreadable(format!("{} is a link", lock.display())).into());
         }
         let records = folders
             .iter()
             .map(|folder| self.root.join(&folder.expected));
-        let files: Vec<_> = records.chain([lock]).collect();
+        let files: Vec<_> = records.chain([lock.clone()]).collect();
         let mut places = writable(&self.root, &files, &all)
             .map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
-        let lock = places.pop().expect("one place for each file");
+        // The last is the lock's as `writable` gives it, which is through a
+        // link that was made since.
+        places.pop();
         Ok((places, lock))
     }
 

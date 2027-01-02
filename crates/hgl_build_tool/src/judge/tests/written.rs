@@ -416,10 +416,10 @@ fn the_lock_is_a_file_of_its_own() -> crate::Result<()> {
     Ok(())
 }
 
-/// A named pipe in the place of a file of the pack is refused. Opening it
-/// would wait for a writer, and a command that waits fails here by the limit.
+/// A named pipe in the place of a file of the pack is refused, and no writer
+/// is waited for: a command that waits fails here by the limit.
 #[test]
-fn a_named_pipe_is_not_opened() -> crate::Result<()> {
+fn a_named_pipe_is_not_waited_for() -> crate::Result<()> {
     let more = "[[folder]]\nname = \"more\"\nroot = \"demo\"\nexpected = \"more.txt\"\n";
     let judged = vec!["--target", "hgraph"];
     for (pipe, arguments) in [
@@ -469,6 +469,26 @@ fn a_pack_that_changes_during_the_run_is_refused() -> crate::Result<()> {
     assert_eq!(pack.run(&WRITE)?, 0);
     assert_eq!(pack.read("demo.txt")?, list);
     assert!(pack.at("new.txt").exists());
+    Ok(())
+}
+
+/// A new pack can have sources to which the lock would give one. It is refused
+/// before the lock is made.
+#[test]
+fn a_pack_that_changes_during_the_run_gets_no_lock() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let lock = "conformance/.judge.lock";
+    fs::create_dir(pack.at("more"))?;
+    symlink(format!("../{lock}"), pack.at("more/extra.hgl"))?;
+    let more = "[[folder]]\nname = \"more\"\nroot = \"more\"\nexpected = \"more.txt\"\n";
+    pack.write("changed.toml", &format!("{more}{PACK}"))?;
+    pack.write(
+        "during",
+        "cp \"$here/changed.toml\" \"$here/conformance/pack.toml\"\n",
+    )?;
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("changed during the run"), "{said}");
+    assert!(!pack.at(lock).exists() && !pack.at("demo.txt").exists());
     Ok(())
 }
 

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use hgl_driver::tree::SourcePath;
@@ -25,6 +25,34 @@ use crate::core_gate::{Sources, names_source, sources};
 /// such path, and what is left once those are dropped names another file.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     resolved_with(path, |_| Later::Nothing)
+}
+
+/// The place of `path` itself: its directory through the links, and its last
+/// name as it is, also where that is a link.
+pub(super) fn itself(path: &Path) -> io::Result<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::other("has no name"));
+    };
+    Ok(resolved(parent)?.join(name))
+}
+
+/// Opens the regular file at `path` to read it, through its links. The kind is
+/// that of the file that is open: by its name it could be another by then. A
+/// named pipe is refused too, without waiting for a writer.
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    // It has no effect on a regular file.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::fcntl::OFlag::O_NONBLOCK.bits(),
+    );
+    let file = options.open(path)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("is no regular file")),
+    }
 }
 
 /// What will be at a path where nothing is yet.
@@ -64,9 +92,9 @@ fn resolved_with(path: &Path, later: impl Fn(&Path) -> Later) -> io::Result<Path
 /// What tells the file at `path` from any other, whatever its names are: two
 /// hard links are one file. None where there is no regular file.
 fn identity(path: &Path) -> Read<Option<Handle>> {
-    // Asked first: opening a named pipe, as the handle does, would wait.
+    // Asked first, as what is no regular file is no error here.
     let found = fs::metadata(path).and_then(|found| match found.is_file() {
-        true => Handle::from_path(path).map(Some),
+        true => open_regular(path).and_then(Handle::from_file).map(Some),
         false => Ok(None),
     });
     match found {
@@ -285,17 +313,16 @@ impl Replacement {
             fs::create_dir_all(parent)?;
         }
         let at = |error: io::Error| format!("{}: {error}", path.display());
-        let rights = match fs::metadata(&path) {
-            Ok(found) => Some(found.permissions()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(at(error).into()),
-        };
-        let old = match &rights {
-            Some(rights) => {
-                let bytes = fs::read(&path).map_err(at)?;
-                Some(staged(&path, &bytes, Some(rights)).map_err(at)?)
+        let (rights, old) = match open_regular(&path) {
+            Ok(mut file) => {
+                let rights = file.metadata().map_err(at)?.permissions();
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(at)?;
+                let old = staged(&path, &bytes, Some(&rights)).map_err(at)?;
+                (Some(rights), Some(old))
             }
-            None => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
+            Err(error) => return Err(at(error).into()),
         };
         let new = staged(&path, text.as_bytes(), rights.as_ref()).map_err(at)?;
         Ok(Self { path, new, old })

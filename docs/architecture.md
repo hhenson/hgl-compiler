@@ -293,7 +293,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `strsim` | `hgl_diagnostics` | the edit distance between an unknown name and the one that was probably meant |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
-| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, makes the named pipe to which a test program writes the times of its tests, and opens the lock of a conformance pack without following a link |
+| `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, makes the named pipe to which a test program writes the times of its tests, opens the lock of a conformance pack without following a link, and opens its files without waiting at a named pipe |
 | `wait4` | `hgl_build_tool` on Unix | measures the processor time of each test program, where others run beside it |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
@@ -342,9 +342,10 @@ in `test_pack/selection.rs` names it, as `tests/lower/` of `hgl_lower` (#5601).
 A change under `runtime/` can start the step too, but adds no such tests:
 editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
 `HGL_CHANGED_CRATE_TESTS` bounds the unit tests when the pack is built: 2,000 by
-default, and 0 for none. The step counts those left out. It fails without a
-base, where a program's tests were not listed in time, and where a planned
-test has no result at its limit of seven minutes (#5877).
+default, and the step counts those left out. With 0 none is looked for, so none
+is counted. A test passes only with a result under its name (#5874). The step
+fails without a base, where a program's tests were not listed in time, and where
+a planned test has no result at its limit of seven minutes (#5877).
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
