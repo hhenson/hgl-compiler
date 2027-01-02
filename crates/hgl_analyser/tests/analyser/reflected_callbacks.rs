@@ -1126,6 +1126,56 @@ fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
         );
         assert_eq!(inputs(&checked, "g"), expected, "{condition}: {call}");
     }
+
+    // GEN-34.5: a bare operator with a waiting argument beside a non-waiting
+    // input, a template-fixed input, or a multi-reading sibling must not leak
+    // the waiting argument's raw type into candidate selection.
+    let operator_cases = concat!(
+        "const left: str = \"u\"\n",
+        "const right: str = \"v\"\n",
+        "operator pick_both<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_both(u: i64, v: dict<str, str>) -> dict<str, str> => v\n",
+        "impl const fn pick_both(u: i64, v: str) -> str => v\n",
+        "operator pick_one<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_one(u: i64, v: str) -> str => v\n",
+        "operator pick_generic<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_generic<T>(u: i64, v: T) -> T => v\n",
+        "operator pick_pair<A, B>(u: A, v: B) -> B\n",
+        "impl const fn pick_pair(u: i64, v: dict<str, str>) -> dict<str, str> => v\n",
+        "impl const fn pick_pair(u: i64, v: str) -> str => v\n",
+        "const fn ap<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+        "const fn ap_fixed<K, ...Ps, ...As, const skip: str = \"u\">(f: const fn(u: i64, ...{Ps}) -> K, args: ...{As for f without skip}) -> i64\n",
+        "    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+        "const fn ap_pair<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires As[left] in {Ps[left], list<Ps[left], 2>}\n",
+        "          && As[right] in {Ps[right], dict<K, Ps[right]>} => 1\n",
+        "const fn ap_known<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires K == str && each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+    );
+    for call in [
+        "ap(pick_both, n, x)",
+        "ap(pick_one, n, x)",
+        "ap(pick_generic, n, x)",
+        "ap_fixed(pick_both, x)",
+        "ap_pair(pick_pair, pair, x)",
+    ] {
+        let open = module(&format!(
+            "{operator_cases}const fn g(n: i64, pair: list<i64, 2>, x: dict<str, str>) -> i64 => {call}\n"
+        ));
+        let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{call}: {}",
+            open.report
+        );
+    }
+    let resolved = module(&format!(
+        "{operator_cases}const fn g(n: i64, x: dict<str, str>) -> i64 => ap_known(pick_both, n, x)\n"
+    ));
+    assert!(resolved.findings.is_empty(), "{}", resolved.report);
+    assert_eq!(inputs(&resolved, "g"), ["i64", "str"]);
 }
 
 /// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split

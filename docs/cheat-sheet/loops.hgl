@@ -76,6 +76,11 @@ const fn sizes{n: i64 = 1}() -> list<i64> => [n, 2]
 fn shifted_sizes(offset: i64) -> list<i64, 2> => [for size in sizes{n: 3}(): size + offset]
 fn above(offset: i64, const sizes: list<i64>) -> list<i64> => [for size in sizes: size + offset]
 fn ladder(offset: i64, const n: i64) -> list<i64> => [for i in 0..<n: offset + i]
+struct Desk { lots: i64 }
+const EAST: Desk = Desk(lots: 1)
+const WEST: Desk = Desk(lots: 2)
+impl const fn add_(lhs: Desk, rhs: Desk) -> i64 => lhs.lots + rhs.lots
+fn desk_ladder(offset: i64) -> list<i64, 3> => [for i in 0..<(EAST + WEST): offset + i]
 fn both(pair: list<i64, 2>) -> list<i64, 2> => [for price in pair: twice(price)]
 
 # CTRL-16: over constant bounds the name is a constant in each pass.
@@ -345,6 +350,7 @@ test in_a_graph {
     assert eval shifted_sizes([10]) == [[13, 12]]
     assert eval above(offset: [10], sizes: [1, 2, 3]) == [[11, 12, 13]]
     assert eval ladder(offset: [10], n: 3) == [[10, 11, 12]]
+    assert eval desk_ladder(offset: [10]) == [[10, 11, 12]]
     assert eval fixed_prices(prices: [[1, 2]]) == [[2, 4]]
     assert eval raised(prices: [[1, 2]]) == [[2, 3]]
     assert eval prices_with_fee(prices: [[1, 2]]) == [[4, 5]]

@@ -16,6 +16,46 @@ fn captures_have_one_record_on_both_targets() {
     matches_its_record("captures/captures.txt");
 }
 
+/// ERR-8.5, FN-16, EXPR-9: which endpoint outside its part `.value` goes on with
+/// after the failure. The fixture holds the traces, and `fixtures::captures` of `hgl_cli`
+/// runs the same file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_ended_capture_goes_on_with_references_alone() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("endpoints.hgl", source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 5, "{record}");
+}
+
+/// ERR-8.5, TIME-10, END-4, END-10 (#5501): `.value` goes on with an entry of a dictionary
+/// that a branch in the part gives. `fixtures::captures` of `hgl_cli` runs the same file on
+/// hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_ended_capture_follows_an_entry_of_a_chosen_dictionary() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("copied_entries.hgl", source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+}
+
+/// ERR-8.5 (#5501). The program of the test before this one checks, and the target writes it.
+#[test]
+fn an_ended_capture_of_a_chosen_dictionary_is_written() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl"
+    );
+    let directory = scratch();
+    let file = directory.path().join("copied_entries.hgl");
+    fs::write(&file, source).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
 /// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
 /// `map`. The fixture holds the traces, and `fixtures::captures` of `hgl_cli` runs the same
 /// file on hgraph.

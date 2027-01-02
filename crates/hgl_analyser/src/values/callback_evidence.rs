@@ -1116,6 +1116,12 @@ impl MemberReading<'_> {
         }
     }
 
+    /// Whether every rule for this argument waited on unresolved generics
+    /// (GEN-34.5), leaving no type and no matched pattern.
+    pub(super) fn waited(&self) -> bool {
+        self.ty.is_none() && self.patterns.is_empty()
+    }
+
     /// Only a matching rule can constrain other choices in the trial.
     pub(super) fn evidence_type(&self) -> Option<&Type> {
         if self.patterns.is_empty() {

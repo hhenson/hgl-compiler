@@ -68,6 +68,7 @@ const STAGES: [(&str, &[&str]); 12] = [
         &[
             "hgl_cli",
             "hgl_driver",
+            "hgl_inputs",
             "hgl_targets",
             "hgl_hgraph_driver",
             "hgl_rust_driver",

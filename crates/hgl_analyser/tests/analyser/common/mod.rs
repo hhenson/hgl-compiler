@@ -13,7 +13,7 @@ use std::str::FromStr;
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
 use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
-use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
+use hgl_inputs::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits};
@@ -128,7 +128,7 @@ fn inputs(
 /// UNIT-11: only the compiler's own inputs qualify, never a caller's
 /// replacement, even one with exactly the same display names.
 fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {
-    if let Some(base) = hgl_driver::source::CoreBase::shared() {
+    if let Some(base) = hgl_inputs::source::CoreBase::shared() {
         let mut files = base.attach(sources);
         // The test helper has always supplied core without driver omissions.
         for file in &mut files {
