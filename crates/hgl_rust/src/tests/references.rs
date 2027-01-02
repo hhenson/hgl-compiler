@@ -73,7 +73,7 @@ fn offer(action: i64, price: i64, other: i64) -> ref i64 {
             "_follows: 0,",
             "type In = (i64, i64, i64, ::hgl_engine::Named<i64>, ::hgl_engine::Named<i64>,);",
             "const PASSIVE: u64 = 0b110;",
-            "if self._follows == 1 { temp0.name(follows_0.get()); }",
+            "if self._follows == 1 && ::hgl_engine::composite::Seen::changed(&follows_0) { temp0.name(follows_0.get()); }",
             "if !(::hgl_engine::composite::Seen::changed(&action)) { return Ok(()); }",
             "self._follows = 1;",
             "self._follows = 2;",

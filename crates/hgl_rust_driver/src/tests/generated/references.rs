@@ -94,6 +94,8 @@ fn wakes(ref x: i64) -> i64 {
 }
 fn followed_left(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(on: bool, price: i64) => follow(offers(on, price)), a, b)
+fn direct_left(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .left}(offers, a, b)
 fn followed_left_wakes(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(on: bool, price: i64) => wakes(offers(on, price)), a, b)
 
@@ -163,6 +165,23 @@ test outer_and_left_join_designations {
         _,
         _,
         delta<dict<i64, i64>>(updated: {1: 2}),
+    ]
+
+    assert eval direct_left(
+        [{1: true}, _, _, _, _],
+        [
+            {:},
+            delta<dict<i64, i64>>(updated: {1: 10}),
+            delta<dict<i64, i64>>(updated: {1: 15}),
+            delta<dict<i64, i64>>(removed: {1,}),
+            delta<dict<i64, i64>>(updated: {1: 30}),
+        ],
+    ) == [
+        _,
+        {1: 10},
+        delta<dict<i64, i64>>(updated: {1: 15}),
+        _,
+        delta<dict<i64, i64>>(updated: {1: 30}),
     ]
 
     assert eval followed_left(
