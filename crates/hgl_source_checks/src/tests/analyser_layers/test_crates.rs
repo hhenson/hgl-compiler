@@ -83,7 +83,7 @@ fn built_for_tests(own: &Table, folder: &Path, workspace: &Table) -> BTreeSet<St
     names
 }
 
-/// `check-lists` runs this test by its name.
+/// `cargo test -p hgl_source_checks` runs this test.
 #[test]
 fn the_tests_of_a_stage_do_not_build_a_later_one() {
     let workspace = manifest(&root());

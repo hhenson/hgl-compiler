@@ -874,7 +874,7 @@ pub fn changed_in_place(program: &Program, ty: &Type, depth: usize) -> bool {
             kind: NamedKind::Struct,
             ..
         } => !by_value(program, *module, *declaration),
-        Type::Nullable(inner) | Type::Set(inner) => any(&[inner]),
+        Type::Nullable(inner) | Type::Set(inner) | Type::Keyed(inner, _) => any(&[inner]),
         Type::Tuple(elements) => elements
             .iter()
             .any(|element| changed_in_place(program, element, depth + 1)),

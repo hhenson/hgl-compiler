@@ -76,7 +76,7 @@ implementation lives in `hgl_hgraph_driver`, and the hgl-rust one in
 cases, their launch and time limit (`launch`), the results file and the
 [record](runner.md#the-record-of-a-run).
 
-The integration test `target_boundary` checks filenames and contents under
+The check `cli_targets` of `hgl_source_checks` reads filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, `hgraph`, `hgl-rust` and `hgl_rust`,
 ignoring case.
 

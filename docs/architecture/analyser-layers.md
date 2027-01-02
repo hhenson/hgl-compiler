@@ -21,11 +21,14 @@ block. The other layers follow, one cut at a time (#3727).
   `hgl_program` is one unit too: the guard reads it for its types.
 - `[[doors]]`: the upward calls that stay, one by one, each with its reason (below).
 - `[counts]`: the numbers held, below.
+- `[constant_reader]`: each file of the source reader of constants (`constant.rs`
+  and `constant/`, without its tests), with its lines. `check-lists` holds the
+  rows to the files (#5554).
 - `[layers]`: every unit and its layer, 1 to 17; `hgl_program` stands for 1 to 4.
 - `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
   its uses: `[exceptions."from"]`, then `"to" = uses`.
 
-`cargo test -p hgl_analyser --test layers` fails where a file no `mod` reaches
+`cargo test -p hgl_source_checks analyser_layers` fails where a file no `mod` reaches
 has no unit, a unit has no layer, a dependency against the order has no row, or
 a row or a count is not exactly what the source gives. It also fails where an
 upward use is no door's call (below). A fall must be written
@@ -44,7 +47,9 @@ each belongs in the cycle. It prints each unit whose layer
 changed, and each door or family added or removed (a new door lowers
 `largest_cycle_without_doors` with no change of the code). It compares totals, not rows: moving a thing down turns its own upward
 uses into rows of its new file, so a rule of "no new row" would refuse the
-clean-up itself.
+clean-up itself. The rows of `[constant_reader]` are compared one by one: each
+may only fall or go, and none may be added. The section stays, empty once the
+reader is gone.
 
 ## The layers
 
@@ -54,7 +59,7 @@ clean-up itself.
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
 | 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the capabilities and who may inject each (`capability`), a `requires` clause as a tree (`requires`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds, with the walk over the calls of a body (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
-| 5 | Constants | The value of a compile-time constant; the bounded reader of an expression whose value is known (`known_constants`); written constant operands, type inputs and generic defaults (`constant_terms`); the warning where brackets are read as a set or a dictionary, with the text to write (`brackets`); a written operand and its owner, as the readers of this layer and the typing pass share it (`written_use`); putting arguments in the place of parameters, the bound on what a type then weighs, and what the parameters of a pattern stand for in a given type (`substitution`) |
+| 5 | Constants | The value of a compile-time constant, read from source (`constant`); the operations on such values, which read no source (`constant_values`, with scalars in `constant_scalars`); the bounded reader of an expression whose value is known (`known_constants`); written constant operands, type inputs and generic defaults (`constant_terms`); the warning where brackets are read as a set or a dictionary, with the text to write (`brackets`); a written operand and its owner, as the readers of this layer and the typing pass share it (`written_use`); putting arguments in the place of parameters, the bound on what a type then weighs, and what the parameters of a pattern stand for in a given type (`substitution`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); what the parameters of a declaration stand for at one use, and the one way to put it in place (`bindings`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare, and core's types for them (`services`); an operator's declared laws (`laws`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), a tentative reading that is always taken back (`values/trial`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
 | 8 | Typing: type relations | Whether two types or two constants are one, with the answers yes, no and open (`relation`); a body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), the pack entry a `let` holds (`values/held_entries`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), what a call or its place says of generic parameters (`values/unification`), the terms of a call (`values/call_terms`), what a core `map` or `reduce` gives its callback (`values/callback_bindings`); null proofs (`values/null_tests`) and type-query captures (`values/type_queries`) using nullability and local types supplied by their callers |
@@ -150,7 +155,7 @@ and the reviewer checks it.
 1. Move the thing, or its caller, so the user is not below it: a type to the
    layer of its lowest user, a helper down, a caller whose users are all above
    it up. A call a recursion needs is a door.
-2. Run `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`
+2. Run `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`
    and write the `[counts]` and `[exceptions]` it prints. Add a unit to
    `[layers]`; a file that makes a new unit needs its layer.
 3. The totals of rows, uses and each held count fall, or the change is refused.

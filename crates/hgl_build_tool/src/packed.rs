@@ -63,6 +63,10 @@ pub(crate) enum Suite {
     FullParallel,
     /// Run the serial SDK integration list.
     Integration,
+    /// Run the fixture cases in remaining.txt.
+    RemainingFixtures,
+    /// Run the ordinary and document cases in remaining.txt.
+    RemainingTests,
     /// Run the isolated ordinary runtime build used for nightly and release runs.
     ReleaseRuntime,
 }
@@ -110,6 +114,11 @@ fn sdk_plan(suite: Suite, standalone: bool, split: bool) -> Vec<Job> {
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::FullParallel => plan.push(Job::Harness("--full-parallel")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
+        Suite::RemainingFixtures => plan.push(Job::Harness("--remaining-fixtures")),
+        Suite::RemainingTests => plan.extend([
+            Job::Harness("--remaining-tests"),
+            Job::Harness("--remaining-documents"),
+        ]),
         Suite::ReleaseRuntime => plan.push(Job::Harness("--release-runtime")),
     }
     plan
@@ -136,7 +145,13 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let report = programs::Report::from_env()?;
     let parallel = jobs > 1
         && !report.is_retry()
-        && !matches!(suite, Suite::Integration | Suite::ReleaseRuntime);
+        && !matches!(
+            suite,
+            Suite::Integration
+                | Suite::ReleaseRuntime
+                | Suite::RemainingFixtures
+                | Suite::RemainingTests
+        );
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled || parallel);
     children::watch()?;
     // Full suites bypass sharing. Selective retries still share
@@ -268,11 +283,29 @@ impl Step<'_> {
             Job::Harness(mode) => {
                 let harness =
                     standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
+                let (jobs, threads) = if mode.starts_with("--remaining-") {
+                    let variable = if mode == "--remaining-documents" {
+                        "HGL_SDK_DOCUMENT_THREADS"
+                    } else {
+                        "HGL_SDK_CASE_THREADS"
+                    };
+                    let threads = env::var(variable)?
+                        .parse::<std::num::NonZeroUsize>()?
+                        .get()
+                        .min(jobs);
+                    let native_jobs = env::var("HGL_SDK_NATIVE_JOBS")?
+                        .parse::<std::num::NonZeroUsize>()?
+                        .get();
+                    (jobs.min(threads.saturating_mul(native_jobs)), threads)
+                } else {
+                    (jobs, 1)
+                };
                 let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
                 command
                     .current_dir(root)
                     .arg(jobs.to_string())
-                    .args(["1", mode]);
+                    .arg(threads.to_string())
+                    .arg(mode);
                 match selection {
                     Selection::Inventory(path) => {
                         command.arg("--inventory").arg(path);
@@ -420,6 +453,14 @@ fn sdk_plan_keeps_serial_retry_order() {
     assert_eq!(ids(Suite::FullParallel, true, true), ["sdk:full-parallel"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+    assert_eq!(
+        ids(Suite::RemainingFixtures, true, true),
+        ["sdk:remaining-fixtures"]
+    );
+    assert_eq!(
+        ids(Suite::RemainingTests, true, true),
+        ["sdk:remaining-tests", "sdk:remaining-documents"]
+    );
     assert_eq!(
         ids(Suite::ReleaseRuntime, true, false),
         ["sdk:release-runtime"]

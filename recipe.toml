@@ -135,6 +135,31 @@ time = "5m"
 parser = "lines"
 needs = ["tool:cargo", "tool:git"]
 
+# The checks that only read source files (#5594). They use no crate of the compiler, so a wrong
+# table or a file that is too long is reported in seconds. Each test-pack build needs this one.
+# Single changes and landing groups only compile during the owner's pause (2 January 2027):
+# afterwards remove `on` here and add `needs = ["step:source-checks"]` to `clippy`.
+[[step]]
+name = "source-checks"
+compile = "check"
+on = ["main", "nightly", "release", "workflow-dispatch"]
+run = '''
+set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+    echo 'A landing group runs no tests: the build of each member ran them.'
+    exit 0
+fi
+cargo test --locked -p hgl_source_checks
+'''
+cargo_group = "source-checks"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 2048
+memcap_gb = 4
+time = "10m"
+parser = "cargo"
+needs = ["tool:cargo", "tool:git"]
+
 [[step]]
 name = "fmt"
 compile = "check"
@@ -154,6 +179,7 @@ patterns = { error = ['^Diff in (?P<file>.+?):(?P<line>\d+):'] }
 # would share the build scripts and the procedural macros alone. One group would also make the
 # two steps wait for each other, and the code behind `nightly`, `probe` and `table-reads` would
 # have no lint.
+# Restore `needs = ["step:source-checks"]` after the 2 January 2027 pause.
 [[step]]
 name = "clippy"
 compile = "check"
@@ -226,7 +252,7 @@ job_budget_mib = 5376
 memcap_gb = 12
 time = "60m"
 parser = "cargo"
-needs = ["tool:cargo", "tool:git", "tool:tar"]
+needs = ["step:source-checks", "tool:cargo", "tool:git", "tool:tar"]
 
 # `test` ignores the slow tests; the feature `nightly` runs them too.
 [[step]]
@@ -246,7 +272,7 @@ job_budget_mib = 6144
 memcap_gb = 12
 time = "60m"
 parser = "cargo"
-needs = ["tool:cargo", "tool:git", "tool:tar"]
+needs = ["step:source-checks", "tool:cargo", "tool:git", "tool:tar"]
 
 # --- The engine crates of the hgl-rust target ---
 # The tests of `hgl-rust-cargo` share them, built both ways, and this packs them as
@@ -681,5 +707,5 @@ job_budget_mib = 5376
 memcap_gb = 12
 time = "60m"
 parser = "cargo"
-needs = ["tool:cargo", "tool:git", "tool:tar"]
+needs = ["step:source-checks", "tool:cargo", "tool:git", "tool:tar"]
 # End of generated pull-request steps.

@@ -80,8 +80,10 @@ pub(super) struct Again<'a> {
     pub(super) designates: &'a [Designation],
     /// The inputs whose failures it watches (ERR-12).
     pub(super) watched: &'a [usize],
-    /// The fixed lists whose designations it observes (TIME-10).
+    /// The fixed lists whose designations this reader variant observes (TIME-10).
     pub(super) observed: &'a [usize],
+    /// The same before reader-variant filtering, for wiring by the declared signature.
+    pub(super) declared_observed: &'a [usize],
 }
 
 /// The name of the view of a node's state.
@@ -777,8 +779,10 @@ impl Emitter<'_> {
         // TIME-3, TIME-10, TYPE-16e.1: an observed fixed list can wake its
         // readers on a whole switch and report the delta of that sample.
         // A reader variant keeps its own physical form.
-        let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
-            .into_iter()
+        let declared_observed = hgl_lower::nodes::observed_inputs(signature, body);
+        let observed: Vec<usize> = declared_observed
+            .iter()
+            .copied()
             .filter(|local| {
                 !context
                     .input_reads
@@ -1502,6 +1506,7 @@ impl Emitter<'_> {
                 designates: &node.designates,
                 watched: &watched,
                 observed: &observed,
+                declared_observed: &declared_observed,
             },
         ) else {
             return;
@@ -1880,12 +1885,9 @@ impl Emitter<'_> {
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
         let split_params = if node && signature.reference && !again.designates.is_empty() {
-            // Not `again.observed`, which a reader variant narrows: a caller asks for the
-            // helper by the declared signature.
-            let observed = hgl_lower::nodes::observed_inputs(signature, body);
             hgl_hgraph_plan::references::node_split_ref_params(
                 signature,
-                &observed,
+                again.declared_observed,
                 again.designates,
             )
         } else {
@@ -2320,6 +2322,7 @@ fn contains_leaf(
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
+        | Type::Keyed(element, _)
         | Type::RollingWindow { value: element, .. } => {
             contains_leaf(program, element, seen, matches_leaf)
         }

@@ -9,7 +9,7 @@ repository.workspace = true
 
 # The tests of `hgl_analyser` and `hgl_runner` build this crate: do not add
 # `hgl_lower` or a crate that depends on it (#5591).
-# `hgl_analyser/tests/layers/test_crates.rs` holds this.
+# `hgl_source_checks/src/tests/analyser_layers/test_crates.rs` holds this.
 [dependencies]
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
