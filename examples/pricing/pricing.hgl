@@ -317,6 +317,22 @@ test mark_updates_respect_the_published_depth {
     }
 }
 
+# TYPE-16c, TYPE-16e: the size in a change is null where the depth stayed as it was.
+/** The displayed depth, each time it changes. */
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
+}
+
+/** The depth of a display that a feed fills, each time it changes. */
+export fn displayed_depth(slot: i64, mark: f64, depth: i64) -> i64 => depth_changes(resize_marks(slot, mark, depth))
+
+test the_displayed_depth_is_given_as_it_changes {
+    assert eval displayed_depth(slot: [0, 0, 1], mark: [100.0, 101.0, 99.5], depth: [1, _, 2]) == [1, _, 2]
+}
+
 /** The mark at the position a user has selected, below zero from the deepest one shown. */
 export fn displayed_mark(marks: list<f64>, position: i64) -> f64 => marks[position]
 

@@ -1420,6 +1420,10 @@ fn an_equality_of_struct_constants_is_worked_out_in_a_type() {
         ("LA == LC", false),
         ("A == B && A != C", true),
         ("if A == C { false } else { true }", true),
+        // #5543: an equality within another is worked out first, on each side.
+        ("(A == C) == true", false),
+        ("true == (A == C)", false),
+        ("(A == C) == (B == C)", true),
     ] {
         let text = |value: bool| {
             format!(
@@ -1464,7 +1468,7 @@ fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
         "const HR: Holds = Holds(s: R)\n",
         "const HS: Holds = Holds(s: S)\n",
     );
-    for equality in ["R == S", "HR == HS"] {
+    for equality in ["R == S", "HR == HS", "(HR == HS) == true"] {
         expect(
             &format!("{shared}const fn taken(x: F<({equality})>) -> F<true> => x\n"),
             &["11 type.mismatch"],
@@ -1967,19 +1971,41 @@ fn an_equality_with_an_input_gives_a_candidate_the_type_by_name() {
 #[test]
 fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
     let open: &[&str] = &["3 impl.parameter"];
-    for (condition, input, result, expected) in [
-        ("L == list<T>", "list<i64>", "i64", &[][..]),
-        ("L in {list<T>, set<T>}", "list<i64>", "i64", &[]),
-        ("L == list<T>?", "list<i64>?", "i64", &[]),
-        ("T in {L, list<L>}", "list<i64>", "i64", open),
-        ("L == T?", "i64?", "i64", open),
-        ("T? == L", "i64?", "i64", open),
-        ("L == strip_null(T)", "i64", "i64", open),
-        ("L == atomic<T>", "i64", "i64", open),
-        ("L == delta<T>", "i64", "i64", open),
-        ("L == T?", "i64?", "L", open),
-        ("L in {i64, T?}", "i64", "L", open),
-        ("T in {L, list<L>}", "i64", "L", open),
+    for (kind, condition, input, result, expected) in [
+        ("const fn", "L == list<T>", "list<i64>", "i64", &[][..]),
+        (
+            "const fn",
+            "L in {list<T>, set<T>}",
+            "list<i64>",
+            "i64",
+            &[],
+        ),
+        ("const fn", "L == list<T>?", "list<i64>?", "i64", &[]),
+        (
+            "fn",
+            "L == atomic<list<T>?>",
+            "atomic<list<i64>?>",
+            "i64",
+            &[],
+        ),
+        (
+            "const fn",
+            "L == delta<list<T>?>",
+            "delta<list<i64>?>",
+            "i64",
+            &[],
+        ),
+        ("const fn", "T in {L, list<L>}", "list<i64>", "i64", open),
+        ("const fn", "L == T?", "i64?", "i64", open),
+        ("const fn", "T? == L", "i64?", "i64", open),
+        ("const fn", "L == strip_null(T)", "i64", "i64", open),
+        ("const fn", "L == atomic<T>", "i64", "i64", open),
+        ("fn", "L == atomic<T?>", "atomic<i64?>", "i64", open),
+        ("const fn", "L == delta<T>", "i64", "i64", open),
+        ("const fn", "L == delta<T?>", "delta<i64?>", "i64", open),
+        ("const fn", "L == T?", "i64?", "L", open),
+        ("const fn", "L in {i64, T?}", "i64", "L", open),
+        ("const fn", "T in {L, list<L>}", "i64", "L", open),
     ] {
         let (candidate_result, body) = match result {
             "L" => (input, "x"),
@@ -1988,10 +2014,41 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
         expect(
             &format!(
                 "operator leading<L, T>(x: L) -> {result} requires {condition}\n\
-                 impl const fn leading(x: {input}) -> {candidate_result} => {body}\n"
+                 impl {kind} leading(x: {input}) -> {candidate_result} => {body}\n"
             ),
             expected,
         );
+    }
+    // Fixed prefix, suffix and function result positions still recover `T`
+    // beside a pack; a position between two packs does not.
+    for (source, expected) in [
+        (
+            "operator leading<L, T, ...Ts>(x: L, rest: ...Ts) -> i64 requires L == tuple<T, ...Ts>\n\
+             impl const fn leading<K, ...Ts>(x: tuple<K, ...Ts>, rest: ...Ts) -> i64 => 1\n",
+            &[][..],
+        ),
+        (
+            "operator trailing<L, T, ...Ts>(x: L, rest: ...Ts) -> i64 requires L == tuple<...Ts, T>\n\
+             impl const fn trailing<K, ...Ts>(x: tuple<...Ts, K>, rest: ...Ts) -> i64 => 1\n",
+            &[],
+        ),
+        (
+            "operator result_of<F, T, ...Ps>(f: F) -> i64 requires F == const fn(...{Ps}) -> T\n\
+             impl const fn result_of<K, ...Ps>(f: const fn(...{Ps}) -> K) -> i64 => 1\n",
+            &[],
+        ),
+        (
+            "operator first_of<F, T, ...Ps>(f: F) -> i64 requires F == const fn(T, ...{Ps}) -> i64\n\
+             impl const fn first_of<K, ...Ps>(f: const fn(K, ...{Ps}) -> i64) -> i64 => 1\n",
+            &[],
+        ),
+        (
+            "operator middle<L, T, ...As, ...Bs>(x: L) -> i64 requires L == tuple<...As, T, ...Bs>\n\
+             impl const fn middle<K, ...As, ...Bs>(x: tuple<...As, K, ...Bs>) -> i64 => 1\n",
+            open,
+        ),
+    ] {
+        expect(source, expected);
     }
     // Returning `L` does not excuse ignoring a written `T` when `L = i64`
     // chooses an alternative of `L in {i64, list<T>}` that leaves `T` open.
@@ -2041,6 +2098,32 @@ fn a_collapsing_nullable_equality_leaves_its_parameter_to_the_call() {
             "operator leading<L, T>(x: L) -> i64 requires L == T?\n\
              impl const fn leading<T>(x: i64?) -> i64{first} => 1\n\
              impl const fn leading<T>(x: i64?) -> i64{second} => 2\n"
+        ));
+        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            expected,
+            "{first}, {second}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6h.2, GEN-8d (#5981): when two admitting alternatives of a membership
+/// recover different types for `T` (even when `L` is also the result), tie
+/// trials still try the written bindings for `T`.
+#[test]
+fn disagreeing_alternatives_in_a_result_membership_still_witness_a_tie() {
+    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
+    for (first, second, expected) in [
+        ("", "", tie),
+        (" requires T == str", " requires T == str", tie),
+        (" requires T == str", " requires T == i64", &[][..]),
+    ] {
+        let checked = module(&format!(
+            "operator pick<L, T>(x: L) -> L requires L in {{tuple<T, i64>, tuple<str, T>}}\n\
+             impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{first} => x\n\
+             impl const fn pick<T>(x: tuple<str, i64>) -> tuple<str, i64>{second} => x\n"
         ));
         assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
         assert_eq!(

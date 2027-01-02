@@ -1,7 +1,8 @@
-// Written by hgl prepare, format 3: the provider of module examples.native_symbols for hgraph. Do not edit.
+// Written by hgl prepare, format 7: the provider of module examples.native_symbols for hgraph. Do not edit.
 #pragma once
 
 #include <cstddef>
+#include <hglrt/described.h>
 #include <hgraph/types/primitive_types.h>
 #include <memory>
 #include <optional>
@@ -29,4 +30,5 @@ struct Symbol_hgl
 
 ::std::optional<::hgraph::Str> desk_symbol_hgl(const ::hgraph::Str& text_hgl);
 ::hgl_native::examples_hgl::native_symbols_hgl::n_::Symbol_hgl symbol_of_hgl(const ::hgraph::Str& text_hgl);
+::hgraph::Str heading_hgl(const ::hglrt::description& R_hgl);
 }

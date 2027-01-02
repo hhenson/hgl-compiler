@@ -4037,7 +4037,7 @@ pub(crate) fn types_meet_with(
 }
 
 /// TYPE-9: whether this payload can be its own atomic type.
-fn atomic_may_unwrap(payload: &Type) -> bool {
+pub(crate) fn atomic_may_unwrap(payload: &Type) -> bool {
     match payload {
         Type::Unknown
         | Type::Hole
@@ -4058,7 +4058,7 @@ fn atomic_may_unwrap(payload: &Type) -> bool {
     }
 }
 /// TYPE-16: whether substitution can change the outer delta shape.
-fn delta_may_normalize(of: &Type) -> bool {
+pub(crate) fn delta_may_normalize(of: &Type) -> bool {
     match of {
         Type::Unknown
         | Type::Hole

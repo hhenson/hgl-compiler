@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::body::terms::Predicate;
+use crate::declared::{atomic_may_unwrap, delta_may_normalize, same_type};
+use crate::types::FunctionParameter;
 use crate::values::quantifiers::admitting_alternatives;
 use crate::values::requests::{ordinary_arguments, written_packs};
 use crate::values::requirements::{conjoined_terms, trial_arguments};
@@ -376,8 +378,8 @@ fn taken_by_name<'s>(
 /// admits the type uniquely recovers: with `T in {i64, list<U>}`, a `T` that
 /// is `i64` says nothing of `U`, and a `list<bool>` says that `U` is `bool`.
 /// While more than one alternative may admit it, only a parameter uniquely
-/// recovered by each of them (with disjoint alternatives, or a GEN-5c result
-/// membership) is settled.
+/// recovered by each of them with disjoint alternatives or agreeing recovered
+/// types is settled.
 pub(in crate::values) fn taken_by_name_with<'s>(
     program: &Program,
     declared: &Declaration,
@@ -436,62 +438,37 @@ impl Side {
 }
 
 /// Whether an instantiation of `ty` can normalize to a nullable type (TYPE-14).
-fn may_be_nullable(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
+fn may_be_nullable(ty: &Type) -> bool {
     match ty {
         Type::Nullable(_)
         | Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Unknown
         | Type::Hole => true,
-        Type::Atomic(inner) | Type::Keyed(inner, _) => may_be_nullable(inner, is_pack),
-        Type::Delta(inner) => {
-            may_be_nullable(inner, is_pack) || may_normalize_delta(inner, is_pack)
-        }
+        Type::Atomic(inner) | Type::Keyed(inner, _) => may_be_nullable(inner),
+        Type::Delta(inner) => may_be_nullable(inner) || delta_may_normalize(inner),
         _ => false,
     }
 }
 
-/// Whether an instantiation of `ty` can be its own `atomic` (TYPE-9), so
-/// `atomic<ty>` can normalize by dropping or collapsing the wrapper.
-fn may_be_own_atomic(ty: &Type) -> bool {
-    !matches!(
-        ty,
-        Type::List { .. }
-            | Type::Set(_)
-            | Type::Dict { .. }
-            | Type::Tuple(_)
-            | Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            }
-            | Type::RollingWindow { .. }
-            | Type::Endpoint(_)
-            | Type::Function(_)
-            | Type::Signal
-    )
+/// True where `ty` is a pack parameter or a pack expansion.
+fn is_pack_type(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
+    match ty {
+        Type::Parameter { at, .. } => is_pack(*at),
+        Type::Expansion { .. } => true,
+        _ => false,
+    }
 }
 
-/// Whether `delta<ty>` can normalize to another shape or collapse a nested
-/// `delta` (TYPE-16).
-fn may_normalize_delta(ty: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
-    match ty {
-        Type::List { .. }
-        | Type::Set(_)
-        | Type::Dict { .. }
-        | Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } => false,
-        Type::Tuple(elements) => {
-            elements.is_empty()
-                || elements.iter().any(|item| match item {
-                    Type::Parameter { at, .. } => is_pack(*at),
-                    Type::Expansion { .. } => true,
-                    _ => false,
-                })
-        }
-        _ => true,
-    }
+/// True where an item strictly before the first pack or strictly after the
+/// last pack satisfies `check`: those positions do not move with a pack split.
+fn in_fixed_ends<T>(items: &[T], is_pack: impl Fn(&T) -> bool, check: impl Fn(&T) -> bool) -> bool {
+    items.iter().take_while(|item| !is_pack(item)).any(&check)
+        || items
+            .iter()
+            .rev()
+            .take_while(|item| !is_pack(item))
+            .any(&check)
 }
 
 /// Whether the normalized form of `ty` uniquely determines the type parameter
@@ -509,50 +486,105 @@ fn recovers(ty: &Type, at: Location, is_pack: &dyn Fn(Location) -> bool) -> bool
         Type::Result { value, error } => {
             recovers(value, at, is_pack) || recovers(error, at, is_pack)
         }
-        Type::Tuple(items) => {
-            let has_pack = items.iter().any(|item| match item {
-                Type::Parameter { at, .. } => is_pack(*at),
-                Type::Expansion { .. } => true,
-                _ => false,
-            });
-            !has_pack && items.iter().any(|item| recovers(item, at, is_pack))
-        }
-        Type::Named { arguments, .. } => {
-            let has_pack = arguments.iter().any(|arg| match arg {
-                Argument::Type(Type::Parameter { at, .. }) => is_pack(*at),
-                Argument::Type(Type::Expansion { .. }) => true,
-                _ => false,
-            });
-            !has_pack
-                && arguments.iter().any(|arg| match arg {
-                    Argument::Type(ty) => recovers(ty, at, is_pack),
-                    _ => false,
-                })
-        }
+        Type::Tuple(items) => in_fixed_ends(
+            items,
+            |item| is_pack_type(item, is_pack),
+            |item| recovers(item, at, is_pack),
+        ),
+        Type::Named { arguments, .. } => in_fixed_ends(
+            arguments,
+            |arg| matches!(arg, Argument::Type(ty) if is_pack_type(ty, is_pack)),
+            |arg| matches!(arg, Argument::Type(ty) if recovers(ty, at, is_pack)),
+        ),
         Type::Function(function) => {
-            let has_pack = function.named_pack.is_some()
-                || function.ordinary_parameters().any(|parameter| {
-                    parameter
-                        .declared()
-                        .is_some_and(|declared| declared.pack.is_some())
-                        || matches!(parameter.ty(), Type::Parameter { at, .. } if is_pack(*at))
-                        || matches!(parameter.ty(), Type::Expansion { .. })
-                });
-            !has_pack && function.types().any(|ty| recovers(ty, at, is_pack))
+            if function
+                .result
+                .as_ref()
+                .is_some_and(|result| recovers(result, at, is_pack))
+            {
+                return true;
+            }
+            let params: Vec<_> = function.ordinary_parameters().collect();
+            let is_pack_param = |parameter: &&FunctionParameter| {
+                parameter
+                    .declared()
+                    .is_some_and(|declared| declared.pack.is_some())
+                    || is_pack_type(parameter.ty(), is_pack)
+            };
+            let recovers_param =
+                |parameter: &&FunctionParameter| recovers(parameter.ty(), at, is_pack);
+            if function.named_pack.is_some() {
+                params
+                    .iter()
+                    .take_while(|parameter| !is_pack_param(parameter))
+                    .any(recovers_param)
+            } else {
+                in_fixed_ends(&params, is_pack_param, recovers_param)
+            }
         }
         // TYPE-14, GEN-3d: `T?` and `strip_null(T)` collapse `i64` and `i64?`
         // unless `inner` can never be nullable (such as `list<T>?`).
         Type::Nullable(inner) | Type::StripNull(inner) => {
-            !may_be_nullable(inner, is_pack) && recovers(inner, at, is_pack)
+            !may_be_nullable(inner) && recovers(inner, at, is_pack)
         }
         // TYPE-9: `atomic<T>` collapses `T` and `atomic<T>` when `inner` may be
         // its own atomic.
-        Type::Atomic(inner) => !may_be_own_atomic(inner) && recovers(inner, at, is_pack),
+        Type::Atomic(inner) => !atomic_may_unwrap(inner) && recovers(inner, at, is_pack),
         // TYPE-16: `delta<T>` collapses `T` and `delta<T>` when `inner` may
         // normalize under `delta`.
-        Type::Delta(inner) => !may_normalize_delta(inner, is_pack) && recovers(inner, at, is_pack),
+        Type::Delta(inner) => !delta_may_normalize(inner) && recovers(inner, at, is_pack),
         _ => false,
     }
+}
+
+/// Whether every admitting alternative in `active` recovers the same concrete
+/// type for the generic parameter at `at` from `element` under `known_only`.
+fn recovered_agree(
+    element: &Side,
+    active: &[Side],
+    at: Location,
+    generics: &[GenericParameter],
+    known_only: &[Option<Argument>],
+) -> bool {
+    let Some(slot) = generics.iter().position(|generic| generic.at == at) else {
+        return false;
+    };
+    let Some(element_ty) = &element.ty else {
+        return false;
+    };
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    let map: Vec<_> = generics
+        .iter()
+        .zip(known_only)
+        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+        .collect();
+    let subject = substitute_within(element_ty, &map);
+    if incomplete(&subject) || mentions(&subject, &own) {
+        return false;
+    }
+    let mut agreed: Option<Type> = None;
+    for side in active {
+        let Some(pattern) = &side.ty else {
+            return false;
+        };
+        let pattern = substitute_within(pattern, &map);
+        let mut inferred = known_only.to_vec();
+        infer(&pattern, &subject, generics, &mut inferred);
+        let Some(Argument::Type(recovered)) = &inferred[slot] else {
+            return false;
+        };
+        if incomplete(recovered) || mentions(recovered, &own) {
+            return false;
+        }
+        if let Some(first) = &agreed {
+            if !same_type(first, recovered) {
+                return false;
+            }
+        } else {
+            agreed = Some(recovered.clone());
+        }
+    }
+    agreed.is_some()
 }
 
 /// Where each generic parameter of the operator `declared` is declared that a
@@ -568,7 +600,9 @@ fn recovers(ty: &Type, at: Location, is_pack: &dyn Fn(Location) -> bool) -> bool
 ///   does, because every alternative uniquely recovers `T`.
 /// - With `found` (`taken_by_name_with`), a membership keeps only the
 ///   alternatives that admit the call's known arguments, and settles a
-///   parameter only when every admitting alternative uniquely recovers it.
+///   parameter only when every admitting alternative uniquely recovers it and
+///   either the admitting alternatives are pairwise disjoint or they recover
+///   the same concrete type for it.
 ///   Without `found` (`taken_by_name`), a membership whose subject is known
 ///   settles a parameter if some alternative uniquely recovers it, so
 ///   candidates for that alternative (`x: list<K>` under `T in {i64, list<U>}`)
@@ -610,10 +644,6 @@ fn settled(
             Some((term.clone(), Side::of(program, &left), listed, is_equality))
         })
         .collect();
-    let in_result = |at: &Location| {
-        let result = public.result.as_ref();
-        result.is_some_and(|result| mentions(result, &[*at]))
-    };
     // Where no two of the types can be one, a known type is of one alone.
     let apart = |listed: &[Side]| {
         listed.iter().enumerate().all(|(index, one)| {
@@ -631,20 +661,22 @@ fn settled(
         for (term, element, listed, is_equality) in &relations {
             let mut told: Vec<Location> = Vec::new();
             if element.told(&known) {
-                let active: Vec<Side> = match found.filter(|_| !*is_equality) {
-                    Some(found) => {
-                        // Mask still-open parameters so a written argument does
-                        // not hide an ambiguity such as `T in {i64, U}` at `i64`.
-                        let known_only: Vec<Option<Argument>> = (public.generics.iter().zip(found))
-                            .map(|(generic, argument)| {
-                                if known.contains(&generic.at) {
-                                    argument.clone()
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                        match admitting_alternatives(program, term, &public.generics, &known_only) {
+                let known_only: Option<Vec<Option<Argument>>> = found.map(|found| {
+                    // Mask still-open parameters so a written argument does
+                    // not hide an ambiguity such as `T in {i64, U}` at `i64`.
+                    (public.generics.iter().zip(found))
+                        .map(|(generic, argument)| {
+                            if known.contains(&generic.at) {
+                                argument.clone()
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                });
+                let active: Vec<Side> = match known_only.as_deref().filter(|_| !*is_equality) {
+                    Some(known_only) => {
+                        match admitting_alternatives(program, term, &public.generics, known_only) {
                             Some(admitting) => {
                                 (admitting.iter().map(|part| Side::of(program, part))).collect()
                             }
@@ -660,12 +692,21 @@ fn settled(
                                 active.iter().any(|side| side.recovers(*at, &is_pack))
                             }),
                         );
-                    } else if apart(&active) || element.reads.iter().any(in_result) {
-                        told.extend(
-                            all().filter(|at| {
-                                active.iter().all(|side| side.recovers(*at, &is_pack))
-                            }),
-                        );
+                    } else {
+                        let disjoint = apart(&active);
+                        told.extend(all().filter(|at| {
+                            active.iter().all(|side| side.recovers(*at, &is_pack))
+                                && (disjoint
+                                    || known_only.as_deref().is_some_and(|known_only| {
+                                        recovered_agree(
+                                            element,
+                                            &active,
+                                            *at,
+                                            &public.generics,
+                                            known_only,
+                                        )
+                                    }))
+                        }));
                     }
                 }
             }

@@ -20,7 +20,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericParameter, NamedKind, Pack, Signature,
     StructWidths, Type,
 };
-use crate::values::constants::{requirement_tuple_index, requirement_tuple_read};
+use crate::values::constants::{TupleCheck, requirement_tuple_index};
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -28,7 +28,6 @@ use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -318,60 +317,49 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 ///
 /// Each read is tried with the keys that it names alone: another quantifier
 /// around it changes its index in no pass, and matters only where it has none.
-/// Of those, only the keys that an index names are tried with every value. One
-/// that only an element of the tuple names, as in `(p, q)[0]`, changes no more
-/// than the element, so one value of each type stands for all.
-/// Whether it has one is asked only of a read that some key puts outside.
+/// Following each selected element step by step binds only the keys named in
+/// that step's index, so keys inside unselected elements do not multiply.
+/// Whether it has a pass is asked only of a read that some key puts outside.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
     constants: (&Program, &Constants),
 ) -> Option<OutsideIndex> {
-    if let Some(found) = requirement_tuple_index(condition, generics, given, constants) {
+    if let Some(found) =
+        requirement_tuple_index(condition, generics, given, constants, TupleCheck::Condition)
+    {
         return Some(OutsideIndex::Visited(found));
     }
     let program = constants.0;
     // One that names nothing a quantifier binds is judged above.
     let reads: Vec<_> = literal_tuple_reads(program, (condition.owner, condition.used))
         .into_iter()
-        .filter_map(|(read, indices)| {
+        .filter_map(|read| {
             let read = condition.to(read);
             let names = names_bound(program, &read, generics);
-            (!names.is_empty()).then_some((read, indices, names))
+            (!names.is_empty()).then_some((read, names))
         })
         .collect();
     if reads.is_empty() {
         return None;
     }
-    let around = enclosing(reads.iter().map(|(read, _, _)| read));
+    let around = enclosing(reads.iter().map(|(read, _)| read));
     let quantifiers = Quantifiers::of(program, condition, &around, (generics, given, packs));
+    let lookup = |at| quantifiers.keys_of(at);
     let outside: Vec<_> = reads
         .iter()
-        .filter_map(|(read, indices, names)| {
-            let keys = quantifiers.keys_among(names);
-            if keys.is_empty() {
+        .filter_map(|(read, names)| {
+            if !quantifiers.has_keys(names) {
                 return None;
             }
-            let indexing: Vec<_> = indices
-                .iter()
-                .flat_map(|index| names_bound(program, &read.to(*index), generics))
-                .collect();
-            let tried: Vec<(Location, Cow<'_, [Argument]>)> = (keys.into_iter())
-                .map(|(at, values)| {
-                    let values = if indexing.contains(&at) {
-                        Cow::Borrowed(values)
-                    } else {
-                        Cow::Owned(one_of_each_type(values))
-                    };
-                    (at, values)
-                })
-                .collect();
-            let keys: Vec<_> = tried
-                .iter()
-                .map(|(at, values)| (*at, &values[..]))
-                .collect();
-            let found = outside_with_keys(read, generics, (given, &keys), constants)?;
+            let found = requirement_tuple_index(
+                read,
+                generics,
+                given,
+                constants,
+                TupleCheck::Read(&lookup),
+            )?;
             Some((read, found))
         })
         .collect();
@@ -387,8 +375,8 @@ pub(super) enum OutsideIndex {
     /// The quantifiers around it make a pass, which rejects (EXPR-7).
     Visited(OutsideTuple),
     /// GEN-13: whether they make one takes more applications of one struct to
-    /// tell than [`crate::INSTANCES`], or one past the bounds of an instance's
-    /// arguments.
+    /// tell than [`Program::most_instances`], or one past the bounds of an
+    /// instance's arguments.
     PastLimit(OutsideTuple),
 }
 
@@ -428,9 +416,6 @@ fn enclosing<'r>(reads: impl Iterator<Item = &'r SourceUse>) -> HashSet<OriginId
     }
     found
 }
-
-/// A quantifier's key, by where it is declared, and the values it takes.
-type KeyValues<'a> = (Location, &'a [Argument]);
 
 /// A declaration's generic parameters, and the argument and the types of each
 /// pack that a call or an application gives for them.
@@ -566,16 +551,18 @@ impl Quantifiers {
         }
     }
 
-    /// The keys among `names`, each with its values. A type that a quantifier
-    /// binds is no key.
-    fn keys_among(&self, names: &[Location]) -> Vec<KeyValues<'_>> {
-        names
-            .iter()
-            .filter_map(|at| match self.domains.get(at)? {
-                Domain::Keys(values) if !values.is_empty() => Some((*at, values.as_slice())),
-                _ => None,
-            })
-            .collect()
+    /// The non-empty key domain declared at `at`, if any. A type that a
+    /// quantifier binds is no key.
+    fn keys_of(&self, at: Location) -> Option<&[Argument]> {
+        match self.domains.get(&at)? {
+            Domain::Keys(values) if !values.is_empty() => Some(values.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// True where at least one of `names` has a non-empty key domain.
+    fn has_keys(&self, names: &[Location]) -> bool {
+        names.iter().any(|at| self.keys_of(*at).is_some())
     }
 }
 
@@ -684,7 +671,7 @@ impl<'p> FieldSearch<'p> {
             return Ok(false);
         };
         let id = (*module, *declaration);
-        let written = bounded_instance_key(id, arguments, &[], &[]);
+        let written = bounded_instance_key(&self.program.limits, id, arguments, &[], &[]);
         let key = (written.ok_or(PastLimit)?, widths.clone());
         match self.short.get(&key) {
             Some(short) if *short <= steps => return Ok(false),
@@ -693,7 +680,7 @@ impl<'p> FieldSearch<'p> {
                 if !arguments.is_empty() {
                     let visits = self.generic_visits.entry(id).or_default();
                     *visits += 1;
-                    if *visits > crate::INSTANCES {
+                    if *visits > self.program.most_instances() {
                         return Err(PastLimit);
                     }
                 }
@@ -731,41 +718,6 @@ fn known_keys(pack: &TypePackArgument) -> Vec<Argument> {
             }))
         })
         .collect()
-}
-
-/// The first of the `keys` that is a name, and the first that is a position.
-fn one_of_each_type(keys: &[Argument]) -> Vec<Argument> {
-    let is_name = |key: &Argument| {
-        matches!(
-            key,
-            Argument::Constant(Constant {
-                value: ConstantValue::Str(_),
-                ..
-            })
-        )
-    };
-    [true, false]
-        .into_iter()
-        .filter_map(|name| keys.iter().find(|key| is_name(key) == name).cloned())
-        .collect()
-}
-
-/// The first index of `read` that is outside its tuple with some choice of a
-/// value for each of `keys`.
-fn outside_with_keys(
-    read: &SourceUse,
-    generics: &[GenericParameter],
-    (given, keys): (&[(Location, &Argument)], &[KeyValues<'_>]),
-    constants: (&Program, &Constants),
-) -> Option<OutsideTuple> {
-    let Some(((at, values), rest)) = keys.split_first() else {
-        return requirement_tuple_read(read, generics, given, constants);
-    };
-    values.iter().find_map(|value| {
-        let mut nested = given.to_vec();
-        nested.push((*at, value));
-        outside_with_keys(read, generics, (&nested, rest), constants)
-    })
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack
@@ -1268,4 +1220,77 @@ fn peel_negation(node: SourceUse) -> Option<(SourceUse, bool)> {
         negated = !negated;
     }
     Some((node, negated))
+}
+
+/// GEN-13, EXPR-7: the quantifier field search reads the program's limits on
+/// instances of one struct, type nesting and argument length, and reports
+/// `generic.instance_limit` at the initiating call with the configured count.
+#[test]
+fn field_search_honors_program_limits() {
+    use crate::limits::{Limit, Limits};
+    use hgl_diagnostics::Code;
+
+    let source = "module m\n\
+         struct Row { v: i64 }\n\
+         struct Tag<const n: i64> { v: i64 }\n\
+         struct Box<T> { v: T }\n\
+         struct Deep { row: Row }\n\
+         struct Wide {\n\
+             a: Tag<0>\n\
+             b: Tag<1>\n\
+             c: Box<list<i64>>\n\
+             d: Deep\n\
+         }\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64\n\
+             requires each p in arg_keys(Ts) {\n\
+                 p == p || any T in field_types(Wide) {\n\
+                     any F in field_types(T) {\n\
+                         any G in field_types(F) { (7, 9)[p] == 7 }\n\
+                     }\n\
+                 }\n\
+             } => 1\n\
+         const fn e() -> i64 => f(1, 2, 3)\n";
+    let call = source.find("f(1, 2, 3)").unwrap() as u32;
+    let call_span = hgl_source::Span::new(call, call + "f(1, 2, 3)".len() as u32);
+    let tuple_index = Code::Catalogued(crate::codes::TUPLE_INDEX);
+    let instance_limit = Code::Catalogued(crate::codes::INSTANCE_LIMIT);
+
+    // Within the limits, `FieldSearch` reaches `Deep -> Row -> i64`, so the
+    // outside index is visited and reported as `tuple.index`.
+    for limits in [Limits::DEFAULT, Limits::DEFAULT.with(Limit::Instances, 2)] {
+        let diagnostics = crate::pipeline::check_values_with_limits(source, limits);
+        let [report] = diagnostics.as_slice() else {
+            panic!("expected one report, got {diagnostics:?}");
+        };
+        assert_eq!(report.code, tuple_index, "{report:?}");
+        assert_eq!(report.primary.span, call_span, "{report:?}");
+    }
+
+    // Past any of the three limits `FieldSearch` checks, the search stops with
+    // `PastLimit`, reporting `generic.instance_limit` at the initiating call
+    // with the program's configured `Instances` value.
+    for (limits, shown) in [
+        (Limits::DEFAULT.with(Limit::Instances, 1), "1"),
+        (
+            Limits::DEFAULT
+                .with(Limit::TypeNesting, 1)
+                .with(Limit::Instances, 1_u64 << 32),
+            "4294967296",
+        ),
+        (Limits::DEFAULT.with(Limit::ArgumentText, 24), "4096"),
+    ] {
+        let diagnostics = crate::pipeline::check_values_with_limits(source, limits);
+        let [report] = diagnostics.as_slice() else {
+            panic!("expected one report, got {diagnostics:?}");
+        };
+        assert_eq!(report.code, instance_limit, "{report:?}");
+        assert_eq!(report.rule, Some("GEN-13"), "{report:?}");
+        assert_eq!(report.primary.span, call_span, "{report:?}");
+        assert!(
+            report
+                .message
+                .contains(&format!("more than {shown} instances of one struct")),
+            "{report:?}"
+        );
+    }
 }

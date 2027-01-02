@@ -309,6 +309,14 @@ pub(crate) fn warn_ties(
             {
                 continue;
             }
+            // UNIT-14: an application adds only its types to what the
+            // ordinary view has. Without one to try, the answer is the same.
+            if let (Some(view), None) = (scope, uses)
+                && !visible_named_declarations(program, search.operator, scope)
+                    .any(|(module, _, _)| module == view.module())
+            {
+                continue;
+            }
             // embedded_core_has_no_ties proves the GEN-6h answer for
             // unchanged views, including the named witness dependencies.
             if let Some(bundle) = embedded
@@ -2363,10 +2371,13 @@ fn parts_of(types: &[Type]) -> Vec<Type> {
 /// candidates take by its name. The first list has the operator's own, as a
 /// generic caller writes it, which admits the candidates that take every type.
 /// The others have the types that the conditions of the candidates and of the
-/// operator name, and the common scalars: two candidates with
-/// `requires U == F<true>` tie for `pick<F<true>>(1)`. Only a parameter that a
-/// candidate's condition reads takes them. Another keeps the operator's own, so
-/// it uses up none of the [`MAX_WRITINGS`] lists.
+/// operator name, parts of supplied types when the operator's condition reads
+/// a parameter, and the common scalars: two candidates with
+/// `requires U == F<true>` tie for `pick<F<true>>(1)`, and two candidates with
+/// `requires L in {tuple<T, i64>, tuple<str, T>}` tie for `T = str` and `T = i64`.
+/// Only a parameter read by a candidate's or the operator's condition, or left
+/// open by some defaults and settled by others, takes concrete types. Another
+/// keeps the operator's own, so it uses up none of the [`MAX_WRITINGS`] lists.
 /// `told` also completes a type that the operator's condition names: the
 /// `list<T>` of `U in {T, list<T>}` is a `list<i64>` for an `i64`.
 ///

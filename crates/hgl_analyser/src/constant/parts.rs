@@ -40,7 +40,8 @@ use super::{
     written_type,
 };
 use crate::body::terms::{
-    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Literal, Match, NameKey, Operand, Policy, Primitive,
+    Role,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -446,8 +447,19 @@ fn entry_of_literal(
     scope: &Scope,
     outside: &mut Option<OutsideTuple>,
 ) -> Result<Typed, Fault> {
-    let mut of = value(literal, None, scope)?;
-    for at in reads.into_iter().rev() {
+    apply_literal_reads(literal, reads.into_iter().rev(), scope, outside)
+}
+
+/// Applies the innermost-first `reads` to `base`, setting `outside` when a
+/// known index falls outside its tuple.
+fn apply_literal_reads<'b>(
+    base: At<'b>,
+    reads: impl Iterator<Item = At<'b>>,
+    scope: &Scope,
+    outside: &mut Option<OutsideTuple>,
+) -> Result<Typed, Fault> {
+    let mut of = value(base, None, scope)?;
+    for at in reads {
         let Some((_, Step::Entry(key))) = step(at, scope)? else {
             return Err(Fault::NotConstant);
         };
@@ -537,62 +549,13 @@ fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
     )
 }
 
-/// The expressions in one [`LiteralPath`] whose value can choose an index or
-/// the length of a tuple that a step of `reads` indexes into (EXPR-7).
-///
-/// Keys inside an element deeper than `reads.len()` are not indexed by this
-/// path; any tuple read written there is its own [`LiteralPath`] in
-/// [`literal_paths`].
-fn path_indices(literal: At<'_>, reads: &[At<'_>]) -> Vec<Use> {
-    let mut indices = Vec::new();
-    for at in reads {
-        if base_of(*at).is_none_or(|base| !constructs(base, Aggregate::Sequence))
-            && let Some(key) = operand(*at, Operand::Key)
-        {
-            indices.push(key.value);
-        }
-    }
-    value_indices(literal, reads.len(), &mut indices);
-    indices
-}
-
-/// Expressions inside `node` that can choose the type or length of a tuple
-/// indexed by `depth` enclosing reads (EXPR-7).
-fn value_indices(node: At<'_>, depth: usize, indices: &mut Vec<Use>) {
-    if depth == 0 {
-        return;
-    }
-    let node = node.own();
-    if constructs(node, Aggregate::Product) || constructs(node, Aggregate::Sequence) {
-        for input in written_inputs(node) {
-            value_indices(node.to(input.value), depth - 1, indices);
-        }
-    } else if reads_a_part(node) {
-        // All entries of a list written in place share one type, so its index
-        // cannot change the length of a tuple inside it.
-        if base_of(node).is_none_or(|base| !constructs(base, Aggregate::Sequence))
-            && let Some(key) = operand(node, Operand::Key)
-        {
-            indices.push(key.value);
-        }
-        if let Some(base) = base_of(node) {
-            value_indices(base, depth + 1, indices);
-        }
-    } else {
-        indices.push(node.used);
-    }
-}
-
 /// The reads that [`outside_literal_tuple`] judges in the `requires` written
-/// at `used`, each paired with the expressions that can choose an index or
-/// the length of a tuple it indexes into.
-pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<(Use, Vec<Use>)> {
+/// at `used`.
+pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
     let Ok(root) = super::at(program, used) else {
         return Vec::new();
     };
-    literal_paths(root)
-        .map(|(at, (literal, reads))| (at.used, path_indices(literal, &reads)))
-        .collect()
+    literal_paths(root).map(|(at, _)| at.used).collect()
 }
 
 /// EXPR-7: whether the literal read `path` puts a known index outside its
@@ -612,11 +575,204 @@ pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Opti
 }
 
 /// EXPR-7: whether the single literal read at `used` puts a known index
-/// outside its tuple, without re-checking independent reads inside its
-/// elements.
-pub(crate) fn outside_literal_read(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+/// outside its tuple under some choice of `keys` for quantifier variables it
+/// names. Follows each selected element step by step so independent keys in
+/// unselected elements do not multiply.
+pub(crate) fn outside_literal_read<'k>(
+    used: (OwnerId, Use),
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
     let root = super::at(scope.program, used).ok()?;
-    outside_of_path(required_literal(root)?, scope)
+    let (literal, mut reads) = required_literal(root)?;
+    reads.reverse();
+    outside_of_node(literal, &reads, scope, keys)
+}
+
+/// Unbound quantifier keys referenced by `expr` that `keys` provides values
+/// for, in first-occurrence order.
+fn unbound_keys<'k>(
+    expr: At<'_>,
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Vec<(Location, &'k [Argument])> {
+    let mut found = Vec::new();
+    for name in walk::references(expr.body, expr.used) {
+        if let Some(Binding::Local { at, .. }) = scope.program.binding_of(expr.owner, name)
+            && !scope.arguments.iter().any(|(bound, _)| bound == at)
+            && !found.iter().any(|(seen, _)| seen == at)
+            && let Some(values) = keys(*at)
+        {
+            found.push((*at, values));
+        }
+    }
+    found
+}
+
+/// Runs `check` with each combination of values for `choices` added to
+/// `scope`, stopping at the first [`OutsideTuple`] found.
+fn with_bound_keys(
+    scope: &Scope,
+    choices: &[(Location, &[Argument])],
+    check: &mut impl FnMut(&Scope) -> Option<OutsideTuple>,
+) -> Option<OutsideTuple> {
+    let Some(((at, values), rest)) = choices.split_first() else {
+        return check(scope);
+    };
+    values.iter().find_map(|value| {
+        let mut arguments = scope.arguments.to_vec();
+        arguments.push((*at, value));
+        let next = Scope {
+            parameter: &|query| {
+                if query == *at
+                    && let Argument::Constant(constant) = value
+                {
+                    return super::given_type(scope.program, &constant.value);
+                }
+                (scope.parameter)(query)
+            },
+            arguments: &arguments,
+            ..*scope
+        };
+        with_bound_keys(&next, rest, check)
+    })
+}
+
+/// True where `expr` or any key expression in `reads` references a key in
+/// `choices`.
+fn mentions_any_choice(
+    program: &Program,
+    expr: At<'_>,
+    reads: &[At<'_>],
+    choices: &[(Location, &[Argument])],
+) -> bool {
+    if choices.is_empty() {
+        return false;
+    }
+    let mentioned = |at: At<'_>| {
+        walk::references(at.body, at.used).into_iter().any(|name| {
+            matches!(
+                program.binding_of(at.owner, name),
+                Some(Binding::Local { at, .. }) if choices.iter().any(|(chosen, _)| chosen == at)
+            )
+        })
+    };
+    mentioned(expr)
+        || reads
+            .iter()
+            .filter_map(|&read| operand(read, Operand::Key).map(|key| read.to(key.value)))
+            .any(mentioned)
+}
+
+/// Follows `reads` (innermost first) from `node`, binding only the quantifier
+/// keys needed at each step and descending only into the selected element.
+fn outside_of_node<'k>(
+    node: At<'_>,
+    reads: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
+    let (&at, rest) = reads.split_first()?;
+    let node = node.own();
+    if let Some((literal, mut inner_reads)) = required_literal(node) {
+        inner_reads.reverse();
+        inner_reads.extend_from_slice(reads);
+        return outside_of_node(literal, &inner_reads, scope, keys);
+    }
+    if constructs(node, Aggregate::Product) {
+        let key_at = at.to(operand(at, Operand::Key)?.value);
+        let inputs = written_inputs(node);
+        let choices = unbound_keys(key_at, scope, keys);
+        // When `choices` do not appear in the selected element or later reads,
+        // checking that element once covers every value landing on it.
+        let mut checked_independent = HashSet::new();
+        return with_bound_keys(scope, &choices, &mut |scope| {
+            let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
+                return None;
+            };
+            if !index(&key) || key.failed {
+                return None;
+            }
+            let ConstantValue::Int(chosen) = key.value else {
+                return None;
+            };
+            let Some(selected) = position(chosen, inputs.len()) else {
+                return Some(OutsideTuple {
+                    at: key_at.location(scope.file),
+                    index: chosen,
+                    length: inputs.len() as u64,
+                });
+            };
+            if rest.is_empty() {
+                return None;
+            }
+            let element = node.to(inputs[selected].value);
+            if !mentions_any_choice(scope.program, element, rest, &choices)
+                && !checked_independent.insert(selected)
+            {
+                return None;
+            }
+            outside_of_node(element, rest, scope, keys)
+        });
+    }
+    if constructs(node, Aggregate::Sequence) {
+        if rest.is_empty() {
+            return None;
+        }
+        let inputs = written_inputs(node);
+        if inputs.is_empty()
+            || inputs
+                .iter()
+                .any(|input| matches!(node.to(input.value).own().term(), Term::Atom(Literal::Null)))
+        {
+            return None;
+        }
+        let fallback = inputs.iter().position(|input| {
+            let elem = node.to(input.value).own();
+            !(constructs(elem, Aggregate::Sequence) && written_inputs(elem).is_empty())
+        })?;
+        let key_at = at.to(operand(at, Operand::Key)?.value);
+        let choices = unbound_keys(key_at, scope, keys);
+        let mut checked_independent = HashSet::new();
+        return with_bound_keys(scope, &choices, &mut |scope| {
+            let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
+                return None;
+            };
+            if !index(&key) {
+                return None;
+            }
+            let selected = match key.value {
+                ConstantValue::Int(chosen) if !key.failed => {
+                    position(chosen, inputs.len()).unwrap_or(fallback)
+                }
+                _ => fallback,
+            };
+            let element = node.to(inputs[selected].value);
+            if !mentions_any_choice(scope.program, element, rest, &choices)
+                && !checked_independent.insert(selected)
+            {
+                return None;
+            }
+            outside_of_node(element, rest, scope, keys)
+        });
+    }
+    // Any other base (constant, conditional, call, field read) evaluates whole
+    // with the unbound keys of this branch and its remaining reads alone.
+    let mut choices = unbound_keys(node, scope, keys);
+    for &read in reads {
+        if let Some(key) = operand(read, Operand::Key) {
+            for choice in unbound_keys(read.to(key.value), scope, keys) {
+                if !choices.iter().any(|(seen, _)| *seen == choice.0) {
+                    choices.push(choice);
+                }
+            }
+        }
+    }
+    with_bound_keys(scope, &choices, &mut |scope| {
+        let mut outside = None;
+        let _ = apply_literal_reads(node, reads.iter().copied(), scope, &mut outside);
+        outside
+    })
 }
 
 /// True where the expression `at` names a parameter or another local.
@@ -1297,8 +1453,14 @@ pub(crate) fn struct_argument(
             }
         )
     };
+    // ERR-9: a root that is no value of the type written for the name has been
+    // reported at that declaration, so the name keeps the type written for it.
+    let refuses = |ty: &Type, place: &Type| {
+        same_type(ty, place) == Some(false) && !inherits(ty, place, program)
+    };
     if ![own, written, slot].into_iter().all(plain)
-        || same_type(written, slot) == Some(false) && !inherits(written, slot, program)
+        || refuses(written, slot)
+        || refuses(own, written)
     {
         return None;
     }
@@ -1377,9 +1539,9 @@ fn read_struct(
 }
 
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`
-/// (OPS-2), at every depth. It compares an abstract struct by the fields of
-/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
-/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// (OPS-2), at every depth. What a struct with an abstract struct, an `any` or
+/// a `T?` of a struct holds is known only of the value, so its type does not
+/// tell, and the comparison is kept as it is written. TYPE-6: nor is one told
 /// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
 /// which is only rejected later.
 pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
@@ -1427,11 +1589,7 @@ fn compares_parts(
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
                 return false;
             };
-            let concrete = program.modules[of.0].declarations[of.1]
-                .owner
-                .and_then(|owner| super::body_of(program, owner))
-                .is_some_and(|body| !body.declaration.abstract_struct);
-            concrete
+            abstract_struct(program, of) == Some(false)
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
                         compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
@@ -1728,7 +1886,8 @@ fn equal_fields(
         let read = |field: &ConstantValue| {
             opened(field, program, constants).filter(|part| !super::needs_evaluation(part))
         };
-        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
+        let (left, right) = (read(pair[0])?, read(pair[1])?);
+        return Some(ConstantValue::Bool(left.equals(&right)?));
     };
     let of = (*module, *declaration);
     // OPS-14: two of different concrete structs are not equal, and two of one
