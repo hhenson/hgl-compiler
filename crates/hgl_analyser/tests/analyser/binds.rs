@@ -401,42 +401,65 @@ export adaptor labelled<T, const K: i64> serves numbers<T, K> {
 
 /// GEN-13a, GEN-7, ERR-9: an adaptor that its declaration rejects, with a
 /// parameter of no kind, is not read again for a `bind`, each time it is
-/// checked into the sink that has the declaration's reports. A sink without
-/// them has the instance's.
+/// checked into the sink that has the declaration's reports — whether that
+/// error is a plain type mismatch or an independent call inside the body that
+/// names an instance. A sink without them has the instance's.
 #[test]
 fn an_adaptor_its_declaration_rejects_is_not_read_for_a_bind() {
-    let module = r#"module m
-export feed numbers<N, T>() -> T
-fn quiet<R>(x: i64) -> R { when valid(x) { } }
-const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
-const fn mid<V>() -> i64 => need_add<V>()
-export adaptor bad<N, T> serves numbers<N, T> {
-    let wrong: str = 1
-    let checked = mid<T>()
-    numbers = quiet(checked)
-}
-"#;
-    let live = binds_open("bad");
-    let files = [("m.hgl", module), ("live.hgl", live.as_str())];
-    let mut declared = Diagnostics::new();
-    let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
-    let program = analyse(&parsed, &mut declared);
     let given = [Scalar::I64, Scalar::Bool].map(|scalar| Argument::Type(Type::Scalar(scalar)));
-    let mut sink = Diagnostics::new();
-    let bind = applied(&program, &given, &mut sink).expect("the bind is admitted");
     let unmet = |diagnostics: &Diagnostics| {
         (codes(diagnostics).iter())
             .filter(|code| **code == "requires.unmet")
             .count()
     };
-    assert!(declared.has_errors());
-    assert_eq!(unmet(&declared), 0, "{declared:?}");
-    for check in 1..=2 {
-        program.check_adaptor_instance(&bind, true, &mut declared);
-        assert_eq!(unmet(&declared), 0, "check {check}: {declared:?}");
+    let live = binds_open("bad");
+    for (name, line, expected_code) in [
+        ("mismatch", "let wrong: str = 1", "type.mismatch"),
+        (
+            "instance",
+            "let dup = placed<i64, 0>(0)",
+            "switch.duplicate_label",
+        ),
+    ] {
+        let module = format!(
+            r#"module m
+export feed numbers<N, T>() -> T
+fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+@suppress_warning("requires.unused")
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+const fn placed<V, const Key: i64>(route: i64) -> i64 {{
+    switch route {{
+        case Key: return 1
+        case 0: return 2
+        default: return 3
+    }}
+}}
+export adaptor bad<N, T> serves numbers<N, T> {{
+    {line}
+    let checked = mid<T>()
+    numbers = quiet(checked)
+}}
+"#
+        );
+        let files = [("m.hgl", module.as_str()), ("live.hgl", live.as_str())];
+        let mut declared = Diagnostics::new();
+        let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
+        let program = analyse(&parsed, &mut declared);
+        let mut sink = Diagnostics::new();
+        let bind = applied(&program, &given, &mut sink).expect("the bind is admitted");
+        assert!(
+            codes(&declared).contains(&expected_code),
+            "{name}: {declared:?}"
+        );
+        assert_eq!(unmet(&declared), 0, "{name}: {declared:?}");
+        for check in 1..=2 {
+            program.check_adaptor_instance(&bind, true, &mut declared);
+            assert_eq!(unmet(&declared), 0, "{name}, check {check}: {declared:?}");
+        }
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(unmet(&sink), 1, "{name}: {sink:?}");
     }
-    program.check_adaptor_instance(&bind, true, &mut sink);
-    assert_eq!(unmet(&sink), 1, "{sink:?}");
 }
 
 /// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is

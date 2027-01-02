@@ -171,7 +171,8 @@ test the_opening_venue_is_kept {
 
 Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
 whether the node has named a venue ([TIME-10][temporal]). This runs on both
-hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far.
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far,
+and to a `?` of either but `str?`, such as `ref i64?`.
 
 ```hgl
 /** The price of the venue selected first, of two feeds that give one price each. */

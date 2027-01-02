@@ -33,7 +33,7 @@ use super::requirements::instances::{
     Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ToldPaths,
     answered_in, applied_in, applies_arguments, argument_fails, body_already_reported, computed,
     contains_location, emit_instance_report, emit_label_report, given_in, has_generic_value_label,
-    instance_key, made_arguments, made_inputs, make_call, name_other_routes, names_an_instance,
+    instance_key, made_arguments, made_inputs, make_call, name_other_routes, names_an_instance_at,
     packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
     rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
 };
@@ -174,10 +174,24 @@ pub(crate) fn bind_instance_rejected(
     }
     let source = independent_source_bodies(program);
     let is_error = |report: &Diagnostic| report.severity == Severity::Error;
+    // Reports from earlier checks of this `bind` are not errors of the
+    // adaptor's declaration, while independent calls inside it are (ERR-9).
+    let declared: Vec<Diagnostic> = (diagnostics.as_slice().iter())
+        .filter(|report| report.primary != call.at && !names_an_instance_at(report, call.at))
+        .cloned()
+        .collect();
     // It tells into the caller's sink, where a fault that two instances of
     // one `bind` have is told once and names both (GEN-7p).
     let before = diagnostics.len();
-    instances_hold(program, given.clone(), &source, None, 0, diagnostics);
+    walk_instances(
+        program,
+        given.clone(),
+        &source,
+        (false, None),
+        0,
+        Some(&declared),
+        diagnostics,
+    );
     let told = diagnostics.as_slice().get(before..).unwrap_or_default();
     if told.iter().any(is_error) {
         return true;
@@ -186,19 +200,13 @@ pub(crate) fn bind_instance_rejected(
         return false;
     }
     // The sink has errors, and one of them can be what this walk found. A walk
-    // into a sink of its own says so, wherever the fault is told. Of the
-    // caller's reports it is given those that no walk of instances told.
-    let declared: Vec<Diagnostic> = (diagnostics.as_slice().iter())
-        .filter(|report| !names_an_instance(report))
-        .cloned()
-        .collect();
+    // into a sink of its own says so, wherever the fault is told.
     let mut found = Diagnostics::new();
-    let keys = (false, None);
     walk_instances(
         program,
         given,
         &source,
-        keys,
+        (false, None),
         0,
         Some(&declared),
         &mut found,
@@ -1115,7 +1123,6 @@ impl Rechecks {
             && declared.iter().any(|report| {
                 let span = declaration.extent(program);
                 report.severity == Severity::Error
-                    && !names_an_instance(report)
                     && report.primary.file == declaration.at.file
                     && (span.start..span.end).contains(&report.primary.span.start)
             })
