@@ -206,7 +206,11 @@ impl<'c> Lower<'c> {
     }
 
     /// MAP-8, TIME-10. Whether a split entry arrived or left on this walk of the cycle.
-    pub(crate) fn split_named<T: Stored>(&self, link: Link<T>, mut report: Report<'_>) -> bool {
+    pub(crate) fn split_named<'a, T: Stored>(
+        &'a self,
+        link: Link<T>,
+        mut report: Report<'a>,
+    ) -> bool {
         let Some(split) = link.split() else {
             return false;
         };

@@ -152,6 +152,11 @@ impl super::Graph {
     pub(crate) fn resolver(&self, node: u32) -> Option<u32> {
         self.refs.follows.get(&node).copied()
     }
+
+    /// Whether `node` is a split entry port (or its designation port in a child graph).
+    pub(crate) fn is_split(&self, node: u32) -> bool {
+        self.refs.splits.contains(&node)
+    }
 }
 
 impl References {

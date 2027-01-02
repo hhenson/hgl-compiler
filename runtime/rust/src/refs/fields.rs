@@ -17,27 +17,7 @@ pub trait Selected: Stored + Default {
     fn deliver(out: &mut Out<'_, Self>, source: Option<&Self>, sample: bool);
 }
 
-impl<T: Stored + Copy + Default> Selected for T {
-    fn deliver(out: &mut Out<'_, Self>, source: Option<&Self>, _: bool) {
-        match source {
-            Some(value) => out.write(*value),
-            None => out.invalidate(),
-        }
-    }
-}
-
-// A text may own an allocation, so it is no `Copy`.
-impl Selected for crate::types::Str {
-    fn deliver(out: &mut Out<'_, Self>, source: Option<&Self>, _: bool) {
-        match source {
-            Some(value) => out.write(value.clone()),
-            None => out.invalidate(),
-        }
-    }
-}
-
-// Nullable text is a leaf of composite entries too (`Shape::Nullable(STR)`).
-impl Selected for Option<crate::types::Str> {
+impl<T: Stored + Clone + Default> Selected for T {
     fn deliver(out: &mut Out<'_, Self>, source: Option<&Self>, _: bool) {
         match source {
             Some(value) => out.write(value.clone()),

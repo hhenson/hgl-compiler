@@ -597,7 +597,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         // A `Through::Name` port carries the designation itself as its value, so
         // `News::Value` wakes all its readers. Only a split port keeps value ticks
         // apart from designation changes (MAP-8, TIME-10).
-        let (values, names) = if graph.refs.splits.contains(&port.node) {
+        let (values, names) = if graph.is_split(port.node) {
             (values, names)
         } else {
             (all.len(), all.len())
