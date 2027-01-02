@@ -1393,7 +1393,7 @@ fn deferred_comparisons_keep_the_required_box_read() {
     let program = program(&[(
         "m.hgl",
         r#"module m
-const fn missing<T>() -> T? => null
+const fn missing<T>(n: i64 = 70) -> T? => if n == 0 { null } else { missing<T>(n - 1) }
 const I: i64? = missing<i64>()
 const LIFTED: any? = I
 const fn flag<const B: bool>() -> bool => B

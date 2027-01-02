@@ -247,9 +247,15 @@ impl<'a> Typer<'a> {
                     && inner.end <= outer.end
             })
         };
-        let value = self.read_generic_argument(&node.retain(), expected.unwrap_or(&Type::Hole));
-        if let Some(expected) = expected {
-            self.fit(value, expected, place);
+        let retained = node.retain();
+        if matches!(
+            self.source_constant(&retained, expected),
+            Err(Fault::NotConstant)
+        ) {
+            let value = self.read_generic_argument(&retained, expected.unwrap_or(&Type::Hole));
+            if let Some(expected) = expected {
+                self.fit(value, expected, place);
+            }
         }
         if !told(self) {
             self.resolve_deferred_constant(at, Some(node), expected, Some(place));

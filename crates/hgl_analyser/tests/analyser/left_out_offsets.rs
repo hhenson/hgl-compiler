@@ -737,8 +737,9 @@ fn a_labelled_generic_argument_asks_for_the_candidate_that_has_it() {
 
 #[test]
 fn only_the_candidates_a_reader_sees_are_followed() {
-    // TST-1: a test's candidate is seen by the module's tests, and by no
-    // ordinary code of the same file.
+    // TST-1, UNIT-13: a module constant keeps its production candidate
+    // wherever it is read, while a test's own constant follows the test's
+    // candidate.
     let source = |own: &str, test: &str, reader: &str| {
         format!(
             "operator opening<T>(x: T) -> i64\n\
@@ -747,7 +748,9 @@ fn only_the_candidates_a_reader_sees_are_followed() {
              const fn pick<const n: i64>() -> i64 => n\n\
              {reader}\
              test t {{\n    impl const fn opening(x: i64) -> i64 => {test}\n    \
-             assert pick<H>() > 0\n}}\n"
+             const TH: i64 = opening(1)\n    \
+             assert pick<H>() > 0\n    \
+             assert pick<TH>() > 0\n}}\n"
         )
     };
     let hour = "@2026-09-03T09:30[Europe/London].hour";
@@ -755,15 +758,19 @@ fn only_the_candidates_a_reader_sees_are_followed() {
     let seen = checked(&source("1", hour, ordinary));
     assert_eq!(
         seen.summary(),
-        ["m.hgl:9:17 type/generic.argument_constant GEN-8"],
+        ["m.hgl:11:17 type/generic.argument_constant GEN-8"],
         "{}",
         seen.report
     );
-    // The test's own candidate stands before the ordinary one there.
+    // The module's constant stays unvalued in the test too, while the test's
+    // own constant selects the test's more specific candidate.
     let hidden = checked(&source(hour, "1", ordinary));
     assert_eq!(
         hidden.summary(),
-        ["m.hgl:6:35 type/generic.argument_constant GEN-8"],
+        [
+            "m.hgl:6:35 type/generic.argument_constant GEN-8",
+            "m.hgl:10:17 type/generic.argument_constant GEN-8",
+        ],
         "{}",
         hidden.report
     );
