@@ -171,13 +171,15 @@ test named { assert eval bound([1, _, 3], [_, 2, 4]) == [1, 2, 3] }
 }
 
 /// GEN-13, TYPE-10, UNIT-13: use the proved extent at the instance
-/// while keeping the module constant's original storage and single read.
+/// while keeping the module constant's original storage and single read
+/// when its element value stays unknown at compile time (NATIVE-1).
 #[test]
 fn a_named_open_list_supplies_the_fixed_array() {
     let text = super::module(
         "module m
 struct Money { minor: i64 }
-const OPENING: list<Money> = [Money(minor: 100)]
+native const fn seed() -> i64
+const OPENING: list<Money> = [Money(minor: seed())]
 const fn batch<const X: list<Money, 1>>() -> list<Money, 1> => X
 const fn opening() -> list<Money, 1> => batch<OPENING>()
 ",
@@ -202,7 +204,8 @@ fn a_projected_list_supplies_a_fixed_array() {
             "module m
 struct Row {{ n: i64 }}
 struct Box {{ rows: list<Row> }}
-const ROWS: list<Row> = [Row(n: 1)]
+native const fn seed() -> i64
+const ROWS: list<Row> = [Row(n: seed())]
 {declaration}
 const fn take<const X: list<Row, 1>>() -> list<Row, 1> => X
 const fn read() -> list<Row, 1> => take<{projection}>()
@@ -222,7 +225,8 @@ fn a_named_list_can_refine_only_the_present_rows() {
     let text = super::module(
         "module m
 struct Row { n: i64 }
-const ROWS: list<list<Row>?> = [null, [Row(n: 1)]]
+native const fn seed() -> i64
+const ROWS: list<list<Row>?> = [null, [Row(n: seed())]]
 const fn take<const X: list<list<Row, 1>?>>() -> list<list<Row, 1>?> => X
 const fn read() -> list<list<Row, 1>?> => take<ROWS>()
 ",

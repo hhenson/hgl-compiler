@@ -2359,6 +2359,40 @@ test t {
         ]
     );
 }
+/// TST-5, TYPE-16, UNIT-8: a generic eval target's substituted parameter
+/// forms its publication cell type after checking omission-marking `?`, so
+/// whole values, deltas, and bare-`null` omissions all fit.
+#[test]
+fn generic_eval_trace_cells_form_their_delta_types() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn relay<T>(value: T) -> T => value
+fn list_relay<T>(values: list<T, 2>) -> list<T, 2> => values
+fn maybe<T>(value: T?) -> bool { when valid([]) { return valid(value) } }
+test t {
+    let first = Quote(bid: 1, ask: 3)
+    assert eval relay<Quote>([first, delta<Quote>(removed: {"bid",})]) == [first, delta<Quote>(removed: {"bid",})]
+    assert eval relay([first, delta<Quote>(removed: {"bid",})]) == [first, delta<Quote>(removed: {"bid",})]
+    assert eval relay<list<i64, 2>>([[1, 2], delta<list<i64, 2>>(removed: {0,})]) == [[1, 2], delta<list<i64, 2>>(removed: {0,})]
+    assert eval list_relay([[1, 2], delta<list<i64, 2>>(updated: {1: 5})]) == [[1, 2], [1, 5]]
+    assert eval relay<list<i64>>([[1, 2], delta<list<i64>>(updated: {2: 3})]) == [[1, 2], [1, 2, 3]]
+    assert eval relay<set<i64>>([{1,}, delta<set<i64>>(added: {2,})]) == [{1,}, {1, 2}]
+    assert eval relay<dict<str, i64>>([{"a": 1}, delta<dict<str, i64>>(removed: {"a",})]) == [{"a": 1}, {:}]
+    assert eval relay<i64?>([1, null, delta<i64?>(value: 2)]) == [1, null, 2]
+    assert eval maybe<Quote>([null, delta<Quote?>(value: delta<Quote>(bid: 2))]) == [true, true]
+    assert eval maybe<signal>(null) == [false]
+    assert eval maybe<rolling_window<i64, 2>>(null) == [false]
+    assert eval maybe<atomic<list<i64>?>>(null) == [false]
+}
+"#,
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
 
 /// TST-5, TYPE-9, TYPE-16: once explicit generic arguments settle a temporal
 /// parameter's type, its eval input forms the publication cell type (`delta<T>`
