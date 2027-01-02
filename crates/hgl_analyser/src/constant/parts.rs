@@ -1294,29 +1294,17 @@ fn equal_positions(
                 {
                     parts.get(index).cloned()
                 }
-                (V::Dict(..), V::Tuple(parts), None) => match parts.as_slice() {
-                    [V::Int(0), V::List(entries)] => {
+                (V::Dict(..), _, None) => {
+                    if let Some(entries) = super::dict_shape_entries(Some(shape)) {
                         let (at, (key, _)) = operands[side]
                             .entries()
                             .enumerate()
                             .find(|(_, (_, value))| std::ptr::eq(*value, child))?;
-                        let entry = entries
-                            .iter()
-                            .find(|entry| {
-                                matches!(
-                                    entry,
-                                    V::Tuple(triple)
-                                        if triple.first().is_some_and(|k| k.same(key) == Some(true))
-                                )
-                            })
-                            .or_else(|| entries.get(at));
-                        match entry {
-                            Some(V::Tuple(triple)) => triple.get(2).cloned(),
-                            _ => None,
-                        }
+                        super::dict_entry_shapes(entries, at, key).1.cloned()
+                    } else {
+                        matches!(shape, V::Bool(false)).then_some(V::Bool(false))
                     }
-                    _ => None,
-                },
+                }
                 (_, V::Bool(false), _) => Some(V::Bool(false)),
                 _ => None,
             }

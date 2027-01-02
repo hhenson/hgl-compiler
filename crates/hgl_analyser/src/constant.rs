@@ -3815,25 +3815,39 @@ fn operand_types(
 /// dispatch:
 /// - `Bool(true)`: open integer expression (`Open::Integer`, may widen to `f64`).
 /// - `Bool(false)`: already-typed / non-literal value (strict `fits_part`).
-/// - `List(parts)`: literal list (may lift elements to `T?`, each with its shape).
+/// - `List(parts)`: literal list (including empty `[]`; may lift elements to
+///   `T?`, each with its shape).
 /// - `Tuple(parts)`: literal tuple (each position with its shape).
-/// - `Tuple([Int(0), List(entries)])`: literal dictionary (each entry as
-///   `Tuple([key, key_shape, value_shape])`, may lift entries to `T?`).
+/// - `Tuple([Int(0), List(entries)])`: literal dictionary (including empty
+///   `{:}`; each entry as `Tuple([key, key_shape, value_shape])`, may lift
+///   entries to `T?`).
 pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
     if read.open == Open::Integer {
         return ConstantValue::Bool(true);
     }
-    if read.parts.is_empty() {
-        return ConstantValue::Bool(false);
-    }
     match &read.value {
-        ConstantValue::List(_) => {
+        ConstantValue::List(values)
+            if !read.parts.is_empty()
+                || (values.is_empty()
+                    && matches!(
+                        read.ty.as_ref().map(non_null),
+                        Some(Type::List { element, size: None }) if element.is_untold()
+                    )) =>
+        {
             ConstantValue::List(read.parts.iter().map(literal_shape).collect())
         }
-        ConstantValue::Tuple(_) => {
+        ConstantValue::Tuple(_) if !read.parts.is_empty() => {
             ConstantValue::Tuple(read.parts.iter().map(literal_shape).collect())
         }
-        ConstantValue::Dict(..) => {
+        ConstantValue::Dict(values, _)
+            if !read.parts.is_empty()
+                || (values.is_empty()
+                    && matches!(
+                        read.ty.as_ref().map(non_null),
+                        Some(Type::Dict { key, value })
+                            if key.is_untold() && value.is_untold()
+                    )) =>
+        {
             let entries = read
                 .value
                 .entries()
@@ -3855,6 +3869,41 @@ pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
             ConstantValue::Tuple(vec![ConstantValue::Int(0), ConstantValue::List(entries)])
         }
         _ => ConstantValue::Bool(false),
+    }
+}
+
+/// The entry list of a literal dictionary's [`literal_shape`], or `None` when
+/// `shape` is not a literal dictionary.
+pub(super) fn dict_shape_entries(shape: Option<&ConstantValue>) -> Option<&[ConstantValue]> {
+    match shape {
+        Some(ConstantValue::Tuple(parts)) => match parts.as_slice() {
+            [ConstantValue::Int(0), ConstantValue::List(entries)] => Some(entries.as_slice()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The key and value shapes stored in a literal dictionary's [`literal_shape`]
+/// for the entry at `at` with key `key`.
+pub(super) fn dict_entry_shapes<'a>(
+    entries: &'a [ConstantValue],
+    at: usize,
+    key: &ConstantValue,
+) -> (Option<&'a ConstantValue>, Option<&'a ConstantValue>) {
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry,
+                ConstantValue::Tuple(triple)
+                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
+            )
+        })
+        .or_else(|| entries.get(at));
+    match entry {
+        Some(ConstantValue::Tuple(triple)) => (triple.get(1), triple.get(2)),
+        _ => (None, None),
     }
 }
 
@@ -3901,31 +3950,21 @@ fn open_type(read: &Typed) -> Option<Type> {
             }))
         }
         Type::Dict { .. } => {
-            let key = read
-                .parts
-                .iter()
-                .map(|entry| {
-                    entry
-                        .parts
-                        .first()
-                        .and_then(open_type)
-                        .unwrap_or(Type::Unknown)
-                })
-                .reduce(|acc, next| common_open_type(&acc, &next))?;
-            let value = read
-                .parts
-                .iter()
-                .map(|entry| {
-                    entry
-                        .parts
-                        .get(1)
-                        .and_then(open_type)
-                        .unwrap_or(Type::Unknown)
-                })
-                .reduce(|acc, next| common_open_type(&acc, &next))?;
+            let side = |at: usize| {
+                read.parts
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .parts
+                            .get(at)
+                            .and_then(open_type)
+                            .unwrap_or(Type::Unknown)
+                    })
+                    .reduce(|acc, next| common_open_type(&acc, &next))
+            };
             Some(rewrap(Type::Dict {
-                key: Box::new(key),
-                value: Box::new(value),
+                key: Box::new(side(0)?),
+                value: Box::new(side(1)?),
             }))
         }
         _ => Some(ty.clone()),

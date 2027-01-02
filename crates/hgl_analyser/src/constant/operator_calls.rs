@@ -424,7 +424,15 @@ fn may_hold(
                     shape.is_none_or(|shape| matches!(shape, V::Bool(true)))
                 }
                 (_, V::Null) => false,
-                (leaf, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
+                (
+                    leaf,
+                    V::List(_)
+                    | V::Tuple(_)
+                    | V::Set(..)
+                    | V::StringSet(_)
+                    | V::Dict(..)
+                    | V::Named { shape: Some(_), .. },
+                ) => {
                     matches!(leaf, Shape::Collection(_))
                 }
                 (leaf, value) => value_ty
@@ -481,6 +489,25 @@ fn may_hold(
         _ if matches!(value_ty, Some(Type::Nullable(_))) => return false,
         _ => {}
     }
+    // UNIT-13, OPS-2, TYPE-10: a declared aggregate held by name (or a field /
+    // entry read) checks its declared type strictly plus any retained
+    // collection nesting and list lengths.
+    if let V::Named {
+        shape: named_shape, ..
+    } = value
+    {
+        if let Some(ty) = value_ty
+            && !may_hold_type(program, of, (used, resolved), ty)
+        {
+            return false;
+        }
+        return named_shape
+            .as_deref()
+            .is_none_or(|shape| named_shape_fits(program, of, (used, resolved), shape));
+    }
+    if matches!(value, V::Field(..) | V::Entry(..)) {
+        return value_ty.is_none_or(|ty| may_hold_type(program, of, (used, resolved), ty));
+    }
     match (constructor, value) {
         (Of::Tuple, V::Tuple(values)) => {
             let resolved_parts = match resolved {
@@ -497,16 +524,27 @@ fn may_hold(
                 }
                 _ => None,
             };
+            // A literal tuple (`shape_parts.is_some()`) fits its positions
+            // individually (EXPR-5, TYPE-14); an existing typed tuple checks
+            // its position types strictly (`fits_part`).
+            let position_fits = |at: usize, value: &V| {
+                let resolved_part = resolved_parts.and_then(|parts| parts.get(at));
+                let part_ty = value_parts
+                    .and_then(|parts| parts.get(at))
+                    .filter(|ty| !super::non_null(ty).is_untold());
+                if let Some(parts) = shape_parts {
+                    holds(at, resolved_part, value, part_ty, parts.get(at))
+                } else {
+                    holds_type(at, resolved_part, part_ty)
+                        && holds(at, resolved_part, value, part_ty, shape)
+                }
+            };
             pack()
                 || inputs.len() == values.len()
-                    && values.iter().enumerate().all(|(at, value)| {
-                        let resolved_part = resolved_parts.and_then(|parts| parts.get(at));
-                        let part_ty = value_parts
-                            .and_then(|parts| parts.get(at))
-                            .filter(|ty| !super::non_null(ty).is_untold());
-                        let part_shape = shape_parts.map_or(shape, |parts| parts.get(at));
-                        holds(at, resolved_part, value, part_ty, part_shape)
-                    })
+                    && values
+                        .iter()
+                        .enumerate()
+                        .all(|(at, value)| position_fits(at, value))
         }
         (Of::List, V::List(values)) => {
             if !list_size_fits(body, inputs, resolved, values.len()) {
@@ -551,29 +589,9 @@ fn may_hold(
                 ),
                 _ => (None, None),
             };
-            let shape_entries = match shape {
-                Some(V::Tuple(parts)) => match parts.as_slice() {
-                    [V::Int(0), V::List(entries)] => Some(entries.as_slice()),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some(entries) = shape_entries {
+            if let Some(entries) = super::dict_shape_entries(shape) {
                 return value.entries().enumerate().all(|(at, (key, value))| {
-                    let entry = entries
-                        .iter()
-                        .find(|entry| {
-                            matches!(
-                                entry,
-                                V::Tuple(triple)
-                                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
-                            )
-                        })
-                        .or_else(|| entries.get(at));
-                    let (key_shape, val_shape) = match entry {
-                        Some(V::Tuple(triple)) => (triple.get(1), triple.get(2)),
-                        _ => (None, None),
-                    };
+                    let (key_shape, val_shape) = super::dict_entry_shapes(entries, at, key);
                     holds(0, resolved_key, key, value_key, key_shape)
                         && holds(1, resolved_value, value, value_val, val_shape)
                 });
@@ -584,6 +602,82 @@ fn may_hold(
                     holds(0, resolved_key, key, value_key, shape)
                         && holds(1, resolved_value, value, value_val, shape)
                 })
+        }
+        (Of::Set, V::Set(..) | V::StringSet(_)) => true,
+        (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
+}
+
+/// UNIT-13, TYPE-10: whether the collection nesting and lengths retained on a
+/// [`ConstantValue::Named`] fit a written parameter slot `used`. Leaf payloads
+/// pruned to [`ConstantValue::Null`] by `collection_shape` and leaf `Named`
+/// constants (`shape: None`) are checked via [`may_hold_type`] on the declared
+/// type.
+fn named_shape_fits(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    (used, resolved): (Use, Option<&Type>),
+    shape: &ConstantValue,
+) -> bool {
+    use ConstantValue as V;
+    use TypeConstructor as Of;
+    if let V::Named { shape, .. } = shape {
+        return shape
+            .as_deref()
+            .is_none_or(|inner| named_shape_fits(program, of, (used, resolved), inner));
+    }
+    if matches!(shape, V::Null) {
+        return true;
+    }
+    let (_, body) = of;
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(leaf) => return matches!(leaf, Shape::Collection(_)),
+    };
+    let fits = |input: usize, resolved: Option<&Type>, part: &V| {
+        inputs
+            .get(input)
+            .is_none_or(|input| named_shape_fits(program, of, (input.value, resolved), part))
+    };
+    let pack = || inputs.iter().any(Input::is_expansion);
+    match (constructor, shape) {
+        (Of::Atomic, shape) => fits(0, resolved, shape),
+        (Of::Nullable, shape) => {
+            let inner = match resolved {
+                Some(Type::Nullable(inner)) => Some(&**inner),
+                _ => None,
+            };
+            fits(0, inner, shape)
+        }
+        (Of::List, V::List(values)) => {
+            let resolved_element = match resolved {
+                Some(Type::List { element, .. }) => Some(&**element),
+                _ => None,
+            };
+            list_size_fits(body, inputs, resolved, values.len())
+                && values.iter().all(|part| fits(0, resolved_element, part))
+        }
+        (Of::Tuple, V::Tuple(values)) => {
+            let resolved_parts = match resolved {
+                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
+            pack()
+                || inputs.len() == values.len()
+                    && values.iter().enumerate().all(|(at, part)| {
+                        fits(at, resolved_parts.and_then(|parts| parts.get(at)), part)
+                    })
+        }
+        (Of::Dict, V::Dict(..)) => {
+            let (resolved_key, resolved_value) = match resolved {
+                Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                _ => (None, None),
+            };
+            shape
+                .entries()
+                .all(|(key, value)| fits(0, resolved_key, key) && fits(1, resolved_value, value))
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
         (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
