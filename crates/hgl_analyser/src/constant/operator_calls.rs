@@ -355,6 +355,41 @@ pub(super) fn may_take_whole(
     )
 }
 
+/// What a parameter slot resolves to for [`may_hold`] and [`may_hold_type`]:
+/// a type constructor with its inputs and `atomic`-unwrapped resolved type, a
+/// leaf shape, or an unconstrained slot (`T`, `any`, or an untold type).
+enum SlotKind<'b, 't> {
+    Constructor(TypeConstructor, &'b [Input], Option<&'t Type>),
+    Leaf(Shape),
+    Any,
+}
+
+/// Normalize a written parameter slot `used` and its optional resolved `Type`
+/// once for both value and known-type checks.
+fn written_slot<'b, 't>(
+    program: &Program,
+    of: (OwnerId, &'b OwnerBody),
+    (used, resolved): (Use, Option<&'t Type>),
+) -> SlotKind<'b, 't> {
+    let (_, body) = of;
+    let used = walk::own(body, used);
+    let resolved = resolved.map(|ty| match ty {
+        Type::Atomic(inner) => &**inner,
+        ty => ty,
+    });
+    if let Term::Apply {
+        head: Head::Primitive(Primitive::Type(constructor)),
+        inputs,
+    } = body.term(used.term)
+    {
+        return SlotKind::Constructor(*constructor, inputs, resolved);
+    }
+    match written_type(program, of, used) {
+        Some(taken) => SlotKind::Leaf(taken.shape),
+        None => SlotKind::Any,
+    }
+}
+
 /// Whether a parameter of the written type `used` (and its resolved `Type`,
 /// where already read) may take the constant `value` (and its known type
 /// `value_ty`, where a part kept one), by what is known of its parts. A type
@@ -368,36 +403,40 @@ fn may_hold(
     use ConstantValue as V;
     use TypeConstructor as Of;
     let (_, body) = of;
-    let used = walk::own(body, used);
-    let resolved = resolved.map(|ty| match ty {
-        Type::Atomic(inner) => &**inner,
-        ty => ty,
-    });
-    let Term::Apply {
-        head: Head::Primitive(Primitive::Type(constructor)),
-        inputs,
-    } = body.term(used.term)
-    else {
-        let Some(taken) = written_type(program, of, used) else {
-            return true;
-        };
-        // EXPR-5: an integer literal can be read as an `f64`.
-        return match (taken.shape, value) {
-            (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
-            (_, V::Null) => false,
-            (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
-                matches!(shape, Shape::Collection(_))
-            }
-            (shape, value) => value_ty
-                .filter(|ty| !ty.is_untold())
-                .cloned()
-                .or_else(|| super::given_type(program, value))
-                .is_none_or(|ty| may_take(shape, &ty)),
-        };
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(shape) => {
+            // EXPR-5: an integer literal can be read as an `f64`.
+            return match (shape, value) {
+                (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
+                (_, V::Null) => false,
+                (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
+                    matches!(shape, Shape::Collection(_))
+                }
+                (shape, value) => value_ty
+                    .filter(|ty| !ty.is_untold())
+                    .cloned()
+                    .or_else(|| super::given_type(program, value))
+                    .is_none_or(|ty| may_take(shape, &ty)),
+            };
+        }
     };
     let holds = |input: usize, resolved: Option<&Type>, value: &V, value_ty: Option<&Type>| {
         (inputs.get(input))
             .is_none_or(|input| may_hold(program, of, (input.value, resolved), (value, value_ty)))
+    };
+    // OPS-2, TYPE-10, TYPE-14, EXPR-5: for an already-typed aggregate (whose
+    // entry type has no untold part), check its known entry type strictly
+    // against the parameter slot even when the collection is empty.
+    let holds_type = |input: usize, resolved: Option<&Type>, value_ty: Option<&Type>| {
+        value_ty
+            .filter(|ty| !ty.any_part(&Type::is_untold, &|_| false))
+            .is_none_or(|ty| {
+                inputs
+                    .get(input)
+                    .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
+            })
     };
     // GEN-10: a pack stands for any number of types.
     let pack = || inputs.iter().any(Input::is_expansion);
@@ -451,25 +490,10 @@ fn may_hold(
                 }
                 _ => None,
             };
-            // OPS-2, TYPE-10, TYPE-14: check a known element type even for an
-            // empty list (for example `const E: list<str> = []`) and reject
-            // `list<T?>` for `list<T>`.
-            if let Some(element_ty) = value_element
-                && !inputs.first().is_none_or(|input| {
-                    may_hold_type(
-                        program,
-                        of,
-                        (input.value, resolved_element),
-                        element_ty,
-                        !values.is_empty(),
-                    )
-                })
-            {
-                return false;
-            }
-            values
-                .iter()
-                .all(|value| holds(0, resolved_element, value, value_element))
+            holds_type(0, resolved_element, value_element)
+                && values
+                    .iter()
+                    .all(|value| holds(0, resolved_element, value, value_element))
         }
         (Of::Dict, V::Dict(..)) => {
             let (resolved_key, resolved_value) = match resolved {
@@ -483,36 +507,12 @@ fn may_hold(
                 ),
                 _ => (None, None),
             };
-            let has_entries = value.entries().next().is_some();
-            if let Some(key_ty) = value_key
-                && !inputs.first().is_none_or(|input| {
-                    may_hold_type(
-                        program,
-                        of,
-                        (input.value, resolved_key),
-                        key_ty,
-                        has_entries,
-                    )
+            holds_type(0, resolved_key, value_key)
+                && holds_type(1, resolved_value, value_val)
+                && (value.entries()).all(|(key, value)| {
+                    holds(0, resolved_key, key, value_key)
+                        && holds(1, resolved_value, value, value_val)
                 })
-            {
-                return false;
-            }
-            if let Some(val_ty) = value_val
-                && !inputs.get(1).is_none_or(|input| {
-                    may_hold_type(
-                        program,
-                        of,
-                        (input.value, resolved_value),
-                        val_ty,
-                        has_entries,
-                    )
-                })
-            {
-                return false;
-            }
-            (value.entries()).all(|(key, value)| {
-                holds(0, resolved_key, key, value_key) && holds(1, resolved_value, value, value_val)
-            })
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
         (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
@@ -520,61 +520,45 @@ fn may_hold(
     }
 }
 
-/// OPS-2, TYPE-10, TYPE-14: whether a parameter slot written as `used` (with
-/// optional resolved `Type`) may hold a value of known type `value_ty`, even
-/// when an empty collection has no stored elements to inspect. When `widen_int`
-/// is true, an `i64` element type inferred from integer literals may still fit
-/// an `f64` slot (EXPR-5).
+/// OPS-2, TYPE-10, TYPE-14, EXPR-5: whether a parameter slot written as `used`
+/// (with optional resolved `Type`) matches an already-typed aggregate's known
+/// element or entry type `value_ty`. Existing aggregates cannot convert their
+/// elements in place (neither gaining `?` nor widening `i64` to `f64`).
 fn may_hold_type(
     program: &Program,
     of: (OwnerId, &OwnerBody),
     (used, resolved): (Use, Option<&Type>),
     value_ty: &Type,
-    widen_int: bool,
 ) -> bool {
     use TypeConstructor as Of;
     if super::non_null(value_ty).is_untold() {
         return true;
     }
     let (_, body) = of;
-    let used = walk::own(body, used);
-    let resolved = resolved.map(|ty| match ty {
-        Type::Atomic(inner) => &**inner,
-        ty => ty,
-    });
-    let Term::Apply {
-        head: Head::Primitive(Primitive::Type(constructor)),
-        inputs,
-    } = body.term(used.term)
-    else {
-        let Some(taken) = written_type(program, of, used) else {
-            return true;
-        };
-        if matches!(value_ty, Type::Nullable(_)) {
-            return false;
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(shape) => {
+            return !matches!(value_ty, Type::Nullable(_)) && may_take(shape, value_ty);
         }
-        if widen_int
-            && taken.shape == Shape::Scalar(Scalar::F64)
-            && *value_ty == Type::Scalar(Scalar::I64)
-        {
-            return true;
-        }
-        return may_take(taken.shape, value_ty);
     };
     let holds = |input: usize, resolved: Option<&Type>, ty: &Type| {
         (inputs.get(input))
-            .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty, widen_int))
+            .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
     };
     let pack = || inputs.iter().any(Input::is_expansion);
     match constructor {
         Of::Atomic => holds(0, resolved, value_ty),
-        Of::Nullable => {
-            let inner = match resolved {
-                Some(Type::Nullable(inner)) => Some(&**inner),
-                _ => None,
-            };
-            holds(0, inner, super::non_null(value_ty))
-        }
+        Of::Nullable => match value_ty {
+            Type::Nullable(inner_value) => {
+                let inner = match resolved {
+                    Some(Type::Nullable(inner)) => Some(&**inner),
+                    _ => None,
+                };
+                holds(0, inner, inner_value)
+            }
+            _ => false,
+        },
         Of::Tuple => match value_ty {
             Type::Tuple(parts) => {
                 let resolved_parts = match resolved {

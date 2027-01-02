@@ -3808,16 +3808,40 @@ fn operand_types(
     held.then_some(types)
 }
 
+/// Whether `read` is or holds a value whose known type must be kept in
+/// [`open_type`] (a symbolic operand, an untold part, a nullable, or a
+/// declared non-literal aggregate).
+fn needs_open_part(read: &Typed) -> bool {
+    if crate::type_facts::symbolic(&read.value) {
+        return true;
+    }
+    let Some(ty) = read.ty.as_ref() else {
+        return matches!(read.value, ConstantValue::Null);
+    };
+    if ty.any_part(&Type::is_untold, &|_| false) {
+        return true;
+    }
+    if read.parts.is_empty() {
+        return matches!(
+            non_null(ty),
+            Type::List { .. } | Type::Tuple(_) | Type::Dict { .. }
+        ) || matches!(ty, Type::Nullable(_));
+    }
+    read.parts.iter().any(needs_open_part)
+}
+
 /// OPS-2: the type of `read` as far as its parts tell it, recovering known
 /// element or position types from `read.parts` when a sibling `null` or `[]`
 /// left an enclosing collection partly untold. A bare `null` is kept as
 /// `Unknown?` so merging it with a non-nullable sibling does not drop `?`.
+/// Literal lists and dictionaries of plain non-symbolic literals keep untold
+/// entry types so they can still widen or lift (EXPR-5, TYPE-14).
 fn open_type(read: &Typed) -> Option<Type> {
     let Some(ty) = read.ty.as_ref() else {
         return matches!(read.value, ConstantValue::Null)
             .then(|| Type::Nullable(Box::new(Type::Unknown)));
     };
-    if !ty.any_part(&Type::is_untold, &|_| false) || read.parts.is_empty() {
+    if read.parts.is_empty() {
         return Some(ty.clone());
     }
     let rewrap = |inner: Type| match ty {
@@ -3829,17 +3853,17 @@ fn open_type(read: &Typed) -> Option<Type> {
             let parts = elements
                 .iter()
                 .zip(&read.parts)
-                .map(|(ty, part)| {
-                    if !ty.any_part(&Type::is_untold, &|_| false) {
-                        ty.clone()
-                    } else {
-                        open_type(part).unwrap_or_else(|| ty.clone())
-                    }
-                })
+                .map(|(ty, part)| open_type(part).unwrap_or_else(|| ty.clone()))
                 .collect();
             Some(rewrap(Type::Tuple(parts)))
         }
         Type::List { size, .. } => {
+            if !read.parts.iter().any(needs_open_part) {
+                return Some(rewrap(Type::List {
+                    element: Box::new(Type::Unknown),
+                    size: size.clone(),
+                }));
+            }
             let element = read
                 .parts
                 .iter()
@@ -3851,6 +3875,16 @@ fn open_type(read: &Typed) -> Option<Type> {
             }))
         }
         Type::Dict { .. } => {
+            if !read
+                .parts
+                .iter()
+                .any(|entry| entry.parts.iter().any(needs_open_part))
+            {
+                return Some(rewrap(Type::Dict {
+                    key: Box::new(Type::Unknown),
+                    value: Box::new(Type::Unknown),
+                }));
+            }
             let key = read
                 .parts
                 .iter()
@@ -3882,9 +3916,11 @@ fn open_type(read: &Typed) -> Option<Type> {
     }
 }
 
-/// EXPR-9, OPS-2: the type positions where `left` and `right` agree, keeping a
-/// known sibling type where the other is untold (such as an empty `[]`), and
-/// leaving incompatible positions as [`Type::Unknown`].
+/// EXPR-9, OPS-2, TYPE-14: the type positions where `left` and `right` agree,
+/// keeping a known sibling type where the other is untold (such as an empty
+/// `[]`), preserving `?` when either side is nullable (including `Unknown?`
+/// from a bare `null`), and leaving incompatible positions as
+/// [`Type::Unknown`].
 fn common_open_type(left: &Type, right: &Type) -> Type {
     if left == right {
         return left.clone();
@@ -3896,6 +3932,12 @@ fn common_open_type(left: &Type, right: &Type) -> Type {
         return left.clone();
     }
     match (left, right) {
+        (Type::Nullable(left), Type::Nullable(right)) => {
+            Type::Nullable(Box::new(common_open_type(left, right)))
+        }
+        (Type::Nullable(inner), other) | (other, Type::Nullable(inner)) => {
+            Type::Nullable(Box::new(common_open_type(inner, other)))
+        }
         (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => Type::Tuple(
             left.iter()
                 .zip(right)

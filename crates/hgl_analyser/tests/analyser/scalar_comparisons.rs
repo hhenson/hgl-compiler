@@ -1184,6 +1184,14 @@ impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivale
             ("(L, null) != (R, null)", true),
             ("[(L, null)] == [(R, null)]", false),
             ("[(L, null), ([], null)] == [(R, null), ([], null)]", false),
+            (
+                "[(L, null), (null, null)] == [(R, null), (null, null)]",
+                false,
+            ),
+            (
+                "[(null, null), (L, null)] == [(null, null), (R, null)]",
+                false,
+            ),
             ("{\"k\": (L, null)} == {\"k\": (R, null)}", false),
         ],
     );
@@ -1210,19 +1218,25 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
             ("([], null) == (L, null)", false),
         ],
     );
-    // OPS-2, TYPE-10: empty typed collections still rule out candidates for
-    // incompatible element or entry types.
-    holds(
-        "const E: list<str> = []
-impl const fn compare_(lhs: tuple<list<i64>, i64?>, rhs: tuple<list<i64>, i64?>) -> CmpResult => .less
-",
-        &[("(E, null) == (E, null)", true)],
+    // OPS-2, TYPE-10, TYPE-14, EXPR-5: existing typed aggregates cannot convert
+    // their elements in place (neither gaining `?` nor widening `i64` to `f64`),
+    // even when empty, while literals still match.
+    for declared in [
+        "const E: list<str> = []\nimpl const fn compare_(lhs: tuple<list<i64>, i64?>, rhs: tuple<list<i64>, i64?>) -> CmpResult => .less\n",
+        "const E: list<str> = []\nimpl const fn compare_(lhs: tuple<list<str?>, i64?>, rhs: tuple<list<str?>, i64?>) -> CmpResult => .less\n",
+        "const E: list<i64> = [1]\nimpl const fn compare_(lhs: tuple<list<f64>, i64?>, rhs: tuple<list<f64>, i64?>) -> CmpResult => .less\n",
+        "const E: dict<str, str> = {:}\nimpl const fn compare_(lhs: tuple<dict<str, i64>, i64?>, rhs: tuple<dict<str, i64>, i64?>) -> CmpResult => .less\n",
+        "const E: dict<str, str> = {:}\nimpl const fn compare_(lhs: tuple<dict<str, str?>, i64?>, rhs: tuple<dict<str, str?>, i64?>) -> CmpResult => .less\n",
+    ] {
+        holds(declared, &[("(E, null) == (E, null)", true)]);
+    }
+    rejects_constant_argument(
+        "impl const fn compare_(lhs: tuple<list<f64>, i64?>, rhs: tuple<list<f64>, i64?>) -> CmpResult => .less\n",
+        "([1], null) == ([1], null)",
     );
-    holds(
-        "const D: dict<str, str> = {:}
-impl const fn compare_(lhs: tuple<dict<str, i64>, i64?>, rhs: tuple<dict<str, i64>, i64?>) -> CmpResult => .less
-",
-        &[("(D, null) == (D, null)", true)],
+    rejects_constant_argument(
+        "impl const fn compare_(lhs: tuple<list<str?>, i64?>, rhs: tuple<list<str?>, i64?>) -> CmpResult => .less\n",
+        "([\"a\"], null) == ([\"a\"], null)",
     );
 }
 
