@@ -238,11 +238,7 @@ fn a_removed_or_moved_cheat_sheet_source_checks_the_surviving_sheet() -> Result<
         for landing in [false, true] {
             let chosen = selected(tree, landing)?;
             assert!(chosen.whole.is_empty(), "{name} landing={landing}");
-            assert_eq!(
-                chosen.cases.get(Path::new(SHEET)),
-                Some(&Vec::new()),
-                "{name} landing={landing}"
-            );
+            assert!(chosen.check_sheet, "{name} landing={landing}");
             let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
             assert_eq!(code, 0, "{name} landing={landing}");
             assert_eq!(
@@ -254,8 +250,8 @@ fn a_removed_or_moved_cheat_sheet_source_checks_the_surviving_sheet() -> Result<
         }
     }
 
-    // When a surviving cheat-sheet source also has edited cases, those cases
-    // run (still checking the whole surviving sheet's imports) without a whole run.
+    // When a surviving cheat-sheet source also has edited cases, those cases run
+    // before the bounded import check, without a whole run.
     let edited = format!("{deleted}:100644 100644 {old} {new} M\0docs/cheat-sheet/values.hgl\0");
     let files = [(
         "docs/cheat-sheet/values.hgl",
@@ -266,17 +262,23 @@ fn a_removed_or_moved_cheat_sheet_source_checks_the_surviving_sheet() -> Result<
     let tree = root.path();
     let chosen = selected(tree, false)?;
     assert!(chosen.whole.is_empty());
+    assert!(chosen.check_sheet);
     assert_eq!(chosen.cases[Path::new(SHEET)].len(), 1);
     let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
     assert_eq!(code, 0);
     let log = fs::read_to_string(tree.join("ran"))?;
-    let payload = log
-        .trim()
+    let lines: Vec<_> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    let payload = lines[0]
         .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
-        .expect("targeted cases run");
+        .expect("targeted cases run first");
     let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
     assert_eq!(ran_cases.len(), 1);
     assert_eq!(ran_cases[0].place.file, "values.hgl");
+    assert_eq!(
+        lines[1],
+        "documents::the_cheat_sheet_runs_as_shown cases=[]"
+    );
     Ok(())
 }
 
