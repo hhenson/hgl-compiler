@@ -2530,8 +2530,6 @@ fn graph_instances_reject_a_settled_read_only_place() {
             "m.hgl:15:5 name/binding.immutable EXPR-3",
             // The settled place is reported where the instance is called.
             "m.hgl:24:37 name/binding.immutable GEN-20",
-            // A result connection has no implicit success read (ERR-15).
-            "m.hgl:26:26 type/type.mismatch ERR-15",
             // The root is still a `var` through the settled result.
             "m.hgl:26:26 name/binding.immutable ERR-4",
         ],

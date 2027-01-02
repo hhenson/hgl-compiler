@@ -117,7 +117,7 @@ results_writers = 1
 # evaluator of typed code replaces it, so a row only falls, or goes with its file, and none
 # is added: new code goes elsewhere. `constant/tests` is not counted.
 [constant_reader]
-"constant.rs" = 4449
+"constant.rs" = 4448
 "constant/comparisons.rs" = 477
 "constant/computed.rs" = 2547
 "constant/configuration.rs" = 212
