@@ -40,8 +40,8 @@ use super::{
     written_inputs, written_type,
 };
 use crate::body::terms::{
-    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
-    TypeConstructor,
+    Aggregate, Binder, CoreName, Head, Input, Literal, Match, NameKey, Operand, Policy, Primitive,
+    Role, TypeConstructor,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -449,8 +449,19 @@ fn entry_of_literal(
     scope: &Scope,
     outside: &mut Option<OutsideTuple>,
 ) -> Result<Typed, Fault> {
-    let mut of = value(literal, None, scope)?;
-    for at in reads.into_iter().rev() {
+    apply_literal_reads(literal, reads.into_iter().rev(), scope, outside)
+}
+
+/// Applies the innermost-first `reads` to `base`, setting `outside` when a
+/// known index falls outside its tuple.
+fn apply_literal_reads<'b>(
+    base: At<'b>,
+    reads: impl Iterator<Item = At<'b>>,
+    scope: &Scope,
+    outside: &mut Option<OutsideTuple>,
+) -> Result<Typed, Fault> {
+    let mut of = value(base, None, scope)?;
+    for at in reads {
         let Some((_, Step::Entry(key))) = step(at, scope)? else {
             return Err(Fault::NotConstant);
         };
@@ -526,17 +537,22 @@ fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)
 
 /// True where `literal` constructs a tuple, and not a list.
 fn is_tuple(literal: At<'_>) -> bool {
+    constructs(literal, Aggregate::Product)
+}
+
+/// True where `literal` constructs an `aggregate`.
+fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
     matches!(
         literal.term(),
         Term::Apply {
-            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            head: Head::Primitive(Primitive::Aggregate(written)),
             ..
-        }
+        } if *written == aggregate
     )
 }
 
 /// The reads that [`outside_literal_tuple`] judges in the `requires` written
-/// at `used`, each with what it reads from.
+/// at `used`.
 pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
     let Ok(root) = super::at(program, used) else {
         return Vec::new();
@@ -544,14 +560,242 @@ pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Ve
     literal_paths(root).map(|(at, _)| at.used).collect()
 }
 
+/// EXPR-7: whether the literal read `path` puts a known index outside its
+/// tuple.
+fn outside_of_path(path: LiteralPath<'_>, scope: &Scope) -> Option<OutsideTuple> {
+    let mut outside = None;
+    // A read that is no constant may hold one that is outside.
+    let _ = entry_of_literal(path, scope, &mut outside);
+    outside
+}
+
 /// EXPR-7: the first index in the `requires` written at `used` that is known
 /// and outside the tuple written before it.
 pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
     let root = super::at(scope.program, used).ok()?;
-    literal_paths(root).find_map(|(_, path)| {
+    literal_paths(root).find_map(|(_, path)| outside_of_path(path, scope))
+}
+
+/// EXPR-7: whether the single literal read at `used` puts a known index
+/// outside its tuple under some choice of `keys` for quantifier variables it
+/// names. Follows each selected element step by step so independent keys in
+/// unselected elements do not multiply.
+pub(crate) fn outside_literal_read<'k>(
+    used: (OwnerId, Use),
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    let (literal, mut reads) = required_literal(root)?;
+    reads.reverse();
+    outside_of_node(literal, &reads, scope, keys)
+}
+
+/// Unbound quantifier keys referenced by `expr` that `keys` provides values
+/// for, in first-occurrence order.
+fn unbound_keys<'k>(
+    expr: At<'_>,
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Vec<(Location, &'k [Argument])> {
+    let mut found = Vec::new();
+    for name in walk::references(expr.body, expr.used) {
+        if let Some(Binding::Local { at, .. }) = scope.program.binding_of(expr.owner, name)
+            && !scope.arguments.iter().any(|(bound, _)| bound == at)
+            && !found.iter().any(|(seen, _)| seen == at)
+            && let Some(values) = keys(*at)
+        {
+            found.push((*at, values));
+        }
+    }
+    found
+}
+
+/// Runs `check` with each combination of values for `choices` added to
+/// `scope`, stopping at the first [`OutsideTuple`] found.
+fn with_bound_keys(
+    scope: &Scope,
+    choices: &[(Location, &[Argument])],
+    check: &mut impl FnMut(&Scope) -> Option<OutsideTuple>,
+) -> Option<OutsideTuple> {
+    let Some(((at, values), rest)) = choices.split_first() else {
+        return check(scope);
+    };
+    values.iter().find_map(|value| {
+        let mut arguments = scope.arguments.to_vec();
+        arguments.push((*at, value));
+        let next = Scope {
+            parameter: &|query| {
+                if query == *at
+                    && let Argument::Constant(constant) = value
+                {
+                    return super::given_type(scope.program, &constant.value);
+                }
+                (scope.parameter)(query)
+            },
+            arguments: &arguments,
+            ..*scope
+        };
+        with_bound_keys(&next, rest, check)
+    })
+}
+
+/// True where `expr` or any key expression in `reads` references a key in
+/// `choices`.
+fn mentions_any_choice(
+    program: &Program,
+    expr: At<'_>,
+    reads: &[At<'_>],
+    choices: &[(Location, &[Argument])],
+) -> bool {
+    if choices.is_empty() {
+        return false;
+    }
+    let mentioned = |at: At<'_>| {
+        walk::references(at.body, at.used).into_iter().any(|name| {
+            matches!(
+                program.binding_of(at.owner, name),
+                Some(Binding::Local { at, .. }) if choices.iter().any(|(chosen, _)| chosen == at)
+            )
+        })
+    };
+    mentioned(expr)
+        || reads
+            .iter()
+            .filter_map(|&read| operand(read, Operand::Key).map(|key| read.to(key.value)))
+            .any(mentioned)
+}
+
+/// Outcome of indexing an aggregate literal at one read step.
+enum AggregateStep {
+    /// No element can be selected for this key value.
+    Skip,
+    /// The index falls outside a tuple literal.
+    Outside(OutsideTuple),
+    /// Descend into the input at this position when further reads follow.
+    Select(usize),
+}
+
+/// Evaluates one indexing step `at` against an aggregate literal `node`,
+/// binding only the unbound keys of `at`'s index and deduplicating repeated
+/// selections whose keys do not appear in the chosen element or `rest`.
+fn outside_of_aggregate<'k>(
+    node: At<'_>,
+    at: At<'_>,
+    rest: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+    choose: impl Fn(&Typed, Location) -> AggregateStep,
+) -> Option<OutsideTuple> {
+    let key_at = at.to(operand(at, Operand::Key)?.value);
+    let inputs = written_inputs(node);
+    let choices = unbound_keys(key_at, scope, keys);
+    // When `choices` do not appear in the selected element or later reads,
+    // checking that element once covers every value landing on it.
+    let mut checked_independent = HashSet::new();
+    with_bound_keys(scope, &choices, &mut |scope| {
+        let Ok(Some((_, Step::Entry(key)))) = step(at, scope) else {
+            return None;
+        };
+        let selected = match choose(&key, key_at.location(scope.file)) {
+            AggregateStep::Skip => return None,
+            AggregateStep::Outside(found) => return Some(found),
+            AggregateStep::Select(selected) => selected,
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let element = node.to(inputs[selected].value);
+        if !mentions_any_choice(scope.program, element, rest, &choices)
+            && !checked_independent.insert(selected)
+        {
+            return None;
+        }
+        outside_of_node(element, rest, scope, keys)
+    })
+}
+
+/// Follows `reads` (innermost first) from `node`, binding only the quantifier
+/// keys needed at each step and descending only into the selected element.
+fn outside_of_node<'k>(
+    node: At<'_>,
+    reads: &[At<'_>],
+    scope: &Scope,
+    keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
+) -> Option<OutsideTuple> {
+    let (&at, rest) = reads.split_first()?;
+    let node = node.own();
+    if let Some((literal, mut inner_reads)) = required_literal(node)
+        && !inner_reads.is_empty()
+    {
+        inner_reads.reverse();
+        inner_reads.extend_from_slice(reads);
+        return outside_of_node(literal, &inner_reads, scope, keys);
+    }
+    if constructs(node, Aggregate::Product) {
+        let count = written_inputs(node).len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, key_loc| {
+            if !index(key) || key.failed {
+                return AggregateStep::Skip;
+            }
+            let ConstantValue::Int(chosen) = key.value else {
+                return AggregateStep::Skip;
+            };
+            match position(chosen, count) {
+                Some(selected) => AggregateStep::Select(selected),
+                None => AggregateStep::Outside(OutsideTuple {
+                    at: key_loc,
+                    index: chosen,
+                    length: count as u64,
+                }),
+            }
+        });
+    }
+    if constructs(node, Aggregate::Sequence) {
+        if rest.is_empty() {
+            return None;
+        }
+        let inputs = written_inputs(node);
+        if inputs.is_empty()
+            || inputs
+                .iter()
+                .any(|input| matches!(node.to(input.value).own().term(), Term::Atom(Literal::Null)))
+        {
+            return None;
+        }
+        let fallback = inputs.iter().position(|input| {
+            let elem = node.to(input.value).own();
+            !(constructs(elem, Aggregate::Sequence) && written_inputs(elem).is_empty())
+        })?;
+        let count = inputs.len();
+        return outside_of_aggregate(node, at, rest, scope, keys, |key, _| {
+            if !index(key) {
+                return AggregateStep::Skip;
+            }
+            let selected = match key.value {
+                ConstantValue::Int(chosen) if !key.failed => {
+                    position(chosen, count).unwrap_or(fallback)
+                }
+                _ => fallback,
+            };
+            AggregateStep::Select(selected)
+        });
+    }
+    // Any other base (constant, conditional, call, field read) evaluates whole
+    // with the unbound keys of this branch and its remaining reads alone.
+    let mut choices = unbound_keys(node, scope, keys);
+    for &read in reads {
+        if let Some(key) = operand(read, Operand::Key) {
+            for choice in unbound_keys(read.to(key.value), scope, keys) {
+                if !choices.iter().any(|(seen, _)| *seen == choice.0) {
+                    choices.push(choice);
+                }
+            }
+        }
+    }
+    with_bound_keys(scope, &choices, &mut |scope| {
         let mut outside = None;
-        // A read that is no constant may hold one that is outside.
-        let _ = entry_of_literal(path, scope, &mut outside);
+        let _ = apply_literal_reads(node, reads.iter().copied(), scope, &mut outside);
         outside
     })
 }

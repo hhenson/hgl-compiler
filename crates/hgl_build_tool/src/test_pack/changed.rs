@@ -635,7 +635,7 @@ struct Wanted<'a> {
     /// Its changed modules, where it has any: the cases of no changed file are then
     /// taken too, with their distance from those.
     near: Option<&'a Vec<Vec<String>>>,
-    /// The cases that read a changed program in HGL.
+    /// The cases that read a changed file.
     readers: BTreeSet<&'static str>,
 }
 
