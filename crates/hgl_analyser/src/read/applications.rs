@@ -1,14 +1,14 @@
 //! Resolves named types and reads generic arguments and constants.
 
 use crate::constant::ConstantSubstitution;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, ReportId};
 
 use crate::body::terms::{
     CollectionMode, CoreName, Head, IterationKind, NameKey, Operand, Policy, Predicate, Primitive,
     Role as InputRole, Term,
 };
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program};
@@ -16,6 +16,7 @@ use crate::substitution::infer;
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type, WrittenType,
 };
+use crate::written_use::OperandUses;
 use crate::{codes, error, local_error};
 
 use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
@@ -323,6 +324,35 @@ fn add((fewest, most): Beside, (least, greatest): Beside) -> Beside {
     )
 }
 
+/// GEN-2a, GEN-10c, GEN-10d: how many arguments a flat written struct
+/// application takes under the `StructType::taken` split. Every non-pack
+/// parameter takes 1, the first pack takes its declared `(minimum, maximum)`
+/// range, and every later pack takes 1 (returning `None` where a later pack's
+/// bounds exclude 1).
+pub(crate) fn flat_struct_arity(
+    parameters: impl IntoIterator<Item = Option<(u64, Option<u64>)>>,
+) -> Option<Beside> {
+    let mut seen_pack = false;
+    parameters
+        .into_iter()
+        .try_fold((0, Some(0)), |total, pack| {
+            let takes = match pack {
+                None => (1, Some(1)),
+                Some((minimum, maximum)) if !seen_pack => {
+                    seen_pack = true;
+                    (minimum, maximum)
+                }
+                Some((minimum, maximum)) => {
+                    if minimum > 1 || maximum.is_some_and(|most| most < 1) {
+                        return None;
+                    }
+                    (1, Some(1))
+                }
+            };
+            Some(add(total, takes))
+        })
+}
+
 /// The types an application gives its pack: where the pack is declared, and
 /// the types, or `None` where they are not known.
 type HeldPack = (Location, Option<Vec<Type>>);
@@ -467,6 +497,9 @@ impl Slots {
     /// and the pack a number it takes. A pack spread twice has one length
     /// (GEN-10d, condition 4). For arguments with parameters after the pack.
     fn placed(&self, list: &[Written], kinds: bool, tries: &mut Tries) -> Result<bool, Undecided> {
+        if self.holds.1.is_some_and(|most| most < self.holds.0) {
+            return Ok(false);
+        }
         let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
         let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
         if !kinds {
@@ -483,8 +516,7 @@ impl Slots {
             return (count, Some(count));
         }
         let fixed = count - 1;
-        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
-        (fixed.saturating_add(self.holds.0), most)
+        add((fixed, Some(fixed)), self.holds)
     }
 
     /// True where the values of `list` from the first of `next` on can be
@@ -1021,29 +1053,35 @@ impl Reader<'_> {
         diagnostics: &mut Diagnostics,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
-        // How many the type declares: its fixed parameters, and what a
-        // pack among them may add (GEN-10).
-        let mut fixed: u64 = 0;
-        let mut pack = None;
+        // How many the type declares under the flat `StructType::taken` split
+        // (GEN-10c, GEN-10d).
         let forms = self
             .body_of(target)
             .map(|(_, body)| generic_forms(body))
             .unwrap_or_default();
-        for (_, _, form) in &forms {
-            match form {
-                Form::Pack(minimum, maximum) => pack = Some((*minimum, *maximum)),
-                Form::Plain | Form::Value => fixed += 1,
+        let arity = flat_struct_arity(forms.iter().map(|(_, _, form)| match form {
+            Form::Pack(minimum, maximum) => Some((*minimum, *maximum)),
+            Form::Plain | Form::Value => None,
+        }));
+        let Some((fewest, most)) = arity else {
+            if list.is_none() && position.bare {
+                return;
             }
-        }
-        // A cardinality may be any integer literal, so the sums are
-        // taken with care. `saturating_add` stops at the largest `u64`
-        // where a sum would pass it; `checked_add` gives `None`, which
-        // here is no limit.
-        let fewest = fixed.saturating_add(pack.map_or(0, |(minimum, _)| minimum));
-        // `None`: no limit.
-        let most = match pack {
-            None => Some(fixed),
-            Some((_, maximum)) => maximum.and_then(|maximum| fixed.checked_add(maximum)),
+            diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_COUNT,
+                    self.at(name.span),
+                    format!(
+                        "`{}` cannot be applied with a flat argument list: a pack after the first \
+                         does not admit 1 argument",
+                        declaration.name
+                    ),
+                    "GEN-2",
+                )
+                .with_related(declaration.at, "declared here"),
+            );
+            return;
         };
         let takes = match most {
             Some(most) if most == fewest => arguments(fewest),
@@ -1051,9 +1089,13 @@ impl Reader<'_> {
             None => format!("at least {}", arguments(fewest)),
         };
 
+        // GEN-2a, GEN-10c.4: a bare struct type stands only where it has no
+        // generic parameters, each parameter has a default (handled before
+        // this check), or its only parameter is a pack that admits none.
+        let bare_allowed =
+            forms.is_empty() || matches!(forms.as_slice(), [(_, _, Form::Pack(0, _))]);
         let problem = match list {
-            // A type that needs none may be named bare.
-            None if fewest == 0 || position.bare => return,
+            None if bare_allowed || position.bare => return,
             None => format!(
                 "`{}` is a generic type and is given no arguments: it takes {takes}",
                 declaration.name
@@ -1148,15 +1190,9 @@ impl Reader<'_> {
 
     /// Takes back the reports at the positions `reports`, in their order.
     fn take_back_reports(&mut self, reports: &[usize]) {
-        let Some(&first) = reports.first() else {
-            return;
-        };
-        let later = self.diagnostics.as_slice()[first..].to_vec();
-        self.diagnostics.truncate(first);
-        for (at, report) in later.into_iter().enumerate() {
-            if !reports.contains(&(first + at)) {
-                self.diagnostics.emit(report);
-            }
+        if let Some(&first) = reports.first() {
+            self.diagnostics
+                .take_from(first, |at, _| reports.contains(&at));
         }
     }
 
@@ -1283,21 +1319,26 @@ impl Reader<'_> {
         let declaration =
             target.map(|(module, index)| &self.program.modules[module].declarations[index]);
         let target_name = declaration.map_or(String::new(), |target| target.name.clone());
+        let is_struct = declaration.is_some_and(|target| target.kind == DeclarationKind::Struct);
         let pack = slots
             .iter()
             .position(|&slot| matches!(forms[slot].2, Form::Pack(..)));
         let after = pack
-            .filter(|_| declaration.is_some_and(|target| target.kind == DeclarationKind::Struct))
+            .filter(|_| is_struct)
             .map_or(0, |pack| parameters.len() - pack - 1);
-        // Among several packs nothing here divides the arguments.
+        // GEN-10c, GEN-10d: in a flat struct application (`StructType::taken`),
+        // the first pack absorbs the remainder and every later pack takes 1.
+        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
         let mut packs = slots.iter().filter_map(|&slot| match forms[slot].2 {
-            Form::Pack(fewest, most) => Some((fewest, most)),
+            Form::Pack(fewest, most) => Some((fewest, most.map(|most| most.max(fewest)))),
             _ => None,
         });
-        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
-        let holds = match (packs.next(), packs.next()) {
-            (Some((fewest, most)), None) => (fewest, most.map(|most| most.max(fewest))),
-            _ => (0, None),
+        let first = packs.next();
+        let later_valid = packs.all(|(fewest, most)| fewest <= 1 && most.is_none_or(|m| m >= 1));
+        let holds = match first {
+            Some(_) if is_struct && !later_valid => (1, Some(0)),
+            Some(bounds) => bounds,
+            None => (0, None),
         };
         let given = Slots {
             parameters,
@@ -2242,6 +2283,35 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
+    /// a call that the typing pass may give one, with the declarations read: a
+    /// direct call, or a comparison of two struct constants, decides it. That
+    /// pass types bodies, conditions, a constant's value and the defaults of
+    /// parameters and fields, and no written type.
+    fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
+        let body = self.body();
+        let typed = match body.parents.root(node.term) {
+            Some(
+                Slot::Body
+                | Slot::Expect(_)
+                | Slot::Value
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_),
+            ) => true,
+            // TYPE-18: an enum's numbers and an operator's properties are read
+            // with the declarations.
+            Some(Slot::MemberValue(_)) => body.declaration.role == OwnerRole::Struct,
+            _ => false,
+        };
+        typed
+            && self.argument_of_a_call(node)
+            && !self.rejected_comparison_run(node)
+            && !self.may_read_field_name_at_call(node)
+            && self.constant_scope(|scope| {
+                crate::constant::waits_for_declarations((self.owner, node), expected, scope)
+            })
+    }
+
     /// GEN-14, condition 3: a comparison run is rejected when its first
     /// comparison is a malformed application.
     fn rejected_comparison_run(&self, mut node: Use) -> bool {
@@ -2447,6 +2517,16 @@ impl Reader<'_> {
                 self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }
+            // FN-7, GEN-8c: the typing pass follows what this one cannot.
+            ref value @ (Ok(_) | Err(Fault::NotConstant))
+                if place.is_some()
+                    && !failed
+                    && !value.as_ref().is_ok_and(crate::constant::worked_out)
+                    && self.waits_for_typing(node, expected) =>
+            {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
+            }
             // GEN-8: a generic value argument is "a compile-time
             // constant ... Any other rejects." One whose value this pass
             // does not work out cannot be told from another, and is
@@ -2460,7 +2540,10 @@ impl Reader<'_> {
                     let used = (self.owner, node);
                     let why = Refused::unvalued(self.program, used, failed, &self.constants);
                     let report = why.report(self.location(node), place);
-                    self.diagnostics.emit(report);
+                    let id = self.diagnostics.emit_numbered(report.clone());
+                    if !failed {
+                        self.note_set_block(node, expected, place, (id, report));
+                    }
                 }
                 ConstantValue::Unknown
             }
@@ -2507,6 +2590,42 @@ impl Reader<'_> {
             text: self.text(node),
             value,
         }
+    }
+
+    /// EXPR-9: keeps `node`, an argument for a place of type `expected` that is
+    /// refused here by `report`, where it is a block that may stand for a set of
+    /// one member. Whether a comma makes it a constant set is asked once the
+    /// candidates of its comparisons are selected (GEN-5): see
+    /// [`super::SetBlock`].
+    fn note_set_block(
+        &mut self,
+        node: Use,
+        expected: Option<&Type>,
+        place: &str,
+        (report, told): (ReportId, Diagnostic),
+    ) {
+        let written = self.program.operand_use(self.owner, node);
+        let Some((_, member)) =
+            expected.and_then(|expected| crate::brackets::one_member(written, expected))
+        else {
+            return;
+        };
+        let parameters = (self.generics.iter())
+            .filter_map(|generic| match &generic.kind {
+                GenericKind::Value(ty) => Some((generic.at, ty.clone())),
+                _ => None,
+            })
+            .collect();
+        self.set_blocks.push(super::SetBlock {
+            owner: self.owner,
+            used: node,
+            report,
+            told,
+            branch: None,
+            place: place.to_string(),
+            member: member.clone(),
+            parameters,
+        });
     }
 
     /// EXPR-9: warns of each set and dictionary that `node`, an argument for a

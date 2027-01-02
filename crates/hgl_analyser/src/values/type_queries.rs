@@ -491,7 +491,7 @@ fn settle_applied_types(
 /// TST-1, UNIT-14: the candidates that what `owner` writes in `module` sees.
 /// An `instantiate`, a `run` or a `store` belongs to no declaration and is no
 /// test's. A `bind` is one's where a test holds it (SVC-11).
-fn owner_view(
+pub(super) fn owner_view(
     program: &Program,
     module: &crate::Module,
     owner: OwnerId,
@@ -1820,7 +1820,7 @@ impl<'a> Typer<'a> {
                     && !crate::constant::unsettled_comparison(
                         &value,
                         self.env.program,
-                        &self.constants,
+                        self.constants_at(node),
                     )
                     && !crate::constant::has_deferred_type_query(&value) =>
             {

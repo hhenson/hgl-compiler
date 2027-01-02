@@ -1,7 +1,8 @@
 //! Find the cases that a change adds or edits in the sources of a checked
 //! document: the cheat sheet or an example (#5295). The packer does this while
-//! Git is available, and `sdk_fixtures.rs` runs them from the pack. A whole
-//! document can take longer than a Ready run has, so the nightly runs those.
+//! Git is available, and `sdk_fixtures.rs` runs them from the pack, before the
+//! other documents. The cheat sheet is too long to run whole there, so a source
+//! of it in which no case changed gives all its cases (#5379).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -12,21 +13,22 @@ use std::path::{Path, PathBuf};
 
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_driver::tree::SourcePath;
-use hgl_runner::WrittenCase;
+use hgl_runner::{CaseSelection, WrittenCase};
 
 use super::Result;
 use super::changed::{self, Hunk};
 
 const PLAN: &str = "target/debug/changed-document-tests.json";
-const CHEAT_SHEET: &str = "docs/cheat-sheet.md";
+/// The cheat sheet, by its path in the workspace.
+pub(super) const CHEAT_SHEET: &str = "docs/cheat-sheet.md";
 const CHEAT_SHEET_SOURCES: &str = "docs/cheat-sheet";
 
-/// Each document with a changed case, by its path in the workspace, and those
+/// Each document with cases to run, by its path in the workspace, and those
 /// cases. The file of a case's place is its path in the document's folder.
 pub(super) type Documents = BTreeMap<PathBuf, Vec<WrittenCase>>;
 
 /// The document that `source` is part of, and the path of `source` in the
-/// document's folder. A release note is not among them: its steps run every suite.
+/// document's folder. A release note is not among them: its whole case runs.
 fn document_of(source: &Path) -> Option<(PathBuf, PathBuf)> {
     if let Ok(file) = source.strip_prefix(CHEAT_SHEET_SOURCES) {
         return Some((CHEAT_SHEET.into(), file.to_owned()));
@@ -37,16 +39,6 @@ fn document_of(source: &Path) -> Option<(PathBuf, PathBuf)> {
         .ok()?;
     let document = Path::new(example).join("README.md");
     Some((Path::new("examples").join(document), file.to_owned()))
-}
-
-/// The test of `hgraph/documents.rs` that runs `document`.
-pub(super) fn harness_test(document: &Path) -> Option<String> {
-    if document == Path::new(CHEAT_SHEET) {
-        return Some("documents::the_cheat_sheet_runs_as_shown".into());
-    }
-    let example = document.strip_prefix("examples").ok()?.parent()?.to_str()?;
-    let example = example.replace('-', "_");
-    Some(format!("documents::the_{example}_example_runs_as_shown"))
 }
 
 /// The cases in `file` that the change `hunks` adds or edits: each one that the
@@ -62,8 +54,11 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
     let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
     let (_, text) = sources.files.first().ok_or("no source was read")?;
     let mut cases = written(&parsed);
-    // Where the patch does not fit the file, each case is taken.
-    if let Some((before, kept)) = changed::before(text, hunks) {
+    // Where the patch does not fit the file, or shows no change of its lines as
+    // that of a binary file does, each case is taken.
+    if !hunks.is_empty()
+        && let Some((before, kept)) = changed::before(text, hunks)
+    {
         // The bytes, as the parser says what is not UTF-8 (LEX-16).
         let old = ProgramSources {
             files: vec![(shown.to_owned(), before.clone())],
@@ -86,6 +81,20 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
             same.is_none()
         });
     }
+    for case in &mut cases {
+        case.place.file = shown.to_owned();
+    }
+    Ok(cases)
+}
+
+/// All the cases in `file` but the integration tests, which a run of the whole
+/// document leaves out too (TST-17). `shown` is as for [`cases_on`].
+fn ordinary_cases(file: &Path, shown: &str) -> Result<Vec<WrittenCase>> {
+    let unread = |_| format!("cannot read {}", file.display());
+    let sources = ProgramSources::read(&[SourcePath::given(file.to_owned())]).map_err(unread)?;
+    let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
+    let mut cases = written(&parsed);
+    cases.retain(|case| case.selection != CaseSelection::Named { integration: true });
     for case in &mut cases {
         case.place.file = shown.to_owned();
     }
@@ -127,7 +136,7 @@ fn written(parsed: &Parsed) -> Vec<WrittenCase> {
     hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics)
 }
 
-/// Write the changed cases among the paths of `diff` into the pack. `patch`
+/// Write the cases to run for the paths of `diff` into the pack. `patch`
 /// gives the change of one path.
 pub(super) fn pack(
     tree: &Path,
@@ -148,7 +157,10 @@ pub(super) fn pack(
         let shown = file
             .to_str()
             .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
-        let cases = cases_on(&written, shown, &changed::hunks(&patch(path)?)?)?;
+        let mut cases = cases_on(&written, shown, &changed::hunks(&patch(path)?)?)?;
+        if cases.is_empty() && document == Path::new(CHEAT_SHEET) {
+            cases = ordinary_cases(&written, shown)?;
+        }
         if !cases.is_empty() {
             documents.entry(document).or_default().extend(cases);
         }
@@ -185,9 +197,11 @@ test added { assert true }
 ";
 
     /// A test is taken where one of its own lines changed: not for a helper
-    /// or a comment beside it, nor for the test that follows it.
+    /// or a comment beside it, nor for the test that follows it. A source of the
+    /// cheat sheet in which no test changed has all of them taken, but the
+    /// integration tests.
     #[test]
-    fn only_the_tests_with_a_changed_line_are_packed() -> Result<()> {
+    fn the_tests_with_a_changed_line_are_packed() -> Result<()> {
         let root = tempfile::tempdir()?;
         let root = root.path();
         fs::create_dir_all(root.join("target/debug"))?;
@@ -197,17 +211,20 @@ test added { assert true }
             "docs/cheat-sheet/units/m.hgl",
             "docs/cheat-sheet/values.md",
             "examples/two-words/src/main.hgl",
+            "examples/two-words/src/helper.hgl",
             "crates/m/tests/fixtures/m.hgl",
         ];
         for path in paths {
             fs::create_dir_all(root.join(path).parent().unwrap())?;
             fs::write(root.join(path), SOURCE)?;
         }
+        let live = format!("{SOURCE}integration_test live {{ assert true }}\n");
+        fs::write(root.join(paths[1]), live)?;
         let diff = format!("{}\0examples/gone/main.hgl\0", paths.join("\0"));
         pack(root, root, diff.as_bytes(), |path| {
             Ok(if path.ends_with("values.hgl") {
                 b"@@ -7 +7 @@\n@@ -10,0 +11 @@\n".to_vec()
-            } else if path.ends_with("units/m.hgl") {
+            } else if path.ends_with("units/m.hgl") || path.ends_with("helper.hgl") {
                 b"@@ -5 +5 @@\n@@ -9 +9 @@\n".to_vec()
             } else {
                 b"@@ -3 +3,2 @@\n".to_vec()
@@ -223,7 +240,13 @@ test added { assert true }
         assert_eq!(read(root)?.len(), 2);
         assert_eq!(
             places("docs/cheat-sheet.md"),
-            [("values.hgl".to_owned(), 6), ("values.hgl".to_owned(), 11)]
+            [
+                ("values.hgl".to_owned(), 6),
+                ("values.hgl".to_owned(), 11),
+                ("units/m.hgl".to_owned(), 3),
+                ("units/m.hgl".to_owned(), 6),
+                ("units/m.hgl".to_owned(), 11)
+            ]
         );
         assert_eq!(
             places("examples/two-words/README.md"),
@@ -337,6 +360,63 @@ test beside { assert true }
         Ok(())
     }
 
+    /// TST-12: an annotation after the last token of an item that the end of the
+    /// file cut short is part of its case, together with its target line and
+    /// any trailing lines to EOF; a non-cut-short final rejection stays
+    /// distinct from a case appended after it.
+    #[test]
+    fn an_edited_annotation_at_the_end_of_the_file_is_packed() -> Result<()> {
+        let annotation = "    # expect-error(parse, \"syntax.expected_token\")";
+        let source = format!(
+            "module m\ntest survives {{ assert true }}\nfn open() {{\n{annotation}\n{annotation}\n"
+        );
+        for line in 3..=5 {
+            let patch = edit(&source, line);
+            assert_eq!(lines_on(&source, &patch)?, [3], "{patch}");
+        }
+        assert_eq!(lines_on(&source, removal(6, annotation))?, [3]);
+        assert_eq!(lines_on(&source, edit(&source, 2))?, [2]);
+
+        // Appending a comment or blank line after a cut-short final item moves
+        // its EOF error past the annotation's target line, so the case changes.
+        for tail in ["# trailing", ""] {
+            let extended = format!(
+                "module m\ntest survives {{ assert true }}\nfn open() {{\n{annotation}\n{tail}\n"
+            );
+            let patch = format!("@@ -4,0 +5 @@\n+{tail}\n");
+            assert_eq!(lines_on(&extended, &patch)?, [3], "{tail:?}");
+        }
+
+        // Closing or editing a trailing unclosed comment under a cut-short item
+        // changes the case even though the annotations themselves are unchanged.
+        let unclosed_comment = format!(
+            "module m\ntest survives {{ assert true }}\nfn open() {{\n\
+             {annotation}\n    # expect-error(parse, \"comment.unclosed\")\n    /* closed */\n"
+        );
+        let closed = "@@ -6 +6 @@\n-    /* never closed\n+    /* closed */\n";
+        assert_eq!(lines_on(&unclosed_comment, closed)?, [3]);
+
+        // Appending a new case after a non-cut-short final rejection packs only
+        // the new case, not the unchanged rejection above it.
+        let appended = "\
+module m
+# expect-error(type, \"type.mismatch\")
+const fn wrong() -> i64 => true
+test added { assert true }
+";
+        let added = "@@ -3,0 +4 @@\n+test added { assert true }\n";
+        assert_eq!(lines_on(appended, added)?, [4]);
+        Ok(())
+    }
+
+    /// #5992: a patch with no hunks does not say what changed.
+    #[test]
+    fn a_binary_patch_packs_every_case() -> Result<()> {
+        let patch = "Binary files a/m.hgl and b/m.hgl differ\n";
+        assert_eq!(lines_on(SOURCE, patch)?, [3, 6, 11]);
+        Ok(())
+    }
+
     /// TST-18, TST-19: without the annotation of its header, each case of a file
     /// is one that the change adds.
     #[test]
@@ -436,25 +516,5 @@ test inside { assert true }
             assert_eq!(cases[0].place.line, 2);
         }
         Ok(())
-    }
-
-    /// [`harness_test`] finds the test of each document but the release notes.
-    #[test]
-    fn each_document_test_is_named_by_its_document() {
-        let mut documents = 0;
-        for line in include_str!("../../../hgl_cli/tests/hgraph/documents.rs").lines() {
-            let Some((test, document)) = line
-                .trim()
-                .strip_suffix("\";")
-                .and_then(|entry| entry.split_once(": \""))
-                .filter(|(_, document)| !document.starts_with("docs/releases/"))
-            else {
-                continue;
-            };
-            let expected = Some(format!("documents::{test}"));
-            assert_eq!(harness_test(Path::new(document)), expected);
-            documents += 1;
-        }
-        assert!(documents > 1, "no document");
     }
 }

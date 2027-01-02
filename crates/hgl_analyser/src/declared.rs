@@ -4037,7 +4037,7 @@ pub(crate) fn types_meet_with(
 }
 
 /// TYPE-9: whether this payload can be its own atomic type.
-fn atomic_may_unwrap(payload: &Type) -> bool {
+pub(crate) fn atomic_may_unwrap(payload: &Type) -> bool {
     match payload {
         Type::Unknown
         | Type::Hole
@@ -4058,7 +4058,13 @@ fn atomic_may_unwrap(payload: &Type) -> bool {
     }
 }
 /// TYPE-16: whether substitution can change the outer delta shape.
-fn delta_may_normalize(of: &Type) -> bool {
+pub(crate) fn delta_may_normalize(of: &Type) -> bool {
+    delta_may_normalize_with(of, &|_| true)
+}
+
+/// TYPE-16: [`delta_may_normalize`] where `is_pack` distinguishes pack
+/// parameters from ordinary type parameters inside tuples.
+pub(crate) fn delta_may_normalize_with(of: &Type, is_pack: &dyn Fn(Location) -> bool) -> bool {
     match of {
         Type::Unknown
         | Type::Hole
@@ -4077,9 +4083,11 @@ fn delta_may_normalize(of: &Type) -> bool {
         | Type::RollingWindow { .. } => true,
         // TYPE-16: `delta<tuple<>>` is `tuple<>`, which a tuple of
         // nothing but packs may come to (GEN-10).
-        Type::Tuple(elements) => elements
-            .iter()
-            .all(|element| matches!(element, Type::Parameter { .. } | Type::Expansion { .. })),
+        Type::Tuple(elements) => elements.iter().all(|element| match element {
+            Type::Parameter { at, .. } => is_pack(*at),
+            Type::Expansion { .. } => true,
+            _ => false,
+        }),
         Type::Atomic(inner) => match inner.as_ref() {
             // TYPE-16: `delta<atomic<W?>>` is a type of its own when W
             // is composite, and normalizes via TYPE-9 when W is not.
@@ -4089,7 +4097,7 @@ fn delta_may_normalize(of: &Type) -> bool {
         Type::Nullable(inner) => match inner.as_ref() {
             // TYPE-16: a delta with its own identity is an ordinary
             // value. Its nullable's delta keeps that identity too.
-            Type::Delta(payload) => delta_may_normalize(payload),
+            Type::Delta(payload) => delta_may_normalize_with(payload, is_pack),
             Type::Unknown
             | Type::Hole
             | Type::Parameter { .. }

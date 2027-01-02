@@ -77,7 +77,10 @@ type ApplicationEntry<T> = (Vec<GenericArgument>, T);
 pub(crate) fn specialized_leaf(program: &Program, owner: Decl, parent: &Type) -> Option<String> {
     ancestors(program, owner).iter().find_map(|pattern| {
         let leaf = hgl_analyser::infer_struct_from_parent(program, owner, pattern, parent)?;
-        cpp_type(program, &leaf)
+        let leaf = cpp_type(program, &leaf);
+        #[cfg(test)]
+        tests::INFERRED.with_borrow_mut(|inferred| inferred.extend(leaf.clone()));
+        leaf
     })
 }
 
@@ -1877,9 +1880,46 @@ fn abstract_class(
 #[cfg(test)]
 mod tests {
     use hgl_analyser::{Argument, Detail, Scalar, Type};
+    use hgl_diagnostics::Diagnostics;
 
     use super::{Keeps, cpp_type, template_keeps};
     use crate::emit::analysed;
+
+    thread_local! {
+        /// The C++ type of each leaf inferred from a parent, in order.
+        pub(super) static INFERRED: std::cell::RefCell<Vec<String>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// TYPE-3, TYPE-14: a layout that its module defines and another of its
+    /// layouts reaches is read once for the leaves to register.
+    #[test]
+    fn a_layout_reached_twice_infers_its_leaf_once() {
+        let program = analysed(
+            "module m\n\
+             export abstract struct GenericParent<T> { id: T }\n\
+             export struct Absent<T> : GenericParent<T> {}\n\
+             export struct GenericBox { shape: GenericParent<i64>? = null }\n\
+             export struct Mid { box: GenericBox }\n",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
+        INFERRED.set(Vec::new());
+        let output = crate::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let leaf = "Absent_hgl<::hgraph::Int>";
+        let registered = format!("{leaf}>::value_meta()");
+        assert!(
+            output
+                .files
+                .iter()
+                .any(|file| file.text.contains(&registered))
+        );
+        let inferred = INFERRED.take();
+        let read = inferred.iter().filter(|name| name.contains(leaf)).count();
+        assert_eq!(read, 1, "{inferred:?}");
+    }
 
     /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
     /// omission, which the template's delta property cannot leave out. A

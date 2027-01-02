@@ -12,9 +12,9 @@
 //! A step's status line is when it ended, and so moves the phases on at
 //! once: linking begins as the last compile ends, not when the next line
 //! comes, which for a single link is only once it has linked. Whether a
-//! compile succeeded is known a line later, as Ninja prints `FAILED:`
-//! after a failed step's status line, and only that is counted as a unit
-//! compiled.
+//! compile succeeded is known once the lines right after its status line are
+//! not Ninja's `FAILED:` line and the step's command (`super::is_failed_step`),
+//! and only that is counted as a unit compiled.
 //!
 //! Only a command that reports progress reads Ninja this way, and only
 //! where the caller has not set `NINJA_STATUS`: a form of the caller's
@@ -127,6 +127,20 @@ struct Planned {
     links: usize,
 }
 
+/// State of the compile whose status line was read last.
+#[derive(Default)]
+enum Pending {
+    /// No compile is waiting to be confirmed.
+    #[default]
+    None,
+    /// Its status line was just read: Ninja prints `FAILED: ` on the next line
+    /// if it failed.
+    Status,
+    /// A `FAILED: ` line followed its status line: Ninja prints the step's
+    /// command on the next line if it failed.
+    Failed(String),
+}
+
 /// The build's steps of each kind, and how many of each have finished.
 pub(super) struct Steps {
     /// What the dry run found, or `None` where it failed: the totals are
@@ -145,8 +159,8 @@ pub(super) struct Steps {
     linking: bool,
     objects: usize,
     /// Whether the compile whose status line was read last is still to
-    /// be confirmed: it succeeded unless the next line is `FAILED:`.
-    unconfirmed: bool,
+    /// be confirmed, matching `first_failure` in `build.rs`.
+    pending: Pending,
     /// The steps shown running last, in the phase shown.
     running: usize,
 }
@@ -216,7 +230,7 @@ impl Steps {
             linked: 0,
             linking: false,
             objects,
-            unconfirmed: false,
+            pending: Pending::None,
             running: 0,
         }
     }
@@ -224,27 +238,35 @@ impl Steps {
     /// Reads one line of the build's output, and gives it back as
     /// Ninja's default status form would have printed it.
     pub(super) fn line(&mut self, text: &str) -> String {
-        if text.starts_with("FAILED:") {
-            if std::mem::take(&mut self.unconfirmed) {
-                self.failed += 1;
+        match std::mem::take(&mut self.pending) {
+            Pending::Status if text.starts_with("FAILED: ") => {
+                self.pending = Pending::Failed(text.to_string());
+                return text.to_string();
             }
-            return text.to_string();
+            Pending::Failed(header) if super::is_failed_step(&header, text) => {
+                self.failed += 1;
+                return text.to_string();
+            }
+            Pending::Status | Pending::Failed(_) => {
+                self.compiled += 1;
+            }
+            Pending::None => {}
         }
         let Some(line) = Line::read(text) else {
             return text.to_string();
         };
-        let printed = format!("[{}/{}] {}", line.finished, line.total, line.description);
         // Ninja's completion ordinal increases across compiles and links.
-        // Echoed status text must neither move progress nor confirm a compile.
+        // Echoed status text is tool output, not a Ninja status line: leave it
+        // untouched so neither progress nor `first_failure` treats it as one.
         if line.finished <= self.last_finished {
-            return printed;
+            return text.to_string();
         }
+        let printed = format!("[{}/{}] {}", line.finished, line.total, line.description);
         self.last_finished = line.finished;
-        self.confirm();
         match line.kind() {
             Some(Kind::Compile) => {
                 self.ended += 1;
-                self.unconfirmed = true;
+                self.pending = Pending::Status;
             }
             Some(Kind::Link) => self.linked += 1,
             None => {}
@@ -256,9 +278,9 @@ impl Steps {
     }
 
     /// Counts the compile still to be confirmed as compiled: no
-    /// `FAILED:` followed its status line.
+    /// `FAILED:` line and command followed its status line.
     fn confirm(&mut self) {
-        if std::mem::take(&mut self.unconfirmed) {
+        if !matches!(std::mem::take(&mut self.pending), Pending::None) {
             self.compiled += 1;
         }
     }
@@ -372,21 +394,44 @@ mod tests {
         assert_eq!((steps.compiled, steps.linked, steps.linking), (1, 1, true));
     }
 
-    /// #5943: the failed step is looked for in the lines as given back, so in
-    /// the default form also where Ninja printed them in [`FORMAT`].
+    /// #5943, #6022: the failed step is looked for in the lines as given back,
+    /// so in the default form also where Ninja printed them in [`FORMAT`], and
+    /// the progress counter agrees with the summary on `FAILED:` output from a
+    /// compile that succeeded.
     #[test]
     fn the_failed_step_is_found_in_the_lines_given_back() {
-        let printed = "[hgl 1/2 1] compile a.cpp\na.cpp:1: note: try again\n\
-                       FAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
-                       [hgl 2/2 1] compile b.cpp\nFAILED: [code=1] obj/b.o\n\
-                       g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
-                       ninja: build stopped: subcommand failed.\n";
-        let mut steps = steps(2, 0);
-        let given: Vec<String> = printed.lines().map(|line| steps.line(line)).collect();
-        assert_eq!(
-            super::super::first_failure(&given.join("\n"), DEFAULT),
-            "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
-        );
+        for warning in [
+            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
+            "[hgl 1/2 1] compile a.cpp\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
+            "FAILED: optional check",
+            "FAILED: optional check\na.cpp:1: note: of the check",
+        ] {
+            let printed = format!(
+                "[hgl 1/2 1] compile a.cpp\n{warning}\n\
+                 [hgl 2/2 1] compile b.cpp\nFAILED: [code=1] obj/b.o\n\
+                 g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
+                 ninja: build stopped: subcommand failed.\n"
+            );
+            let mut steps = steps(2, 0);
+            let given: Vec<String> = printed.lines().map(|line| steps.line(line)).collect();
+            steps.confirm();
+            assert_eq!(
+                (steps.ended, steps.compiled, steps.failed),
+                (2, 1, 1),
+                "{warning}"
+            );
+            assert_eq!(
+                super::super::first_failure(&given.join("\n"), DEFAULT),
+                "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops",
+                "{warning}"
+            );
+        }
+        // A `FAILED:` warning on the last line of the build is no failure either.
+        let mut steps = steps(1, 0);
+        steps.line("[hgl 1/1 1] compile a.cpp");
+        steps.line("FAILED: optional check");
+        steps.confirm();
+        assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 1, 0));
     }
 
     /// Ninja prints the last compile's status line as it ends, and the
@@ -396,8 +441,12 @@ mod tests {
         let mut steps = steps(2, 1);
         let first = "[hgl 1/3 1] compile modules/a.cpp";
         steps.line(first);
-        assert_eq!(steps.line(first), "[1/3] compile modules/a.cpp");
         assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 0, false));
+        // An echoed status line right after the real one is not `FAILED:`, so
+        // the compile succeeded, while the replay itself is kept untouched and
+        // moves nothing on.
+        assert_eq!(steps.line(first), first);
+        assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 1, false));
         steps.line("[hgl 2/3 1] compile entries/main.cpp");
         assert_eq!((steps.ended, steps.linking, steps.linked), (2, true, 0));
         // Its success is known once the next line is not `FAILED:`.
@@ -418,6 +467,7 @@ mod tests {
         steps.line("[hgl 1/3 1] compile modules/a.cpp");
         steps.line("[hgl 2/3 0] compile entries/main.cpp");
         steps.line("FAILED: [code=1] obj/entries/main.o");
+        steps.line("g++ -c entries/main.cpp -o obj/entries/main.o");
         steps.line("ninja: build stopped: subcommand failed.");
         steps.confirm();
         assert_eq!(
@@ -431,8 +481,8 @@ mod tests {
         let mut steps = steps(1, 0);
         let compile = "[hgl 1/1 1] compile modules/a.cpp";
         steps.line(compile);
-        steps.line(compile);
         steps.line("FAILED: [code=1] obj/modules/a.o");
+        steps.line("g++ -c modules/a.cpp -o obj/modules/a.o");
         steps.line(compile);
         steps.confirm();
         assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 0, 1));
@@ -448,13 +498,14 @@ mod tests {
         // The last compile, failed: linking begins with nothing running.
         two.line("[hgl 2/3 1] compile entries/main.cpp");
         two.line("FAILED: [code=1] obj/entries/main.o");
+        two.line("g++ -c entries/main.cpp -o obj/entries/main.o");
         assert_eq!((two.linking, two.running), (true, 0));
         let mut one = steps(1, 1);
         one.line("[hgl 1/2 3] compile modules/a.cpp");
         assert_eq!((one.linking, one.running), (true, 1));
     }
 
-    /// Ninja prints a failed step's status line, then `FAILED:`.
+    /// Ninja prints a failed step's status line, then `FAILED:` and its command.
     #[test]
     fn a_failed_compile_is_not_counted_and_linking_begins_as_the_compiles_end() {
         let mut steps = steps(3, 1);
@@ -462,7 +513,7 @@ mod tests {
             "[hgl 1/4 3] compile modules/a.cpp",
             "[hgl 2/4 2] compile modules/b.cpp",
             "FAILED: [code=1] obj/modules/b.o",
-            "g++ -c modules/b.cpp",
+            "g++ -c modules/b.cpp -o obj/modules/b.o",
             "modules/b.cpp:1:1: error: oops",
             "[hgl 3/4 1] compile modules/c.cpp",
             "ninja: build stopped: subcommand failed.",
@@ -481,6 +532,7 @@ mod tests {
         for line in [
             "[hgl 1/4 1] compile entries/a.cpp",
             "FAILED: [code=1] obj/entries/a.o",
+            "g++ -c entries/a.cpp -o obj/entries/a.o",
             "[hgl 2/4 1] compile entries/b.cpp",
         ] {
             steps.line(line);

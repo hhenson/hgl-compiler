@@ -125,17 +125,32 @@ pub(super) fn equal_operands(
     })
 }
 
-/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// Which literal tuple check [`requirement_tuple_index`] runs on a `requires`
+/// expression (EXPR-7).
+pub(super) enum TupleCheck<'k> {
+    /// Check every literal tuple read written inside the condition.
+    Condition,
+    /// Check a single literal tuple read, binding quantifier keys from the
+    /// lookup as each selected element is followed.
+    Read(&'k dyn Fn(Location) -> Option<&'k [Argument]>),
+}
+
+/// EXPR-7: a known index in a `requires` expression `at` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters and of the keys that quantifiers bind.
+/// parameters and of any keys that `check` supplies.
 pub(super) fn requirement_tuple_index(
-    condition: &SourceUse,
+    at: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
+    check: TupleCheck<'_>,
 ) -> Option<crate::constant::OutsideTuple> {
-    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
-        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    with_operand_scope(at.at().file, generics, given, constants, |scope| {
+        let used = (at.owner, at.used);
+        match check {
+            TupleCheck::Condition => crate::constant::outside_literal_tuple(used, scope),
+            TupleCheck::Read(keys) => crate::constant::outside_literal_read(used, scope, keys),
+        }
     })
 }
 
@@ -410,6 +425,23 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// TST-1: the value of `guard`, the condition of an `if` that the body
+    /// evaluates. No declaration works it out, so it has the candidates that
+    /// its own calls select, a test's among them.
+    pub(super) fn guard_constant(&self, guard: &SourceUse) -> Result<ConstantValue, Fault> {
+        let boolean = Type::Scalar(Scalar::Bool);
+        let expected = Some(&boolean);
+        let read = self.value_scope(guard.view(), |used, scope| {
+            let scope = Scope {
+                constants: &self.constants,
+                ..*scope
+            };
+            crate::constant::typed(used, expected, &scope)
+                .map(|read| crate::constant::compared_in(read, &scope))
+        })?;
+        crate::constant::fit(read, expected, self.env.program)
+    }
+
     /// GEN-8c: both explicit arguments and resolved generic slots given
     /// by name or configuration take the same lexical evaluation path.
     /// FN-7, UNIT-13: a direct call in one is no composition.
@@ -423,9 +455,13 @@ impl<'a> Typer<'a> {
             });
             (!parts.is_empty()).then(|| parts.into())
         };
-        self.with_position(Modes::SKIPPED, skipped, |typer| {
-            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
-                typer.read_source(node, Some(expected))
+        // TST-26: what a module writes for a generic value parameter "has the
+        // value it has without the candidates of tests".
+        self.as_written(|typer| {
+            typer.with_position(Modes::SKIPPED, skipped, |typer| {
+                typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                    typer.read_source(node, Some(expected))
+                })
             })
         })
     }
@@ -453,13 +489,13 @@ impl<'a> Typer<'a> {
             || !matches!(read.value, ConstantValue::Choice(_))
             || !read.value.names_one_of(&self.env.generic_locations())
             || self
-                .constants
+                .constants_at(node)
                 .reads_left_out(self.env.program, (node.owner, node.used))
         {
             return None;
         }
         let value = crate::constant::fit(read, Some(ty), self.env.program).ok()?;
-        Some(self.substitute_given(value))
+        Some(self.substitute_given(value, node))
     }
 
     /// GEN-13: normalize a named struct once its generic slot and field
@@ -537,29 +573,10 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, expected) {
-            Err(Fault::NotConstant) => {}
-            read => return read,
-        }
         let expected = expected.filter(|expected| whole(expected));
-        let read = self.computed_value(node, expected)?;
-        // LEX-12: even an argument discarded by the function may contain
-        // a zone lookup. Its evaluation must survive until runtime.
-        if self
-            .constants
-            .reads_left_out(self.env.program, (node.owner, node.used))
-        {
-            return Err(Fault::NotConstant);
-        }
-        // ERR-9: required positions report a failed computation. Optional
-        // checks leave it for runtime, as for ordinary failed expressions.
-        if read.evaluation_failed() {
-            return Ok(ConstantValue::Unevaluated);
-        }
-        if matches!(read.value, ConstantValue::Unevaluated) {
-            return Err(Fault::NotConstant);
-        }
-        crate::constant::fit(read, expected, self.env.program)
+        self.value_scope(node, |used, scope| {
+            crate::constant::checked(used, expected, scope)
+        })
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -806,8 +823,49 @@ impl<'a> Typer<'a> {
             arguments,
             type_packs: &[],
             present: &[],
-            constants: &self.constants,
+            constants: self.constants_at(node),
         })
+    }
+
+    /// TST-1, TST-26: what works out the constant written at `node`. Where a
+    /// test calls a function of a module, the body is read in the tests' view,
+    /// and the constants that the module writes, a default that the call leaves
+    /// out among them, keep their own. GEN-3: a `requires` is judged for the
+    /// call, with the candidates that the call sees.
+    pub(super) fn constants_at(&self, node: Written<'_>) -> &Constants {
+        let of_writer = self.constants.of_writer(self.env.program, node.owner);
+        let required = || node.body().parents.root(node.used.term) == Some(Slot::Requires);
+        if std::ptr::eq(of_writer, &self.constants) || required() {
+            &self.constants
+        } else {
+            of_writer
+        }
+    }
+
+    /// [`Typer::constants_at`] what the body or the signature being read
+    /// writes, where only its value is at hand.
+    pub(super) fn own_constants(&self) -> &Constants {
+        match self.env.declaration.owner {
+            Some(owner) => self.constants.of_writer(self.env.program, owner),
+            None => &self.constants,
+        }
+    }
+
+    /// Runs `read`, which types a constant that the declaration being read
+    /// writes, with the candidates that the declaration sees (TST-1, TST-26).
+    pub(super) fn as_written<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let env = &self.env;
+        let outer = env.test_candidates;
+        let view =
+            crate::TestCandidateScope::of_writer(env.program, outer, env.module, env.declaration);
+        if view == outer {
+            return read(self);
+        }
+        // `make_mut` copies the scope where a reading still holds it.
+        std::rc::Rc::make_mut(&mut self.env).test_candidates = view;
+        let given = read(self);
+        std::rc::Rc::make_mut(&mut self.env).test_candidates = outer;
+        given
     }
 
     /// UNIT-8: a field initializer uses the declaring struct's value
@@ -951,11 +1009,12 @@ impl<'a> Typer<'a> {
     ) -> Result<ConstantValue, Fault> {
         // GEN-8c: use the same call-aware reading as option admission.
         let read = self.computed_constant(node, expected)?;
-        Ok(self.substitute_given(read))
+        Ok(self.substitute_given(read, node.view()))
     }
 
     /// GEN-7: resolve forwarded sizes in both ordinary and computed bounds.
-    fn substitute_given(&self, read: ConstantValue) -> ConstantValue {
+    /// `read` is what the constant at `node` came to.
+    fn substitute_given(&self, read: ConstantValue, node: Written<'_>) -> ConstantValue {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
@@ -976,7 +1035,7 @@ impl<'a> Typer<'a> {
         // The pipeline installs the selector, which a higher layer defines.
         match program.comparisons.compare {
             Some(select) => {
-                crate::constant::scalars_compared(placed, program, &self.constants, select)
+                crate::constant::scalars_compared(placed, program, self.constants_at(node), select)
             }
             None => placed,
         }
@@ -984,10 +1043,9 @@ impl<'a> Typer<'a> {
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
     pub(super) fn range_bound(&self, domain: &SourceUse, slot: Operand) -> Option<ConstantValue> {
-        let read = self
-            .checked_value(domain.operand(slot)?.view(), Some(INTEGER))
-            .ok()?;
-        Some(self.substitute_given(read))
+        let bound = domain.operand(slot)?;
+        let read = self.checked_value(bound.view(), Some(INTEGER)).ok()?;
+        Some(self.substitute_given(read, bound.view()))
     }
 
     /// The passes of a loop over the range `domain`, both of whose bounds are
@@ -1064,10 +1122,12 @@ impl<'a> Typer<'a> {
         let read = self.typed_in_scope(node, expected, &parameter, keys)?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
         // GEN-8, TYPE-18: place arguments inside type descriptors too.
-        Ok(self
-            .env
-            .program
-            .specialize_constant(Some(select), &self.constants, &value, &map))
+        Ok(self.env.program.specialize_constant(
+            Some(select),
+            self.constants_at(node),
+            &value,
+            &map,
+        ))
     }
 
     /// The constant the default of `generic`, a generic value parameter
@@ -1140,16 +1200,13 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: whether `sole`, the expression alone in a block
-    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
-    /// A block's last expression is written as a statement: the constant
-    /// reader goes by the expression's own place.
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`
+    /// ([`crate::constant::constant_member`]).
     pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
-        let sole = sole.to(Use {
-            at: sole.body().term_site(sole.used.term),
-            ..sole.used
-        });
-        self.checked_value(sole, Some(member))
-            .is_ok_and(|value| crate::constant::worked_out(&value))
+        let member = Some(member).filter(|member| whole(member));
+        self.value_scope(sole, |_, scope| {
+            crate::constant::constant_member(sole, member, scope)
+        })
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this
@@ -1180,7 +1237,7 @@ impl<'a> Typer<'a> {
                     || crate::constant::unsettled_comparison(
                         value,
                         self.env.program,
-                        &self.constants,
+                        self.constants_at(node),
                     ) =>
             {
                 let expected = expected.filter(|expected| whole(expected));
@@ -1196,12 +1253,81 @@ impl<'a> Typer<'a> {
                     self.env.program,
                     used,
                     failed,
-                    &self.constants,
+                    self.constants_at(node),
                 ))
             }
             _ => None,
         }
     }
+}
+
+/// EXPR-9, CTRL-10: gives the report of each of `blocks` the reason that names the
+/// comma, where that makes the block a constant set. Asked with the candidates
+/// that the block's owner sees (TST-1), once they are typed (GEN-5). A block whose
+/// report the reader took back has none to change. Gives the amendments due to
+/// reports still deferred to a CTRL-16 branch, which its caller applies to the
+/// program.
+pub(crate) fn hint_set_blocks(
+    program: &Program,
+    blocks: &[crate::read::SetBlock],
+    diagnostics: &mut Diagnostics,
+) -> Vec<(crate::body::Site, Diagnostic, String)> {
+    let mut deferred = Vec::new();
+    for block in blocks {
+        let in_sink =
+            (diagnostics.index_of(block.report)).or_else(|| diagnostics.position(&block.told));
+        let in_branch = block
+            .branch
+            .filter(|&site| program.has_pack_branch_report(site, &block.told));
+        if in_sink.is_none() && in_branch.is_none() {
+            continue;
+        }
+        let at = block.told.primary;
+        if !whole(&block.member) || names_parameter(&block.member) {
+            continue;
+        }
+        let set = Type::Set(Box::new(block.member.clone()));
+        let node = program.operand_use(block.owner, block.used);
+        let (Some((sole, member)), Some(module)) = (
+            crate::brackets::one_member(node, &set),
+            program.module_of(block.owner),
+        ) else {
+            continue;
+        };
+        let constants = Constants::default();
+        constants.see(super::type_queries::owner_view(
+            program,
+            module,
+            block.owner,
+        ));
+        let parameter = |at: Location| {
+            let found = (block.parameters.iter()).find(|(declared, _)| *declared == at);
+            found.map(|(_, ty)| ty.clone())
+        };
+        let scope = Scope {
+            program,
+            file: at.file,
+            parameter: &parameter,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        if crate::constant::constant_member(sole, Some(member), &scope) {
+            let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
+            let message = hint.report(at, &block.place).message;
+            if let Some(site) = in_branch {
+                deferred.push((site, block.told.clone(), message.clone()));
+            }
+            if let Some(index) = in_sink {
+                diagnostics.amend(index, |mut report| {
+                    report.message = message;
+                    report
+                });
+            }
+        }
+    }
+    deferred
 }
 
 /// The default of a struct's field, in the scope that [`with_field_default`]
@@ -1544,7 +1670,7 @@ impl<'a> Typer<'a> {
             Ok(value)
                 if !crate::constant::worked_out(&value)
                     && let Some(node) = self.index_source(index, written)
-                    && (self.constants)
+                    && (self.constants_at(node))
                         .reads_left_out(self.env.program, (node.owner, node.used)) =>
             {
                 if report {
