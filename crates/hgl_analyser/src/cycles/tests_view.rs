@@ -37,7 +37,7 @@ use crate::instance_set::{Instance, InstanceKey};
 use crate::program::Program;
 use crate::test_candidates::declares_test_candidates;
 use crate::types::Detail;
-use crate::values::{OperatorDefaultReads, reread_generic_default};
+use crate::values::{FieldDefaults, OperatorDefaultReads, omitted_fields, reread_generic_default};
 
 /// Reports each default that needs itself in a test's view, at its
 /// expression, unless the ordinary reading has reported it.
@@ -131,18 +131,14 @@ impl Walk<'_> {
             ExprKind::Construct {
                 module,
                 declaration,
-                arguments,
                 ..
             } => {
-                // TYPE-5, TST-1: constructing a test-owned struct reads its
+                // TYPE-5, TST-1: constructing a test-only struct reads its
                 // omitted field defaults in the tests' view.
-                if self.program.modules[*module].declarations[*declaration]
-                    .test_owner
-                    .is_some()
-                {
+                if self.program.modules[*module].declarations[*declaration].test_only {
                     found.push(Made {
                         value: value.clone(),
-                        supplied: supplied_slots(arguments),
+                        supplied: Vec::new(),
                     });
                 }
             }
@@ -216,7 +212,7 @@ impl<'a> Reached<'a> {
         // view even where no statement of the test calls or constructs its
         // owner.
         for (position, defaults) in module.defaults.iter().enumerate() {
-            if module.declarations[position].test_owner.is_none() {
+            if !module.declarations[position].test_only {
                 continue;
             }
             let declaration = (module_index, position);
@@ -291,12 +287,8 @@ impl<'a> Reached<'a> {
         let callee = match &call.value.kind {
             ExprKind::Call { callee, .. } => callee,
             ExprKind::StaticCallable(callee) => callee.as_ref(),
-            ExprKind::Construct {
-                module,
-                declaration,
-                ..
-            } => {
-                self.constructor_defaults(from, (*module, *declaration), &call.supplied);
+            ExprKind::Construct { .. } => {
+                self.constructor_defaults(from, &call.value);
                 return;
             }
             _ => return,
@@ -338,35 +330,15 @@ impl<'a> Reached<'a> {
         }
     }
 
-    /// TYPE-5, UNIT-8: the field defaults that constructing `declared` leaves
+    /// TYPE-5, UNIT-8: the field defaults that constructing `value` leaves
     /// out, including defaults inherited from a parent struct.
-    fn constructor_defaults(
-        &mut self,
-        from: Option<NodeIndex>,
-        declared: Declared,
-        supplied: &[usize],
-    ) {
+    fn constructor_defaults(&mut self, from: Option<NodeIndex>, value: &Expr) {
         let program = self.walk.program;
-        let Some(Detail::Struct(structure)) = program.modules[declared.0].details.get(declared.1)
-        else {
-            return;
-        };
-        for (position, member) in structure.members.iter().enumerate() {
-            if supplied.contains(&position) {
-                continue;
-            }
-            let Some(field) = member.default else {
+        for (_, field) in omitted_fields(program, value) {
+            let Some(default) = program.declared_field_default(field) else {
                 continue;
             };
             let owner = (field.module, field.declaration);
-            let Some(default) = program.modules[owner.0]
-                .defaults
-                .get(owner.1)
-                .and_then(|defaults| defaults.get(field.field))
-                .and_then(Option::as_ref)
-            else {
-                continue;
-            };
             let Some(Detail::Struct(owning)) = program.modules[owner.0].details.get(owner.1) else {
                 continue;
             };

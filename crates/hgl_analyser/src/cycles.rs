@@ -377,9 +377,7 @@ fn reads_of(
             let in_tests_view = callee
                 .test_candidates()
                 .is_some_and(|view| view.has_test_candidates(program))
-                && program.modules[called.0].declarations[called.1]
-                    .test_owner
-                    .is_none();
+                && !program.modules[called.0].declarations[called.1].test_only;
             if !in_tests_view {
                 for (target, supplied) in callbacks.of_call(called, arguments) {
                     if let Some(declared) = target.declaration() {

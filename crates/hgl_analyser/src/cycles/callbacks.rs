@@ -598,9 +598,7 @@ impl CallbackUses {
                     && callee
                         .test_candidates()
                         .is_some_and(|view| view.has_test_candidates(program))
-                    && program.modules[called.0].declarations[called.1]
-                        .test_owner
-                        .is_none()
+                    && !program.modules[called.0].declarations[called.1].test_only
                 {
                     return;
                 }

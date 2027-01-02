@@ -2347,10 +2347,11 @@ fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
     }
 }
 
-/// UNIT-8, TYPE-5, FN-17, TST-1: a field default of a struct in a test that
-/// closes a cycle through a module callback is still reported, whether the
-/// test declares a candidate (called or uncalled) or only a type, and respects
-/// a test candidate that changes whether the callback is invoked.
+/// UNIT-8, TYPE-5, FN-17, TST-1: a field or helper default declared in a named
+/// or unnamed test context that closes a cycle through a module callback is
+/// still reported, whether a test declares a candidate (called or uncalled) or
+/// only a type, and respects a test candidate that changes whether the callback
+/// is invoked.
 #[test]
 fn a_field_default_callback_cycle_in_a_test_is_reported() {
     for use_point in ["assert true", "assert Point().x == 1"] {
@@ -2369,13 +2370,42 @@ fn a_field_default_callback_cycle_in_a_test_is_reported() {
             checked.report
         );
     }
+    // Unnamed test context (`test_only` with `test_owner: None`): both a
+    // shared struct field default and a shared helper parameter default.
+    for (shared, at, use_it) in [
+        (
+            "struct Point { x: i64 = apply(fn(n) => Point().x) }",
+            "6:29",
+            "assert Point().x == 1",
+        ),
+        (
+            "const fn shared(k: i64 = apply(fn(n) => shared())) -> i64 => k",
+            "6:30",
+            "assert shared() == 1",
+        ),
+    ] {
+        for body in ["assert true", use_it] {
+            let source = format!(
+                "{KIND}const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+                 test {{\n    {shared}\n}}\n\
+                 test t {{\n    impl const fn kind(value: i64) -> i64 => 1\n    {body}\n}}\n"
+            );
+            let checked = module(&source);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+                "{source}\n{}",
+                checked.report
+            );
+        }
+    }
     for (production, tests, cycles) in [("f(1)", "1", false), ("1", "f(1)", true)] {
         let source = format!(
-            "operator run<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
-             impl const fn run<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
-             const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => run(f, x)\n\
+            "operator drive<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn drive<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
+             const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => drive(f, x)\n\
              test t {{\n    \
-             impl const fn run(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             impl const fn drive(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
              struct Point {{ x: i64 = apply(fn(n) => Point().x, 1) }}\n    \
              assert Point().x == 1\n}}\n"
         );
