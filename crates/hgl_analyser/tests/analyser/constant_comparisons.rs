@@ -1304,6 +1304,27 @@ const fn use_hold<const s: set<Hold>>() -> i64 => 1
             checked.report
         );
     }
+    // EXPR-9: an invalid dictionary value does not hide a repeated outer key
+    // in the same named dictionary.
+    let nested_dict = format!(
+        "{two_sets}\
+         struct DictOfSets<const d: dict<K, set<K>>> {{ q: i64 }}\n\
+         const NESTED: dict<K, set<K>> = {{K1: {{K1, K(n: 1)}}, K(n: 1): {{K(n: 2),}}}}\n\
+         const fn f(x: DictOfSets<NESTED>) -> i64 => x.q\n"
+    );
+    let checked = module(&nested_dict);
+    let mut found: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        ["type/dict.duplicate_key", "type/set.duplicate_member"],
+        "{}",
+        checked.report
+    );
 }
 
 /// UNIT-13 (#5962): expanding named struct constants within one argument shares

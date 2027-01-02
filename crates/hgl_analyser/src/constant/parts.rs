@@ -1888,11 +1888,11 @@ fn taken_struct<'p>(
 /// Continues across siblings when an earlier child fails (such as a set with a
 /// duplicate member) so sibling EXPR-9 repeats are also collected, while
 /// returning `None` for the enclosing aggregate whenever any child failed.
-fn read_all<T, I>(
+fn read_all<T, U, I>(
     items: I,
     fold: &mut FieldFold,
-    mut decode: impl FnMut(T, &mut FieldFold) -> Option<ConstantValue>,
-) -> Option<Vec<ConstantValue>>
+    mut decode: impl FnMut(T, &mut FieldFold) -> Option<U>,
+) -> Option<Vec<U>>
 where
     I: IntoIterator<Item = T>,
 {
@@ -1967,24 +1967,15 @@ fn read_struct(
         };
         return read_struct(&held, concrete, scope, depth, fold);
     }
-    let mut fields = Vec::with_capacity(structure.members.len());
-    let mut ok = true;
-    for member in &structure.members {
-        if fold.room.exhausted {
-            return None;
-        }
+    let fields = read_all(&structure.members, fold, |member, fold| {
         let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
-        let Some(ty) = member_type(scope.program, of, arguments, &member.name) else {
-            ok = false;
-            continue;
-        };
-        match read_struct(&field, &ty, scope, depth, fold) {
-            Some(read) if ok => fields.push((member.name.clone(), read)),
-            Some(_) => {}
-            None => ok = false,
-        }
-    }
-    ok.then(|| ConstantValue::Struct(Box::new(ty.clone()), fields))
+        let ty = member_type(scope.program, of, arguments, &member.name)?;
+        Some((
+            member.name.clone(),
+            read_struct(&field, &ty, scope, depth, fold)?,
+        ))
+    })?;
+    Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
 }
 
 /// [`read_struct`] for a type that holds a struct and is none itself: a
@@ -2020,32 +2011,49 @@ fn read_holder(
             .map(ConstantValue::Tuple)
         }
         (ConstantValue::Set(members, origins), Type::Set(element)) => {
-            let members = read_all(members, fold, |member, fold| {
-                read_struct(member, element, scope, depth, fold)
-            })?;
-            let found = super::repeats_in(Keyed::Member, &members, origins);
+            let mut decoded = Vec::new();
+            let mut decoded_origins = Vec::new();
+            let members = read_all(members.iter().enumerate(), fold, |(index, member), fold| {
+                let read = read_struct(member, element, scope, depth, fold)?;
+                if let Some(&origin) = origins.get(index) {
+                    decoded.push(read.clone());
+                    decoded_origins.push(origin);
+                }
+                Some(read)
+            });
+            let found = super::repeats_in(Keyed::Member, &decoded, &decoded_origins);
             if !found.is_empty() {
                 fold.repeats.extend(found);
                 return None;
             }
-            apart(super::distinct(Keyed::Member, members, origins))
+            apart(super::distinct(Keyed::Member, members?, origins))
         }
         (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
-            let entries = read_all(held.entries(), fold, |(name, value), fold| {
-                let k = read_struct(name, key, scope, depth, fold);
-                let v = if fold.room.exhausted {
-                    None
-                } else {
-                    read_struct(value, of, scope, depth, fold)
-                };
-                Some(ConstantValue::Tuple(vec![k?, v?]))
-            })?;
-            let found = super::repeats_in(Keyed::Key, &entries, origins);
+            let mut decoded_keys = Vec::new();
+            let mut key_origins = Vec::new();
+            let entries = read_all(
+                held.entries().enumerate(),
+                fold,
+                |(index, (name, value)), fold| {
+                    let k = read_struct(name, key, scope, depth, fold);
+                    if let (Some(k), Some(&origin)) = (&k, origins.get(index)) {
+                        decoded_keys.push(ConstantValue::Tuple(vec![k.clone()]));
+                        key_origins.push(origin);
+                    }
+                    let v = if fold.room.exhausted {
+                        None
+                    } else {
+                        read_struct(value, of, scope, depth, fold)
+                    };
+                    Some(ConstantValue::Tuple(vec![k?, v?]))
+                },
+            );
+            let found = super::repeats_in(Keyed::Key, &decoded_keys, &key_origins);
             if !found.is_empty() {
                 fold.repeats.extend(found);
                 return None;
             }
-            apart(super::distinct(Keyed::Key, entries, origins))
+            apart(super::distinct(Keyed::Key, entries?, origins))
         }
         _ => None,
     }
