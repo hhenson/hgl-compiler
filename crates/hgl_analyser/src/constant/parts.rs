@@ -1290,6 +1290,14 @@ pub(crate) fn fold_struct_argument(
     fold_with_known(value, slot, program, constants, None)
 }
 
+/// Pre-read struct constants keyed by `(module, declaration)`, each with its
+/// materialization step cost ([`Program::struct_constants`]).
+type KnownStructs = HashMap<(usize, usize), (ConstantValue, usize)>;
+
+/// Cached outcome of decoding one named struct constant: its value and step
+/// cost when readable, together with any EXPR-9 repeats discovered inside it.
+type DecodedNamed = (Option<(ConstantValue, usize)>, Vec<Repeated>);
+
 /// Core implementation of [`fold_struct_argument`] and [`known_struct_argument`]:
 /// decodes each distinct struct constant at most once (reusing `known` where
 /// given), charges every occurrence against one shared per-argument [`Room`],
@@ -1300,11 +1308,10 @@ fn fold_with_known(
     slot: &Type,
     program: &Program,
     constants: &Constants,
-    known: Option<&HashMap<(usize, usize), (ConstantValue, usize)>>,
+    known: Option<&KnownStructs>,
 ) -> FoldedArgument {
     let mut fold = FieldFold::new(true);
-    let mut cache: HashMap<(usize, usize), (Option<(ConstantValue, usize)>, Vec<Repeated>)> =
-        HashMap::new();
+    let mut cache: HashMap<(usize, usize), DecodedNamed> = HashMap::new();
     let given = give_fields(
         value,
         slot,
@@ -1341,7 +1348,7 @@ fn read_named_cost(
     (of, named, own): ((usize, usize), &ConstantValue, &Type),
     program: &Program,
     constants: &Constants,
-) -> (Option<(ConstantValue, usize)>, Vec<Repeated>) {
+) -> DecodedNamed {
     let Some((_, file)) = body_of_declaration(program, of) else {
         return (None, Vec::new());
     };
@@ -1412,7 +1419,7 @@ pub(crate) fn known_struct_argument(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
-    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
+    known: &KnownStructs,
 ) -> FoldedArgument {
     fold_with_known(value, slot, program, &Constants::default(), Some(known))
 }
