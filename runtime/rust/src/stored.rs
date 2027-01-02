@@ -106,12 +106,11 @@ unsafe impl<T: 'static> Part for PhantomData<fn(T) -> T> {}
 // SAFETY: offsets and a marker.
 unsafe impl<T: 'static> Part for Link<T> {}
 
-/// Checks every field of an engine type before implementing [`Stored`].
-/// For example, `registered! { [] Alarm { Self { wakes, drops } } }`.
-/// The brackets hold the generic parameters. The exhaustive match requires
-/// every variant and field, and each field must be a [`Part`].
-/// The usual form registers a whole value for moving mesh readers.
-/// In-place collections use `@checked` and supply their own snapshot.
+/// Checks every field of an engine type before implementing [`Stored`] (for example,
+/// `registered! { [] Alarm { Self { wakes, drops } } }`; brackets hold generic parameters).
+/// The exhaustive match requires every variant and field to be a [`Part`].
+/// The usual form registers a whole value for moving mesh readers; in-place collections
+/// use `@checked` and supply their own snapshot.
 macro_rules! registered {
     ([$($of:tt)*] $name:ty { $($fields:tt)* }) => {
         $crate::stored::registered! { @checked [$($of)*] $name { $($fields)* } }

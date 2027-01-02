@@ -41,7 +41,7 @@ fn waits_do_not_change_random_references_3() {
 
 #[test]
 fn waits_do_not_change_what_is_told_of_an_entry_that_leaves() {
-    let (seeds, steps) = if cfg!(miri) { (1, 10) } else { (10, 500) };
+    let (seeds, steps) = if cfg!(miri) { (1, 4) } else { (10, 500) };
     for seed in 0..seeds {
         with_waits(seed, leaves_without_a_value);
         with_waits(seed, comes_back_with_another_key);

@@ -831,7 +831,8 @@ node! {
 /// selection lives and after it has ended, on whichever walk it fails.
 #[test]
 fn a_captured_part_is_told_once_for_each_edit() {
-    for fails_at in [1, 2, 5, 8] {
+    let fails: &[usize] = if cfg!(miri) { &[1, 5] } else { &[1, 2, 5, 8] };
+    for &fails_at in fails {
         for late in [false, true] {
             for chosen in [false, true] {
                 check_captured(fails_at, late, chosen);

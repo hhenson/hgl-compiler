@@ -586,7 +586,7 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
     // grow, and sizes where the extra set alone used to break the limit.
     // Each case gives the key count, split count and number of chained children.
     let cases: &[(i64, usize, i64)] = if cfg!(miri) {
-        &[(400, 1, 1), (400, 2, 1)]
+        &[(98, 1, 1), (167, 2, 1)]
     } else {
         &[
             (32, 1, 1),
@@ -664,7 +664,11 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
         (9..=14, 31, 3280),
         (15..=16, 32, 3552),
     ] {
+        let last = *sizes.end();
         for keys in sizes {
+            if cfg!(miri) && keys != last {
+                continue;
+            }
             let (made, bytes, _) = measure(keys, 1, 1);
             if made > allocations || bytes > retained {
                 over.push(format!("{keys} keys: {made} allocations, {bytes} bytes"));

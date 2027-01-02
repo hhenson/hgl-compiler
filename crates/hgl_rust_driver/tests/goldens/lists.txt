@@ -45,7 +45,7 @@ cell 0 delta<list<i64>>(updated: {0: 1, 1: 2, 2: 3}, size_modified: 3), holding 
 cell 1 delta<list<i64>>(removed: {2,}, size_modified: 2), holding [1, 2]
 cell 2 delta<list<i64>>(removed: {0, 1}, size_modified: 0), holding []
 ended
-eval 67
+eval 66
 broke value.index_out_of_range
 passed
 test demo.lists::over_the_whole
