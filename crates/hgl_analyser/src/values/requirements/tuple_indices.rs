@@ -269,7 +269,7 @@ impl<'k> ReadSearch<'k> {
     /// under every choice of unbound quantifier keys (EXPR-9, ERR-9).
     fn guaranteed_int_element(&self, elem: Written<'_>, scope: &Scope) -> bool {
         let elem = elem.ungrouped().own();
-        if matches!(elem.term(), Term::Reference { .. })
+        if matches!(elem.term(), Term::Ref(_))
             && let Some(Binding::Local { at, .. }) = scope.program.binding_of(elem.owner, elem.used)
             && !scope.arguments.iter().any(|(bound, _)| bound == at)
             && let Some(values) = (self.keys)(*at)
