@@ -2828,6 +2828,7 @@ impl Reader<'_> {
         let source = (self.program, owner);
         offers.bind(source, &mut arguments);
         let at_name = self.at(name.span);
+        let mut taken = vec![false; forms.len()];
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
@@ -2873,6 +2874,7 @@ impl Reader<'_> {
             } else {
                 value
             };
+            taken[position] = true;
             Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, |found| {
@@ -2888,6 +2890,23 @@ impl Reader<'_> {
             ));
             // ERR-9: the arity is correct. Recover as for missing arguments.
             return Some(Vec::new());
+        }
+        // GEN-2d.8, TST-1: two struct constants are compared once the fields
+        // are read, and with the candidates that the declaration sees. Where the
+        // reader sees others, such a default waits with the arguments in it.
+        if apart.is_some() {
+            for ((argument, at), _) in
+                (arguments.iter_mut().zip(&own).zip(taken)).filter(|(_, taken)| *taken)
+            {
+                if let Some(Argument::Constant(constant)) = argument
+                    && crate::constant::holds_comparison(&constant.value)
+                    && !crate::constant::has_deferred_type_query(&constant.value)
+                {
+                    let waiting = ConstantValue::DeferredDefaultQuery(*at);
+                    let value = std::mem::replace(&mut constant.value, waiting);
+                    self.program.keep_bare_default(*at, owner, value);
+                }
+            }
         }
         arguments.into_iter().collect()
     }

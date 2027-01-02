@@ -32,10 +32,11 @@ use super::requirements::instances::{
     ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceFaults, InstanceRoot,
     Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ToldPaths,
     answered_in, applied_in, applies_arguments, argument_fails, body_already_reported, computed,
-    contains_location, emit_instance_report, emit_label_report, given_in, has_generic_value_label,
-    instance_key, made_arguments, made_inputs, make_call, name_other_routes, packs_pass_on,
-    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
-    rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
+    contains_location, emit_at_outer_calls, emit_instance_report, emit_label_report, given_in,
+    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call,
+    name_other_routes, packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit,
+    place_packs, project_members, rejected_instance, report_instance_result_uses, spread_call,
+    substitution_exceeded,
 };
 use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, rejected_call, required,
@@ -58,13 +59,6 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
 };
 use crate::values;
-
-/// How many instances one call is followed to ([`crate::INSTANCES`]). A
-/// recursion that gives new arguments each time, `grow<N * 2>` and
-/// `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances without
-/// end; what is past this many is not told, and is reported where it is
-/// called from (`generic.instance_limit`).
-use crate::INSTANCES;
 
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
@@ -1165,7 +1159,11 @@ impl InstanceWalk<'_> {
             .extend(from.iter().map(|&at| (key.clone(), at)));
         let count = walk.followed.entry(made.callee).or_insert(0);
         *count += 1;
-        if *count > INSTANCES {
+        // GEN-13: a recursion that gives new arguments each time, `grow<N * 2>`
+        // and `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances
+        // without end. What is past the limit is not told, and is reported
+        // where it is called from.
+        if *count > program.most_instances() {
             past_the_limit(&from, made.callee, program, reports.diagnostics);
             return ControlFlow::Break(());
         }
@@ -1537,6 +1535,7 @@ impl InstanceWalk<'_> {
         let &Placement {
             made,
             from,
+            chain,
             declared,
             map,
             enclosing_packs,
@@ -1620,6 +1619,14 @@ impl InstanceWalk<'_> {
                             })
                             .filter(|_| !rejected_there)
                     {
+                        // Two repeats in one argument have one message, and one
+                        // repeat names each instance that has it (GEN-7p).
+                        if crate::constant::repeated_places(&report).is_some() {
+                            let paths = chain.paths(program, chain.from);
+                            let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+                            emit_at_outer_calls(&report, &paths, diagnostics);
+                            continue;
+                        }
                         for &root in from {
                             let mut report = report.clone();
                             report.primary = root;
@@ -1887,7 +1894,9 @@ impl InstanceWalk<'_> {
         {
             // GEN-13: an argument past the bound on how long or how
             // deep it grows makes no instance.
-            if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
+            if bounded_instance_key(&program.limits, callee, &generics, &type_packs, &answers)
+                .is_none()
+            {
                 exhausted = true;
                 break;
             }
@@ -2219,7 +2228,7 @@ impl Resolved {
 /// GEN-13: whether the walk stops at an instance of the shape `next`, whose
 /// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
 /// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
-/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// walk ends long before [`crate::INSTANCES`]. `made` is the shape of the instance
 /// that makes it, and `parent` that one's place among `parents`, whose
 /// shapes are `shapes`. Reported at each call in `from`.
 fn stops_pack_growth(
