@@ -840,24 +840,25 @@ impl Taken<'_> {
             counts[at] = 1;
             counts
         };
-        let mut rows = Vec::new();
-        for (at, &(least, most)) in unknowns.lengths.iter().enumerate() {
+        // Each row is made when it is read, which ends at a limit (GEN-13).
+        let lengths = unknowns.lengths.iter().enumerate();
+        let lengths = lengths.flat_map(|(at, &(least, most))| {
             let most = most.map(i128::from);
-            rows.extend(Row::between(&one(at), count, i128::from(least), most));
-        }
-        for (key, &least) in unknowns.offsets.iter().enumerate() {
-            let least = i128::from(least);
-            rows.extend(Row::between(&one(packs + key), count, least, None));
-        }
-        for stretch in &self.stretches {
+            Row::between(&one(at), count, i128::from(least), most)
+        });
+        let offsets = unknowns.offsets.iter().enumerate();
+        let offsets = offsets.flat_map(|(key, &least)| {
+            Row::between(&one(packs + key), count, i128::from(least), None)
+        });
+        let stretches = self.stretches.iter().flat_map(|stretch| {
             let left = |takes: u64| i128::from(takes) - i128::from(stretch.single);
             let (least, most) = (left(stretch.takes.0), stretch.takes.1.map(left));
-            rows.extend(Row::between(&stretch.times, count, least, most));
-        }
+            Row::between(&stretch.times, count, least, most)
+        });
         // One too great to hold is left out, which asks less.
         let ties = self.ties.iter();
-        rows.extend(ties.filter_map(|tie| Row::bound(tie, packs, keys)));
-        some_offsets_fit(rows)
+        let ties = ties.filter_map(|tie| Row::bound(tie, packs, keys));
+        some_offsets_fit(lengths.chain(offsets).chain(stretches).chain(ties))
     }
 }
 

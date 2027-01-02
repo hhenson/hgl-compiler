@@ -7,13 +7,17 @@
 //! that two of them have no common key. So they are kept as [`Tie`]s, and
 //! [`some_offsets_fit`] asks for all of them at once.
 
+use crate::read::lengths::common_divisor;
+
 /// The untried keys are told apart by their place among the trials.
 pub(super) type Key = usize;
 
 /// A number that grows evenly with another, `n`: `fixed + times * n`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Even {
+    /// What it is where `n` is 0.
     pub(super) fixed: i128,
+    /// How much it grows with each one more of `n`.
     pub(super) times: i128,
 }
 
@@ -55,7 +59,9 @@ pub(super) enum Side {
 /// end at `side` stand as many as the key's offset, `less` taken away.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Selected {
+    /// The untried key that selects the place.
     pub(super) key: Key,
+    /// The end from which the key counts.
     pub(super) side: Side,
     /// By the number of arguments in the list.
     pub(super) less: Even,
@@ -64,9 +70,11 @@ pub(super) struct Selected {
 /// A bound on the offset of a key, by the number of arguments.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Tie {
+    /// The untried key whose offset is bounded.
     pub(super) key: Key,
     /// Whether the offset is at least `bound`, or else at most.
     pub(super) least: bool,
+    /// The bound, where `n` is the number of arguments in the list.
     pub(super) bound: Even,
 }
 
@@ -86,8 +94,11 @@ pub(super) fn tie(ties: &mut Vec<Tie>, more: &[Tie]) {
 /// A [`Tie`] by the lengths of the packs that the type names.
 #[derive(Clone, PartialEq)]
 pub(super) struct Bound {
+    /// The untried key whose offset is bounded.
     pub(super) key: Key,
+    /// Whether the offset is at least the bound, or else at most.
     pub(super) least: bool,
+    /// The bound where each pack is empty.
     pub(super) fixed: i128,
     /// How often each pack's length counts; one past the end counts not.
     pub(super) times: Vec<i128>,
@@ -100,20 +111,25 @@ pub(super) struct Row {
     least: i128,
 }
 
-/// How many rows are held at once (GEN-13).
+/// How many rows are held at once, and how many unknowns a row may have
+/// (GEN-13).
 const ROWS: usize = 128;
 
 impl Row {
     /// The row with a common divisor of its counts taken out. The unknowns
     /// are whole numbers, so what the sum must reach is rounded up.
     fn new(times: Vec<i128>, least: i128) -> Row {
-        let divisor = times.iter().fold(0, |one, &other| divisor(one, other));
-        if divisor < 2 {
-            return Row { times, least };
-        }
+        let sizes = times.iter().map(|one| one.unsigned_abs());
+        // The divisor of counts that are all the least `i128` is no `i128`.
+        // Such a row stays as it is, which says the same.
+        let divisor = match i128::try_from(sizes.fold(0, common_divisor)) {
+            Ok(divisor) if divisor > 1 => divisor,
+            _ => return Row { times, least },
+        };
+        let over = i128::from(least.rem_euclid(divisor) != 0);
         Row {
             times: times.iter().map(|one| one / divisor).collect(),
-            least: -(-least).div_euclid(divisor),
+            least: least.div_euclid(divisor) + over,
         }
     }
 
@@ -168,12 +184,19 @@ impl Row {
 /// that counts more often: what is then left is still rounded.
 /// True says only that none of this rules the rows out: between whole numbers
 /// there may be none, and past the limit nothing is told. The concrete
-/// instance then checks its key (GEN-13).
-pub(super) fn some_offsets_fit(rows: Vec<Row>) -> bool {
+/// instance then checks its key (GEN-13). The `rows` are read one by one, so
+/// none is made once the limit is passed.
+pub(super) fn some_offsets_fit(rows: impl IntoIterator<Item = Row>) -> bool {
     let mut held: Vec<Row> = Vec::new();
     for row in rows {
+        if row.times.len() > ROWS {
+            return true;
+        }
         if !hold(&mut held, row) {
             return false;
+        }
+        if held.len() > ROWS {
+            return true;
         }
     }
     loop {
@@ -227,18 +250,9 @@ fn hold(held: &mut Vec<Row>, row: Row) -> bool {
     true
 }
 
-/// The greatest number that divides both; `0` leaves the other as it is.
-fn divisor(one: i128, other: i128) -> i128 {
-    let (mut one, mut other) = (one, other);
-    while other != 0 {
-        (one, other) = (other, one % other);
-    }
-    one.abs()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Bound, Even, Row, some_offsets_fit};
+    use super::{Bound, Even, ROWS, Row, some_offsets_fit};
 
     /// A bound on the offset of the only key.
     fn bound(least: bool, fixed: i128, times: &[i128]) -> Bound {
@@ -315,6 +329,51 @@ mod tests {
             assert!(!found);
         }
         assert!(ruled_out > 100, "{ruled_out}");
+    }
+
+    /// GEN-10c: a row at the ends of `i128` is rounded as any other is.
+    #[test]
+    fn a_row_at_the_ends_of_the_numbers_is_rounded() {
+        let told = |times: &[i128], least| {
+            let row = Row::new(times.to_vec(), least);
+            (row.times, row.least)
+        };
+        let (min, max) = (i128::MIN, i128::MAX);
+        assert_eq!(told(&[0, 2], min), (vec![0, 1], min / 2));
+        assert_eq!(told(&[0, -2], min + 1), (vec![0, -1], min / 2 + 1));
+        assert_eq!(told(&[0, 2], max), (vec![0, 1], max / 2 + 1));
+        assert_eq!(told(&[min, 6], 3), (vec![min / 2, 3], 2));
+        assert_eq!(told(&[min, -1], min), (vec![min, -1], min));
+        assert_eq!(told(&[-1, min], min), (vec![-1, min], min));
+        // What divides these is past the greatest number.
+        assert_eq!(told(&[min, 0], 1), (vec![min, 0], 1));
+        assert_eq!(told(&[min, min], min), (vec![min, min], min));
+
+        // The first unknown is taken out, and leaves twice the second.
+        let rows = [Row::new(vec![1, 2], min), Row::new(vec![-1, 0], 0)];
+        assert!(some_offsets_fit(rows));
+    }
+
+    /// GEN-13: the reading ends where too many rows are held, or one is too wide.
+    #[test]
+    fn rows_past_the_limit_are_not_told() {
+        // These have no end, so the answer shows that the reading has.
+        assert!(some_offsets_fit((0..).map(|n| Row::new(vec![1, n], 0))));
+        // A sum is at least 1 and at most 0.
+        let conflict = |unknowns: usize| {
+            let row = |sign: i128, least| Row::new(vec![sign; unknowns], least);
+            [row(1, 1), row(-1, 0)]
+        };
+        assert!(!some_offsets_fit(conflict(ROWS)));
+        assert!(some_offsets_fit(conflict(ROWS + 1)));
+        // The same conflict, behind as many others as are held with it.
+        let behind = |others: i128| {
+            let others = (0..others).map(|n| Row::new(vec![1, n + 2], 0));
+            others.chain(conflict(2))
+        };
+        let most = i128::try_from(ROWS).expect("the limit is small");
+        assert!(!some_offsets_fit(behind(8)));
+        assert!(some_offsets_fit(behind(most)));
     }
 
     /// GEN-10c: a number too great to hold is no answer.
