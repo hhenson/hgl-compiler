@@ -1893,12 +1893,8 @@ mod tests {
              export struct Mid { box: GenericBox }\n",
         );
         let mut diagnostics = Diagnostics::new();
-        let lowered = hgl_lower::lower(
-            &program,
-            crate::CALLABLE_LIMITS,
-            crate::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         INFERRED.set(Vec::new());
         let output = crate::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
