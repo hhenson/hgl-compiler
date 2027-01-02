@@ -348,10 +348,11 @@ the change is in the macro's row with its name (#5943).
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
-A test that reads a changed HGL program and needs no Cargo counts as edited.
-`test_pack/changed/embedded.rs` finds those that embed it with `include_str!` or
-`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open it
-when they run, also for a removed program (#5637).
+A test that reads a changed HGL program and needs no Cargo counts as edited, as does
+the audit of `unsafe` for a changed source of the engine or `hgl_io`.
+`test_pack/changed/embedded.rs` finds those that embed an HGL program with `include_str!` or
+`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open files
+when they run, also for a removed program (#5637, #5687).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`
