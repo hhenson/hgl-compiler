@@ -248,8 +248,8 @@ fn root(p: i64) -> bool => pass<{argument}>(p)
 
 /// TYPE-12, TYPE-14, ERR-12: a connection whose `?` marks omission publishes
 /// no null. It is given on as it is, in either direction, whether a window or
-/// a struct that has one makes its type non-ordinary. An ordinary `V?` is read
-/// where a V is taken, and a V is viewed as a `V?` (#2064).
+/// a struct that has one makes its type non-ordinary. An ordinary V is viewed
+/// as a `V?`, and a connection of an ordinary `V?` is no V (#2064, #2157).
 #[test]
 fn a_mark_of_omission_adds_no_step_to_a_connection() {
     for (ty, ordinary) in [
@@ -258,6 +258,22 @@ fn a_mark_of_omission_adds_no_step_to_a_connection() {
         ("list<Box<Live>>", false),
         ("list<Saved>", true),
     ] {
+        let reads = if ordinary {
+            String::new()
+        } else {
+            format!(
+                r#"fn read_need(xs: {ty}?) -> bool => need(xs)
+fn read_open(xs: {ty}?) -> bool => open_need(xs)
+fn read_chosen(xs: {ty}?) -> bool => chosen(xs)
+fn read_result(xs: {ty}?) -> {ty} => xs
+fn read_let(xs: {ty}?) -> bool {{
+    let ys: {ty} = xs
+    return need(ys)
+}}
+fn read_branch(ys: {ty}, const p: bool, xs: {ty}?) -> bool => need(if p {{ xs }} else {{ ys }})
+"#
+            )
+        };
         let source = format!(
             r#"module m
 struct Live {{ w: rolling_window<i64, 2> }}
@@ -269,16 +285,7 @@ fn open_need<T>(xs: list<T>) -> bool {{ when {{ return true }} }}
 fn open_may<T>(xs: list<T>?) -> bool {{ when {{ return true }} }}
 operator chosen<T>(xs: T) -> bool
 impl fn chosen(xs: {ty}) -> bool {{ when {{ return true }} }}
-fn read_need(xs: {ty}?) -> bool => need(xs)
-fn read_open(xs: {ty}?) -> bool => open_need(xs)
-fn read_chosen(xs: {ty}?) -> bool => chosen(xs)
-fn read_result(xs: {ty}?) -> {ty} => xs
-fn read_let(xs: {ty}?) -> bool {{
-    let ys: {ty} = xs
-    return need(ys)
-}}
-fn read_branch(ys: {ty}, const p: bool, xs: {ty}?) -> bool => need(if p {{ xs }} else {{ ys }})
-fn view_may(xs: {ty}) -> bool => may(xs)
+{reads}fn view_may(xs: {ty}) -> bool => may(xs)
 fn view_open(xs: {ty}) -> bool => open_may(xs)
 fn view_branch(ys: {ty}, const p: bool, xs: {ty}?) -> bool => may(if p {{ xs }} else {{ ys }})
 fn kept(xs: {ty}?) -> bool => may(xs)
@@ -298,22 +305,24 @@ fn kept(xs: {ty}?) -> bool => may(xs)
             "view_branch",
             "kept",
         ] {
+            if ordinary && name.starts_with("read") {
+                continue;
+            }
             // The steps of the branches of a choice are inside its own.
             let body = graph(&lowered, name).unwrap().as_ref().unwrap();
             let steps = format!("{:?}", body.graph.body);
-            let read = steps.contains("NullRead");
             let view = steps.contains("View {");
-            assert_eq!(read, ordinary && name.starts_with("read"), "{name}: {ty}");
+            assert!(!steps.contains("NullRead"), "{name}: {ty}");
             assert_eq!(view, ordinary && name.starts_with("view"), "{name}: {ty}");
         }
     }
 }
 
-/// TYPE-14, ERR-12, GEN-7: a generic graph gives its connection on before it
-/// knows T. Its instance reads or views one just where the `?` of a
-/// `list<T>?` is that of an ordinary type (#2064).
+/// TYPE-14, GEN-7: a generic graph gives its connection on before it knows T.
+/// Its instance views one just where the `?` of a `list<T>?` is that of an
+/// ordinary type (#2064).
 #[test]
-fn an_instance_says_whether_a_generic_caller_reads_a_connection() {
+fn an_instance_says_whether_a_generic_caller_views_a_connection() {
     for (ty, ordinary) in [
         ("rolling_window<i64, 2>", false),
         ("Live", false),
@@ -325,23 +334,11 @@ fn an_instance_says_whether_a_generic_caller_reads_a_connection() {
 struct Live {{ w: rolling_window<i64, 2> }}
 struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
 struct Box<T> {{ member: T }}
-fn need<T>(xs: list<T>) -> bool {{ when {{ return true }} }}
 fn may<T>(xs: list<T>?) -> bool {{ when {{ return true }} }}
-fn read_result<T>(xs: list<T>?) -> list<T> => xs
-fn read_need<T>(xs: list<T>?) -> bool => need(xs)
-fn read_let<T>(xs: list<T>?) -> bool {{
-    let ys: list<T> = xs
-    return need(ys)
-}}
-fn read_branch<T>(ys: list<T>, const p: bool, xs: list<T>?) -> bool => need(if p {{ xs }} else {{ ys }})
 fn view_may<T>(xs: list<T>) -> bool => may(xs)
 fn view_branch<T>(ys: list<T>, const p: bool, xs: list<T>?) -> bool => may(if p {{ xs }} else {{ ys }})
 fn kept<T>(xs: list<T>?) -> bool => may(xs)
-fn given(xs: list<{ty}>?) -> list<{ty}> => read_result(xs)
 fn all(ys: list<{ty}>, xs: list<{ty}>?) {{
-    let a = read_need(xs)
-    let b = read_let(xs)
-    let c = read_branch(ys, true, xs)
     let d = view_may(ys)
     let e = view_branch(ys, true, xs)
     let f = kept(xs)
@@ -355,9 +352,9 @@ fn all(ys: list<{ty}>, xs: list<{ty}>?) {{
             .filter_map(|(_, body)| body.as_ref().ok())
             .map(|body| format!("{:?}", body.graph.body))
             .collect();
-        assert_eq!(steps.len(), 7, "{ty}");
+        assert_eq!(steps.len(), 3, "{ty}");
         let with = |step: &str| steps.iter().filter(|steps| steps.contains(step)).count();
-        assert_eq!(with("NullRead"), if ordinary { 4 } else { 0 }, "{ty}");
+        assert_eq!(with("NullRead"), 0, "{ty}");
         assert_eq!(with("View {"), if ordinary { 2 } else { 0 }, "{ty}");
     }
 }

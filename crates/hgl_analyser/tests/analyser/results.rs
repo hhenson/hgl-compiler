@@ -701,6 +701,7 @@ fn a_result_raises_only_where_its_failure_type_is_admitted() {
         [
             "m.hgl:9:15 type/result.propagation_type ERR-5",
             "m.hgl:15:26 type/result.propagation_type ERR-5",
+            "m.hgl:20:47 type/type.mismatch ERR-15",
         ]
     );
     assert_eq!(locals(&checked, "doubled"), ["value: i64", "price: i64"]);
@@ -1151,44 +1152,33 @@ fn value_code_records_each_form_of_a_result() {
     assert_eq!(raised, 1);
 }
 
-/// ERR-12 and ERR-15: the lifted call can publish its result unchanged,
-/// raise at its own node, or publish null on failure. A held connection's
-/// conversions and a nullable connection read happen at the reader.
+/// ERR-15: a connection of a result is given whole, or as its nullable in the
+/// call's node or in the reader of a held one. A T or a `T?` is made the
+/// success that `ok` of it gives. None of them is a read that can fail.
 #[test]
 fn composition_records_each_form_of_a_result() {
-    use hgl_analyser::hir::{NULL_READ_CODE, Raise, ValueCategory, walk_statements};
+    use hgl_analyser::hir::{ValueCategory, walk_statements};
 
     let checked = module(concat!(
         "const fn checked(value: i64) -> result<i64, error> => ok(value)\n",
-        "fn forms(value: i64, nullable: i64?) -> i64 {\n",
+        "fn forms(value: i64, nullable: i64?) -> i64? {\n",
         "    let whole: result<i64, error> = checked(value)\n",
-        "    let raised: i64 = checked(value)\n",
         "    let optional: i64? = checked(value)\n",
-        "    let held_raised: i64 = whole\n",
         "    let held_optional: i64? = whole\n",
-        "    let read: i64 = nullable\n",
-        "    return raised\n",
+        "    let success: result<i64, error> = value\n",
+        "    let nullable_success: result<i64?, error> = nullable\n",
+        "    let from_nullable_success: i64? = nullable_success\n",
+        "    return optional\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let mut observed = Vec::new();
     walk_statements(&body(&checked, "forms").statements, &mut |expr| {
         let form = match expr.kind {
-            ExprKind::Raised {
-                raise: Raise::CallNode,
-                ..
-            } => "call value",
-            ExprKind::Raised {
-                raise: Raise::Reader,
-                ..
-            } => "held value",
+            ExprKind::Tagged { success: true, .. } => "success",
             ExprKind::OrNull { reader: false, .. } => "call nullable",
             ExprKind::OrNull { reader: true, .. } => "held nullable",
-            ExprKind::NullRead {
-                raise: Raise::Reader,
-                code: NULL_READ_CODE,
-                ..
-            } => "null read",
+            ExprKind::Raised { .. } | ExprKind::NullRead { .. } => "read",
             _ => return,
         };
         assert_eq!(expr.category, ValueCategory::Connection);
@@ -1197,11 +1187,11 @@ fn composition_records_each_form_of_a_result() {
     assert_eq!(
         observed,
         [
-            "call value",
             "call nullable",
-            "held value",
             "held nullable",
-            "null read"
+            "success",
+            "success",
+            "held nullable"
         ]
     );
 }
@@ -1482,17 +1472,15 @@ fn typed_places_and_conditions_read_nullable_success_payloads() {
         "    if flag { return 1 }\n",
         "    return 0\n",
         "}\n",
-        "fn choose(flag: result<bool?, error>) -> i64 => if flag { 1 } else { 0 }\n",
         "const fn read_value(outcome: result<i64?, error>) -> i64 => outcome\n",
         "const fn checked(value: i64) -> result<i64?, error> => ok(value)\n",
-        "fn read_connection(value: i64) -> i64 => checked(value)\n",
+        "fn read_connection(value: i64) -> i64 { when { return checked(value) } }\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, ty, read_phase, result_phase) in [
         ("required", "bool", Raise::Execution, Raise::Execution),
-        ("choose", "bool", Raise::Reader, Raise::Reader),
         ("read_value", "i64", Raise::Execution, Raise::Execution),
-        ("read_connection", "i64", Raise::Reader, Raise::CallNode),
+        ("read_connection", "i64", Raise::Node, Raise::Node),
     ] {
         let mut reads = 0;
         walk_statements(&body(&checked, name).statements, &mut |expr| {

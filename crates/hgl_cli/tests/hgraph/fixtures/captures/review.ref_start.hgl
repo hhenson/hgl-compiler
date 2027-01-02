@@ -177,23 +177,23 @@ fn designates_at_start(ref x: i64, y: i64, z: i64) -> ref i64 {
 fn designated_ordinary_handler(s: i64, y: i64, z: i64) -> i64 =>
     follow_i64(designates_at_start(never_publishes(s), y, z))
 
-fn watched_permit(ref x: i64, r: i64, permit: i64) -> bool
+fn watched_permit(ref x: i64, permit: i64, r: i64?) -> bool
     expect permit == 1 raises "review.closed"
 {
     when modified(x) && valid([]) { return true }
 }
 
 fn watched_ordinary(s: i64, permit: i64, r: i64?) -> bool =>
-    watched_permit(never_publishes(s), r, permit)
+    watched_permit(never_publishes(s), permit, r)
 
-fn watched_present(ref x: i64, r: i64) -> bool {
+fn watched_present(ref x: i64, r: i64?) -> bool {
     when valid([]) { return valid(x) }
 }
 
 fn watched_present_ordinary(s: i64, r: i64?) -> bool =>
     watched_present(never_publishes(s), r)
 
-fn watched_alarm(ref x: i64, r: i64, const delay: duration) -> i64 {
+fn watched_alarm(ref x: i64, const delay: duration, r: i64?) -> i64 {
     inject alarm
     start { schedule(alarm, delay) }
     when scheduled() && modified([]) && valid([]) { return 200 }
@@ -201,7 +201,7 @@ fn watched_alarm(ref x: i64, r: i64, const delay: duration) -> i64 {
 }
 
 fn watched_alarm_ordinary(s: i64, const delay: duration, r: i64?) -> i64 =>
-    watched_alarm(never_publishes(s), r, delay)
+    watched_alarm(never_publishes(s), delay, r)
 
 operator read_ref<T>(value: T) -> i64
 impl fn read_ref(ref value: i64) -> i64 { when valid([]) { return 1 } }
@@ -354,7 +354,7 @@ test designated_rebound_later_silent {
     assert eval observed_designated_rebound(s: [0,_], sel: [1,2], a: [7,_], permit: [1,0]) == [7,_]
 }
 
-# hgl-compiler#2098: the failure-watched wake guard (ERR-12) keeps it too.
+# hgl-compiler#2098: the wake guard of a node with an unread nullable input keeps it too.
 test watched_ordinary_raises_at_start {
     assert raises("review.closed") {
         eval watched_ordinary(s: [0], permit: [0], r: [_])

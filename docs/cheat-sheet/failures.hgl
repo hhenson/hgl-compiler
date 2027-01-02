@@ -270,12 +270,39 @@ fn quoted(pulse: i64, quote: result<Quote, error>) -> bool {
     when modified(pulse) && valid(pulse) { return valid(quote) }
 }
 fn both_sides(pulse: i64, quote: Quote) -> bool => quoted(pulse, ok(quote))
+fn sides_as_given(pulse: i64, quote: Quote) -> bool => quoted(pulse, quote)
 
 test a_success_waits_for_a_whole_value {
     assert eval both_sides(
         pulse: [1, 2, 3],
         quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2), delta<Quote>(removed: {"ask",})],
     ) == [false, true, false]
+    assert eval sides_as_given(
+        pulse: [1, 2],
+        quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)],
+    ) == [false, true]
+}
+
+# ERR-15: a connection of a result is a nullable one, with null for a failure.
+fn attempt_price(value: i64) -> result<i64, error> {
+    when {
+        if value < 0 { return err(error(message: "negative input", code: "lots.negative")) }
+        return ok(value)
+    }
+}
+fn known_price(price: i64?) -> bool {
+    when { return price != null }
+}
+fn priced(value: i64) -> bool => known_price(attempt_price(value))
+
+# ERR-15: no place in a graph reads a result as its value.
+fn unread_price(value: i64) -> i64 {
+    # expect-error(type, "type.mismatch")
+    return attempt_price(value)
+}
+
+test a_result_given_as_a_nullable {
+    assert eval priced(value: [5, -1]) == [true, false]
 }
 
 # ERR-15: compared with `null` in a graph, a failure is a null and ends nothing.

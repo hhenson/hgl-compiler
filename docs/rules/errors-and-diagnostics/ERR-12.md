@@ -28,7 +28,8 @@ analyser: done
   temporal condition makes the conditional a connection, which needs a type:
   with only nulls and returns in its branches it is `null.context_type`
   (CTRL-13, #4159).
-- A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
+- An ordinary nullable in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
+- In a graph each place of ERR-15 rejects a connection of a `T?` where a T is expected (`type.mismatch`), whether or not anything reads it, and an operator drops the candidate instead (GEN-5c, GEN-5d). A place typed before its value was known to be a connection is checked once the graph or the instance settles. A connection that one operand of a graph's `&&` or `||` tests against null is its payload in the operands after it, as it is in the branch of an `if` (EXPR-6). A child selected through the nullable, and a part of an error's `.context`, is no such place (TIME-9, ERR-4, #2157). Tests: `connection_types`.
 
 lowering: done
 
@@ -43,7 +44,7 @@ lowering: done
 hgraph: partial
 
 - A helper that captures a child through a nullable checks for null when it reads the child. Endpoint queries can still ask about an absent child (FN-14, TIME-9, #5171).
-- C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
+- C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null given to a node or a lifted call fails nothing until its handler or its function reads it (#2157).
 - Left: a test of a value, `shape is Round`, and a read of the struct it
   proves (#2779).
 - A null test evaluates a compound operand and preserves a return from

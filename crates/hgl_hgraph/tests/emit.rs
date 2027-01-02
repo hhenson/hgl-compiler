@@ -2064,30 +2064,18 @@ fn a_composed_nullable_guard_wires_the_read_in_a_branch() {
 fn both(x: i64?) -> bool => x != null && x > 3
 fn either(x: i64?) -> bool => x == null || x > 3
 fn chained(enabled: bool, x: i64?) -> bool => enabled && null != x && x > 3
-fn generic_both<const n: i64?>(x: i64?) -> bool => x != n && x > 3
-fn generic_either<const n: i64?>(x: i64?) -> bool => x == n || x > 3
 fn grouped_both(enabled: bool, x: i64?) -> bool => (enabled && x != null) && x > 3
 fn grouped_either(enabled: bool, x: i64?) -> bool => (enabled || x == null) || x > 3
-fn grouped_other(enabled: bool, x: i64?, y: i64?) -> bool => (enabled && x != null) && y > 3
-fn mixed(enabled: bool, x: i64?) -> bool => (enabled || x != null) && x > 3
-fn different(x: i64?, y: i64?) -> bool => x != null && y > 3
-fn unguarded(x: i64?) -> bool => x == null && x > 3
 fn composed_if(x: i64?) -> bool => if x != null { x > 3 } else { false }
 const fn scalar_both(x: i64?) -> bool => x != null && x > 3
 const fn scalar_either(x: i64?) -> bool => x == null || x > 3
 fn lifted_value(x: i64?) -> bool => scalar_either(x)
 
-test generic_and { assert eval generic_both<null>(x: [null, 5, 2]) == [false, true, false] }
-test generic_or { assert eval generic_either<null>(x: [null, 5, 2]) == [true, true, false] }
 test and_chain { assert eval both(x: [null, 5, 2]) == [false, true, false] }
 test or_chain { assert eval either(x: [null, 5, 2]) == [true, true, false] }
 test pack_chain { assert eval chained(x: [null, 5, 2], enabled: [true, true, true]) == [false, true, false] }
 test grouped_and { assert eval grouped_both(x: [null, 5], enabled: [true, true]) == [false, true] }
 test grouped_or { assert eval grouped_either(x: [null, 5], enabled: [false, false]) == [true, true] }
-test grouped_unrelated { assert eval grouped_other(x: [null, 5], y: [5, 2], enabled: [true, true]) == [false, false] }
-test mixed_connectives { assert eval mixed(x: [5, 2], enabled: [true, true]) == [true, false] }
-test unrelated { assert eval different(x: [null, 5], y: [5, 2]) == [false, false] }
-test wrong_polarity { assert eval unguarded(x: [5, 2]) == [false, false] }
 test temporal_if { assert eval composed_if(x: [null, 5, 2]) == [false, true, false] }
 test scalar { assert !scalar_both(null) && scalar_either(null) }
 test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, false] }
@@ -2096,17 +2084,11 @@ test lifted_scalar { assert eval lifted_value(x: [null, 5, 2]) == [true, true, f
         &hgl_hgraph::runtime::provides,
     );
     for test in [
-        "generic_and",
-        "generic_or",
         "and_chain",
         "or_chain",
         "pack_chain",
         "grouped_and",
         "grouped_or",
-        "unrelated",
-        "grouped_unrelated",
-        "mixed_connectives",
-        "wrong_polarity",
         "temporal_if",
         "scalar",
         "lifted_scalar",

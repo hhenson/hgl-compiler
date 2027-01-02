@@ -51,7 +51,7 @@ use hgl_hgraph_plan::references::Demand;
 use hgl_lower::reasons as lower;
 use hgl_lower::selection::Output;
 use hgl_lower::types::may_hold_back;
-use hgl_lower::wire::{self, Admits, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
+use hgl_lower::wire::{self, Admits, Capture, Lifted, Operand, Read, ReadKind};
 
 /// The whole value that a node making a success of its input has read, an
 /// optional (ERR-15).
@@ -81,19 +81,6 @@ fn cannot_fail(reads: &[Read]) -> bool {
 }
 
 impl Emitter<'_> {
-    /// Fail on a new null or Err before checking admission or running
-    /// a handler. A retained value is only read when needed (ERR-12, ERR-15).
-    pub(super) fn check_read_tick(&mut self, reads: &[Read], view: &str, indent: &str) -> String {
-        let first = &reads[0];
-        let value = self.temporal_read(&first.input, view, first.input_at);
-        let checked = self.apply_reader_chain(reads, &value);
-        let library = runtime::NAMESPACE;
-        format!(
-            "{indent}if (::{library}::fn_modified({view}))\n{indent}{{\n\
-             {indent}{INDENT}(void){checked};\n{indent}}}\n"
-        )
-    }
-
     /// ERR-4, ERR-12, ERR-15: print a separate reader at its use.
     pub(super) fn read_step(
         &mut self,
@@ -452,14 +439,9 @@ impl Emitter<'_> {
         for (written, (slot, _)) in order.iter().enumerate() {
             slots[*slot] = written;
         }
-        let observes_failures = order
-            .iter()
-            .any(|(_, input)| watches_failure(&input.reads).is_some());
-        let mut checks = String::new();
         let mut admission = String::new();
         // What `eval` does before it calls the function, in this order:
-        // `checks`, the failures newly published (ERR-12, ERR-15);
-        // `admission`, FN-11's of every input; and `bindings`, the values
+        // `admission`, FN-11's of every input, and `bindings`, the values
         // the inputs that need not be valid bind. A read while an input
         // still holds the call back could fail a call FN-11 does not make.
         let mut bindings = String::new();
@@ -484,7 +466,6 @@ impl Emitter<'_> {
             let at = local.at;
             let name = lifted_scope.local(id);
             let label = lifted_scope.scalar_label(id);
-            let watched = watches_failure(&input.reads);
             let nullable = admit
                 .as_ref()
                 .and_then(|admit| self.nullable_apart(input, admit));
@@ -512,13 +493,13 @@ impl Emitter<'_> {
                             // END-7: hgraph calls a dictionary valid that has
                             // only entries with a size and no value.
                             wakes.push(format!("{ticked}({name})"));
-                            if form != Given::Composite && !whole && (observes_failures || sized) {
+                            if form != Given::Composite && !whole && sized {
                                 admission
                                     .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
                             }
-                            let policy = if observes_failures || form == Given::Composite {
-                                // ERR-12 and ERR-15: observe failures even
-                                // while another input is still invalid.
+                            let policy = if form == Given::Composite {
+                                // FN-11, FN-12: the call waits for the argument
+                                // itself: a gap in it is told from an absence.
                                 ", ::hgraph::InputValidity::Unchecked"
                             } else {
                                 ""
@@ -526,9 +507,6 @@ impl Emitter<'_> {
                             parameters
                                 .push(format!("::hgraph::In<{label}, {schema}{policy}> {name}"));
                             roles.push(Role::Input);
-                            if let Some(form) = watched {
-                                checks.push_str(&self.check_read_tick(form, &name, &indent));
-                            }
                             if whole {
                                 admission.push_str(&format!(
                                     "{indent}if (!{admitted}({name}))\n{indent}{{\n{indent}{INDENT}return;\n{indent}}}\n"
@@ -557,9 +535,6 @@ impl Emitter<'_> {
                                 runtime::NAMESPACE,
                                 watches.len()
                             ));
-                            if let Some(form) = watched {
-                                checks.push_str(&self.check_read_tick(form, &view, &indent));
-                            }
                             roles.push(Role::Plain);
                             // TYPE-14: "A T is a value where a `T?` is
                             // expected": a connection of T given to a
@@ -716,11 +691,9 @@ impl Emitter<'_> {
         context.roles = roles;
         context.result = result.cloned();
         context.result_forms = forms.clone();
-        // The losses are seen before a check can fail the evaluation (ERR-8).
         // The wake is asked before `admission`, which can walk a dictionary.
         let mut statements = declared;
         statements.push_str(&watches.concat());
-        statements.push_str(&checks);
         if asks_wake {
             statements.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
         }

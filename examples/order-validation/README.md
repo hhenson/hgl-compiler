@@ -157,7 +157,9 @@ assert describe(reply.request, reply.outcome) == "a2: refused: quantity must be 
 In a graph ([FN-2][functions]), each `Order` arrives whole as
 `atomic<Order>` ([TYPE-9][types]), and `checked(order)` is lifted onto that
 connection ([FN-6][functions]). The call itself does not choose what
-happens on a refusal; the place that receives it does ([ERR-15][errors]):
+happens on a refusal; the place that receives it does ([ERR-15][errors]).
+A connection gives its outcome whole or as a nullable. Only a node's
+handler reads the lots themselves:
 
 ```hgl
 /** Each outcome as data: a refusal is published as an `err` and fails nothing. */
@@ -173,7 +175,7 @@ export fn acknowledged(order: atomic<Order>) -> tuple<>? => ack_of(order)
 export fn was_acknowledged(ack: tuple<>?) -> bool => ack != null
 
 /** The lots of each accepted order; a refusal fails the node. */
-export fn accepted(order: atomic<Order>) -> i64 => checked(order)
+export fn accepted(order: atomic<Order>) -> i64 { when { return checked(order) } }
 ```
 
 - `outcomes` expects `result<i64, error>`, so every `ok` and `err` is
@@ -183,8 +185,9 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
 - `acknowledged` publishes `tuple<>?` ([TYPE-14][types]): `()` for an
   accepted order and `null` for one refused, with no payload beyond presence;
   `was_acknowledged` tests a `tuple<>?` connection against `null`.
-- `accepted` expects `i64`, so a refusal raises its error and fails the
-  node in that cycle ([ERR-5][errors]).
+- `accepted` is a node. Its handler calls `checked` on the order's value and
+  returns an `i64`, so a refusal raises its error and fails the node in that
+  cycle ([ERR-5][errors]).
 
 An order update can carry an order or hold null. A quantity revision writes
 through the nullable field in a local copy. An update with no order fails

@@ -58,7 +58,7 @@ export fn acknowledged(order: atomic<Order>) -> tuple<>? => ack_of(order)
 export fn was_acknowledged(ack: tuple<>?) -> bool => ack != null
 
 /** The lots of each accepted order; a refusal fails the node. */
-export fn accepted(order: atomic<Order>) -> i64 => checked(order)
+export fn accepted(order: atomic<Order>) -> i64 { when { return checked(order) } }
 
 /** The lots of an order that should already have passed `checked`: a call that breaks a line fails. */
 export const fn lots_in(order: Order) -> i64

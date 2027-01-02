@@ -18,7 +18,7 @@ use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
 use crate::references::follow::{Designation, candidates};
-use crate::wire::{Read, ReadKind, Reading, readers::Readers};
+use crate::wire::{Read, Reading, readers::Readers};
 
 /// One concrete body and one way its inputs are read (GEN-2, ERR-15).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -652,13 +652,12 @@ impl Node {
                     } else {
                         Demand::None
                     },
-                    // ERR-15. Failing reads stay with the original readers (#2157).
+                    // ERR-15: none of these fails.
                     reads: lower
                         .reads
                         .iter()
                         .filter(|reading| reading.parameter == local)
                         .flat_map(|reading| &reading.reads)
-                        .filter(|read| matches!(read.kind, ReadKind::OrNull | ReadKind::Tagged))
                         .cloned()
                         .collect(),
                 }

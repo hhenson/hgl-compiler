@@ -46,6 +46,15 @@ impl<'a> Typer<'a> {
             (&nullable, "an end of a slice")
         };
         let value = self.read_source(&part.retain(), Some(expected));
+        // GEN-21h, condition 4: a connection of an `i64?` is no step.
+        if step
+            && self.composes(&value)
+            && matches!(value.ty.omission_removed(), Type::Nullable(payload)
+                if self.admits(INTEGER, payload))
+        {
+            self.reject_null_step(value.at, &value.ty);
+            return value;
+        }
         self.fit(value, expected, what)
     }
 
