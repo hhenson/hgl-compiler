@@ -36,7 +36,7 @@ use crate::hir::{
 use crate::program::LocalKind;
 use crate::program_tables::{Given, Key};
 use crate::types::{CallArguments, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, local_error};
 
 impl<'a> Typer<'a> {
     /// `x[a:b:c]` (EXPR-35).
