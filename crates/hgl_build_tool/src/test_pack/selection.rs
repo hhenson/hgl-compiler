@@ -228,7 +228,9 @@ impl Workspace {
             }
             required.extend(programs);
         }
-        let files = changed_sources(source, &others)?;
+        let mut files = changed_sources(source, &others)?;
+        // A test that embeds a changed program needs its own program in the pack (#5927).
+        files.extend(changed::embedded::readers(source, diff.as_bytes())?.into_keys());
         required.extend(readers(diff));
         self.select(source, &files, required, edits_source)
     }
@@ -418,11 +420,11 @@ fn library_files(source: &Path, library: &Target, src: &Path) -> Result<BTreeSet
 
 /// A source file's place in its program.
 #[derive(Clone, Default)]
-pub(super) struct Module {
+pub(crate) struct Module {
     /// The names from the root, as in the path of a test.
-    pub(super) path: Vec<String>,
+    pub(crate) path: Vec<String>,
     /// Whether the module is compiled for tests alone.
-    pub(super) test: bool,
+    pub(crate) test: bool,
 }
 
 impl Module {
@@ -462,11 +464,11 @@ pub(super) fn cfg_test(meta: &syn::Meta) -> bool {
 
 /// The modules that a walk from a program's root found.
 #[derive(Default)]
-pub(super) struct Modules {
-    pub(super) files: BTreeMap<PathBuf, Module>,
+pub(crate) struct Modules {
+    pub(crate) files: BTreeMap<PathBuf, Module>,
     /// The first module that could not be followed. Those beside it are in
     /// `files` all the same.
-    pub(super) error: Option<Box<dyn std::error::Error>>,
+    pub(crate) error: Option<Box<dyn std::error::Error>>,
 }
 
 /// The source files of the program with this root. An error where one of its
@@ -477,12 +479,22 @@ fn modules(source: &Path, root: &Path) -> Result<BTreeMap<PathBuf, Module>> {
 }
 
 /// The source files of the program with this root, as far as they are known.
-pub(super) fn known_modules(source: &Path, root: &Path) -> Modules {
+pub(crate) fn known_modules(source: &Path, root: &Path) -> Modules {
     let mut modules = Modules::default();
     if let Err(error) = collect(source, root, true, Module::default(), &mut modules) {
         modules.error.get_or_insert(error);
     }
     modules
+}
+
+/// Where an item file stands when [`collect_in`] walks its children.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    /// A module file: `owns_dir` says whether `mod name;` looks beside it.
+    Module(bool),
+    /// A literal `include!`: `mod` and `#[path]` keep the enclosing module's folders,
+    /// while a nested `include!` resolves beside the included file itself.
+    Included { dir: &'a Path, path_dir: &'a Path },
 }
 
 // Roots, mod.rs and files loaded by #[path] own their containing directory.
@@ -491,6 +503,16 @@ fn collect(
     source: &Path,
     file: &Path,
     owns_dir: bool,
+    module: Module,
+    modules: &mut Modules,
+) -> Result<()> {
+    collect_in(source, file, Scope::Module(owns_dir), module, modules)
+}
+
+fn collect_in(
+    source: &Path,
+    file: &Path,
+    scope: Scope<'_>,
     module: Module,
     modules: &mut Modules,
 ) -> Result<()> {
@@ -518,10 +540,17 @@ fn collect(
         return Ok(());
     }
     let parent = file.parent().ok_or("missing module parent")?;
-    let dir = if owns_dir {
-        parent.to_owned()
-    } else {
-        file.with_extension("")
+    let owned;
+    let (dir, path_dir) = match scope {
+        Scope::Module(owns_dir) => {
+            owned = if owns_dir {
+                parent.to_owned()
+            } else {
+                file.with_extension("")
+            };
+            (owned.as_path(), parent)
+        }
+        Scope::Included { dir, path_dir } => (dir, path_dir),
     };
     // The error of a child names each file from the root to it.
     let named = |error: &dyn std::fmt::Display| {
@@ -530,7 +559,14 @@ fn collect(
     };
     let syntax = syn::parse_file(&text).map_err(|error| named(&error))?;
     let known = modules.error.is_some();
-    children(source, &syntax.items, &dir, parent, &module, modules);
+    children(
+        source,
+        &syntax.items,
+        dir,
+        (path_dir, parent),
+        &module,
+        modules,
+    );
     if !known {
         modules.error = modules.error.take().map(|error| named(&error).into());
     }
@@ -567,17 +603,32 @@ fn unresolved_modules(tokens: TokenStream) -> bool {
     false
 }
 
+/// The file that an item macro includes, as the macro names it. None for any other macro,
+/// and for an `include!` of a computed path.
+fn included(mac: &syn::Macro) -> Option<String> {
+    let path: Vec<_> = mac.path.segments.iter().map(|part| &part.ident).collect();
+    let known = match path.as_slice() {
+        [name] => *name == "include",
+        [root, name] => (*root == "std" || *root == "core") && *name == "include",
+        _ => false,
+    };
+    let file = known.then(|| mac.parse_body::<syn::LitStr>().ok())??;
+    Some(file.value())
+}
+
 /// Follow each module among `items`. One that fails leaves the others known.
+/// The two folders are that of a `#[path]` and that of the file itself, which
+/// differ within an inline module.
 fn children(
     source: &Path,
     items: &[syn::Item],
     dir: &Path,
-    path_dir: &Path,
+    (path_dir, file_dir): (&Path, &Path),
     parent: &Module,
     modules: &mut Modules,
 ) {
     for item in items {
-        if let Err(error) = child(source, item, dir, path_dir, parent, modules) {
+        if let Err(error) = child(source, item, dir, (path_dir, file_dir), parent, modules) {
             modules.error.get_or_insert(error);
         }
     }
@@ -587,10 +638,25 @@ fn child(
     source: &Path,
     item: &syn::Item,
     dir: &Path,
-    path_dir: &Path,
+    (path_dir, file_dir): (&Path, &Path),
     parent: &Module,
     modules: &mut Modules,
 ) -> Result<()> {
+    // The items of an included file stand in this module: `mod` and `#[path]` keep the
+    // enclosing module's folders, while a nested `include!` resolves beside the included file.
+    if let syn::Item::Macro(item) = item
+        && let Some(file) = included(&item.mac)
+    {
+        let mut module = parent.clone();
+        module.test |= item.attrs.iter().any(|attr| cfg_test(&attr.meta));
+        return collect_in(
+            source,
+            &file_dir.join(file),
+            Scope::Included { dir, path_dir },
+            module,
+            modules,
+        );
+    }
     if let syn::Item::Macro(item) = item
         && (item
             .mac
@@ -628,7 +694,7 @@ fn child(
     let default = dir.join(name.trim_start_matches("r#"));
     if let Some((_, items)) = &module.content {
         let child = explicit.unwrap_or(default);
-        children(source, items, &child, &child, &place, modules);
+        children(source, items, &child, (&child, file_dir), &place, modules);
     } else if let Some(path) = explicit {
         collect(source, &path, true, place, modules)?;
     } else {
@@ -954,8 +1020,9 @@ mod tests {
         let files = changed_sources(&source, "crates/sample/tests/shared.rs")?;
         for indirect in [
             "macro_rules! load { () => { mod shared; } } load!();",
-            r#"std::include!("shared.rs");"#,
-            r#"::core::include!("shared.rs");"#,
+            r#"include!(concat!("shared", ".rs"));"#,
+            r#"macro_rules! load { () => { include!("shared.rs"); } } load!();"#,
+            r#"other::include!("shared.rs");"#,
         ] {
             fs::write(dir.join("indirect.rs"), indirect)?;
             let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true));
@@ -963,6 +1030,109 @@ mod tests {
             let error = plan.err().ok_or(indirect)?.to_string();
             assert!(error.contains("sample/tests/indirect.rs"), "{error}");
         }
+        // #5959: a literal `include!` is followed, so it is one more owner.
+        for indirect in [
+            r#"include!("shared.rs");"#,
+            r#"std::include!("shared.rs");"#,
+            r#"::core::include!("shared.rs");"#,
+            r#"mod inner { include!("shared.rs"); }"#,
+        ] {
+            fs::write(dir.join("indirect.rs"), indirect)?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
+            let both = ["sample-test-direct", "sample-test-indirect"];
+            assert_eq!(
+                plan.expected,
+                BTreeSet::from(both.map(String::from)),
+                "{indirect}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #5959: what an included file declares is known as the compiler places it:
+    /// `mod` and `#[path]` resolve in the enclosing module's folders, while a nested
+    /// `include!` resolves beside the included file itself.
+    #[test]
+    fn the_modules_of_an_included_file_are_followed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        fs::create_dir_all(source.join("made/nested"))?;
+        fs::create_dir_all(source.join("outer/nested"))?;
+        for (path, text) in [
+            (
+                "root.rs",
+                "mod outer { include!(\"made/all.inc\"); }\n\
+                 #[cfg(test)]\ninclude!(\"made/checks.inc\");",
+            ),
+            (
+                "made/all.inc",
+                "pub mod one { pub fn f() {} }\nmod two;\ninclude!(\"more.inc\");",
+            ),
+            ("outer/two.rs", "pub fn f() {}"),
+            ("made/two.rs", "pub fn wrong() {}"),
+            ("made/more.inc", "#[path = \"nested/three.rs\"]\nmod three;"),
+            ("outer/more.inc", "mod wrong;"),
+            ("outer/nested/three.rs", "pub fn f() {}"),
+            ("made/nested/three.rs", "pub fn wrong() {}"),
+            ("made/checks.inc", "fn f() {}"),
+        ] {
+            fs::write(source.join(path), text)?;
+        }
+        let found = modules(&source, &source.join("root.rs"))?;
+        let found: Vec<_> = found
+            .iter()
+            .map(|(file, module)| {
+                let file = file.strip_prefix(&source).unwrap().to_str().unwrap();
+                (file, module.path.join("::"), module.test)
+            })
+            .collect();
+        let expected = [
+            ("made/all.inc", "outer", false),
+            ("made/checks.inc", "", true),
+            ("made/more.inc", "outer", false),
+            ("outer/nested/three.rs", "outer::three", false),
+            ("outer/two.rs", "outer::two", false),
+            ("root.rs", "", false),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(file, path, test)| (file, path.into(), test))
+        );
+        Ok(())
+    }
+
+    /// #5959: one program whose modules cannot be followed makes each Rust edit link the
+    /// whole workspace. So every tested root across all workspace members can be, and an
+    /// edit of the lexer links one.
+    #[test]
+    fn an_edit_of_the_lexer_links_its_own_tests_alone() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let workspace = Workspace::of_tree(&source)?;
+        let roots = workspace
+            .packages
+            .iter()
+            .flat_map(|package| &package.targets)
+            .filter(|target| target.test);
+        let unknown: Vec<_> = roots
+            .clone()
+            .filter_map(|target| {
+                Some((&target.src_path, modules(&source, &target.src_path).err()?))
+            })
+            .collect();
+        assert!(unknown.is_empty(), "{unknown:#?}");
+        // Cover included generated graphs and runtime bench/example targets with `test = true`.
+        for name in ["printed_once", "listed_enums", "table", "pair", "trial"] {
+            assert!(roots.clone().any(|target| target.name == name), "{name}");
+        }
+        let files = changed_sources(&source, "crates/hgl_lexer/src/lib.rs\0")?;
+        let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
+        assert_eq!(
+            plan.expected,
+            BTreeSet::from(["hgl_lexer-lib-hgl_lexer".into()])
+        );
+        println!("{} of {} programs", plan.expected.len(), roots.count());
         Ok(())
     }
 

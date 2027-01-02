@@ -153,10 +153,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 }
 
 impl<K: Key, V: Stored> In<'_, Dict<K, V>> {
-    /// Whether it has a value and each of its keys has one (END-7).
+    /// Whether it has a value and each of its keys has one (END-7, TIME-9). A held null
+    /// is all valid.
     pub fn all_valid(self) -> bool {
         self.value()
-            .is_some_and(|dict| each!(dict, table => table.valid == table.held))
+            .is_some_and(|dict| each!(dict, table => table.null || table.valid == table.held))
     }
 
     /// What it published in this cycle (END-3), or `None` where it did not tick.

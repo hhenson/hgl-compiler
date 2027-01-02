@@ -558,6 +558,20 @@ impl<'c, T> Out<'c, T> {
         self.changed = false;
     }
 
+    /// Saves the output's stamp and flags before a tentative write, to restore if the write
+    /// leaves no value and a held null stands (TIME-7, TIME-9).
+    pub(crate) fn snapshot_publication(&self) -> (Stamp, bool, bool) {
+        (self.place.stamp, self.changed, self.keyed)
+    }
+
+    /// Restores the stamp and flags saved by
+    /// [`snapshot_publication`](Self::snapshot_publication).
+    pub(crate) fn restore_publication(&mut self, (stamp, changed, keyed): (Stamp, bool, bool)) {
+        self.place.stamp = stamp;
+        self.changed = changed;
+        self.keyed = keyed;
+    }
+
     /// The value after the writes so far, or `None` where it is not valid.
     pub fn value(&self) -> Option<&T> {
         self.valid().then_some(&self.place.value)
