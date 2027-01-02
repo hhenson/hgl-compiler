@@ -227,6 +227,36 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.len() == reported
     }
 
+    /// FN-7, GEN-8c: reports why `node`, a generic argument at `at` that waited
+    /// for the declarations and holds no `type(e)`, has no value. An error in the
+    /// expression itself is told in place of the general one (ERR-9). True where
+    /// the argument has an error, now or from an earlier reading.
+    pub(super) fn refuse_awaited(
+        &mut self,
+        node: Written<'_>,
+        at: Location,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> bool {
+        let told = |typer: &Self| {
+            typer.results.diagnostics.as_slice().iter().any(|report| {
+                let (inner, outer) = (report.primary.span, at.span);
+                report.severity == hgl_diagnostics::Severity::Error
+                    && report.primary.file == at.file
+                    && outer.start <= inner.start
+                    && inner.end <= outer.end
+            })
+        };
+        let value = self.read_generic_argument(&node.retain(), expected.unwrap_or(&Type::Hole));
+        if let Some(expected) = expected {
+            self.fit(value, expected, place);
+        }
+        if !told(self) {
+            self.resolve_deferred_constant(at, Some(node), expected, Some(place));
+        }
+        told(self)
+    }
+
     /// GEN-8, GEN-13a: retain sources whose expected types need call checking.
     pub(in crate::values) fn dependent_written_values(
         &self,

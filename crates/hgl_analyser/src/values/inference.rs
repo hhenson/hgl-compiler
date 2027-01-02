@@ -1327,6 +1327,14 @@ impl<'a> Typer<'a> {
                         } else {
                             format!("the generic parameter `{}`", generic.name)
                         };
+                        // FN-7, GEN-8c: an argument that waited for the
+                        // declarations and holds no `type(e)`, whose operand
+                        // is checked by itself.
+                        let awaited = sources[position].filter(|node| {
+                            !loop_argument
+                                && matches!(constant.value, ConstantValue::DeferredTypeQuery(_))
+                                && !super::type_queries::holds_type_query(&node.retain())
+                        });
                         // TYPE-18: a deferred expression at this input has
                         // its use here. A query inside a type or supplied
                         // by a default has its own declaration's source.
@@ -1337,7 +1345,7 @@ impl<'a> Typer<'a> {
                                 *at,
                                 sources[position],
                                 expected.as_ref(),
-                                Some(&place),
+                                awaited.is_none().then_some(place.as_str()),
                             )
                         } else {
                             self.resolve_deferred_value(
@@ -1347,10 +1355,21 @@ impl<'a> Typer<'a> {
                                 Some(&place),
                             )
                         };
-                        found[position] = Some(Argument::Constant(Constant {
+                        let resolved = Constant {
                             text: constant.text.clone(),
                             value,
-                        }));
+                        };
+                        // It is typed as any computed one is. ERR-9: what is
+                        // wrong in it is reported before that it has no value.
+                        if let Some(node) = awaited {
+                            faulty |= if matches!(resolved.value, ConstantValue::Unknown) {
+                                self.refuse_awaited(node, *at, expected.as_ref(), &place)
+                            } else {
+                                let slot = (signature, slots[position]);
+                                !self.computed_argument_fits(node, &resolved, slot)
+                            };
+                        }
+                        found[position] = Some(Argument::Constant(resolved));
                     } else {
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]

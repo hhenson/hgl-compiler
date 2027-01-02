@@ -206,7 +206,7 @@ fn the_rust_plan_reports_a_tenor_in_a_graph_alone() {
     let plan = read_text(&workspace().join("docs/design/hgl-rust/PLAN.md"));
     let plan = plan.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, reported) = plan
-        .split_once("Reported with their place: `debug_print`")
+        .split_once("Reported with their place: in a graph, a `format`")
         .expect("the plan lists what `format` and `debug_print` report");
     let (reported, _) = reported.split_once(". ").expect("the list ends");
     let tenors: Vec<_> = reported

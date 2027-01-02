@@ -22,7 +22,7 @@ pub(crate) struct Reader {
 }
 
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
-const WRITER: &str = "hgl_rust-lib-hgl_rust";
+const TARGET: &str = "hgl_rust-lib-hgl_rust";
 
 /// Each such test.
 pub(crate) const READERS: &[Reader] = &[
@@ -57,12 +57,17 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
     },
     Reader {
-        program: WRITER,
+        program: TARGET,
+        test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],
+    },
+    Reader {
+        program: TARGET,
         test: "tests::whole::the_program_that_prints_once",
         inputs: &["crates/hgl_rust_driver/tests/goldens/printed_once/"],
     },
     Reader {
-        program: WRITER,
+        program: TARGET,
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
     },
@@ -154,6 +159,10 @@ mod tests {
                     prints,
                     "a_generated_graph_prints_once_and_in_order",
                 ],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
+                &[records, "the_golden_is_what_is_written_but_for_its_nodes"],
             ),
             (b"docs/cheat-sheet/unmatched_switch.hgl\0", &[switch]),
             (b"docs/cheat-sheet/values.hgl\0", &[]),
