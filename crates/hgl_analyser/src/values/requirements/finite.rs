@@ -14,7 +14,7 @@ use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
 use crate::substitution::{WEIGHT, stored_type_weight, stored_weight};
-use crate::type_facts::{plain_value_type, stays_atomic};
+use crate::type_facts::{mentions_any, plain_value_type, stays_atomic};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
 };
@@ -117,27 +117,30 @@ impl Typer<'_> {
             return ty;
         };
         // TYPE-12: the fields of a struct may make it non-ordinary.
-        if super::super::omission_removed(self.env.program, ty) != ty {
-            return payload;
-        }
+        let omits = |ty: &Type| super::super::omission_removed(self.env.program, ty) != ty;
+        // GEN-7d, GEN-17: each admitted choice fixes the keys it names, so the
+        // choices say more than the type does while a key is open.
         let projections = self.atomic_input_projections(ty);
-        if !projections.is_empty()
-            && projections
-                .iter()
-                .all(|projected| projected.omission_removed() != projected)
-        {
-            payload
+        let omitted = if projections.is_empty() {
+            omits(ty)
         } else {
-            ty
-        }
+            projections.iter().all(omits)
+        };
+        if omitted { payload } else { ty }
     }
 
-    /// GEN-7d: projected shapes for an optional atomic input under each
-    /// admitted finite choice. No shapes where the proof is unavailable.
+    /// GEN-7d: projected shapes for an optional input under each admitted
+    /// finite choice, where an `atomic` or a struct in it names a parameter: a
+    /// struct's argument or key can decide what its `?` is (TYPE-12, GEN-17).
+    /// No shapes where the proof is unavailable.
     pub(in crate::values) fn atomic_input_projections(&self, ty: &Type) -> Vec<Type> {
         if !matches!(ty, Type::Nullable(_))
             || !ty.any_part(
-                &|part| matches!(part, Type::Atomic(inner) if names_parameter(inner)),
+                &|part| match part {
+                    Type::Atomic(inner) => names_parameter(inner),
+                    Type::Named { .. } => mentions_any(part),
+                    _ => false,
+                },
                 &|_| false,
             )
         {

@@ -37,6 +37,10 @@ test the_entry_leaves {
     assert eval kept([{"a": 1, "b": 2}, _, {"a": 3, "b": 2}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
 }
 
+test a_sibling_and_then_the_entry_leave {
+    assert eval kept([{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
+}
+
 test a_new_part { assert eval again([{"a": 1}, _, {"a": 3}, _, {"a": 5}], ["a"], [2, 0, _, 3]) == [1, _, 3, 3, 5] }
 
 fn picked(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 {
@@ -89,4 +93,4 @@ test a_struct {
     assert eval kept_quote([{"a": Quote(bid: 1, ask: 2)}, _, {"a": Quote(bid: 3, ask: 4)}], ["a"], [2, 0]) == [102, _, 304]
 }
 
-# eval-run: compiler, 15 tests: the outside entry an Hgraph capture goes on with once its part has ended, each form apart #5921
+# eval-run: compiler, 16 tests: the outside entry an Hgraph capture goes on with once its part has ended, each form apart #5921

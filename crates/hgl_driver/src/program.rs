@@ -159,7 +159,7 @@ pub fn prepare_program(
     if (!replacements.arguments.is_empty() || !replacements.configuration.is_empty())
         && let Some(chosen) = chosen.as_deref()
     {
-        let original = application_view(&program, chosen);
+        let original = &program;
         let written = replace::EntryCall::of(original, chosen);
         let written_as = written
             .as_ref()
@@ -203,8 +203,7 @@ pub fn prepare_program(
                 analysis,
                 &mut found,
             );
-            !found.has_errors()
-                && replace::EntryCall::of(application_view(&read, chosen), chosen) == written
+            !found.has_errors() && replace::EntryCall::of(&read, chosen) == written
         });
         let (file, text, edits) = match replace::replaced(
             &sources,
@@ -266,7 +265,7 @@ pub fn prepare_program(
         // application calls, with the generic arguments its call comes
         // to. A replacement that makes the call another entry, or the
         // same one with other generic arguments, is of another type.
-        let updated = application_view(&program, chosen);
+        let updated = &program;
         let replaced = replace::EntryCall::of(updated, chosen);
         if replaced != written {
             if running && !debug {
@@ -301,14 +300,4 @@ pub fn prepare_program(
         chosen,
         original_source,
     })
-}
-
-/// UNIT-14, RUN-2: compare entry arguments in the chosen application's
-/// type environment, including sizes inferred from module constants.
-fn application_view<'a>(program: &'a Program, path: &str) -> &'a Program {
-    program
-        .application_views
-        .iter()
-        .find(|view| view.module_index(path).is_some())
-        .unwrap_or(program)
 }
