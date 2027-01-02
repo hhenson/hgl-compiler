@@ -462,21 +462,19 @@ fn substitute_in(
         // TYPE-16: "In a generic declaration it stays as written until
         // T is known", and is then what the table gives for that T.
         Type::Delta(inner) => Type::delta(substitute(inner, map, member, pack, single, resolve)),
-        // TST-5: a generic target's parameter that is a tuple naming a
-        // parameter, `tuple<T, T>`, has its own type as its cell while its
-        // arguments are found, and the tuple's delta once they are; so
-        // has an atomic one, whose cell is then the value it holds,
-        // which publishes whole (TYPE-9), and a window, whose cell is
-        // its delta, a type of its own (TYPE-16). A cell that names none
-        // is one already: an `atomic<tuple<A, B>>`'s is the tuple itself.
+        // TST-5: a generic target's parameter that names a parameter has its
+        // own type as its cell while its arguments are found, and what one
+        // cycle publishes (`Type::trace_cell`) once they are. A cell that
+        // names none is one already: an `atomic<tuple<A, B>>`'s is the tuple
+        // itself.
         Type::Trace { cell, style } => {
             let cell = match &**cell {
                 own if names_parameter(own) => {
-                    match substitute(own, map, member, pack, single, resolve) {
-                        of @ (Type::Tuple(_) | Type::Atomic(_) | Type::RollingWindow { .. }) => {
-                            Type::trace_cell(of)
-                        }
-                        other => other,
+                    let of = substitute(own, map, member, pack, single, resolve);
+                    if names_parameter(&of) || matches!(of, Type::Unknown | Type::Hole) {
+                        of
+                    } else {
+                        Type::trace_cell(of)
                     }
                 }
                 other => substitute(other, map, member, pack, single, resolve),
@@ -2560,10 +2558,7 @@ fn form_again(ty: &mut Type, in_key: bool, open_cell: bool) {
         Type::Trace { cell, .. }
             if open_cell
                 && !names_parameter(cell)
-                && matches!(
-                    **cell,
-                    Type::Tuple(_) | Type::Atomic(_) | Type::RollingWindow { .. }
-                ) =>
+                && !matches!(**cell, Type::Unknown | Type::Hole) =>
         {
             let of = taken(cell);
             **cell = Type::trace_cell(of);
