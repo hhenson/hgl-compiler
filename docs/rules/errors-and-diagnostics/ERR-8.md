@@ -36,6 +36,12 @@ hgraph: partial
   leaves the outside observation in place until the successor has a value.
   Its first publication takes precedence over a simultaneous endpoint tick
   (CTRL-13, `review.capture_results`).
+- A switch whose selector then matches no case leaves what its last branch gave:
+  an outside endpoint goes on, and a value of the part's own stays (CTRL-6, #5887).
+  The designation of a whole result that a selection in the part gives names the
+  endpoint outside itself once the part has ended, also where another node failed.
+  An ordinary argument that the part returns with no selection and no `ref` is not
+  observed through a reference, so `.value` keeps its last value (#4492).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
@@ -64,14 +70,14 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
-- Left: a switch whose selector then matches no case keeps the value of its last branch
-  and no longer follows that branch's outside endpoint (ERR-8.5, CTRL-6, #5887).
 - Left: an outside endpoint behind a member of a `map` in the part keeps its value and is
   not followed (ERR-8.5, MAP-10, #5957).
 - Left: the place of a failure that native code held and threw again, as listed
   under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
+- Left: a position of a tuple, struct or fixed list that came through a selection in the
+  part may keep its last value after the part has ended (ERR-8.5, TYPE-5, #5936).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 
