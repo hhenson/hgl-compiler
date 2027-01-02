@@ -57,6 +57,13 @@ pub(crate) const READERS: &[Reader] = &[
     },
     Reader {
         program: DRIVER,
+        test: "tests::generated::captures::an_ended_capture_of_a_chosen_dictionary_is_written",
+        inputs: &[
+            "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl",
+        ],
+    },
+    Reader {
+        program: DRIVER,
         test: "tests::generated::captures::the_cheat_sheets_unmatched_switch_is_written",
         inputs: &["docs/cheat-sheet/unmatched_switch.hgl"],
     },
