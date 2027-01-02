@@ -955,7 +955,16 @@ mod tests {
                 "#[path = \"../../parts/part.rs\"]\nmod part;",
             ),
         ] {
-            let dir = source.join(name);
+            let dir = match name {
+                "some" => source.join("some"),
+                "none" => source.join("none"),
+                "unread" => source.join("unread"),
+                "off" => source.join("off"),
+                "guided" => source.join("guided"),
+                "given" => source.join("given"),
+                "apart" => source.join("apart"),
+                _ => unreachable!("a documentation test package"),
+            };
             fs::create_dir_all(dir.join("src"))?;
             fs::write(dir.join("src/lib.rs"), text)?;
             packages.push(Package {
@@ -1427,7 +1436,11 @@ mod tests {
     fn unrelated_libraries_and_same_named_tests_stay_out() -> Result<()> {
         let package = |name: &str| Package {
             name: name.into(),
-            manifest_path: Path::new(name).join("Cargo.toml"),
+            manifest_path: match name {
+                "one" => Path::new("one/Cargo.toml").to_path_buf(),
+                "two" => Path::new("two/Cargo.toml").to_path_buf(),
+                _ => unreachable!("a synthetic library"),
+            },
             dependencies: Vec::new(),
             targets: [("lib", name), ("test", "shared"), ("test", "other")]
                 .into_iter()
