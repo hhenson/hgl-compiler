@@ -1090,6 +1090,36 @@ fn a_const_parameter_takes_what_constants_compute() {
     );
 }
 
+/// EXPR-7, ERR-9: the report of a `const` argument whose evaluation fails
+/// names a read outside a text or a `bytes`, in an ordinary call and in a hook
+/// (#5733).
+#[test]
+fn a_failed_read_of_a_text_is_among_the_reasons() {
+    let checked = module(concat!(
+        "const WORD: str = \"a\"\n",
+        "const fn shown(const s: str) -> str => s\n",
+        "const fn a() -> str => shown(WORD[1])\n",
+        "fn b(tick: i64) -> str {\n    when modified(tick) { return shown(WORD[1]) }\n}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 type/constant.failure ERR-9",
+            "m.hgl:6:40 type/constant.failure ERR-9",
+        ],
+        "{}",
+        checked.report
+    );
+    for finding in &checked.findings {
+        let message = &finding.message;
+        assert!(
+            message.starts_with("evaluating what the `const` parameter `s` is given fails: ")
+                && message.contains("reads what a list, a text, a `bytes` or a dictionary"),
+            "{message}"
+        );
+    }
+}
+
 /// FN-1, LEX-12: an operator on a part of a date and time constant is a
 /// constant expression too. One whose offset is left out is worked out as the
 /// program runs, and so is its failure, which is no `constant.failure`

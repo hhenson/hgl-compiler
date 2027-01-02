@@ -162,10 +162,7 @@ fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
         Category::Type,
         codes::CONSTANT_FAILURE,
         at,
-        format!(
-            "evaluating {what} fails: an operation in it is out of its type's range, divides by \
-             zero, or reads what a list or a dictionary does not hold"
-        ),
+        format!("evaluating {what} fails: {}", crate::constant::FAILURES),
         "ERR-9",
     )
 }

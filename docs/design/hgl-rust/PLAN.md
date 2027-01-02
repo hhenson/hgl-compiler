@@ -230,8 +230,9 @@ tree and ordered forms over a list of a fixed size (#5193). The function is a va
 what it captures, and with or without an identity. A value function takes at most 16 B a key where a
 value has 8 bytes. A text has 24 in each result. A node or a graph has a frame for each step. hgraph does not fold a dictionary (#370), so the programs of one run on hgl-rust alone. Reported
 with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
-function that takes each position as null, and a collection that the function captures. A `reduce` by a graph has no
-place in a member of a mesh. The reduce programs of the many-member workload are left too.
+function that takes each position as null, and a collection that the function captures. A `reduce` by a graph in a
+member of a mesh fails the run where a later walk of a cycle evaluates it; one that leaves it out goes on. The reduce
+programs of the many-member workload are left too.
 
 Of 4e.1, generated nodes have `ref` parameters and `ref` results of scalars, enums and nullables of these (#5301): of an
 input whole, of a position of a fixed list, a field, a tuple position and an entry of a dictionary by key, in a graph, a

@@ -126,7 +126,7 @@ pub(crate) use parts::{
     ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
 };
 pub(crate) use refusals::{
-    NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
+    FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
 };
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,

@@ -80,7 +80,8 @@ macro_rules! role {
 // TYPE-2, TYPE-17. Calendar values and tenors contain only integers: they move between
 // frames with no reference to either. No connection carries a tenor: a node keeps it.
 crate::roles!(role);
-role! {parts: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
+role! {parts: u8, u16, u32, u64, usize, std::num::NonZeroUsize, Frame, Slab,
+std::sync::Arc<str>, &'static str,
 std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)> }
 
 // SAFETY: the same requirements as `Stored`.
