@@ -68,22 +68,22 @@ impl Writer<'_> {
             let (to, _) = atomic_type(program, whole)?;
             return Some(format!("wiring.replay::<{to}>(vec![(0, {})])", engine(&to)));
         }
-        if silent && let Some(leaf) = nullable_scalar(ty) {
+        if silent && let Some(leaf) = nullable_scalar(program, ty) {
             return Some(format!(
                 "wiring.replay::<{leaf}>(value.into_iter().map(|value| (0, Some(value))).collect())"
             ));
         }
-        if let Some(leaf) = leaf_type(ty).or_else(|| failure_type(ty)) {
+        if let Some(leaf) = leaf_type(program, ty).or_else(|| failure_type(program, ty)) {
             return Some(format!("wiring.replay::<{leaf}>(vec![(0, value)])"));
         }
         // TYPE-10. A list that grows has an edit of its own, and no index beside its elements.
-        if let Some(element) = listed(ty) {
+        if let Some(element) = listed(program, ty) {
             return Some(format!(
                 "wiring.replay_list::<{element}>(vec![(0, {COLLECTIONS}::ListEdit::Whole(value))])"
             ));
         }
         // COLL-1, COLL-2. Value code holds an index beside the entries, and an edit does not.
-        if let Some(keyed) = Keyed::of(ty) {
+        if let Some(keyed) = Keyed::of(program, ty) {
             return Some(format!(
                 "wiring.replay_edits::<{}>(vec![(0, {}(value.into_vec()))])",
                 keyed.endpoint(),

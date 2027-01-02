@@ -1059,6 +1059,125 @@ const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
     }
 }
 
+/// GEN-34.5, GEN-35.1: a function given by its name takes no type from
+/// `dict<K, Ps[a]>` either, until something else resolves K.
+#[test]
+fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
+    const EACH: &str = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} }";
+    let program = |generics: &str, result: &str, condition: &str, call: &str| {
+        module(&format!(
+            "const left: str = \"u\"\n\
+             const fn same<T>(v: T) -> T => v\n\
+             const fn text<T>(v: T) -> str => \"a\"\n\
+             const fn last<T>(u: i64, v: T) -> T => v\n\
+             const fn both<S, T>(u: S, v: T) -> T => v\n\
+             operator pick<T>(v: T) -> T\n\
+             impl const fn pick(v: str) -> str => v\n\
+             const fn ap<{generics}, ...Ps, ...As>(f: const fn(...{{Ps}}) -> {result}, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: dict<str, str>, y: dict<str, i64>, z: dict<str, f64>, w: set<str>) -> i64 => {call}\n"
+        ))
+    };
+    // GEN-10b.2: an `any` with an alternative that does not name K binds no K.
+    let unnamed = format!("{EACH} && {}", EACH.replacen("each", "any", 1));
+    for (condition, call) in [
+        (EACH, "ap(same, x)"),
+        (EACH, "ap(pick, x)"),
+        (&*unnamed, "ap(same, x)"),
+    ] {
+        let open = program("K", "K", condition, call);
+        let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{condition}: {call}: {}",
+            open.report
+        );
+    }
+
+    let any = format!("{EACH} && any a in arg_keys(As) {{ As[a] == dict<K, Ps[a]> }}");
+    let equal = format!("K == str && {EACH}");
+    // GEN-3c.1: an equality gives no alternatives, and states K for `v`.
+    let stated = format!("As[left] == dict<K, Ps[left]> && {EACH}");
+    // GEN-3c: another conjunct reads K from the arguments alone.
+    let sibling_set = format!("{EACH} && any T in types(As) {{ T == set<K> }}");
+    for (generics, result, condition, call, expected) in [
+        ("K", "K", &*any, "ap(same, x)", &["str"][..]),
+        ("K", "K", &*equal, "ap(same, x)", &["str"]),
+        ("K", "K", &*equal, "ap(pick, x)", &["str"]),
+        // GEN-34.3: the result that the function declares gives K.
+        ("K", "K", EACH, "ap(text, y)", &["i64"]),
+        // The declared type of `u` leaves K alone to resolve there.
+        ("K, R", "R", EACH, "ap(last, y, z)", &["i64", "f64"]),
+        ("K, R", "R", &*stated, "ap(both, y, z)", &["i64", "f64"]),
+        (
+            "K, R",
+            "R",
+            &*sibling_set,
+            "ap(both, z, w)",
+            &["f64", "set<str>"],
+        ),
+    ] {
+        let checked = program(generics, result, condition, call);
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {call}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), expected, "{condition}: {call}");
+    }
+
+    // GEN-34.5: a bare operator with a waiting argument beside a non-waiting
+    // input, a template-fixed input, or a multi-reading sibling must not leak
+    // the waiting argument's raw type into candidate selection.
+    let operator_cases = concat!(
+        "const left: str = \"u\"\n",
+        "const right: str = \"v\"\n",
+        "operator pick_both<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_both(u: i64, v: dict<str, str>) -> dict<str, str> => v\n",
+        "impl const fn pick_both(u: i64, v: str) -> str => v\n",
+        "operator pick_one<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_one(u: i64, v: str) -> str => v\n",
+        "operator pick_generic<T>(u: i64, v: T) -> T\n",
+        "impl const fn pick_generic<T>(u: i64, v: T) -> T => v\n",
+        "operator pick_pair<A, B>(u: A, v: B) -> B\n",
+        "impl const fn pick_pair(u: i64, v: dict<str, str>) -> dict<str, str> => v\n",
+        "impl const fn pick_pair(u: i64, v: str) -> str => v\n",
+        "const fn ap<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+        "const fn ap_fixed<K, ...Ps, ...As, const skip: str = \"u\">(f: const fn(u: i64, ...{Ps}) -> K, args: ...{As for f without skip}) -> i64\n",
+        "    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+        "const fn ap_pair<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires As[left] in {Ps[left], list<Ps[left], 2>}\n",
+        "          && As[right] in {Ps[right], dict<K, Ps[right]>} => 1\n",
+        "const fn ap_known<K, ...Ps, ...As>(f: const fn(...{Ps}) -> K, args: ...{As for f}) -> i64\n",
+        "    requires K == str && each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} } => 1\n",
+    );
+    for call in [
+        "ap(pick_both, n, x)",
+        "ap(pick_one, n, x)",
+        "ap(pick_generic, n, x)",
+        "ap_fixed(pick_both, x)",
+        "ap_pair(pick_pair, pair, x)",
+    ] {
+        let open = module(&format!(
+            "{operator_cases}const fn g(n: i64, pair: list<i64, 2>, x: dict<str, str>) -> i64 => {call}\n"
+        ));
+        let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{call}: {}",
+            open.report
+        );
+    }
+    let resolved = module(&format!(
+        "{operator_cases}const fn g(n: i64, x: dict<str, str>) -> i64 => ap_known(pick_both, n, x)\n"
+    ));
+    assert!(resolved.findings.is_empty(), "{}", resolved.report);
+    assert_eq!(inputs(&resolved, "g"), ["i64", "str"]);
+}
+
 /// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split
 /// them. The candidate for nullable inputs refuses all of them, and so does
 /// every keyed candidate where the written `key` is of another type: 2^24

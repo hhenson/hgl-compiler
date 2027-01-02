@@ -471,29 +471,32 @@ mod tests {
         }
         // Replaying the current build's already-seen status line also leaves the
         // real failure intact.
-        let mut steps = steps(2, 0);
-        let first = status(&steps, "1/2 1] compile a.cpp");
-        let second = status(&steps, "2/2 1] compile b.cpp");
+        let mut replayed = steps(2, 0);
+        let first = status(&replayed, "1/2 1] compile a.cpp");
+        let second = status(&replayed, "2/2 1] compile b.cpp");
         let printed = format!(
             "{first}\n{first}\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
              {second}\nFAILED: [code=1] obj/b.o\n\
              g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
              ninja: build stopped: subcommand failed.\n"
         );
-        let given: Vec<String> = printed.lines().map(|line| steps.line(line)).collect();
-        steps.confirm();
-        assert_eq!((steps.ended, steps.compiled, steps.failed), (2, 1, 1));
+        let given: Vec<String> = printed.lines().map(|line| replayed.line(line)).collect();
+        replayed.confirm();
+        assert_eq!(
+            (replayed.ended, replayed.compiled, replayed.failed),
+            (2, 1, 1)
+        );
         assert_eq!(
             super::super::first_failure(&given.join("\n"), DEFAULT),
             "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
         );
         // A `FAILED:` warning on the last line of the build is no failure either.
-        let mut steps = steps(1, 0);
-        let only = status(&steps, "1/1 1] compile a.cpp");
-        steps.line(&only);
-        steps.line("FAILED: optional check");
-        steps.confirm();
-        assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 1, 0));
+        let mut last = steps(1, 0);
+        let only = status(&last, "1/1 1] compile a.cpp");
+        last.line(&only);
+        last.line("FAILED: optional check");
+        last.confirm();
+        assert_eq!((last.ended, last.compiled, last.failed), (1, 1, 0));
     }
 
     /// Ninja prints the last compile's status line as it ends, and the

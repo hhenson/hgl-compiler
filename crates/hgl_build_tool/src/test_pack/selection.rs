@@ -1200,22 +1200,22 @@ mod tests {
             plan.expected,
             BTreeSet::from(["hgl_lexer-lib-hgl_lexer".into()])
         );
-        // #6064: an embedded golden selects both the driver's inventory and the
-        // Rust target test that embeds it via `include_str!`.
-        let golden = workspace.plan(
-            &source,
+        // #6064: embedded goldens select both the driver's inventory and the
+        // Rust target test that embeds them via `include_str!`.
+        for path in [
             "crates/hgl_rust_driver/tests/goldens/candidates/grades.hgl\0",
-            BTreeSet::new(),
-            |_| Ok(true),
-        )?;
-        assert!(
-            golden.expected.contains("hgl_rust-lib-hgl_rust")
-                && golden
-                    .expected
-                    .contains("hgl_rust_driver-lib-hgl_rust_driver"),
-            "{:?}",
-            golden.expected
-        );
+            "crates/hgl_rust_driver/tests/goldens/book.hgl\0",
+        ] {
+            let golden = workspace.plan(&source, path, BTreeSet::new(), |_| Ok(true))?;
+            assert!(
+                golden.expected.contains("hgl_rust-lib-hgl_rust")
+                    && golden
+                        .expected
+                        .contains("hgl_rust_driver-lib-hgl_rust_driver"),
+                "{path}: {:?}",
+                golden.expected
+            );
+        }
         println!("{} of {} programs", plan.expected.len(), roots.count());
         Ok(())
     }

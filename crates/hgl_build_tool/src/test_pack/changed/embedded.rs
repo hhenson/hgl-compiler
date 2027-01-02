@@ -372,6 +372,11 @@ mod tests {
                 "crates/hgl_rust/src/tests/candidates.rs",
                 "a_candidate_of_a_module_that_is_not_imported",
             ),
+            (
+                "crates/hgl_rust_driver/tests/goldens/book.hgl",
+                "crates/hgl_rust/src/tests/composites.rs",
+                "a_nullable_struct_can_hold_a_list_and_a_nullable",
+            ),
         ] {
             let found = readers(&source, format!("{program}\0").as_bytes())?;
             let found = names(&source, &found, file)?;

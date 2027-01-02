@@ -122,6 +122,11 @@ analyser: done
 
 - Reads `is_contiguous` of a `bytes`, by `getattr_` too, and lifts it for a connection; it is never assigned (#2824). Tests: `bytes_members`.
 
+hgl-rust: partial
+
+- Reads `is_contiguous` of an ordinary `bytes`; the core conformance cases pass.
+- Left: a connection of `bytes` and so the lifted read.
+
 ## IDX-10
 
 analyser: partial

@@ -328,6 +328,18 @@ pub(super) fn names_path(program: &Program, callee: &Callee, argument: &Argument
 }
 
 impl MapSource {
+    /// What the graph around gives for this input. `None` for the key, which is no operand
+    /// of that graph.
+    pub fn operand(&self) -> Option<&Result<Operand, Unwritten>> {
+        match self {
+            Self::Split(parent) | Self::Whole(parent) | Self::Configured(parent) => {
+                Some(&parent.binding.from)
+            }
+            Self::Captured(from) => Some(from),
+            Self::Key => None,
+        }
+    }
+
     /// The member type of the set that this splits. MAP-2: it "reads as the
     /// dictionary that has each member as the entry of its own key". That
     /// dictionary is the map's own, so no child designates a part of the set.

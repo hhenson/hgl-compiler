@@ -9,7 +9,7 @@
 //!
 //! An `f64` is no key of Rust's: its bits have one NaN, and a sign of zero.
 
-use hgl_analyser::Type;
+use hgl_analyser::{Program, Type};
 
 use crate::graphs::{STR, single_type};
 
@@ -34,8 +34,8 @@ pub(crate) struct Setting {
 
 /// The form of a setting of the type `ty`: a scalar, an enum or a list of some. `None` for
 /// any other type.
-pub(crate) fn setting(ty: &Type) -> Option<Setting> {
-    if let Some(single) = single_type(ty) {
+pub(crate) fn setting(program: &Program, ty: &Type) -> Option<Setting> {
+    if let Some(single) = single_type(program, ty) {
         let keyed = if single == STR {
             Keyed::Value
         } else {
@@ -49,7 +49,7 @@ pub(crate) fn setting(ty: &Type) -> Option<Setting> {
     let Type::List { element, .. } = ty else {
         return None;
     };
-    let element = single_type(element)?;
+    let element = single_type(program, element)?;
     let keyed = if element == STR {
         Keyed::Value
     } else {

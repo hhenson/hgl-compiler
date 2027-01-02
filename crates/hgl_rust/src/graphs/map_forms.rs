@@ -43,10 +43,10 @@ impl Passed {
     /// That of an entry or a result of `ty`. `None` where the engine keeps none in a
     /// dictionary that it splits or gives.
     fn entry(program: &Program, ty: &Type) -> Option<Self> {
-        if let Some(scalar) = kept(ty) {
+        if let Some(scalar) = kept(program, ty) {
             return Some(Self::Whole(scalar.to_owned()));
         }
-        if let Some(keyed) = entry(ty) {
+        if let Some(keyed) = entry(program, ty) {
             return Some(Self::Whole(keyed.endpoint()));
         }
         // A member starts with what its entry holds, and a window has no arrival then.
@@ -64,8 +64,8 @@ impl Passed {
 }
 
 /// A scalar that a dictionary can hold, by its Rust type.
-fn kept(ty: &Type) -> Option<&'static str> {
-    scalar_type(ty).filter(|&ty| ty != CMP)
+fn kept(program: &Program, ty: &Type) -> Option<&'static str> {
+    scalar_type(program, ty).filter(|&ty| ty != CMP)
 }
 
 /// How a `map` is written.
@@ -89,7 +89,7 @@ impl<'m> Form<'m> {
         let mut key = map.positional.then_some("i64");
         if let Some(keys) = &map.keys {
             let ty = &keys.binding.ty;
-            let Some(Keyed::Set(of)) = Keyed::of(ty) else {
+            let Some(Keyed::Set(of)) = Keyed::of(program, ty) else {
                 return Err(format!("a `map` with `keys` of the type `{ty}`"));
             };
             key = Some(of);
@@ -105,8 +105,8 @@ impl<'m> Form<'m> {
                 continue;
             };
             let ty = &from.binding.ty;
-            if let (Type::List { element, .. }, Some(scalar)) = (ty, listed(ty))
-                && scalar_type(&input.ty) == Some(scalar)
+            if let (Type::List { element, .. }, Some(scalar)) = (ty, listed(program, ty))
+                && scalar_type(program, &input.ty) == Some(scalar)
             {
                 splits.push(Some((&**element, Passed::Whole(scalar.to_owned()))));
                 continue;
@@ -117,10 +117,11 @@ impl<'m> Form<'m> {
                 Type::Dict { key, value } => (key, value),
                 _ => return Err(format!("a `map` over a connection of `{ty}`")),
             };
-            let (Some(of), Some(passed)) = (kept(of), Passed::entry(program, value)) else {
+            let (Some(of), Some(passed)) = (kept(program, of), Passed::entry(program, value))
+            else {
                 return Err(format!("a `map` over a connection of `{ty}`"));
             };
-            if !takes(&input.ty, value) {
+            if !takes(program, &input.ty, value) {
                 return Err(format!(
                     "a `map` that gives an entry of the type `{value}` to a parameter of \
                      the type `{}`",
@@ -134,9 +135,8 @@ impl<'m> Form<'m> {
             Some(gives) if !map.child.gives.is_empty() => {
                 let ty = gives.ty(&[]);
                 let value = match ty {
-                    Type::List { element, .. } => {
-                        listed(ty).map(|scalar| (element, Passed::Whole(scalar.to_owned())))
-                    }
+                    Type::List { element, .. } => listed(program, ty)
+                        .map(|scalar| (element, Passed::Whole(scalar.to_owned()))),
                     Type::Dict { value, .. } => {
                         Passed::entry(program, value).map(|passed| (value, passed))
                     }
@@ -184,9 +184,9 @@ fn join(map: &KeyedMap) -> Result<&'static str, String> {
 
 /// Whether a member can have an entry of the type `value` as an input of the type `input`.
 /// A parameter of a nullable takes it through a step of its own (TYPE-14).
-fn takes(input: &Type, value: &Type) -> bool {
-    match (kept(value), struct_of(value)) {
-        (Some(value), _) => scalar_type(input) == Some(value),
+fn takes(program: &Program, input: &Type, value: &Type) -> bool {
+    match (kept(program, value), struct_of(value)) {
+        (Some(value), _) => scalar_type(program, input) == Some(value),
         (_, Some(_)) => struct_of(input).is_some(),
         _ => input == value,
     }
@@ -213,5 +213,5 @@ fn carried(program: &Program, ty: &Type) -> bool {
     struct_of(ty).is_some()
         || Shape::of(program, ty).is_some()
         || port_type(program, ty).is_some()
-        || nested(ty).is_some()
+        || nested(program, ty).is_some()
 }

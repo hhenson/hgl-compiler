@@ -1,10 +1,5 @@
-//! Inspect the parts of types and constant keys for declaration checks
-//! and for the size checks that run during typing (layer 6).
-
-use crate::constant::ConstantSubstitution;
-use std::collections::HashSet;
-
-use hgl_diagnostics::Location;
+//! Inspect the parts of types for declaration checks and for the size checks
+//! that run during typing (layer 6).
 
 use crate::types::{ConstantValue, Type};
 
@@ -62,14 +57,4 @@ fn value_parts(value: &ConstantValue) -> usize {
             .fold(0, usize::saturating_add),
         _ => 0,
     }
-}
-
-/// Parameters in a deferred integer key, using the ordinary constant walker.
-pub(crate) fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
-    let found = std::cell::RefCell::new(HashSet::new());
-    key.substituted(&|at| {
-        found.borrow_mut().insert(at);
-        None
-    });
-    found.into_inner()
 }

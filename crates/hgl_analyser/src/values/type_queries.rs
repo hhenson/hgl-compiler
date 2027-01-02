@@ -1343,6 +1343,19 @@ pub(super) fn applied_defaults<'a>(
     Cow::Owned(settled)
 }
 
+/// Like [`applied_defaults`], reporting directly into the caller's
+/// `diagnostics` sink so repeat evaluations preserve the caller's diagnostic
+/// context (GEN-2d, TYPE-18).
+pub(super) fn applied_defaults_into<'a>(
+    program: &Program,
+    (read, name): (Option<&StructType>, &str),
+    arguments: &'a [Argument],
+    diagnostics: &mut Diagnostics,
+    pass: &mut QueryPass,
+) -> Cow<'a, [Argument]> {
+    applied_defaults(program, (read, name), arguments, Some(diagnostics), pass)
+}
+
 /// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a
 /// struct named bare ([`Program::bare_default`]), with its comparisons worked
 /// out by the candidates that the struct's declaration sees. `None` where none
@@ -1793,6 +1806,18 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// Whether `value` is worked out, with no comparison or `type(e)` in it
+    /// that waits (OPS-12, TYPE-18).
+    pub(super) fn settled_constant(&self, node: super::Written<'_>, value: &ConstantValue) -> bool {
+        crate::constant::worked_out(value)
+            && !crate::constant::unsettled_comparison(
+                value,
+                self.env.program,
+                self.constants_at(node),
+            )
+            && !crate::constant::has_deferred_type_query(value)
+    }
+
     /// Evaluates the deferred constant expression at `expr_at` in the current
     /// body scope (or in its owning file if it came from a declaration default),
     /// emitting operand diagnostics rather than swallowing them (TYPE-18, GEN-8).
@@ -1815,17 +1840,7 @@ impl<'a> Typer<'a> {
             read => read,
         };
         let report = match read {
-            Ok(value)
-                if crate::constant::worked_out(&value)
-                    && !crate::constant::unsettled_comparison(
-                        &value,
-                        self.env.program,
-                        self.constants_at(node),
-                    )
-                    && !crate::constant::has_deferred_type_query(&value) =>
-            {
-                return value;
-            }
+            Ok(value) if self.settled_constant(node, &value) => return value,
             Ok(_) => self.not_constant(&read, node, expected).and_then(refused),
             Err(Fault::NotConstant) => refused(Refused::NoConstant(
                 "it is known only when the program runs",

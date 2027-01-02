@@ -4,7 +4,7 @@
 //! FixedMap --[Writer]--> { let member0: &[Wire<i64>; 2] = xs;
 //!                          let member1 = factor;
 //!                          wiring.each_position::<_, 2>(|wiring, position| {
-//!                              if wiring.failure().is_some() { return wiring.replay::<i64>(vec![]); }
+//!                              if wiring.failure().is_some() { return wiring.silent::<i64>(); }
 //!                              let member0 = member0[position];
 //!                              crate::scaled(wiring, member0, member1)
 //!                          }) }
@@ -122,7 +122,7 @@ impl Writer<'_> {
                     FixedSource::Configured(_) => self.owned(&input.ty),
                     FixedSource::Captured(_) => {
                         let configured = &map.child.captures.configured;
-                        scalar_type(&input.ty) == Some(STR)
+                        scalar_type(self.lowered.program, &input.ty) == Some(STR)
                             || (configured.contains(&slot) && self.owned(&input.ty))
                     }
                     _ => false,

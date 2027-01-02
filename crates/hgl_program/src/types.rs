@@ -875,7 +875,13 @@ impl Type {
                 kind: NamedKind::Enum | NamedKind::Native,
                 ..
             } => true,
-            Type::Delta(of) => is_settled_own_delta(of),
+            // TYPE-9, TYPE-16: a raw delta can still reduce to another type
+            // (such as a window's scalar or composite payload), which decides
+            // whether an outer `atomic` drops or stays.
+            Type::Delta(of) => match of.formed_delta() {
+                Some(formed) => formed.is_own_atomic(),
+                None => is_settled_own_delta(of),
+            },
             Type::Nullable(inner) => !matches!(**inner, Type::Atomic(_)) && inner.is_own_atomic(),
             _ => false,
         }
@@ -1022,7 +1028,8 @@ fn is_settled_own_delta(of: &Type) -> bool {
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
         // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
         // whose delta is its payload. Keep outer delta and atomic until then.
-        Type::StripNull(_) | Type::RollingWindow { .. } => false,
+        Type::StripNull(_) => false,
+        Type::Delta(inner) => is_settled_own_delta(inner),
         _ => true,
     }
 }

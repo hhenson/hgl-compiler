@@ -9,6 +9,7 @@
 //! in value code       Both<i64, Both<Vec<i64>, ()>>
 //! ```
 
+use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 use super::{Both, Row};
@@ -56,6 +57,7 @@ alike!(
     CivilDateTime,
     Time,
     Duration,
+    CmpResult,
     Member
 );
 
@@ -137,5 +139,23 @@ mod tests {
         let held: Engine = engine(plain.clone());
         assert_eq!(held[0].1.rest.first, Row([1, 2]));
         assert_eq!(ordinary::<Engine, Ordinary>(held), plain);
+    }
+
+    /// TYPE-10: a list of lists, and a comparison's outcome beside a list.
+    #[test]
+    fn nested_lists_and_outcomes_change_their_form() {
+        type Outcome<L> = Both<CmpResult, Both<L, ()>>;
+        let rows: Row<Row<i64, 2>, 2> = engine(vec![vec![1, 2], vec![3, 4]]);
+        assert_eq!(rows, Row([Row([1, 2]), Row([3, 4])]));
+        let of = |list| Both {
+            first: CmpResult::Less,
+            rest: Both {
+                first: list,
+                rest: (),
+            },
+        };
+        let held: Outcome<Row<i64, 2>> = engine(of(vec![1, 2]));
+        assert_eq!(held.rest.first, Row([1, 2]));
+        assert_eq!(ordinary::<_, Outcome<Vec<i64>>>(held), of(vec![1, 2]));
     }
 }

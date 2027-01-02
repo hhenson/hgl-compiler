@@ -685,7 +685,10 @@ fn read_in_application<R>(
         &branches,
         project,
     );
-    projected.forget_faulty_sizes(program, initialized.owner, &map);
+    // The name is for the message alone, which the arm's reader writes.
+    projected.forget_faulty_sizes(program, initialized.owner, |written| {
+        super::sizes::branch_size(program, written, &map, "").is_some()
+    });
     let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
