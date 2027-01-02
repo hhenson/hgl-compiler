@@ -190,11 +190,11 @@ impl Writer<'_> {
             let ty = value.ty.to_string();
             return self.missing_for(value.at, &reasons::MADE_TYPE, Some(&ty));
         };
-        self.looped(of, &element, element.text(), value.at, depth)
+        self.loop_with(of, &element, element.text(), value.at, depth)
     }
 
     /// A loop whose entries have the representation `element` and the Rust type `ty`.
-    fn looped(
+    fn loop_with(
         &mut self,
         of: &Comprehension,
         element: &Repr,
@@ -229,7 +229,7 @@ impl Writer<'_> {
         };
         let expected = Repr::part(&element);
         let ty = element.value();
-        let made = self.looped(of, &expected, ty.clone(), value.at, depth);
+        let made = self.loop_with(of, &expected, ty.clone(), value.at, depth);
         Some(format!(
             "{}::row::<{ty}, {length}>(&{made})",
             composites::PATH

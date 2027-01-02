@@ -352,8 +352,8 @@ pub(crate) fn wire_type(program: &Program, ty: &Type) -> Option<String> {
 /// A list of scalars has a step of its own for that. A tuple or a list of no more than
 /// tuples, lists and scalars keeps the engine's form in the locals of a node.
 pub(crate) fn converts(program: &Program, ty: &Type) -> bool {
-    fn plain(ty: &Type) -> bool {
-        let part = |ty: &Type| scalar_type(program, ty).is_some() || plain(ty);
+    fn plain(program: &Program, ty: &Type) -> bool {
+        let part = |ty: &Type| scalar_type(program, ty).is_some() || plain(program, ty);
         match ty {
             Type::Tuple(positions) => positions.iter().all(part),
             Type::List { element, .. } => part(element),
@@ -364,7 +364,7 @@ pub(crate) fn converts(program: &Program, ty: &Type) -> bool {
         return false;
     };
     let other = || ordinary_type(program, ty).is_some_and(|text| text != shape.value());
-    !shape.is_leaf_list() && !plain(ty) && other()
+    !shape.is_leaf_list() && !plain(program, ty) && other()
 }
 
 /// How the one value of an `atomic` composite lies (TYPE-9).

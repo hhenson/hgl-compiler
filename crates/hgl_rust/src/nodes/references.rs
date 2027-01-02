@@ -94,7 +94,7 @@ impl Writer<'_> {
 
     /// The values that the `ref` result of the type `ty` leads to.
     pub(super) fn reference_result(&mut self, ty: &Type, at: Location) -> String {
-        target(ty).unwrap_or_else(|| {
+        target(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline(at, format_args!("a `ref` result of the type `{ty}`"));
             String::new()
         })
@@ -108,7 +108,7 @@ impl Writer<'_> {
             return followed;
         };
         // `reference_result` says what is not written of it.
-        let Some(result) = target(&result.ty) else {
+        let Some(result) = target(self.lowered.program, &result.ty) else {
             return followed;
         };
         let program = self.lowered.program;
@@ -121,7 +121,7 @@ impl Writer<'_> {
                 // TIME-10. The parameter has the reference itself. `reference_input` says
                 // where its own type is not written.
                 Path::Sample => {
-                    if target(&binding.ty).is_some_and(|ty| ty != result) {
+                    if target(self.lowered.program, &binding.ty).is_some_and(|ty| ty != result) {
                         self.decline(at, OTHER_TYPE);
                     }
                     continue;
@@ -158,7 +158,10 @@ impl Writer<'_> {
                 Path::Element(()) => Err("a designation of a position of a list that grows"),
             };
             let (wires, ty) = match found {
-                Ok((wires, ty)) => (wires, ty.as_ref().and_then(target)),
+                Ok((wires, ty)) => (
+                    wires,
+                    ty.as_ref().and_then(|ty| target(self.lowered.program, ty)),
+                ),
                 Err(what) => {
                     self.decline(at, what);
                     continue;

@@ -25,7 +25,7 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
+use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::selection::{Output, Selection};
 use hgl_lower::wire::{
@@ -47,9 +47,9 @@ use crate::windows::Window;
 const CAPTURED: &str = "::hgl_engine::Captured";
 
 /// Whether `reads` are of a connection of an `error` or a `result`.
-pub(super) fn reads_failure(reads: &[Read]) -> bool {
+pub(super) fn reads_failure(program: &Program, reads: &[Read]) -> bool {
     let first = reads.first();
-    first.is_some_and(|read| failure_type(self.lowered.program, &read.input).is_some())
+    first.is_some_and(|read| failure_type(program, &read.input).is_some())
 }
 
 impl Writer<'_> {
