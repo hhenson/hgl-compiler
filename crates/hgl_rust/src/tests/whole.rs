@@ -27,9 +27,13 @@ fn within(text: &str, name: &str) -> String {
 /// The program `name` of the driver's goldens, of the files `modules`, is written as its
 /// `.inc` says, with each crate as a module. It is no `.rs`, which a formatter would change.
 fn is_kept(name: &str, modules: &[&str]) {
-    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-        .join("../hgl_rust_driver/tests/goldens")
-        .join(name);
+    let goldens = match name {
+        "printed_once" => hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../hgl_rust_driver/tests/goldens/printed_once"),
+        "listed_enums" => hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../hgl_rust_driver/tests/goldens/listed_enums"),
+        _ => unreachable!("a whole-program golden"),
+    };
     let read = |file: &str| {
         let text = std::fs::read_to_string(goldens.join(file)).unwrap();
         text.replace("\r\n", "\n")
