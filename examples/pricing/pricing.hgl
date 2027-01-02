@@ -223,6 +223,24 @@ test an_unknown_reference_is_told_from_a_known_one {
     assert eval has_reference(reference: [null, known, null]) == [false, true, false]
 }
 
+# TYPE-9, TYPE-14: the optional pair is a field of a plain struct connection.
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
+}
+
 # MAP-2, TYPE-14: each child gets the whole pair where it takes a `T?`.
 /** How far a mark is from the previous close, or zero while there is none. */
 const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>

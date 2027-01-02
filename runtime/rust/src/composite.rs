@@ -809,7 +809,8 @@ pub fn all_valid(input: &impl Seen) -> bool {
 }
 
 /// TIME-1, TIME-9. The read of `part`, a nullable part of `parent`. One that is not valid
-/// is null where `all_valid` of the parent admits it, and `None` where nothing does.
+/// is null where `all_valid` of the parent admits it, and `None` where nothing does. This is
+/// for a read that a guard admits: any other takes the value of the part alone.
 pub fn optional<T: Stored + Clone>(
     parent: &impl Seen,
     part: In<'_, Option<T>>,

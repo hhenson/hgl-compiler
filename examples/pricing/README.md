@@ -390,6 +390,29 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+The optional pair can also be a field of a feed's struct. A graph selects
+the field from the struct's connection and gives it to `has_reference`
+([TYPE-9, TYPE-14][types]).
+
+```hgl
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
+}
+```
+
 Each mark of a pair is measured from that opening reference. `map` splits
 the marks and gives the whole pair to each child, whose parameter may also
 be null ([MAP-2][core-mapping], [TYPE-14][types]).

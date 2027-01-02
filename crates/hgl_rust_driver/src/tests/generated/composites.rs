@@ -267,3 +267,120 @@ test indices {
         "target hgl-rust\ntest m::indices\neval 21\ncell 0 5\ncell 1 7\nended\npassed\n"
     );
 }
+
+/// TIME-1, TIME-9, ERR-14, ERR-15, GEN-7: a nullable part that was never written fails its
+/// read at an index or a key known as the node runs, though a sibling has a value, in a generic
+/// node as in a plain one. A null that was published is read, and under `all_valid` of the
+/// parent an unset part is null. So is one in a row read whole, which fails where a part that
+/// is not optional is unset (TIME-1b).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_unset_nullable_part_fails_its_read() {
+    let source = r#"module m
+struct Row<T> {
+    bid: i64
+    note: T
+}
+struct Book<T> { tags: list<T, 2> }
+
+fn plain(xs: list<i64?, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn guarded(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) { return xs[i] == null }
+}
+
+fn null_in_list<T>(xs: list<T, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn null_in_tuple<T>(rows: list<tuple<i64, T>, 2>, i: i64) -> bool {
+    when { return rows[i][1] == null }
+}
+fn null_in_field<T>(rows: list<Row<T>, 2>, i: i64) -> bool {
+    when { return rows[i].note == null }
+}
+fn null_in_entry<T>(book: dict<str, Row<T>>, id: str) -> bool {
+    when { return book[id].note == null }
+}
+fn null_in_tags<T>(book: Book<T>, i: i64) -> bool { when { return book.tags[i] == null } }
+fn taken<T>(xs: list<T, 2>, i: i64) -> T { when { return xs[i] } }
+fn note_of_whole<T>(rows: list<Row<T>, 2>, i: i64) -> T {
+    when {
+        var row = rows[i]
+        return row.note
+    }
+}
+
+fn of_list(xs: list<i64?, 2>, i: i64) -> bool => null_in_list(xs, i)
+fn of_tuple(rows: list<tuple<i64, i64?>, 2>, i: i64) -> bool => null_in_tuple(rows, i)
+fn of_field(rows: list<Row<i64?>, 2>, i: i64) -> bool => null_in_field(rows, i)
+fn of_entry(book: dict<str, Row<i64?>>, id: str) -> bool => null_in_entry(book, id)
+fn of_tags(book: Book<i64?>, i: i64) -> bool => null_in_tags(book, i)
+fn value_of(xs: list<i64?, 2>, i: i64) -> i64? => taken(xs, i)
+fn of_whole(rows: list<Row<i64?>, 2>, i: i64) -> i64? => note_of_whole(rows, i)
+
+test published {
+    assert eval plain([[null, 3]], [0, 1]) == [true, false]
+    assert eval of_list([[null, 3]], [0, 1]) == [true, false]
+    assert eval of_tuple([[(1, null), (2, 3)]], [0, 1]) == [true, false]
+    assert eval value_of([[null, 3]], [1]) == [3]
+}
+test under_a_guard {
+    assert eval guarded([delta<list<i64?, 2>>(updated: {0: 7})], [1, 0]) == [true, false]
+}
+test unset_in_a_plain_node {
+    assert raises("value.unset_read") {
+        eval plain([delta<list<i64?, 2>>(updated: {0: 7})], [1])
+    }
+}
+test unset_in_a_list {
+    assert raises("value.unset_read") {
+        eval of_list([delta<list<i64?, 2>>(updated: {0: 7})], [1])
+    }
+    assert raises("value.unset_read") {
+        eval value_of([delta<list<i64?, 2>>(updated: {0: 7})], [1])
+    }
+}
+test unset_in_a_tuple {
+    assert raises("value.unset_read") {
+        eval of_tuple([
+            delta<list<tuple<i64, i64?>, 2>>(updated: {
+                0: delta<tuple<i64, i64?>>(updated: (1, null)),
+            }),
+        ], [0])
+    }
+}
+test unset_in_a_field {
+    assert raises("value.unset_read") {
+        eval of_field([
+            delta<list<Row<i64?>, 2>>(updated: {0: delta<Row<i64?>>(bid: 1)}),
+        ], [0])
+    }
+}
+test unset_in_a_whole_row {
+    assert eval of_whole([
+        delta<list<Row<i64?>, 2>>(updated: {0: delta<Row<i64?>>(bid: 1)}),
+    ], [0]) == [null]
+    assert raises("value.unset_read") {
+        eval of_whole([
+            delta<list<Row<i64?>, 2>>(updated: {0: delta<Row<i64?>>(note: 7)}),
+        ], [0])
+    }
+}
+test unset_in_an_entry {
+    assert raises("value.unset_read") {
+        eval of_entry([
+            delta<dict<str, Row<i64?>>>(updated: {"a": delta<Row<i64?>>(bid: 1)}),
+        ], ["a"])
+    }
+}
+test unset_in_a_list_of_a_struct {
+    assert raises("value.unset_read") {
+        eval of_tags([
+            delta<Book<i64?>>(tags: delta<list<i64?, 2>>(updated: {0: 7})),
+        ], [1])
+    }
+}
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 9]);
+}

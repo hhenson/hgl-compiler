@@ -118,11 +118,10 @@ hgraph: partial
   Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
   `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
-  and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
-  own or a parent's, is one too: its separate bundle names its parents
-  (`hglrt::parted`, #5343). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
-- Left: Reports self-containing structs (TYPE-6), a plain connection of a struct with a
-  nullable tuple field (#5464), unsupported fields or bases, and
+  and takes a concrete child for it (TIME-9a). A child with a nullable struct or tuple
+  field, its own or a parent's, is one too: its separate bundle names its parents
+  (`hglrt::parted`, #5343, #5464). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
+- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -202,8 +201,11 @@ hgl-rust: partial
   have a field that is an enum, a nullable of a scalar or an enum, a tuple or a fixed
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
-- Left: a field that a node leaves out or to its default, and in a connection an abstract
-  struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
+- A construction in value code can leave a field out: it has its default, lowered in a scope
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). One that
+  takes more than 1024 defaults inside one another is refused.
+- Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
+  in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.
 
 ## TYPE-6
@@ -314,8 +316,10 @@ hgl-rust: partial
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
 - A member converts from and to its number, and to its name, in value code and lifted
   (OPS-6, OPS-7). A lifted function takes a member as a setting.
+- A construction from a number or a name is written in value code, and fails with
+  `enum.no_member` (#5306).
 - Left: a member as a key, and as a `const` argument of a node or a
-  graph; and a construction from a number or a name.
+  graph.
 
 ## TYPE-8
 
@@ -571,7 +575,14 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
+- Writes a struct with a nullable tuple field, `cells: tuple<i64, str>?`, in two forms
+  (TYPE-14, #5464). In a plain connection the field is a null mark beside an endpoint for
+  each of the tuple's positions. An `atomic<S>` is one endpoint of the whole struct, whose
+  value holds the tuple or nothing. Tests: `nullable_structs`, `given.nullable_fields`,
+  `examples.pricing`.
+- Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
+  not write alone, and a nullable of a generic struct applied to an atomic collection,
+  `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value
   argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
@@ -956,7 +967,7 @@ hgraph: partial
 - Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
   gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
-  of a struct with a tuple field other than the request key,
+  of a struct with a tuple field other than the request key, nullable or not,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field) are declined, also where a connection of the
@@ -1229,8 +1240,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The flat byte value helper preserves both the octets and their allocation
-  through `contiguous`. The shared cases test both. Segmented byte storage,
-  constants and `is_contiguous` emission still wait.
+  through `contiguous`. The shared cases test both. `is_contiguous` of an
+  ordinary value is true, as the octets are in one block (#5306). Segmented byte
+  storage and constants still wait.
 
 ## TYPE-25
 
