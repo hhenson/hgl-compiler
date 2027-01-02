@@ -212,7 +212,7 @@ fn to_entry_twice(id: str, quote: Quote) -> dict<str, Quote> {
         if id == "z" { out["y"] = quote }
     }
 }
-fn is_set(id: str, book: dict<str, Quote>) -> bool { when modified(id) { return valid(book) } }
+fn is_set(id: str, book: dict<str, Quote>) -> bool { when modified(id) && valid([]) { return valid(book) } }
 fn set_once(id: str, quote: Quote) -> bool => is_set(id, to_entry(id, quote))
 fn set_twice(id: str, quote: Quote) -> bool => is_set(id, to_entry_twice(id, quote))
 fn to_rows(id: str, x: i64) -> dict<str, list<i64, 2>> {
@@ -232,7 +232,7 @@ fn to_rows_twice(id: str, x: i64) -> dict<str, list<i64, 2>> {
         if x > 0 { out[id] = delta<list<i64, 2>>(updated: {0: x}) }
     }
 }
-fn has_rows(x: i64, rows: dict<str, list<i64, 2>>) -> bool { when modified(x) { return valid(rows) } }
+fn has_rows(x: i64, rows: dict<str, list<i64, 2>>) -> bool { when modified(x) && valid([]) { return valid(rows) } }
 fn rows_once(id: str, x: i64) -> bool => has_rows(x, to_rows(id, x))
 fn rows_twice(id: str, x: i64) -> bool => has_rows(x, to_rows_twice(id, x))
 test nothing_for_an_absent_entry {

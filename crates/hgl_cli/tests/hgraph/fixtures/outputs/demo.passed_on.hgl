@@ -247,8 +247,8 @@ fn to_part_held(id: str, q: Level) -> dict<str, Holder> {
         if id == "z" { out[id].spare = q }
     }
 }
-fn inner_set(id: str, book: dict<str, dict<str, Level>>) -> bool { when modified(id) { return valid(book) } }
-fn part_set(id: str, book: dict<str, Holder>) -> bool { when modified(id) { return valid(book) } }
+fn inner_set(id: str, book: dict<str, dict<str, Level>>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn part_set(id: str, book: dict<str, Holder>) -> bool { when modified(id) && valid([]) { return valid(book) } }
 fn once_inner(id: str, q: Level) -> bool => inner_set(id, to_inner(id, q))
 fn held_inner(id: str, q: Level) -> bool => inner_set(id, to_inner_held(id, q))
 fn once_part(id: str, q: Level) -> bool => part_set(id, to_part(id, q))
