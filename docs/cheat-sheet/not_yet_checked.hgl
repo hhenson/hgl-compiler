@@ -9,12 +9,3 @@ fn whole(book: dict<str, i64>) -> str => format{print_delta: false}("{}", book)
 # `log` is to come with a standard library, which is not written.
 # expect-error(name, "name.unknown")
 const fn decades(value: f64) -> f64 => log{base: 10}(value)
-
-# GEN-8, UNIT-13: the guard compares two struct constants, and the `if` is no `bool` (#5922).
-struct LotSize { size: i64 }
-const ROUND_LOT: LotSize = LotSize(size: 100)
-const ODD_LOT: LotSize = LotSize(size: 7)
-const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
-
-# expect-error(type, "generic.argument_constant")
-const fn chosen_lots() -> i64 => sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)

@@ -1303,7 +1303,11 @@ fn equal_positions(
                         let entry = entries
                             .iter()
                             .find(|entry| {
-                                matches!(entry, V::Tuple(triple) if triple.first() == Some(key))
+                                matches!(
+                                    entry,
+                                    V::Tuple(triple)
+                                        if triple.first().is_some_and(|k| k.same(key) == Some(true))
+                                )
                             })
                             .or_else(|| entries.get(at));
                         match entry {

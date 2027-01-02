@@ -105,10 +105,10 @@ pub(crate) use comparisons::{
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
-use comparisons::{has_comparison_operand, selected_in, settle_in_scope};
+use comparisons::{has_comparison_operand, selected_in, settle_in_scope, told_in};
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument,
+    skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
     closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
@@ -1754,7 +1754,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
         WrittenForm::Call => match constructed_member(at, scope) {
-            Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
+            Err(Fault::NotConstant) => {
+                computed::or_failed(at, scope, computed::call(at, place, scope))
+            }
             read => read,
         },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
@@ -1788,7 +1790,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } => computed::or_failed(at, scope, computed::call(at, scope)),
+            } => computed::or_failed(at, scope, computed::call(at, place, scope)),
             // ERR-9: a slice is not worked out here, and what it reads can fail.
             Term::Apply {
                 head: Head::Identity(CoreName::Slice),
@@ -3836,10 +3838,11 @@ pub(super) fn literal_shape(read: &Typed) -> ConstantValue {
                 .value
                 .entries()
                 .map(|(key, _)| {
-                    let entry = read
-                        .parts
-                        .iter()
-                        .rfind(|part| part.parts.first().is_some_and(|k| k.value == *key));
+                    let entry = read.parts.iter().rfind(|part| {
+                        part.parts
+                            .first()
+                            .is_some_and(|k| k.value.same(key) == Some(true))
+                    });
                     let key_shape = entry
                         .and_then(|entry| entry.parts.first())
                         .map_or(ConstantValue::Bool(false), literal_shape);

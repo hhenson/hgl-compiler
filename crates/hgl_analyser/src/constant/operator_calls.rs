@@ -563,7 +563,11 @@ fn may_hold(
                     let entry = entries
                         .iter()
                         .find(|entry| {
-                            matches!(entry, V::Tuple(triple) if triple.first() == Some(key))
+                            matches!(
+                                entry,
+                                V::Tuple(triple)
+                                    if triple.first().is_some_and(|k| k.same(key) == Some(true))
+                            )
                         })
                         .or_else(|| entries.get(at));
                     let (key_shape, val_shape) = match entry {
