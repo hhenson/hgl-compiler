@@ -372,6 +372,23 @@ mod tests {
         assert_eq!((steps.compiled, steps.linked, steps.linking), (1, 1, true));
     }
 
+    /// #5943: the failed step is looked for in the lines as given back, so in
+    /// the default form also where Ninja printed them in [`FORMAT`].
+    #[test]
+    fn the_failed_step_is_found_in_the_lines_given_back() {
+        let printed = "[hgl 1/2 1] compile a.cpp\na.cpp:1: note: try again\n\
+                       FAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
+                       [hgl 2/2 1] compile b.cpp\nFAILED: [code=1] obj/b.o\n\
+                       g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
+                       ninja: build stopped: subcommand failed.\n";
+        let mut steps = steps(2, 0);
+        let given: Vec<String> = printed.lines().map(|line| steps.line(line)).collect();
+        assert_eq!(
+            super::super::first_failure(&given.join("\n"), DEFAULT),
+            "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
+        );
+    }
+
     /// Ninja prints the last compile's status line as it ends, and the
     /// link's only once it has linked: linking is under way in between.
     #[test]

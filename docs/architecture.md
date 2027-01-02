@@ -343,6 +343,8 @@ an example still runs the case of its document. The manifest records the kind. O
 pull-request checks accept a small pack. The builder does not see author-requested
 names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+A test that only lost lines is edited too. So is one that a macro makes, where
+the change is in the macro's row with its name (#5943).
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
