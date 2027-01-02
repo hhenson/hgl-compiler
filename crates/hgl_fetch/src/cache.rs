@@ -13,6 +13,20 @@ use tempfile::TempDir;
 /// user's cache directory is not the place (a test sets it).
 pub const CACHE: &str = "HGL_LIBRARY_CACHE";
 
+/// The lock file held beside a library's inventory digests while installing a
+/// tree.
+const INSTALL_LOCK: &str = "install.lock";
+
+/// Whether `commit` is a whole lowercase commit id (40 or 64 hexadecimal
+/// digits), as every fetched tree and its inventory file are named
+/// (LIB-7, LIB-11).
+fn is_commit(commit: &str) -> bool {
+    matches!(commit.len(), 40 | 64)
+        && commit
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Whether `path` ends in `/.`, with or without more separators after it.
 fn ends_in_dot(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
@@ -91,14 +105,9 @@ impl Cache {
 
     /// Whether the tree of `name` at `commit` is in place.
     pub fn has(&self, name: &str, commit: &str) -> bool {
-        let path = self.inventory(name).join(commit);
-        // A damaged entry can be a pipe, which would wait for a writer.
-        if !path
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() == blake3::OUT_LEN as u64)
-        {
+        let Some(path) = self.inventory_file(name, commit) else {
             return false;
-        }
+        };
         let Ok(expected) = fs::read(path) else {
             return false;
         };
@@ -106,11 +115,27 @@ impl Cache {
             .is_ok_and(|actual| expected.as_slice() == actual.as_bytes())
     }
 
-    /// Whether the cache has put a tree of `name` at `commit`, also one that
-    /// was damaged since and that [`Cache::has`] gives as missing.
+    /// Whether the cache has put a tree of `name` at `commit`, also one whose
+    /// files were damaged since and that [`Cache::has`] gives as missing.
+    /// Auxiliary entries such as `install.lock`, staged temporary files and
+    /// malformed inventory entries are not counted (LIB-11).
     pub fn placed(&self, name: &str, commit: &str) -> bool {
+        self.inventory_file(name, commit).is_some()
+    }
+
+    /// The inventory digest file of `name` at `commit`, where it is a regular
+    /// file of the digest's size: never a lock, temporary file, link, pipe or
+    /// truncated entry (LIB-11).
+    fn inventory_file(&self, name: &str, commit: &str) -> Option<PathBuf> {
+        Cache::check_name(name).ok()?;
+        if !is_commit(commit) {
+            return None;
+        }
         let path = self.inventory(name).join(commit);
-        path.symlink_metadata().is_ok()
+        // A damaged entry can be a pipe, which would wait for a writer.
+        path.symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == blake3::OUT_LEN as u64)
+            .then_some(path)
     }
 
     /// Keep metadata outside the checkout, even when the release uses every filename.
@@ -121,6 +146,11 @@ impl Cache {
     /// Supply the inventory for a synthetic checkout in a CLI test.
     #[cfg(feature = "test_hooks")]
     pub fn index_fixture(&self, name: &str, commit: &str) {
+        assert!(
+            Cache::check_name(name).is_ok(),
+            "invalid library name: {name}"
+        );
+        assert!(is_commit(commit), "invalid commit id: {commit}");
         let metadata = self.inventory(name);
         fs::create_dir_all(&metadata).unwrap();
         let digest = inventory(&self.tree(name, commit)).unwrap();
@@ -141,6 +171,10 @@ impl Cache {
     /// LIB-11: only publish the inventory of a fresh checkout. Projects
     /// sharing a cache may repair the same entry at the same time.
     pub(crate) fn install(&self, tree: &Path, name: &str, commit: &str) -> io::Result<()> {
+        Cache::check_name(name).map_err(io::Error::other)?;
+        if !is_commit(commit) {
+            return Err(io::Error::other(format!("invalid commit id `{commit}`")));
+        }
         let digest = inventory(tree)?;
         let metadata = self.inventory(name);
         fs::create_dir_all(&metadata)?;
@@ -148,7 +182,7 @@ impl Cache {
             .create(true)
             .truncate(false)
             .write(true)
-            .open(metadata.join("install.lock"))?;
+            .open(metadata.join(INSTALL_LOCK))?;
         guard.lock()?;
         if self.has(name, commit) {
             return Ok(());
@@ -224,15 +258,53 @@ fn inventory(root: &Path) -> io::Result<blake3::Hash> {
     Ok(hash.finalize())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// LIB-11: auxiliary files in `.inventory/NAME` (the install lock,
+    /// temporary files, or malformed entries) are never mistaken for an
+    /// installed commit's inventory.
+    #[test]
+    fn install_lock_and_non_commit_entries_are_not_placed() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(temp.path());
+        let stage = cache.stage("lib").unwrap();
+        let tree = stage.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("a.hgl"), "module lib\n").unwrap();
+        cache.install(&tree, "lib", COMMIT).unwrap();
+
+        let metadata = cache.inventory("lib");
+        assert!(metadata.join(INSTALL_LOCK).is_file());
+        assert!(cache.has("lib", COMMIT));
+        assert!(cache.placed("lib", COMMIT));
+        assert!(!cache.placed("lib", INSTALL_LOCK));
+        assert!(!cache.has("lib", INSTALL_LOCK));
+
+        // Even a digest-sized non-commit file (such as an interrupted staging
+        // file) or a malformed entry at a commit id is not a placed inventory.
+        fs::write(metadata.join(".tmp12345"), [0u8; blake3::OUT_LEN]).unwrap();
+        assert!(!cache.placed("lib", ".tmp12345"));
+        let other = "fedcba9876543210fedcba9876543210fedcba98";
+        fs::write(metadata.join(other), "short").unwrap();
+        assert!(!cache.placed("lib", other));
+
+        // A damaged tree still counts as placed while its digest stands.
+        fs::write(cache.tree("lib", COMMIT).join("a.hgl"), "module changed\n").unwrap();
+        assert!(!cache.has("lib", COMMIT));
+        assert!(cache.placed("lib", COMMIT));
+    }
 
     /// LIB-11: neither a manifest nor a source reached through a directory
     /// link may take its contents from outside the locked commit.
+    #[cfg(unix)]
     #[test]
     fn external_targets_cannot_supply_locked_files() {
+        use std::os::unix::fs::symlink;
+
         let temp = tempfile::tempdir().unwrap();
         let cache = Cache::new(temp.path());
         for link in ["hgl/answer.hgl", "hgl/sub", "hgl.toml"] {
@@ -250,18 +322,21 @@ mod tests {
             };
             symlink(&target, tree.join(link)).unwrap();
             assert!(tree.join(link).exists());
-            assert!(cache.install(&tree, "pricing", "commit").is_err());
+            assert!(cache.install(&tree, "pricing", COMMIT).is_err());
             fs::write(&file, "41").unwrap();
             assert_eq!(fs::read_link(tree.join(link)).unwrap(), target);
-            assert!(!cache.has("pricing", "commit"));
-            assert!(cache.install(&tree, "pricing", "commit").is_err());
+            assert!(!cache.has("pricing", COMMIT));
+            assert!(cache.install(&tree, "pricing", COMMIT).is_err());
         }
     }
 
     /// LIB-11: a relative link within the checkout survives publication.
     /// Its unchanged spelling cannot hide an edit to the file it names.
+    #[cfg(unix)]
     #[test]
     fn internal_link_targets_are_inventoried() {
+        use std::os::unix::fs::symlink;
+
         let temp = tempfile::tempdir().unwrap();
         let cache = Cache::new(temp.path());
         let stage = cache.stage("pricing").unwrap();
@@ -269,32 +344,37 @@ mod tests {
         fs::create_dir_all(tree.join("hgl")).unwrap();
         fs::write(tree.join("source"), "42").unwrap();
         symlink("../source", tree.join("hgl/answer.hgl")).unwrap();
-        cache.install(&tree, "pricing", "commit").unwrap();
-        assert!(cache.has("pricing", "commit"));
-        fs::write(cache.tree("pricing", "commit").join("source"), "41").unwrap();
-        assert!(!cache.has("pricing", "commit"));
+        cache.install(&tree, "pricing", COMMIT).unwrap();
+        assert!(cache.has("pricing", COMMIT));
+        fs::write(cache.tree("pricing", COMMIT).join("source"), "41").unwrap();
+        assert!(!cache.has("pricing", COMMIT));
     }
 
     /// LIB-11: never open a pipe or follow a link for the inventory.
+    #[cfg(unix)]
     #[test]
     fn malformed_inventory_is_a_miss_and_can_be_replaced() {
+        use std::os::unix::fs::symlink;
+
         let temp = tempfile::tempdir().unwrap();
         let cache = Cache::new(temp.path());
         let install = || {
             let stage = cache.stage("pricing").unwrap();
             let tree = stage.path().join("tree");
             fs::create_dir(&tree).unwrap();
-            cache.install(&tree, "pricing", "commit").unwrap();
+            cache.install(&tree, "pricing", COMMIT).unwrap();
         };
         install();
-        let path = cache.inventory("pricing").join("commit");
+        let path = cache.inventory("pricing").join(COMMIT);
         let other = temp.path().join("saved");
         fs::rename(&path, &other).unwrap();
         symlink(&other, &path).unwrap();
-        assert!(!cache.has("pricing", "commit"));
+        assert!(!cache.has("pricing", COMMIT));
+        assert!(!cache.placed("pricing", COMMIT));
         fs::remove_file(&path).unwrap();
         fs::write(&path, "short").unwrap();
-        assert!(!cache.has("pricing", "commit"));
+        assert!(!cache.has("pricing", COMMIT));
+        assert!(!cache.placed("pricing", COMMIT));
         fs::remove_file(&path).unwrap();
         assert!(
             std::process::Command::new("mkfifo")
@@ -303,8 +383,10 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        assert!(!cache.has("pricing", "commit"));
+        assert!(!cache.has("pricing", COMMIT));
+        assert!(!cache.placed("pricing", COMMIT));
         install();
-        assert!(cache.has("pricing", "commit"));
+        assert!(cache.has("pricing", COMMIT));
+        assert!(cache.placed("pricing", COMMIT));
     }
 }
