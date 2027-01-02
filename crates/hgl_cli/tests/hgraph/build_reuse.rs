@@ -3282,7 +3282,14 @@ test calculation {
 "#,
     );
     let record = argument(&root.join("record.txt"));
-    let invoke = |args: &[&str]| success(hgl_in(args, &[], &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"]));
+    let cache = argument(&root.join("native-cache"));
+    let invoke = |args: &[&str]| {
+        success(hgl_in(
+            args,
+            &[("HGL_NATIVE_CACHE", &cache)],
+            &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"],
+        ))
+    };
     let build = |level: &str| -> Value {
         let mut args = vec![
             "build",
@@ -3320,7 +3327,10 @@ test calculation {
         }
         let output = hgl_in(
             &args,
-            &[(super::common::PROGRESS, "json")],
+            &[
+                (super::common::PROGRESS, "json"),
+                ("HGL_NATIVE_CACHE", &cache),
+            ],
             &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"],
         );
         let summary = text(&output.stderr)
@@ -3355,7 +3365,7 @@ test calculation {
             "json",
             "--compile-commands",
         ],
-        &[("HGL_CPP_FLAGS", "-O1")],
+        &[("HGL_CPP_FLAGS", "-O1"), ("HGL_NATIVE_CACHE", &cache)],
         &["HGL_PACKED_CXX"],
     );
     assert_optimisation_commands(

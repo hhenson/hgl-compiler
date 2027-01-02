@@ -37,6 +37,9 @@ pub(crate) struct Package {
 pub(crate) struct Dependency {
     /// The folder of one in this repository. None for one from a registry.
     pub(crate) path: Option<PathBuf>,
+    /// Cargo's kind: none for an ordinary dependency, or `build` or `dev`.
+    #[serde(default)]
+    pub(crate) kind: Option<String>,
 }
 
 /// What Cargo builds of a package.
@@ -134,9 +137,13 @@ mod tests {
                 name: "hgl_one".into(),
                 manifest_path: root.join("crates/one/Cargo.toml"),
                 dependencies: vec![
-                    Dependency { path: None },
+                    Dependency {
+                        path: None,
+                        kind: None,
+                    },
                     Dependency {
                         path: Some(root.join("crates/two")),
+                        kind: None,
                     },
                 ],
                 targets: vec![Target {

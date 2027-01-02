@@ -251,7 +251,8 @@ impl Workspace {
 
     /// The test programs that Cargo builds by the changed file `name`, where
     /// that is the manifest or the build script of a runtime package: those of
-    /// the package and of each one that depends on it.
+    /// the package and of each one that depends on it. Direct development
+    /// consumers need their own tests, but do not put their consumers in the pack.
     fn rebuilt(&self, source: &Path, name: &str) -> Result<BTreeSet<String>> {
         let mut folders = BTreeSet::new();
         if name.starts_with("runtime/") {
@@ -263,11 +264,25 @@ impl Workspace {
                 }
             }
         }
+        let roots = folders.clone();
+        let mut development = BTreeSet::new();
+        for package in &self.packages {
+            let folder = package.folder()?;
+            if package.dependencies.iter().any(|used| {
+                used.kind.as_deref() == Some("dev")
+                    && used.path.as_deref().is_some_and(|dir| roots.contains(dir))
+            }) {
+                development.insert(folder);
+            }
+        }
         let mut known = 0;
         while known < folders.len() {
             known = folders.len();
             for package in &self.packages {
-                let mut uses = package.dependencies.iter();
+                let mut uses = package
+                    .dependencies
+                    .iter()
+                    .filter(|used| used.kind.as_deref() != Some("dev"));
                 if uses.any(|used| {
                     used.path
                         .as_deref()
@@ -279,7 +294,8 @@ impl Workspace {
         }
         let mut programs = BTreeSet::new();
         for package in &self.packages {
-            if folders.contains(package.folder()?) {
+            let folder = package.folder()?;
+            if folders.contains(folder) || development.contains(folder) {
                 for target in package.targets.iter().filter(|target| target.test) {
                     programs.insert(package.program(target)?);
                 }
