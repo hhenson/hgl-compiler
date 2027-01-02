@@ -235,13 +235,10 @@ impl Injectable {
             (Owner::NativeGraph, GlobalState | Unknown) => Verdict::Allowed,
             (Owner::NativeGraph, _) => refused(Refusal::WITHOUT_WHEN),
             (Owner::Adaptor, _) => refused(Refusal::phase(codes::NODE_IN_COMPOSITION, "SVC-10")),
-            (Owner::Source, Out | Scheduler | Alarm) => {
+            // SOURCE-1 lists what a source injects, and no pool is there: none
+            // reads one (TIME-13, condition 4).
+            (Owner::Source, Out | Scheduler | Alarm | BufferPool) => {
                 refused(Refusal::phase(codes::SOURCE_STATEMENT, "SOURCE-1"))
-            }
-            // No source reads a pool, so it injects none. The code is the one
-            // SOURCE-1 gives for the others that a source does not inject.
-            (Owner::Source, BufferPool) => {
-                refused(Refusal::phase(codes::SOURCE_STATEMENT, "TIME-13"))
             }
             (Owner::Node | Owner::Source, _) => Verdict::Allowed,
         };
@@ -300,7 +297,6 @@ mod tests {
         const ADAPTOR: &str = "phase/node.in_composition SVC-10";
         const COMPOSED: &str = "phase/node.in_composition FN-17";
         const SOURCE: &str = "phase/source.statement SOURCE-1";
-        const POOL: &str = "phase/source.statement TIME-13";
         const VALUE: &str = "phase/node.in_value_function FN-9";
         const NATIVE: &str = "phase/native.const_inject NATIVE-3";
         const WHEN: &str = "local:phase/native.inject_without_when NATIVE-3";
@@ -318,7 +314,7 @@ mod tests {
             (Owner::Node, row(OK, OK, POSITION), OK),
             (
                 Owner::Source,
-                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, POOL].map(str::to_string),
+                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, SOURCE].map(str::to_string),
                 OK,
             ),
             (Owner::Graph, row(NODE, OK, POSITION), OK),

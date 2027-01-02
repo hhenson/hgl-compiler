@@ -467,7 +467,7 @@ impl InstanceChain<'_> {
         let paths = self.paths(program, self.from);
         let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
         for report in reports.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
+            if !diagnostics.contains(report) {
                 emit_labeled_instance_report(
                     report.clone(),
                     &paths,
@@ -522,7 +522,7 @@ pub(in crate::values) fn body_already_reported(
     report: &Diagnostic,
 ) -> bool {
     if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
-        return diagnostics.as_slice().contains(report);
+        return diagnostics.contains(report);
     }
     diagnostics.as_slice().iter().any(|existing| {
         existing.rule == report.rule
@@ -1056,9 +1056,7 @@ impl InstanceCallRejections {
     ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
-            if diagnostics.as_slice().contains(report)
-                || unresolved_there(body, diagnostics, report)
-            {
+            if diagnostics.contains(report) || unresolved_there(body, diagnostics, report) {
                 continue;
             }
             // GEN-7i: a bound that settles in a graph names the same
@@ -1466,8 +1464,9 @@ pub(in crate::values) fn argument_fails(
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
             let known = (program, constants);
+            let value = crate::substitution::operand_types_placed(constant.value.clone(), map);
             let unvalued = crate::constant::unvalued_when_given(
-                &constant.value,
+                &value,
                 &given,
                 known,
                 Some(crate::values::part_equalities::compare_constants),

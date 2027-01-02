@@ -311,7 +311,7 @@ fn mixed(x: i64) -> i64 {
         }
         let lowered = hgl_lower::lower(
             &program,
-            super::CALLABLE_LIMITS,
+            hgl_hgraph::CALLABLE_LIMITS,
             hgl_hgraph::RETURNING_PASSES,
             &mut diagnostics,
         );

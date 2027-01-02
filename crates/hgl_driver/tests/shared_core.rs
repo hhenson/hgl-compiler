@@ -31,7 +31,7 @@ const SAMPLE: &[(&str, Option<&str>)] = &[
     ),
     (
         "application app\nstruct Tag {}\nimpl const fn eq_(lhs: Tag, rhs: Tag) -> bool => false\nfn ticks() -> i64 { yield 1s: 1 }\neval ticks()\n",
-        None,
+        Some("application.implementation"),
     ),
     (
         "module m\nstruct Day : Weekdays {}\n",

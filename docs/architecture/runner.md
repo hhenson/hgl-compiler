@@ -185,7 +185,8 @@ where its item is, or changes:
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
 - a store key that the surviving source uses with another type in the same
-  application (TIME-12, UNIT-14): this case is read twice
+  program (TIME-12): this case is read twice. Another application is another
+  program (UNIT-14)
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
@@ -472,6 +473,14 @@ written that would leave a listed case without its record, or without one of
 the lists, once every folder has a record: to rename a case, change the lists
 first.
 
+The judge refuses a link below a folder's root that leads outside the
+workspace, and names the folder and the link. A source there is not part of the
+commit, so a result that rests on it says nothing about the commit. It looks at
+the links of the selected folders before it runs any, and at those of each
+folder again after its run. A link that leads to another place inside the
+workspace is followed, and one that leads to nothing is skipped. Only the judge
+refuses: `hgl test` and `check-core` follow a link wherever it leads.
+
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:
 
@@ -487,9 +496,9 @@ ignores which target the record names. Each of these is a fault:
 
 A case of the sources that the run does not report by its name and place is a
 fault too, as is an exit status that does not fit the results. Status 0 means
-no fault, 1 a fault, and 2 input that cannot be read, such as a pack without a
-list for the target or a record that is cut short, also with
-`--write-expected`.
+no fault, 1 a fault, and 2 input that cannot be read or is refused, such as a
+pack without a list for the target, a link that leads outside the workspace or a
+record that is cut short, also with `--write-expected`.
 
 ### The baseline programs
 
