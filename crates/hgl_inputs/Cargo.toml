@@ -1,0 +1,26 @@
+[package]
+name = "hgl_inputs"
+description = "Source discovery, library trees and progress: what a command reads before it analyses."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# The tests of `hgl_analyser` and `hgl_runner` build this crate: do not add
+# `hgl_lower` or a crate that depends on it (#5591).
+# `hgl_source_checks/src/tests/analyser_layers/test_crates.rs` holds this.
+[dependencies]
+hgl_analyser.workspace = true
+hgl_diagnostics.workspace = true
+hgl_parser.workspace = true
+hgl_runner.workspace = true
+hgl_source.workspace = true
+hgl_stamp_and_path.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

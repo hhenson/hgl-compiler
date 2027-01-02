@@ -68,7 +68,7 @@ hgl_lower::refusal_catalogue! {
     MADE_TYPE = "a value of the type `{}`", Some("EXPR-8"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     MISSING_INSTANCE = "a missing value function instance", Some("GEN-2"), None;
-    NESTED_DEFAULTS = "a construction that takes more than 1024 defaults inside one another", Some("TYPE-5"), None;
+    NESTED_DEFAULTS = "a construction that takes more than 1024 defaults in one outermost field default", Some("TYPE-5"), None;
     NULLABLE_PAYLOAD = "a nullable with an unsupported payload type", Some("TYPE-14"), None;
     NULL_ARGUMENT = "an omitted nullable argument supplied as `null`", Some("UNIT-8"), None;
     NULL_VALUE = "a `null` value", Some("TYPE-14"), None;

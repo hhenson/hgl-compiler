@@ -1,6 +1,7 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
 # (file.builder.recipe.v1). It builds, checks the source, lists the compiled tests and packs.
-# Only `hgl-rust-cargo` and `kept-engine` run test bodies here because those tests need Cargo.
+# Only `hgl-rust-cargo`, `pr-rust-cases` and `kept-engine` run test bodies here because those
+# tests need Cargo.
 # tests.toml runs the packed tests on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
@@ -320,8 +321,8 @@ needs = ["step:test-programs", "tool:cargo", "tool:tar"]
 [[step]]
 name = "hgl-rust-cargo"
 compile = "check"
-# Not for a single change or a landing group: this step and the runtime steps run on main
-# after it (owner, 31 December 2026).
+# Not for a landing group: this step and the runtime steps run on main after it (owner,
+# 31 December 2026). A single change of the Rust target has `pr-rust-cases`.
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
@@ -349,11 +350,12 @@ paths = [
     "crates/hgl_program/src/body/build/**",
     "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
     "crates/hgl_rust/src/nodes/**",
-    "crates/hgl_diagnostics/src/**", "crates/hgl_fetch/src/**", "crates/hgl_lexer/src/**",
-    "crates/hgl_manifest/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_diagnostics/src/**", "crates/hgl_fetch/src/**", "crates/hgl_inputs/src/**",
+    "crates/hgl_lexer/src/**", "crates/hgl_manifest/src/**", "crates/hgl_parser/src/**",
     "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_stamp_and_path/src/**",
     "crates/hgl_test_paths/src/**", "crates/hgl_value_rules/src/**",
     # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
+    # After an edit run generate-pr-steps: `pr-rust-cases` takes the fixtures too.
     "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
     "runtime/rust/tests/common/**",
     "runtime/rust/tests/baseline/activity.hgl", "runtime/rust/tests/baseline/given.hgl",
@@ -393,6 +395,135 @@ memcap_gb = 6
 time = "40m"
 parser = "cargo"
 needs = ["step:test-programs", "step:kept-engine", "tool:cargo", "tool:tar"]
+
+# The same tests for a single change of the Rust target, before it lands (#5510), with the
+# limits of `hgl-rust-cargo`. A test in list_checks/step_inputs.rs compares the two. All of
+# them took 9 min 17 s on a Mac with a cold slot, so a change runs the cases that it can reach.
+# scripts/rust-cases-of-change says which, and the log names each one that is left out: main
+# still runs them. Without a base every case runs, and so it does on a branch without the script.
+# The step builds the test program itself: the pack of a pull request has only the programs that
+# the change selects, and a change of the engine does not select the driver's (#4900).
+# The crates and the runtime are named by what they have, not as `runtime/rust/**`: a path that
+# no filter knows starts every step on main too, and a new build script or engine test has to
+# stay one. The engine tests that `inert` names reach no case, so they do not start this step.
+# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
+# `pull-request`.
+[[step]]
+name = "pr-rust-cases"
+compile = "check"
+on = ["workflow-dispatch"]
+paths = [
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+    "crates/hgl_rust_driver/**",
+    "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
+    "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+    "crates/hgl_lower/tests/**",
+    # Generated fixture paths from hgl-rust-cargo by hgl_build_tool generate-pr-steps.
+    "runtime/hgraph/tests/*_cases.inc",
+    "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/temporal/demo.tolerance_order.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl",
+    "docs/cheat-sheet/unmatched_switch.hgl",
+    "examples/audit-records/audit_fields.hgl",
+    "examples/order-validation/desk_cap.hgl",
+    "examples/positions/README.md",
+    "examples/pricing/opening_scale.hgl",
+    "examples/pricing/pricing.hgl",
+    # End of generated fixture paths.
+]
+env = { CARGO_PROFILE_DEV_STRIP = "none", HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+    echo "A landing group runs no cases: the build of each member ran them."
+    exit 0
+fi
+cases=
+if [ -f scripts/rust-cases-of-change ]; then cases=$(sh scripts/rust-cases-of-change); fi
+if [ "$cases" = none ]; then exit 0; fi
+jobs=${CARGO_BUILD_JOBS:-1}
+cargo fetch --locked
+set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
+cargo test "$@" --no-run
+# A test program that selects no test passes. Here that is a failure (#5285).
+tests="$HGL_AI_BUILD_DIR/rust-tests"
+cargo test "$@" -- --ignored --list > "$tests"
+grep -q ': test$' "$tests" || { echo "pr-rust-cases: the program lists no ignored test" >&2; exit 1; }
+# A filter that fits no test passes too, as where a module lost its last ignored test.
+for case in $cases; do
+    if ! grep -q "^$case.*: test$" "$tests"; then
+        echo "Every case runs: no ignored test is in $case"
+        cases=
+        break
+    fi
+done
+if [ -n "$cases" ]; then
+    echo "$cases" > "$HGL_AI_BUILD_DIR/rust-cases"
+    echo "Left out, as the change does not reach them:"
+    grep ': test$' "$tests" | grep -vFf "$HGL_AI_BUILD_DIR/rust-cases" || true
+fi
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored $cases
+'''
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 6
+time = "40m"
+parser = "cargo"
+needs = ["tool:cargo", "tool:git"]
+
+# --- The C++ before and after a change ---
+# Information for the author and the reviewer, never a failure (#5510): the script exits 0
+# whatever it finds, and stops itself after 20 minutes. It builds `hgl` of the base and of the
+# change. A branch from before #5510 has no such script: remove the `if` for it once none is open.
+# During the pause of 2 January 2027 (#6018) it runs on a manual start only; afterwards on
+# `pull-request`.
+[[step]]
+name = "pr-compare-emit"
+compile = "check"
+on = ["workflow-dispatch"]
+paths = [
+    "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**", "crates/hgl_lower/tests/**",
+    "crates/hgl_hgraph/Cargo.toml", "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/ci/**",
+    "crates/hgl_hgraph/src/**", "crates/hgl_hgraph/tests/**",
+    "scripts/compare-emit.sh", "scripts/compare-emit-with-base.sh",
+]
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+    echo "A landing group compares no C++: the build of each member did."
+    exit 0
+fi
+if [ ! -f scripts/compare-emit-with-base.sh ]; then
+    echo "pr-compare-emit: not compared: the branch is from before #5510"
+    exit 0
+fi
+bash scripts/compare-emit-with-base.sh
+'''
+cargo_group = "pr-compare-emit"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 6144
+memcap_gb = 12
+time = "25m"
+parser = "lines"
+needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,

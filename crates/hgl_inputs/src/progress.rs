@@ -181,9 +181,9 @@ pub fn install(sink: Box<dyn Sink>) {
     }
 }
 
-/// What [`crate::notice`] writes before its line, with no lock taken: empty
+/// What `hgl_driver::notice` writes before its line, with no lock taken: empty
 /// where no sink is installed, or the sink draws nothing in place.
-pub(crate) fn line_start() -> &'static str {
+pub fn line_start() -> &'static str {
     LINE_START.get().copied().unwrap_or_default()
 }
 

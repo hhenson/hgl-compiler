@@ -364,17 +364,11 @@ fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> b
 /// for as long as the comparison borrows the constants.
 type Pairs = RefCell<HashMap<(*const ConstantValue, *const ConstantValue), bool>>;
 
-/// Whether comparing this form can ask about values inside it.
+/// Whether comparing this form can repeat work from both sides of a collection.
 fn worth_keeping(value: &ConstantValue) -> bool {
     matches!(
         value,
-        ConstantValue::Type(_)
-            | ConstantValue::Struct(..)
-            | ConstantValue::List(_)
-            | ConstantValue::Tuple(_)
-            | ConstantValue::Set(..)
-            | ConstantValue::Dict(..)
-            | ConstantValue::Boxed(..)
+        ConstantValue::Set(..) | ConstantValue::Dict(..) | ConstantValue::Type(_)
     )
 }
 
@@ -383,9 +377,10 @@ fn worth_keeping(value: &ConstantValue) -> bool {
 /// out (GEN-17) opens the place where it stands and no other.
 ///
 /// The members of two collections are asked of from both sides, so what is said
-/// of two values is kept in `pairs`: each level of nested ones would double the
-/// work. A scalar pair is judged again instead: its answer is immediate and a
-/// large set of distinct scalars would otherwise retain every failed pairing.
+/// of two unordered collections or types is kept in `pairs`: each level of
+/// nested ones would double the work. Scalars and entry tuples are judged again
+/// instead, so a large set or dictionary of distinct scalars retains no failed
+/// pairings.
 fn values_may_meet(
     left: &ConstantValue,
     right: &ConstantValue,
@@ -1530,7 +1525,8 @@ mod tests {
         }
     }
 
-    /// EXPR-9: a failed search among scalar set members retains no pair answers.
+    /// EXPR-9: a failed search among scalar set members or dictionary entries
+    /// retains no pair answers.
     #[test]
     fn a_search_of_distinct_scalars_keeps_no_pairs() {
         let members = |last| {
@@ -1539,6 +1535,19 @@ mod tests {
             ConstantValue::Set(values, Vec::new())
         };
         let (left, right) = (members(-1), members(-2));
+        let pairs = Pairs::default();
+        assert!(!values_may_meet(&left, &right, &Facts::default(), &pairs));
+        assert!(pairs.borrow().is_empty());
+
+        let entries = |last| {
+            let mut values: Vec<_> = (0..1_000)
+                .map(|i| ConstantValue::Tuple(vec![ConstantValue::Int(i), ConstantValue::Int(i)]))
+                .collect();
+            *values.last_mut().unwrap() =
+                ConstantValue::Tuple(vec![ConstantValue::Int(last), ConstantValue::Int(last)]);
+            ConstantValue::Dict(values, Vec::new())
+        };
+        let (left, right) = (entries(-1), entries(-2));
         let pairs = Pairs::default();
         assert!(!values_may_meet(&left, &right, &Facts::default(), &pairs));
         assert!(pairs.borrow().is_empty());

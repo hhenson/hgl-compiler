@@ -2213,24 +2213,19 @@ fn judge_witness<'t>(
     let mut mark = Some(mark);
     for said in &writings {
         let repeated = told.probes == 1 && said.iter().all(Option::is_none) && probed.is_some();
-        let (selected, unknown) = if repeated {
+        let (selected, unknown, clean) = if repeated {
             let probe = probed.take().expect("the preliminary admission is present");
             // Still roll back the outer mark around `argument_output_requested`.
             let outer_clean = mark.take().is_none_or(|mark| typer.take_back(mark, false));
-            if !probe.clean || !outer_clean {
-                return CachedOutcome::Unknown;
-            }
-            (probe.selected, probe.unknown)
+            (probe.selected, probe.unknown, probe.clean && outer_clean)
         } else {
             let wanted = trial_request(said, place, among.clone());
             let mark = mark.take().unwrap_or_else(|| typer.mark());
-            let admitted = admit_for_tie(typer, operator, candidates, given, &wanted);
-            if !typer.take_back(mark, false) {
-                return CachedOutcome::Unknown;
-            }
-            admitted
+            let (selected, unknown) = admit_for_tie(typer, operator, candidates, given, &wanted);
+            let clean = typer.take_back(mark, false);
+            (selected, unknown, clean)
         };
-        let outcome = if unknown {
+        let outcome = if !clean || unknown {
             CachedOutcome::Unknown
         } else {
             surviving(typer, operator, public, witness, (given, said), selected)
@@ -3219,6 +3214,8 @@ fn extract_relation_domains(
                 ctx.constant_value(left, None),
                 ctx.constant_value(right, None),
             )
+            // OPS-12: the call matcher asks the candidate that decides these.
+            && !crate::constant::compares_in_scope(ctx.typer.env.program, &left_val.value)
             && let Some(same) = left_val.value.equals(&right_val.value)
             && same != eq
         {

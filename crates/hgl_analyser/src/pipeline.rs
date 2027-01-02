@@ -718,7 +718,7 @@ pub(crate) fn check_values_with_limits(source: &str, limits: crate::limits::Limi
 /// Use the ordinary signature passes and search every eligible pair.
 #[test]
 fn embedded_core_has_no_ties() {
-    use hgl_driver::source::CoreBase;
+    use hgl_inputs::source::CoreBase;
 
     let mut sources = hgl_source::SourceMap::new();
     let files = CoreBase::shared().unwrap().attach(&mut sources);
@@ -739,7 +739,7 @@ fn embedded_core_has_no_ties() {
 /// in the public requirements of schedule or convert.
 #[test]
 fn unrelated_enum_preserves_core_set_bounds() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let text = b"module m\nenum Side { buy, sell }\n";
     let inputs = ProgramSources {
@@ -762,7 +762,7 @@ fn unrelated_enum_preserves_core_set_bounds() {
 /// alone would also pass if every check took the fallback.
 #[test]
 fn resolved_core_requires_all_unchanged_inputs() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![("m.hgl".into(), b"module m\nfn one() -> i64 => 1\n".to_vec())],
@@ -824,7 +824,7 @@ fn three_source_tie_fixture(
     first: (&str, Vec<u8>),
     second: (&str, Vec<u8>),
 ) -> (ResolvedCore, Arc<body::BodyStore>) {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![
@@ -955,7 +955,7 @@ fn core_ties_follow_witnesses_and_requirements() {
 /// `ordinary_inputs`, so committing the chosen role queues `Quote` once.
 #[test]
 fn paired_instantiate_queues_ordinary_input_once() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+    use hgl_inputs::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
     let inputs = ProgramSources {
         files: vec![

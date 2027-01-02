@@ -392,7 +392,7 @@ impl Writer<'_> {
                 joined: Some(format!("let temp0 = wiring.parts(temp0);\n    {made}")),
             };
         }
-        if nullable_keyed(ty).is_some() {
+        if nullable_keyed(self.lowered.program, ty).is_some() {
             self.decline(
                 at,
                 format_args!("the type `{ty}` of the result of a source"),
@@ -423,7 +423,7 @@ impl Writer<'_> {
                 value: window.element,
             };
         }
-        let publishes = if let Some(keyed) = Keyed::of(ty) {
+        let publishes = if let Some(keyed) = Keyed::of(self.lowered.program, ty) {
             Publishes::Keyed(keyed)
         } else if let Some(entries) = self.entries(ty) {
             // TYPE-11. Only a written node gives arrivals to the windows in a part.
