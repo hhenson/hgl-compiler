@@ -508,14 +508,18 @@ fn only_its_own_is_formatted(directory: &Path, others: &[&str]) {
     }
 }
 
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 /// LIB-11: a `path` may lead into the cache, from the project or from a library
-/// of it. A fetched tree's manifest is not read, so a wrong one stops nothing,
-/// whether it was fetched so or damaged since.
+/// of it. A fetched tree's root manifest is not read, so a wrong one stops
+/// nothing, whether it was fetched so or damaged since.
 #[test]
 fn with_no_path_a_path_library_in_the_cache_is_not_read() {
+    let tree = format!("cache/lib/{COMMIT}");
+    let through = format!("../{tree}");
     for (name, dependency, near) in [
-        ("cache_direct", "cache/lib/commit", "."),
-        ("cache_through", "near", "../cache/lib/commit"),
+        ("cache_direct", tree.as_str(), "."),
+        ("cache_through", "near", through.as_str()),
     ] {
         let directory = scratch(name);
         let manifest =
@@ -523,27 +527,77 @@ fn with_no_path_a_path_library_in_the_cache_is_not_read() {
         write(&directory, "hgl.toml", &manifest);
         let manifest = format!("source = ['.']\n[dependencies]\nfar = {{ path = '{near}' }}\n");
         write(&directory, "near/hgl.toml", &manifest);
-        write(&directory, "cache/lib/commit/hgl.toml", "source = 1\n");
-        let fetched = write(&directory, "cache/lib/commit/a.hgl", UGLY);
+        write(&directory, &format!("{tree}/hgl.toml"), "source = 1\n");
+        let fetched = write(&directory, &format!("{tree}/a.hgl"), UGLY);
         let cache = hgl_fetch::Cache::new(directory.join("cache"));
-        cache.index_fixture("lib", "commit");
+        cache.index_fixture("lib", COMMIT);
         only_its_own_is_formatted(&directory, &[&fetched]);
 
-        write(&directory, "cache/lib/commit/hgl.toml", "source = 2\n");
-        assert!(!cache.has("lib", "commit"), "{name}: it is damaged");
+        write(&directory, &format!("{tree}/hgl.toml"), "source = 2\n");
+        assert!(!cache.has("lib", COMMIT), "{name}: it is damaged");
         only_its_own_is_formatted(&directory, &[&fetched]);
     }
 }
 
-/// LIB-7: a library that was not fetched may name another by its directory,
-/// also where it lies below the cache. That other one is not visited.
+/// LIB-7, LIB-11: only the root `NAME/COMMIT` of a fetched checkout is
+/// restricted to no local dependencies. A nested directory inside a valid
+/// checkout used by `path` can name local dependencies, which stay untouched.
+#[test]
+fn with_no_path_a_nested_path_library_in_a_fetched_checkout_is_read() {
+    let directory = scratch("cache_nested_path");
+    let checkout = format!("cache/bundle/{COMMIT}");
+    let inner = format!("{checkout}/inner");
+    write(
+        &directory,
+        "hgl.toml",
+        &format!("source = ['.']\n[dependencies]\ninner = {{ path = '{inner}' }}\n"),
+    );
+    write(
+        &directory,
+        &format!("{checkout}/hgl.toml"),
+        "source = ['hgl']\n[library]\nname = 'bundle'\n",
+    );
+    write(
+        &directory,
+        &format!("{inner}/hgl.toml"),
+        "source = ['.']\n[library]\nname = 'inner'\n\
+         [dependencies]\nsibling = { path = '../../../../sibling' }\n",
+    );
+    let nested = write(&directory, &format!("{inner}/a.hgl"), UGLY);
+    let cache = hgl_fetch::Cache::new(directory.join("cache"));
+    cache.index_fixture("bundle", COMMIT);
+    assert!(cache.has("bundle", COMMIT));
+
+    write(&directory, "sibling/hgl.toml", "source = ['.']\n");
+    let sibling = write(&directory, "sibling/b.hgl", UGLY);
+    only_its_own_is_formatted(&directory, &[&nested, &sibling]);
+}
+
+/// LIB-7, LIB-11: a library that was not fetched may name another by its
+/// directory, also where it lies below the cache (including where an
+/// `install.lock` of that library name sits in `.inventory`). That other one
+/// is not visited.
 #[test]
 fn with_no_path_an_ordinary_library_below_the_cache_is_read() {
-    for (name, local, sibling) in [
-        ("cache_local", "cache/local", "../../sibling"),
-        ("cache_local_deep", "cache/local/deep", "../../../sibling"),
+    for (name, local, sibling, lock) in [
+        ("cache_local", "cache/local", "../../sibling", None),
+        (
+            "cache_local_deep",
+            "cache/local/deep",
+            "../../../sibling",
+            None,
+        ),
+        (
+            "cache_install_lock",
+            "cache/lib/install.lock",
+            "../../../sibling",
+            Some("cache/.inventory/lib/install.lock"),
+        ),
     ] {
         let directory = scratch(name);
+        if let Some(lock) = lock {
+            write(&directory, lock, "");
+        }
         let manifest = format!("source = ['.']\n[dependencies]\nlocal = {{ path = '{local}' }}\n");
         write(&directory, "hgl.toml", &manifest);
         let manifest =
