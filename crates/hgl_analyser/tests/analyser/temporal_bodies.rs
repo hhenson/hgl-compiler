@@ -1002,7 +1002,7 @@ fn a_temporal_body_rejects_what_a_value_function_does() {
             "m.hgl:23:35 name/argument.duplicate EXPR-10",
             "m.hgl:24:23 name/argument.unknown EXPR-10",
             "m.hgl:25:24 operator/operator.no_candidate OPS-2",
-            "m.hgl:26:25 operator/operator.no_candidate OPS-1",
+            "m.hgl:26:24 operator/operator.no_candidate OPS-1",
         ]
     );
 }
