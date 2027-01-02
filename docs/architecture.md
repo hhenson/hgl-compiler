@@ -364,12 +364,9 @@ default, and the step counts those left out. With 0 none is looked for, so none
 is counted. A test passes only with a result under its name (#5874). The step
 fails without a base, where a program's tests were not listed in time, and where
 a planned test has no result at its limit of seven minutes (#5877).
-After the temporary pause, restore `train` on the full producer, list checks
-and kept runtime, set `OCCASION` in `crates/hgl_build_tool/src/pr_steps.rs`
-and the `on` of `runtime-changed-test`, `pr-rust-cases` and `pr-compare-emit`
-back to `pull-request`, and do the same in `list_checks.rs`. Also remove `on`
-from `source-checks` and add `needs = ["step:source-checks"]` back to `clippy`
-in `recipe.toml`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+Landing groups only compile for now: `train` is off the full producer, the list
+checks and the kept runtime. After that pause, restore it there.
+Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
 source steps or the engine's tests in `inert`. This copies the limits, filters
 and commands from the full steps and changes the trigger, archive, flags and
