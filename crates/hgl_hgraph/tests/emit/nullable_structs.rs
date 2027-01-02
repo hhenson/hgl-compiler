@@ -85,6 +85,75 @@ fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
     }
 }
 
+/// TYPE-9, TYPE-14 (#5464): a struct with a nullable tuple field is a plain
+/// connection, with an abstract parent and without one: the field is the
+/// tuple's form beside a null mark, and the struct's nominal bundle holds the
+/// optional of the tuple's value.
+#[test]
+fn a_struct_with_a_nullable_tuple_field_is_a_connection() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { name: str }\n",
+            "struct Row : Shape { cells: tuple<i64, str>? }\n",
+            "struct Loose { cells: tuple<i64, str>? }\n",
+            "fn on(s: Shape) -> str { when valid(s.name) { return s.name } }\n",
+            "fn row_on(x: Row) -> str => on(x)\n",
+            "fn loose(x: Loose) -> i64 { when { return 1 } }\n",
+            "fn held(x: atomic<Loose>) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .filter(|file| file.path.starts_with("modules/"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let of = "::hgl::m_hgl::m_::";
+    let field = "::hgraph::Field<\"cells\", ::hglrt::null_or<::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Str>>>>>";
+    for expected in [
+        format!(
+            "::hglrt::parted<{of}Row_hgl, ::hgraph::BundleParents<::hgraph::NominalTSB<{of}Shape_hgl, "
+        ),
+        format!("::hglrt::parted<{of}Loose_hgl, ::hgraph::BundleParents<>, {field}>"),
+        "::hgraph::Field<\"cells\", ::hgraph::Optional<::hglrt::tuple_value<::hgraph::Int, ::hgraph::Str>>>".to_string(),
+    ] {
+        assert!(written.contains(&expected), "{expected}\n{written}");
+    }
+}
+
+/// TYPE-9, TYPE-14 (#5464): what a nullable tuple declines alone it declines as
+/// a field, and so does one with a part that has a held form of its own. A
+/// nullable of a struct with such a field has no form yet.
+#[test]
+fn an_unwritten_nullable_tuple_field_is_reported() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Order { q: i64 }\n",
+            "struct Box<T> { value: T }\n",
+            "struct Row { cells: tuple<i64, str>? }\n",
+            "struct Listed { cells: tuple<list<i64>, str>? }\n",
+            "struct Boxed { cells: tuple<i64, Box<atomic<Order>>>? }\n",
+            "fn row(x: Row?) -> i64 { when { return 1 } }\n",
+            "fn listed(x: Listed) -> i64 { when { return 1 } }\n",
+            "fn boxed(x: Boxed) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    for ty in ["Row?", "Listed", "Boxed"] {
+        let reason = format!("a temporal value of `{ty}` yet");
+        assert!(
+            emitted.reported.iter().any(|line| line.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// TYPE-9, TYPE-14 (#1604): a list of a nullable struct or tuple is a list of its
 /// `null_or` form. A field of a position is selected in a graph with no node, and
 /// a null test in a hook asks the position's mark.

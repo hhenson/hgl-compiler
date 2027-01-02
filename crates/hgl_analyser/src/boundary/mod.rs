@@ -876,6 +876,7 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
 /// `}` before `[at]` ends one in `{ stop(); } [at]`, and none in `let p = { ps }[at]`.
 /// A macro's arguments are tokens to `syn`, so an `insert` there counts as a read.
 fn discarded_inserts(text: &str) -> Vec<(usize, usize)> {
+    use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
 
     struct Inserts(Vec<(usize, usize)>);
@@ -883,7 +884,7 @@ fn discarded_inserts(text: &str) -> Vec<(usize, usize)> {
     impl<'ast> Visit<'ast> for Inserts {
         fn visit_stmt(&mut self, statement: &'ast syn::Stmt) {
             if let syn::Stmt::Expr(syn::Expr::MethodCall(call), Some(_)) = statement
-                && call.method == "insert"
+                && call.method.unraw() == "insert"
                 && let syn::Expr::Field(field) = &*call.receiver
                 && let syn::Member::Named(name) = &field.member
             {
@@ -1907,6 +1908,7 @@ mod tests {
                 "let old = { programs }[at].TABLE.insert((0, 0), Vec::new());",
                 "let old = { part }(p).TABLE.insert((0, 0), Vec::new());",
                 "let old = if on { a } else { b }[at].TABLE.insert((0, 0), Vec::new());",
+                "let old = p.TABLE.r#insert((0, 0), Vec::new());",
             ] {
                 let text = read.replace("TABLE", table);
                 assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
@@ -1919,6 +1921,8 @@ mod tests {
                 "p.part(0)[at].TABLE.insert((0, 0), Vec::new());",
                 "if on { stop(); } [p][0].TABLE.insert((0, 0), Vec::new());",
                 "let k = (0, 0);\n    p\n        .TABLE\n        .insert(k, made(k));",
+                "p.TABLE.r#insert((0, 0), Vec::new());",
+                "p.r#TABLE.r#insert((0, 0), Vec::new());",
             ] {
                 let write = write.replace("TABLE", table);
                 assert!(reported_in(apart, &write).is_empty(), "{write}");
