@@ -601,6 +601,35 @@ fn f(x: i64, s: str) -> {result} {{
     }
 }
 
+/// EXPR-3, TIME-7d (#5881): an entry of a dictionary takes a value of its own type.
+/// `return` and `out =` alone take a delta of a struct.
+#[test]
+fn an_entry_of_out_that_is_a_struct_takes_a_whole_value() {
+    let reported = |write: &str| {
+        let source = format!(
+            "module m
+struct Quote {{ bid: i64
+    ask: i64 }}
+fn f(x: i64) -> dict<str, Quote> {{
+    inject out
+    when {{ {write} }}
+}}
+"
+        );
+        check(&[("m.hgl", &source)]).summary()
+    };
+    for delta in ["delta<Quote>()", "delta<Quote>(bid: x)"] {
+        let found = reported(&format!("out[\"a\"] = {delta}"));
+        assert!(
+            matches!(&found[..], [only] if only.contains("type/type.mismatch")),
+            "{delta}: {found:?}"
+        );
+        let whole = format!("out = delta<dict<str, Quote>>(updated: {{\"a\": {delta}}})");
+        assert_eq!(reported(&whole), [""; 0], "{whole}");
+    }
+    assert_eq!(reported("out[\"a\"] = Quote(bid: x, ask: x)"), [""; 0]);
+}
+
 /// EXPR-5, ERR-12, ERR-15 (#2223): a singleton bound still reads the forms
 /// of the written type parameter and admits the concrete type it names.
 #[test]

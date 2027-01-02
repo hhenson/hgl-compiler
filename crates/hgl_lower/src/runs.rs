@@ -539,8 +539,48 @@ pub enum Other {
     Value(&'static str),
 }
 
+/// A comparison of two traces that is a value, and no assertion of its own (TST-4): bound by
+/// a `let`, or a part of a condition. [`TestStatement::Compare`] has the same parts.
+#[derive(Debug, Clone)]
+pub struct Compared {
+    /// The trace evaluated first.
+    pub left: Side,
+    /// The options, as [`TestStatement::Compare`] has them (EXPR-13).
+    pub within: Vec<(Tolerance, Value)>,
+    /// The trace evaluated second.
+    pub right: Side,
+    /// True for `!=`.
+    pub negated: bool,
+}
+
+impl Compared {
+    /// What `value` compares, where it is such a comparison and each side is a trace that
+    /// [`Side::of`] has.
+    pub(crate) fn of(value: &Expr, values: &Values) -> Option<Self> {
+        let ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            negated,
+        } = &value.kind
+        else {
+            return None;
+        };
+        let (left, right) = (Side::of(left)?, Side::of(right)?);
+        let within = within.iter().filter_map(|entry| {
+            Some((Tolerance::named(&entry.field)?, values.value(&entry.value)))
+        });
+        Some(Self {
+            left,
+            within: within.collect(),
+            right,
+            negated: *negated,
+        })
+    }
+}
+
 /// One side of a trace comparison or the value of a trace binding (TST-4, TST-16).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Side {
     /// A recording, by its place in [`Runs::eval`].
     Eval(Location),
@@ -619,22 +659,19 @@ impl TestStatement {
                 value: Side::of(value),
             },
             Stmt::Assert { condition, .. }
-                if let ExprKind::TraceCompare {
+                if let Some(compared) = Compared::of(condition, values) =>
+            {
+                let Compared {
                     left,
                     within,
                     right,
                     negated,
-                } = &condition.kind
-                    && let (Some(left), Some(right)) = (Side::of(left), Side::of(right)) =>
-            {
-                let within = within.iter().filter_map(|entry| {
-                    Some((Tolerance::named(&entry.field)?, values.value(&entry.value)))
-                });
+                } = compared;
                 Self::Compare {
                     left,
-                    within: within.collect(),
+                    within,
                     right,
-                    negated: *negated,
+                    negated,
                 }
             }
             Stmt::Assert { condition, .. } => Self::Assert {

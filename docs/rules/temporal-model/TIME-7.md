@@ -2,6 +2,7 @@
 
 analyser: partial
 
+- An entry, a field or a position of `out` that is a struct or a tuple takes a value of its type and no written delta, which `return` and `out =` take (EXPR-3, TIME-7d, #5881).
 - A direct fixed-list pack entry returned to its matching result uses the entry's delta admission, with the instance supplying the entry type (FN-19, TIME-1, #5176).
 - A direct `return q` or `out.quote = q` passes a non-`ref` composite input or window on to a matching place, including a nullable one. A window passes on to a window of the same type and bounds, and reads no list (TYPE-11, #5233). Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
 - The shared rejection list excludes only `quote_without_admission` for hgl_core#726. Pinned Core expects a whole read for this direct return.
@@ -79,6 +80,10 @@ hgraph: partial
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
   An entry's delta that sets no part, as `delta<Quote>()`, adds no absent key in a dictionary's delta, and makes an
   unset dictionary valid and empty (TIME-7g, #4380). Tests: `structs_nullable_tests.cpp`.
+  An input passed on to an entry or a part of one, `out[key] = quote`, writes nothing where its delta gives an
+  absent entry no value: no key is added and an unset dictionary stays unset, whether the evaluation holds its
+  writes or not (TIME-7e, TIME-7g, #5881). An index outside a fixed list there fails all the same (EXPR-3).
+  Tests: `structs_nullable_tests.cpp`, `demo.composite_deltas`, `demo.passed_on`.
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.

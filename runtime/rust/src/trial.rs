@@ -66,6 +66,8 @@ thread_local! {
     };
     /// See [`wants`].
     static WANTS: Cell<isize> = const { Cell::new(0) };
+    /// See [`blocks`].
+    static BLOCKS: Cell<isize> = const { Cell::new(0) };
     /// The state of the random numbers, and one of how many nodes waits.
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].
@@ -113,6 +115,16 @@ pub(crate) fn wants(by: isize) {
 /// How many wants the hosts of this thread have.
 pub(crate) fn wanted() -> isize {
     WANTS.get()
+}
+
+/// Counts blocks of slabs that were listed for the way to a selection, or no longer are.
+pub(crate) fn blocks(by: isize) {
+    BLOCKS.set(BLOCKS.get() + by);
+}
+
+/// How many blocks the hosts of this thread have listed.
+pub(crate) fn listed() -> isize {
+    BLOCKS.get()
 }
 
 /// Restores the enclosing trial on this thread, also during unwinding.

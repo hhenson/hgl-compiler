@@ -26,7 +26,7 @@
 
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -40,7 +40,7 @@ use super::{
     written_type,
 };
 use crate::body::terms::{
-    Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -386,17 +386,15 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         constants.open_parts.borrow_mut().pop();
         return read;
     }
-    if let Some(known) = constants.parts.borrow().get(&key) {
+    let worked = constants.worked();
+    if let Some(known) = worked.parts.borrow().get(&key) {
         return known.clone();
     }
     // A default that reads itself is reported as that (UNIT-8), and ends
     // here.
-    constants
-        .parts
-        .borrow_mut()
-        .insert(key, Err(Fault::Reported));
+    worked.parts.borrow_mut().insert(key, Err(Fault::Reported));
     let read = read_part(at, scope);
-    constants.parts.borrow_mut().insert(key, read.clone());
+    worked.parts.borrow_mut().insert(key, read.clone());
     read
 }
 
@@ -496,10 +494,9 @@ fn entry_of_literal(
     Ok(of)
 }
 
-/// EXPR-7: the first index in the `requires` written at `used` that is known
-/// and outside the tuple written before it.
-pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
-    let root = super::at(scope.program, used).ok()?;
+/// EXPR-7: each read in the `requires` written at `used` that can take an
+/// element of a tuple written in place, or held in a list written in place.
+fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)> {
     let reads: Vec<_> = walk::written(root.body, [root.used])
         .into_iter()
         .map(|written| {
@@ -518,14 +515,42 @@ pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Opti
         .collect();
     reads
         .into_iter()
-        .filter(|at| !inner.contains(&at.used.at))
-        .filter_map(required_literal)
-        .find_map(|path| {
-            let mut outside = None;
-            // A read that is no constant may hold one that is outside.
-            let _ = entry_of_literal(path, scope, &mut outside);
-            outside
-        })
+        .filter(move |at| !inner.contains(&at.used.at))
+        .filter_map(|at| Some((at, required_literal(at)?)))
+        // The one read of a list takes no element of a tuple.
+        .filter(|(_, (literal, reads))| is_tuple(*literal) || reads.len() > 1)
+}
+
+/// True where `literal` constructs a tuple, and not a list.
+fn is_tuple(literal: At<'_>) -> bool {
+    matches!(
+        literal.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            ..
+        }
+    )
+}
+
+/// The reads that [`outside_literal_tuple`] judges in the `requires` written
+/// at `used`, each with what it reads from.
+pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
+    let Ok(root) = super::at(program, used) else {
+        return Vec::new();
+    };
+    literal_paths(root).map(|(at, _)| at.used).collect()
+}
+
+/// EXPR-7: the first index in the `requires` written at `used` that is known
+/// and outside the tuple written before it.
+pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    literal_paths(root).find_map(|(_, path)| {
+        let mut outside = None;
+        // A read that is no constant may hold one that is outside.
+        let _ = entry_of_literal(path, scope, &mut outside);
+        outside
+    })
 }
 
 /// True where the expression `at` names a parameter or another local.
@@ -549,9 +574,16 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     }
     // A local, a parameter and a function are no constant.
     let root = name(base, scope)?;
+    // UNIT-13, TST-1: the type a constant is declared with is the module's too.
+    let declaring = Scope {
+        constants: names_constant_of(base, scope)
+            .and_then(|key| scope.constants.released(scope.program, key))
+            .unwrap_or(scope.constants),
+        ..*scope
+    };
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
-        let ty = type_of_steps(base, &mut steps, scope).map(|(ty, _)| ty);
+        let ty = type_of_steps(base, &mut steps, &declaring).map(|(ty, _)| ty);
         return Ok(failure(ty.as_ref()));
     }
     // EXPR-7, LEX-12: every index is evaluated. Keep its dependency
@@ -560,7 +592,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .iter()
         .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
-    let (ty, place) = type_of_steps(base, &mut steps, scope).ok_or(Fault::NotConstant)?;
+    let (ty, place) = type_of_steps(base, &mut steps, &declaring).ok_or(Fault::NotConstant)?;
     // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
     let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
@@ -792,6 +824,19 @@ pub(super) fn read_out(
     }
 }
 
+/// Whether `value` is a collection or a tuple, which is compared by its parts
+/// (OPS-2).
+fn collection(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::List(_)
+            | ConstantValue::Tuple(_)
+            | ConstantValue::StringSet(_)
+            | ConstantValue::Set(..)
+            | ConstantValue::Dict(..)
+    )
+}
+
 /// OPS-2, OPS-12, GEN-7l: named and inline operands use the same
 /// scoped comparison. Core structural equality can read the fields here.
 fn compare(
@@ -801,15 +846,33 @@ fn compare(
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    // GEN-7, OPS-2: an instance can give two operands that were held as scalars
+    // ([`ConstantValue::compared_operand`]), with no type of their own, a
+    // collection, which has parts.
+    let operands = match operands {
+        [
+            ConstantValue::Compared(left),
+            ConstantValue::Compared(right),
+        ] if equality && collection(left) && collection(right) => {
+            if constants.defer_comparisons || symbolic(left) || symbolic(right) {
+                return None;
+            }
+            [&**left, &**right]
+        }
+        _ if operator != BinaryOperator::Compare
+            && !operands.into_iter().any(super::has_comparison_operand) =>
+        {
+            return None;
+        }
+        operands => operands,
+    };
     if constants.defer_comparisons
         || !operator.is_comparison()
         || operator == BinaryOperator::Membership
-        || operator != BinaryOperator::Compare
-            && !operands.into_iter().any(super::has_comparison_operand)
     {
         return None;
     }
-    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
     // TYPE-3, OPS-14: the types the operands are declared with select.
     let typed = operands.map(super::typed_operand);
     let plain = operands;
@@ -838,6 +901,26 @@ fn compare(
             matches!(absent, ConstantValue::Null) == (operator == BinaryOperator::Equal),
         ));
     }
+    // GEN-7: a reader can give two operands of a type parameter before it gives
+    // the type. Their values then say it, where they can.
+    if let [Some((of_left, _)), Some((of_right, _))] = typed
+        && super::of_parameter(of_left)
+        && super::of_parameter(of_right)
+    {
+        let marked = operands.map(|operand| operand.clone().compared_operand());
+        let whole = compare(
+            operator,
+            [&marked[0], &marked[1]],
+            program,
+            constants,
+            select,
+        );
+        return whole.or_else(|| {
+            let [left, right] = marked.map(Box::new);
+            let held = ConstantValue::Binary(operator, left, right);
+            compare_scalars(&held, program, constants, select)
+        });
+    }
     let types = [0, 1].map(|side| match typed[side] {
         Some((ty, _)) => Some(ty.clone()),
         None => super::given_type(program, operands[side]),
@@ -845,6 +928,10 @@ fn compare(
     let [Some(left_type), Some(right_type)] = types else {
         return None;
     };
+    // GEN-7: so does one whose type an instance has still to give.
+    if names_parameter(&left_type) || names_parameter(&right_type) {
+        return None;
+    }
     // TYPE-14: a `T` beside a `T?` is compared as one.
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
@@ -858,7 +945,12 @@ fn compare(
     } else if let (Type::List { element, .. }, Type::List { element: other, .. }) =
         (&left_type, &right_type)
         && element == other
-        && !super::may_compare(program, equality, [&left_type, &right_type], candidates)
+        && !super::may_compare(
+            program,
+            equality,
+            [&left_type, &right_type],
+            Some(candidates),
+        )
     {
         // OPS-2: core compares two lists of one element type, whatever their
         // sizes. One type is asked for below, so where a program declares a
@@ -893,28 +985,39 @@ fn compare(
         Comparison::Ordered if !equality => None,
         Comparison::Structural | Comparison::Ordered => {
             let ordered = matches!(selected, Comparison::Ordered);
-            let mut steps = super::computed::STEPS;
-            let result = equal_fields(
-                (program, constants, field_selection),
-                (&ty, ordered),
-                [left, right],
-                DEPTH,
-                &mut steps,
-            )?;
-            match result {
-                ConstantValue::Bool(equal) => Some(ConstantValue::Bool(
-                    equal == (operator == BinaryOperator::Equal),
-                )),
-                failure => Some(failure),
-            }
+            let known = (program, constants, field_selection);
+            equal_by_parts(operator, known, (&ty, ordered), [left, right])
         }
     }
 }
 
-/// GEN-5, OPS-12: what the comparison `held` of two scalars, or of two
-/// members of an enum, comes to by the candidate selected in the view of
-/// `constants`. `None` for any other value, and where an operand or the
-/// selection is not known.
+/// What `==` or `!=`, the `operator`, gives for two values of the type `ty` by
+/// their parts ([`equal_fields`]).
+fn equal_by_parts(
+    operator: BinaryOperator,
+    known: (&Program, &Constants, Option<FieldSelection<'_>>),
+    of: (&Type, bool),
+    operands: [&ConstantValue; 2],
+) -> Option<ConstantValue> {
+    let mut steps = super::computed::STEPS;
+    equal_fields(known, of, operands, DEPTH, &mut steps).map(|equal| answer(operator, equal))
+}
+
+/// What `==` or `!=`, the `operator`, gives where the `==` of its operands gives
+/// `equal`. One that fails does so for both (ERR-9).
+fn answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
+    match equal {
+        ConstantValue::Bool(equal) => {
+            ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
+        }
+        failure => failure,
+    }
+}
+
+/// GEN-5, OPS-12: what the comparison `held` of two scalars, of two members
+/// of an enum, or of two collections (OPS-2) comes to by the candidate
+/// selected in the view of `constants`. `None` for any other value, and where
+/// an operand or the selection is not known.
 fn compare_scalars(
     held: &ConstantValue,
     program: &Program,
@@ -925,17 +1028,44 @@ fn compare_scalars(
     if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
         return None;
     }
-    let core = || Some(super::combined(operator, left, right));
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let positional = equality
+        && matches!(
+            (left, right),
+            (ConstantValue::List(_), ConstantValue::List(_))
+                | (ConstantValue::Tuple(_), ConstantValue::Tuple(_))
+                | (ConstantValue::Dict(..), ConstantValue::Dict(..))
+        )
+        && super::one_type(left, right);
+    let core = |open| match positional {
+        true => equal_positions((operator, open), [left, right], program, constants, select),
+        false => Some(super::combined(operator, left, right)),
+    };
+    // A `null` or an empty list leaves the type of the two open, and so
+    // whether a candidate that this view sees is selected for the whole of
+    // them. What is known of their positions rules the others out.
+    let untyped = || {
+        let open = positional && {
+            let seen = constants.left_out.borrow();
+            super::operator_calls::may_take_whole(program, [left, right], seen.candidates())
+        };
+        if open { None } else { core(true) }
+    };
     // A null beside a `T`, and an `i64` beside an `f64`, whose candidates of
     // core are exact: no candidate of the one type takes the two.
     let (Some(ty), Some(other)) = (
         super::given_type(program, left),
         super::given_type(program, right),
     ) else {
-        return core();
+        // GEN-5: two other empty collections, such as sets, do not say of what
+        // they are one, nor then which candidate takes them.
+        if !positional && collection(left) && collection(right) {
+            return None;
+        }
+        return untyped();
     };
     if ty != other {
-        return core();
+        return untyped();
     }
     let select = select?;
     let view = constants.left_out.borrow().view();
@@ -946,9 +1076,113 @@ fn compare_scalars(
     match selected {
         Comparison::Value(value) => Some(value),
         Comparison::Failed => Some(super::computed::failing()),
+        // OPS-14: core's `compare_` of two collections asks that of each part.
+        Comparison::Ordered if equality && !matches!(ty, Type::Scalar(_) | Type::Named { .. }) => {
+            let known = (program, constants, Some((select, view, &selections)));
+            equal_by_parts(operator, known, (&ty, true), [left, right])
+        }
         // A scalar and an enum have no parts to order (OPS-14).
         Comparison::Deferred | Comparison::Ordered | Comparison::NoOrder => None,
-        Comparison::Structural => core(),
+        Comparison::Structural => core(false),
+    }
+}
+
+/// OPS-2: `==` or `!=` of two lists or two tuples with no `compare_` of their
+/// own: "equal when they are of one length and each position is equal", each
+/// "as `==` of its own type has it, at every depth". Two dictionaries have the
+/// same keys, and so compare the values ([`equal_entries`]). `None` where a
+/// position is not told, and where the type of the two is `open` and core's
+/// `compare_` of the whole would have another answer for a number (OPS-14).
+fn equal_positions(
+    (operator, open): (BinaryOperator, bool),
+    operands: [&ConstantValue; 2],
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let equality = BinaryOperator::Equal;
+    // OPS-12: core's own `==` of two numbers is the one selected, but where the
+    // program declares an `eq_` or a `ne_` of them.
+    let number = |value: &V| {
+        matches!(value, V::Int(_) | V::Float(_))
+            && !super::ordinary_type(program, value)
+                .is_some_and(|ty| super::operator_calls::may_select(program, true, Some(&ty)))
+    };
+    // Core's `compare_` of two dictionaries asks the `==` of their values, and
+    // a number's `compare_` is not its `==`.
+    let may_order = LazyCell::new(|| {
+        operands.into_iter().all(|operand| {
+            matches!(operand, V::List(_) | V::Tuple(_))
+                && may_order(operand, program, constants, select)
+        })
+    });
+    // TST-1: by a candidate that this view sees.
+    let ordered_apart = |value: &V| {
+        super::ordinary_type(program, value).is_some_and(|ty| {
+            let seen = constants.left_out.borrow();
+            super::may_compare(program, false, [&ty, &ty], Some(seen.candidates()))
+        })
+    };
+    let mut position = |pair: [&V; 2]| {
+        if pair.into_iter().all(number) {
+            if open && pair.into_iter().any(ordered_apart) && *may_order {
+                return None;
+            }
+            return Some(super::combined(equality, pair[0], pair[1]));
+        }
+        let part = compare(equality, pair, program, constants, select).or_else(|| {
+            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
+            let held = V::Binary(equality, left, right);
+            compare_scalars(&held, program, constants, select)
+        })?;
+        // ERR-9: an entry is the comparison of a position that fails.
+        matches!(part, V::Bool(_) | V::Entry(..)).then_some(part)
+    };
+    let equal = match operands {
+        [V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)] => {
+            let mut equal = V::Bool(left.len() == right.len());
+            if left.len() == right.len() {
+                for (left, right) in left.iter().zip(right) {
+                    if let Some(answer) = decided(position([left, right])?) {
+                        equal = answer;
+                        break;
+                    }
+                }
+            }
+            equal
+        }
+        [V::Dict(..), V::Dict(..)] => equal_entries(operands[0], operands[1], &mut position)?,
+        _ => return None,
+    };
+    Some(answer(operator, equal))
+}
+
+/// OPS-14: whether two values of the type of `value` may have a `compare_` in
+/// the view of `constants`. A list or a tuple has one only where each part has,
+/// so one known part without an order rules it out, whatever a `null` or an
+/// empty list leaves open beside it. A `T?` has none.
+fn may_order(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> bool {
+    if let Some(ty) = super::given_type(program, value) {
+        let view = constants.left_out.borrow().view();
+        let selections = super::ComparisonSelections::default();
+        let compare = BinaryOperator::Compare;
+        return select.is_none_or(|select| {
+            let selected = select(program, &ty, view, compare, [value, value], &selections);
+            !matches!(selected, Comparison::NoOrder)
+        });
+    }
+    match value {
+        ConstantValue::Null => false,
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            (parts.iter()).all(|part| may_order(part, program, constants, select))
+        }
+        _ => true,
     }
 }
 
@@ -1077,9 +1311,9 @@ fn read_struct(
 }
 
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`
-/// (OPS-2), at every depth. It compares an abstract struct by the fields of
-/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
-/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// (OPS-2), at every depth. What a struct with an abstract struct, an `any` or
+/// a `T?` of a struct holds is known only of the value, so its type does not
+/// tell, and the comparison is kept as it is written. TYPE-6: nor is one told
 /// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
 /// which is only rejected later.
 pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
@@ -1127,11 +1361,7 @@ fn compares_parts(
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
                 return false;
             };
-            let concrete = program.modules[of.0].declarations[of.1]
-                .owner
-                .and_then(|owner| super::body_of(program, owner))
-                .is_some_and(|body| !body.declaration.abstract_struct);
-            concrete
+            abstract_struct(program, of) == Some(false)
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
                         compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
@@ -1239,6 +1469,7 @@ fn opened(
                 ..
             } => {
                 let key = (*module, *declaration);
+                let constants = constants.released(program, key).unwrap_or(constants);
                 let place = type_of_constant(program, key)?;
                 let scope = plain_scope(program, place.file, constants);
                 let ty = place_type(&place, &scope)?;
@@ -1427,7 +1658,8 @@ fn equal_fields(
         let read = |field: &ConstantValue| {
             opened(field, program, constants).filter(|part| !super::needs_evaluation(part))
         };
-        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
+        let (left, right) = (read(pair[0])?, read(pair[1])?);
+        return Some(ConstantValue::Bool(left.equals(&right)?));
     };
     let of = (*module, *declaration);
     // OPS-14: two of different concrete structs are not equal, and two of one
@@ -1501,6 +1733,7 @@ pub(super) fn type_from_its_name(
     if steps.is_empty() {
         return super::given_type(program, root);
     }
+    let constants = constants.released(program, declared).unwrap_or(constants);
     let place = type_of_constant(program, declared)?;
     let scope = plain_scope(program, place.file, constants);
     let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;
@@ -1515,6 +1748,7 @@ fn read_from_its_name(
     constants: &Constants,
 ) -> Option<Typed> {
     let (root, declared, mut steps) = steps_from_its_name(value, program)?;
+    let constants = constants.released(program, declared).unwrap_or(constants);
     let place = type_of_constant(program, declared)?;
     let scope = Scope {
         program,
@@ -1978,6 +2212,7 @@ fn followed(
     scope: &Scope,
 ) -> Result<Option<Typed>, Fault> {
     let program = scope.program;
+    let mut constants = scope.constants;
     let failed = failure(Some(ty));
     let mut source = Source::Value(root);
     // An expression that is reached again reads itself, through a constant
@@ -1992,6 +2227,9 @@ fn followed(
                 ..
             }) if !steps.is_empty() => {
                 let key = (module, declaration);
+                // UNIT-13, TST-1: all that its expression reaches is read as
+                // the module is released.
+                constants = constants.released(program, key).unwrap_or(constants);
                 let Some((body, file)) = body_of_declaration(program, key) else {
                     return Ok(None);
                 };
@@ -2014,7 +2252,7 @@ fn followed(
                 },
             },
             Source::Written((at, file), place, given) => {
-                let inner = plain_scope(program, file, scope.constants);
+                let inner = plain_scope(program, file, constants);
                 let at = at.to(walk::ungrouped(at.body, at.used));
                 if at.missing() {
                     return Err(Fault::Reported);
@@ -2910,11 +3148,13 @@ pub(super) fn made_octets(at: At, scope: &Scope) -> Option<Octets> {
 /// names the next (UNIT-13). `None` where `at` names none.
 fn first_name(at: At, scope: &Scope) -> Option<(usize, usize)> {
     let key = names_constant_of(at.to(walk::ungrouped(at.body, at.used)), scope)?;
-    if !scope.constants.known.borrow().contains_key(&key) {
+    // The reader that works it out is the one that keeps its names.
+    let constants = (scope.constants.released(scope.program, key)).unwrap_or(scope.constants);
+    if !constants.worked().known.borrow().contains_key(&key) {
         // Working it out finds what it names.
         module_constant(scope, key).ok()?;
     }
-    let first = scope.constants.first_names.borrow().get(&key).copied();
+    let first = constants.first_names.borrow().get(&key).copied();
     Some(first.unwrap_or(key))
 }
 

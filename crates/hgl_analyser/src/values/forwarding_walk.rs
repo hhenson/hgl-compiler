@@ -630,6 +630,7 @@ pub(super) fn check_instances(
                 continue 'roots;
             }
             if bounded_instance_key(
+                &program.limits,
                 instance.declaration,
                 &instance.generics,
                 &instance.type_packs,
@@ -683,7 +684,7 @@ pub(super) fn check_instances(
             tests::FORWARDING_VISITS.set(tests::FORWARDING_VISITS.get() + 1);
             let count = counts.entry(instance.declaration).or_insert(0);
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > program.most_instances() {
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
                 continue 'roots;
             }
@@ -705,7 +706,7 @@ pub(super) fn check_instances(
                 // making call already. Its body supplies no second pack
                 // diagnostic at the same call (ERR-9). Nor does a call that
                 // the declaration rejects for what the body states (GEN-7c).
-                if diagnostics.as_slice().contains(report)
+                if diagnostics.contains(report)
                     || (report.code == Code::Catalogued(codes::REQUIRES_UNMET)
                         && unmet_reported(diagnostics, report.primary))
                     || (report.code == Code::Catalogued(codes::PACK_NAME)

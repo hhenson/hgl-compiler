@@ -86,19 +86,20 @@ fn given_value_type(
     }
 }
 
-/// GEN-3: whether two operands of the `requires` of a declaration with
-/// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
-/// type of its value (GEN-10b, GEN-17).
-pub(super) fn equal_operands(
-    (left, right): (&SourceUse, &SourceUse),
+/// What `read` makes of the scope that an operand of a `requires`, written in
+/// `file`, is read in: `given` stands for the declaration's `generics` and for
+/// the keys that quantifiers bind. A key has the type of its value (GEN-10b,
+/// GEN-17). The scope borrows a closure, so it is lent and not returned.
+fn with_operand_scope<R>(
+    file: hgl_source::FileId,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     (program, constants): (&Program, &Constants),
-) -> Option<bool> {
-    let scope = Scope {
+    read: impl FnOnce(&Scope) -> R,
+) -> R {
+    read(&Scope {
         program,
-        file: left.at().file,
+        file,
         parameter: &|at| {
             given_value_type(generics, given, at)
                 .or_else(|| bound_constant_type(program, at, given.iter().copied()))
@@ -107,29 +108,35 @@ pub(super) fn equal_operands(
         type_packs: &[],
         present: &[],
         constants,
-    };
-    crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+    })
+}
+
+/// GEN-3: whether two operands of the `requires` of a declaration with
+/// these generic parameters are equal constants, `given` in their place
+/// ([`crate::constant::equal`]).
+pub(super) fn equal_operands(
+    (left, right): (&SourceUse, &SourceUse),
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    constants: (&Program, &Constants),
+) -> Option<bool> {
+    with_operand_scope(left.at().file, generics, given, constants, |scope| {
+        crate::constant::equal((left.owner, left.used), (right.owner, right.used), scope)
+    })
 }
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters.
+/// parameters and of the keys that quantifiers bind.
 pub(super) fn requirement_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
-    (program, constants): (&Program, &Constants),
+    constants: (&Program, &Constants),
 ) -> Option<crate::constant::OutsideTuple> {
-    let scope = Scope {
-        program,
-        file: condition.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
-        arguments: given,
-        type_packs: &[],
-        present: &[],
-        constants,
-    };
-    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
+        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    })
 }
 
 /// EXPR-7: the rejection of an index at `at` that selects no element of a
@@ -155,10 +162,7 @@ fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
         Category::Type,
         codes::CONSTANT_FAILURE,
         at,
-        format!(
-            "evaluating {what} fails: an operation in it is out of its type's range, divides by \
-             zero, or reads what a list or a dictionary does not hold"
-        ),
+        format!("evaluating {what} fails: {}", crate::constant::FAILURES),
         "ERR-9",
     )
 }
@@ -343,6 +347,14 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// [`Self::computed_value`] of `node` with its comparisons of constants as
+    /// they are written, so that what fails in it can still be told (ERR-9).
+    pub(super) fn uncompared_value(&self, node: Written<'_>) -> Result<Typed, Fault> {
+        self.value_scope(node, |used, scope| {
+            crate::constant::computed(used, None, scope)
+        })
+    }
+
     /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
     /// the supplied arguments in place, before selecting a branch.
     pub(super) fn computed_default_part(
@@ -358,7 +370,9 @@ impl<'a> Typer<'a> {
                 arguments: &arguments,
                 ..*scope
             };
-            crate::constant::computed_default(used, expected, &scope)
+            self.in_default_scope(node.owner, &scope, |scope| {
+                crate::constant::computed_default(used, expected, scope)
+            })
         })
     }
 
@@ -586,7 +600,9 @@ impl<'a> Typer<'a> {
                 present: &present,
                 ..*scope
             };
-            crate::constant::typed((default.owner, default.used), expected, &scope)
+            self.in_default_scope(default.owner, &scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
         })
     }
 
@@ -737,6 +753,38 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         self.in_constant_scope(node, parameter, arguments, |scope| {
             crate::constant::typed((node.owner, node.used), expected, scope)
+        })
+    }
+
+    /// GEN-2d.8, TST-1: runs `read` in `scope`, where it reads a default that
+    /// the declaration at `owner` writes for a generic parameter. The default of
+    /// a struct is read with the candidates that its declaration sees, whoever
+    /// constructs one.
+    fn in_default_scope<R>(
+        &self,
+        owner: OwnerId,
+        scope: &Scope<'_>,
+        read: impl FnOnce(&Scope<'_>) -> R,
+    ) -> R {
+        let apart = self.constants.of_default(self.env.program, owner);
+        read(&Scope {
+            constants: apart.as_ref().unwrap_or(scope.constants),
+            ..*scope
+        })
+    }
+
+    /// [`Self::typed_value`] of `default`, which a declaration writes for a
+    /// generic parameter ([`Self::in_default_scope`]).
+    pub(super) fn typed_own_default(
+        &self,
+        default: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        self.value_scope(default.view(), |used, scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed(used, expected, scope)
+                    .map(|read| crate::constant::compared_in(read, scope))
+            })
         })
     }
 
@@ -911,11 +959,13 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
+        let map: Vec<(Location, &Argument)> = (self.env.instance().iter())
+            .chain(self.flow.bound())
+            .map(|(declared, given)| (*declared, given))
+            .collect();
+        let read = crate::substitution::operand_types_placed(read, &map);
         let placed = read.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
+            map.iter()
                 .find(|(declared, _)| *declared == at)
                 .and_then(|(_, given)| match given {
                     Argument::Constant(given) => Some(given.value.clone()),
@@ -1039,7 +1089,12 @@ impl<'a> Typer<'a> {
         // GEN-2d: nothing that the caller is given is in the default's scope.
         let expected = expected.filter(|expected| whole(expected));
         let fit = |read| crate::constant::fit(read, expected, self.env.program);
-        let value = match self.typed_in_scope(default, expected, &|_| None, &[]) {
+        let read = self.in_constant_scope(default, &|_| None, &[], |scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
+        });
+        let value = match read {
             Err(Fault::NotConstant) if declaration.kind == DeclarationKind::Struct => self
                 .computed_struct_default(declaration, default, expected)
                 .and_then(fit)

@@ -495,6 +495,66 @@ fn a_type_fits_its_arguments() {
     );
 }
 
+/// GEN-8: `instantiate` takes a function or an operator, and no struct and
+/// no interface (#5930).
+#[test]
+fn an_instantiate_names_a_callable() {
+    notes(
+        "struct Portfolio<T> { entry: T }\n\
+         const fn echoed<T>(x: T) -> T => x\n\
+         instantiate Portfoloi<i64>\n\
+         instantiate ehcoed<i64>\n\
+         subscribe quotes(symbol: str) -> i64\n\
+         instantiate qoutes<i64>\n",
+        &[
+            ("Portfoloi", None),
+            ("qoutes", None),
+            (
+                "ehcoed",
+                Some("`echoed` is declared in this module, at line 3"),
+            ),
+        ],
+    );
+}
+
+/// GEN-2d: a struct whose generic parameters all have defaults may stand bare,
+/// and one with a parameter that has none may not. GEN-2a: so may one whose only
+/// parameter is a pack that may hold none (#5930).
+#[test]
+fn a_bare_type_can_take_its_defaults() {
+    notes(
+        "struct Portfolio<const N: i64 = 1> { entry: i64 }\n\
+         const fn first(x: Portfoloi) -> i64 => x.entry\n\
+         struct Holding<const N: i64 = 1, const M: i64> { entry: i64 }\n\
+         const fn second(x: Holdnig) -> i64 => x.entry\n\
+         struct Mixture<const N: i64 = 1, ...Ts> { entry: i64 }\n\
+         const fn third(x: Mixtrue) -> i64 => x.entry\n\
+         struct Columns<...Ts> { entry: i64 }\n\
+         const fn fourth(x: Colunms) -> i64 => x.entry\n\
+         struct Bounded<...Ts{0:2}> { entry: i64 }\n\
+         const fn fifth(x: Boudned) -> i64 => x.entry\n\
+         struct Required<...Ts{1:*}> { entry: i64 }\n\
+         const fn sixth(x: Reqiured) -> i64 => x.entry\n",
+        &[
+            (
+                "Portfoloi",
+                Some("`Portfolio` is declared in this module, at line 2"),
+            ),
+            ("Holdnig", None),
+            ("Mixtrue", None),
+            (
+                "Colunms",
+                Some("`Columns` is declared in this module, at line 8"),
+            ),
+            (
+                "Boudned",
+                Some("`Bounded` is declared in this module, at line 10"),
+            ),
+            ("Reqiured", None),
+        ],
+    );
+}
+
 /// TYPE-25: a part of a key is a field of its struct.
 #[test]
 fn a_part_of_a_key() {
@@ -713,6 +773,24 @@ fn many_unknown_arguments_are_all_reported() {
     assert_eq!(checked.findings.len(), count);
     let first = &checked.findings[0];
     assert_eq!(first.notes, ["`wide` has a parameter `parameter0001`"]);
+    let last = &checked.findings[count - 1];
+    assert!(last.notes.is_empty(), "{:?}", last.notes);
+}
+
+/// So do reads beside a long name, which is no near one: counting its
+/// characters is charged too (#5930).
+#[test]
+fn many_unknown_reads_beside_a_long_name_are_all_reported() {
+    let long = "x".repeat(1 << 20);
+    let mut source = format!("module m\nstruct Quote {{\n{long}: i64\ntotal: i64\n}}\n");
+    let count = 1_000;
+    for index in 0..count {
+        source += &format!("const fn read{index:04}(q: Quote) -> i64 => q.totl\n");
+    }
+    let checked = check(&[("m.hgl", &source)]);
+    assert_eq!(checked.findings.len(), count);
+    let first = &checked.findings[0];
+    assert_eq!(first.notes, ["`Quote` has a field `total`"]);
     let last = &checked.findings[count - 1];
     assert!(last.notes.is_empty(), "{:?}", last.notes);
 }

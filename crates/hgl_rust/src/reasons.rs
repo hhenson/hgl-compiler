@@ -35,6 +35,7 @@ hgl_lower::refusal_catalogue! {
     CONVERSION = "a conversion to the type `{}`", Some("EXPR-5"), None;
     ENDPOINT_QUESTION = "the `{}` endpoint question", Some("TIME-9"), None;
     ENUM_ARGUMENT = "an enum argument without a native representation", Some("NATIVE-7"), None;
+    ENUM_FROM = "a member of `{}` made from a value", Some("TYPE-7"), None;
     EVAL_ARGUMENT = "an unrecognized `eval` argument form", Some("CEVAL-1"), None;
     EVAL_PLAN = "an `eval` without a run plan", Some("CEVAL-1"), None;
     EXPANDED_ARGUMENT = "an expanded native argument", Some("NATIVE-7"), None;
@@ -67,6 +68,7 @@ hgl_lower::refusal_catalogue! {
     MADE_TYPE = "a value of the type `{}`", Some("EXPR-8"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     MISSING_INSTANCE = "a missing value function instance", Some("GEN-2"), None;
+    NESTED_DEFAULTS = "a construction that takes more than 1024 defaults inside one another", Some("TYPE-5"), None;
     NULLABLE_PAYLOAD = "a nullable with an unsupported payload type", Some("TYPE-14"), None;
     NULL_ARGUMENT = "an omitted nullable argument supplied as `null`", Some("UNIT-8"), None;
     NULL_VALUE = "a `null` value", Some("TYPE-14"), None;
@@ -91,6 +93,7 @@ hgl_lower::refusal_catalogue! {
     RAISING_DEFAULT = "a default that can raise a failure, where a function that gives a `result` is called or calls", Some("ERR-5"), None;
     RANGE_BINDING = "a range `for` loop without a single binding", Some("CTRL-15"), None;
     RECORD_TYPE = "the record of a result of type `{}`", Some("CEVAL-1"), None;
+    RECURSIVE_DEFAULT = "a field default that makes a struct with the same default", Some("TYPE-5"), None;
     RESULT_INPUT_PART = "a part of an input as the result", Some("TIME-7"), None;
     // ERR-14, ERR-15, TYPE-14: the rule is that of the value that is read.
     RESULT_PAYLOAD = "a result or child payload", None, None;
@@ -98,6 +101,7 @@ hgl_lower::refusal_catalogue! {
     RESULT_TYPE = "the result type {}", Some("NATIVE-7"), None;
     RESULT_VALUE_TYPE = "a value of the type `{}` as the result", Some("TIME-9a"), None;
     RUN_BOUND = "a bound of a run that is no value of the test", Some("RUN-6"), None;
+    RUN_GIVEN = "{} in what another run is given", Some("TST-3"), None;
     RUN_INPUT = "a run input without a supplied argument", None, None;
     RUN_SERVICE = "a run that reaches a service", Some("SVC-11"), None;
     SCHEDULED_TIMER = "`scheduled()` without a timer", Some("TIME-9"), None;

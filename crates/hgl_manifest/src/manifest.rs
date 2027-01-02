@@ -406,6 +406,29 @@ fn read_text(file: &Path) -> Result<String, Error> {
     fs::read_to_string(file).map_err(|e| Error::new(file, None, format!("cannot be read: {e}")))
 }
 
+/// The `hgl.toml` of `directory` itself (LIB-2): a file, or a link to one.
+/// `None` where it has no entry of that name, or one that is something else,
+/// such as a directory or a pipe. Nothing is opened, so a pipe that no one
+/// writes to holds nobody up.
+///
+/// It fails where the entry cannot be inspected, including a symbolic link
+/// whose target cannot be resolved.
+pub fn manifest_in(directory: &Path) -> Result<Option<PathBuf>, io::Error> {
+    let candidate = directory.join(MANIFEST_FILE);
+    let failed = |error: io::Error| {
+        io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
+    };
+    // LIB-12: a missing link target is a lookup failure. Only a missing
+    // directory entry is no manifest.
+    let metadata = match fs::symlink_metadata(&candidate) {
+        Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    Ok(metadata.is_file().then_some(candidate))
+}
+
 /// The first `hgl.toml` from `start` upward: in `start` itself, then in each
 /// parent directory (LIB-12). `None` where there is none.
 ///
@@ -425,20 +448,8 @@ pub(crate) fn find_manifest_from(
 ) -> Result<Option<PathBuf>, io::Error> {
     let dir = fs::canonicalize(current.join(start))?;
     for parent in dir.ancestors() {
-        let candidate = parent.join(MANIFEST_FILE);
-        let failed = |error: io::Error| {
-            io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
-        };
-        // LIB-12: a missing link target is a lookup failure. Only a missing
-        // directory entry lets us skip a NotFound error and search higher.
-        let metadata = match fs::symlink_metadata(&candidate) {
-            Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
-            Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(error)),
-        };
-        if metadata.is_file() {
-            return Ok(Some(candidate));
+        if let Some(found) = manifest_in(parent)? {
+            return Ok(Some(found));
         }
     }
     Ok(None)

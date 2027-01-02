@@ -26,7 +26,7 @@ It is built in passes:
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. The check reads the program after typing | UNIT-13 | done: see "Constants" below |
-| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
+| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, each in the view of its declaration (TST-1), and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Expected calls | A call whose compile-time constants make an `expect` line of its callee false, in the bodies as declared and in each instance: `expected_calls`. It reads the program after typing | FN-20, GEN-7 | in part: a condition the constant reader does not run is left to the program as it runs |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
@@ -254,10 +254,12 @@ worked out, `generic.argument_constant`.
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
 (ERR-9), and what holds it is still checked. A type still to be
-inferred is `Hole`, of which nothing has been reported. `values/inference`
-writes one where nothing has decided a generic parameter or a part of a
-place yet, and a reader that can meet one takes the two the same way
-(`Type::is_untold`).
+inferred is `Hole`, of which nothing has been reported (GEN-2): a generic
+argument or a part of a place that nothing has decided yet, which
+`values/inference` writes, and the result of a call that waits for its
+instance. Once the call or the construction is reported, each hole in its
+type and in what it gives its callee becomes `Unknown`. A reader that can
+meet either takes the two the same way (`Type::is_untold`).
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.
@@ -388,7 +390,7 @@ These rejections have no row of the catalogue, so each has a local code
 | A `serves` that names no interface, or one twice | `adaptor.serves` | SVC-10 |
 | Generic arguments of a `serves` that do not pair off | `adaptor.generics` | SVC-35 |
 | A binding that hides a served interface or its alias | `adaptor.hides_served` | SVC-43 |
-| A node's construct or a `return` in an adaptor's body | `adaptor.body` | SVC-10 |
+| A `return` or a `yield` in an adaptor's body. A node's construct there is `node.in_composition` | `adaptor.body` | SVC-10 |
 | An output never assigned, assigned twice, in a block, in part, outside its adaptor, or by a name `serves` does not write | `adaptor.output` | SVC-10, SVC-38 |
 | A member the interface does not give, or read outside the adaptor's body | `adaptor.member` | SVC-10 |
 | An assigned status that is compound, repeated, in a block, of another member, or of a channel not served | `adaptor.status` | SVC-49 |
@@ -532,26 +534,17 @@ call records it as an answer. Instances with different answers are
 different instances (`InstanceKey::answers`).
 
 Each application is a program of its own: the modules and that
-application (UNIT-14). A body is read in one view of the candidates
-(`TestCandidateScope`). The ordinary view has the modules' candidates and
-the first application's; every other application, and each module's
-testing run, has a view of its own where its candidates differ. A call
-carries its view to what it calls, whose instance in that view is a
-separate one (`InstanceKey::scope`). A module's body that no other
-application's run reaches is read again in that view for its reports
-alone (`values/application_views.rs`).
+application (UNIT-14). Its file declares no candidate (UNIT-16), so what the
+modules are does not depend on it, and all are read in one analysis. A body is
+read in one view of the program (`TestCandidateScope`). The ordinary view has
+the modules' candidates. A module's testing run has a view of its own where its
+tests declare a candidate, and so has an application whose own types a
+comparison can meet (OPS-14). A call carries its view to what it calls, whose
+instance in that view is a separate one (`InstanceKey::scope`).
 A parameter default is read again where a call in a testing run's view
-leaves it out (`DefaultInputs::test_candidates`): it is part of the
-function a test calls (TST-1). A module constant and a field default have
-one value in a program. Where the modules' tests reach one that selects
-otherwise without an application, the modules alone are one more program,
-which has those tests (`unlike_released`, `pipeline::Apart`). What is in
-error only there, and no test evaluates, is left out of it: `cycles::Needed`
-follows the typed tests to the candidates they select and the defaults they
-leave out. A production build makes that reading for its reports alone. Where
-programs are read apart, the store keys of the modules' tests are compared with
-those of each application, each with the types of its own reading
-(`ReadKeys::check_tests`, TIME-12).
+leaves it out (`DefaultInputs::test_candidates`). A module constant has one
+value in a program: a reader in another view has it, its entries and its fields
+worked out in the ordinary one (`Constants::released`, UNIT-13).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -614,7 +607,8 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
-| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order, after one of the modules alone where their tests need it. Each starts from the unbound store with just its own application header, or none | UNIT-13, UNIT-14, GEN-5 | none |
+| It declares no candidate of an operator, a dispatch or a mesh, in a test there too. Such a candidate is left out of the program | UNIT-14, UNIT-16 | `application.implementation` |
+| It declares no operator, dispatch or mesh | UNIT-17 | `application.operator` |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -1060,11 +1054,16 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. Each complete choice of types is held to the `requires` before the
-choices are compared. After the first one refused, the conjuncts that can be
-tested with one reading alone prune the search (`PartTest::of`). One prunes
-nothing where it asks a law or an operator, nests a view or a quantifier, or
-visits anything but `arg_keys` of the arguments. There only the construct's
-allowance, which each later step spends, bounds the search (EXPR-5). An
+choices are compared, an operator's own and its candidate's alike. After the
+first one refused, each conjunct is tested with one reading at a time and
+prunes the search (`PartTest::of`). An `each` or an `any` over `arg_keys` of
+the arguments is given that argument's entries alone. Any other conjunct, and
+one that reads more of a pack, as `tuple<...Ps>` does, has both packs whole,
+with the types still to be chosen unknown. One prunes nothing where it asks a
+law or an operator, nests a view or a quantifier in another, or visits the
+fields of a struct. What bounds every search is the construct's allowance:
+each step after the first branch that failed, or after the first complete
+choice, spends some of it (`SearchStep::again`, EXPR-5). An
 operator reads the function under each candidate. One whose `requires` is
 false of those types, or whose alternatives are ambiguous (GEN-34.7), is
 left out first, without reading the body.
@@ -1282,8 +1281,7 @@ for a statement with no effect (ERR-10) is given once the program is typed
 `return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
 each `return` that takes a name with a label behind it on the same line in its
 owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
-The form of the line alone decides, so nothing is analysed for it, and a
-program that is read once for each application (UNIT-14) is asked once.
+The form of the line alone decides, so nothing is analysed for it.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
@@ -1492,8 +1490,8 @@ operator requirement makes it the required operation; a membership
 `values::selected_calls`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
-however many calls make it, and at most `hgl_analyser::INSTANCES`
-(4096) instances of one declaration from one call, whose arguments are
+however many calls make it, and at most the program's limit `instances`
+(4096) of instances of one declaration from one call, whose arguments are
 no longer than 65536 characters written out; a call whose instances go
 past that is `generic.instance_limit` (GEN-13), for what is
 past it is not told. The target makes no more than that many either
@@ -1543,10 +1541,12 @@ instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-What the analyser reports does not depend on the command's limits;
-a request past them is declined with its reason
-(`Monomorphised::callable_limit`). No stage after it makes an
-instance.
+What the analyser reports does not depend on the command's limits; a
+request past them is declined with its reason
+(`Monomorphised::callable_limit`). The admission of services can depend
+on them: a run that reaches a graph so declined fails where the graph
+may call a service (SVC-11, `admission.graph_unmade`). No stage after
+the pass makes an instance.
 
 For FN-17, the pass forecasts copied targets, statements, expressions
 and locals before making an instance. Queued requests share the callable
@@ -1748,6 +1748,15 @@ beside their checks still, and move here later. A test holds this table equal to
 `choice-origins`. Each node also adds the parser's nesting limit to `choice-visits`.
 
 The reports of these checks keep their own words for now, and no command sets a limit yet.
+
+Each check of an instance's argument length or type nesting, and each count of
+the instances of one declaration, reads the program's value. These still read
+the default: the type weight; the bounds of `hgl_analyser` on other work that
+take the number of `instances` or `type-nesting`, such as trials, passes, pack
+entries, walks over several declarations, the search of a whole test or
+application for what a dispatch chooses from, and walks of a struct's fields
+that report no limit; and the `choice-` rows, as the body tree is built before
+there is a program.
 
 ## Prelude
 

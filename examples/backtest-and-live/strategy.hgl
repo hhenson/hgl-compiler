@@ -19,16 +19,9 @@ fn line(price: f64) -> str {
     when { return format("{} {} {}", venue, clock.evaluation_time, price) }
 }
 
-/** The time between quotes for a given price type. */
-export operator cadence<T>(price: T) -> duration
-
-impl const fn cadence<T>(price: T) -> duration => 1s
-
-const interval: duration = cadence(100.0)
-
-/** The entry: the prices we would quote, stamped as blotter lines. */
-export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = interval) -> str {
-    return line(shifted(ticks(prices, every), skew_bps))
+/** The entry: the prices we would quote, `cadence` apart, stamped as blotter lines. */
+export fn session{const cadence: duration = 1s}(const prices: list<f64>, const skew_bps: f64 = 0.0) -> str {
+    return line(shifted(ticks(prices, cadence), skew_bps))
 }
 
 test a_skew_moves_a_price {
@@ -65,7 +58,7 @@ test a_run_length_cuts_off_ticks_at_the_end {
     fn bounded(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "SIM")
-        return session(prices, every: 1s)
+        return session{cadence: 1s}(prices)
     }
     assert eval{length: 3s} bounded(prices: [100.0, 101.0, 102.0]) == [
         1s: "SIM 1970-01-01T00:00:01.000001Z 100.0",
@@ -148,7 +141,7 @@ integration_test the_session_quotes_on_the_host_clock {
     fn live_desk(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "LIVE")
-        return session(prices, every: 100ms)
+        return session{cadence: 100ms}(prices)
     }
     let seen = run{length: 1s} live_desk(prices: [100.0, 101.0, 102.0])
     assert published(seen) == 3

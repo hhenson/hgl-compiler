@@ -2,14 +2,12 @@
 //! compile-time evaluation (layer 5). The declaration reader uses the same
 //! body-tree queries when it reads those positions.
 
-use hgl_lexer::literal::{decode_integer, decode_temporal};
+use hgl_lexer::literal::decode_temporal;
 use hgl_source::FileId;
 
 use crate::body::terms::{Binder, Head, NameKey, Policy, Primitive, TypeConstructor};
-use crate::body::walk::{own, reached, references};
-use crate::body::{
-    OriginId, OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm,
-};
+use crate::body::walk::{cardinality, own, reached, references};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, Term, TokenSite, Use, WrittenForm};
 use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::resolve::type_position;
@@ -241,31 +239,6 @@ fn generic_form<'b>(body: &'b OwnerBody, parameter: &'b Binder) -> Option<(&'b T
         Form::Plain
     };
     Some((name, form))
-}
-
-/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
-/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
-/// number. `written` is the cardinality's node, when one is written.
-pub(crate) fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
-    let Some(written) = written else {
-        return (0, None);
-    };
-    let tokens = &body.origin(written).tokens;
-    let bounds: Vec<u64> = tokens
-        .iter()
-        .map(|(_, token)| token)
-        .filter(|token| token.is_integer())
-        .filter_map(|token| decode_integer(&token.text).ok())
-        .collect();
-    let colon = tokens.iter().any(|(_, token)| token.is_colon());
-    // `as_slice` lets the `match` look at how many there are and what
-    // they are in one step.
-    match (bounds.as_slice(), colon) {
-        ([exact], false) => (*exact, Some(*exact)),
-        ([minimum], true) => (*minimum, None),
-        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
-        _ => (0, None),
-    }
 }
 
 /// The generic parameters of a declaration, as written: each binder,
