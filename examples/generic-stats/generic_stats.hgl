@@ -62,15 +62,18 @@ test audit_batch_starts_with_the_opening_amount {
     assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
 }
 
-# FN-8, GEN-17. The check names the cells of a row. The rows have the order of its
-# inputs, also where a call writes another name first.
+# FN-8, GEN-17. The first check names the cells of a row. The rows have the order of
+# its inputs, also where a call writes another name first. The other check takes the
+# same cells under names of its own.
 operator checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>>
 
 impl const fn checked_rows<...Cells>(
     check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
     cells: ...{Cells},
 ) -> list<tuple<...Cells>> => []
 
@@ -78,16 +81,18 @@ const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => le
 
 const fn starts_empty<...Us{1}>(
     check: const fn(label: str, ...{Us}) -> bool,
+    other: const fn(x: str, ...{Us}) -> bool,
     rest: tuple<...Us>,
 ) -> bool {
-    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    let rows = checked_rows(check, other, amount: rest[0], label: "opening")
     return no_rows_yet(rows)
 }
 
 const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+const fn has_text(x: str, minor: i64) -> bool => x != ""
 
 test a_checked_batch_keeps_the_label_first {
-    assert starts_empty(has_amount, (150,))
+    assert starts_empty(has_amount, has_text, (150,))
 }
 
 /** What a running summary has seen so far. */
@@ -356,6 +361,17 @@ impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResul
 const SOURCE: SourceId = SourceId(label: "venue")
 
 const fn source_match<const Matches: bool>() -> bool => Matches
+
+# OPS-2: a tuple's positions have their own equality. Two feeds of one venue
+# carry the same prices, and a null stands for a desk that is not known.
+enum Feed { primary, backup }
+
+impl const fn compare_(lhs: Feed, rhs: Feed) -> CmpResult => .equivalent
+
+test either_feed_is_the_same_source {
+    assert source_match<(("venue", Feed.primary, null) == ("venue", Feed.backup, null))>()
+    assert !source_match<(("venue", Feed.primary, null) == ("consolidated", Feed.primary, null))>()
+}
 
 test source_identity {
     assert SourceId(label: "venue") == SourceId(label: "venue")

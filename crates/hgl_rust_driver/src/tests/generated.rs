@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use hgl_runner::CaseKind;
+use hgl_driver::case_results::CaseResult;
+use hgl_runner::{CaseKind, PreparedRun};
 
 use super::*;
 
@@ -153,8 +154,11 @@ fn quiet(path: &str) -> String {
     format!("module {path}\n\nexport fn quiet(const n: i64) {{ }}\n")
 }
 
+/// The file with the outcome of each case of [`ran`], beside the workspace.
+const RESULTS: &str = "results.json";
+
 /// Writes `files`, each a path and its text, runs `hgl test` on them, and gives its
-/// status and the record. The workspace is then in `w`.
+/// status and the record. The workspace is then in `w`, and the outcomes in [`RESULTS`].
 fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
     ran_selected(directory, files, &Selection::default())
 }
@@ -166,20 +170,33 @@ fn ran_selected(
     files: &[(&str, &str)],
     selection: &Selection,
 ) -> (ExitCode, String) {
-    let root = directory.join("hgl");
-    fs::create_dir(&root).unwrap();
-    for (path, text) in files {
-        fs::write(root.join(path), text).unwrap();
-    }
-    let record = directory.join("record.txt");
     shared_runtime::write_to(&directory.join("w"));
+    tested(directory, files, selection)
+}
+
+/// The same with no engine crates in the workspace yet. It needs Cargo only where a test
+/// can run.
+fn tested(directory: &Path, files: &[(&str, &str)], selection: &Selection) -> (ExitCode, String) {
+    let root = directory.join("hgl");
+    write_files(&root, files);
+    let record = directory.join("record.txt");
+    let mut arguments = arguments(&root, &directory.join("w"));
+    arguments.results_json = Some(directory.join(RESULTS));
     let status = test(
-        &arguments(&root, &directory.join("w")),
+        &arguments,
         selection,
         None,
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
     (status.unwrap(), fs::read_to_string(&record).unwrap())
+}
+
+/// Writes `files`, each a path and its text, in the new directory `root`.
+fn write_files(root: &Path, files: &[(&str, &str)]) {
+    fs::create_dir(root).unwrap();
+    for (path, text) in files {
+        fs::write(root.join(path), text).unwrap();
+    }
 }
 
 /// Builds `made` in `workspace` and runs its test `name` alone, which passes. Gives what the
@@ -200,19 +217,72 @@ fn streams_of(made: &Checked, workspace: &Path, name: &str) -> std::process::Out
 
 /// The record of `files`, whose tests all pass: see [`ran`].
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
-    passed(ran(directory, files))
+    passed(directory, ran(directory, files))
 }
 
-/// The record of a run whose tests all passed.
-fn passed((status, record): (ExitCode, String)) -> String {
+/// The record of a run in `directory` whose tests all passed.
+fn passed(directory: &Path, (status, record): (ExitCode, String)) -> String {
     // An `ExitCode` has no `==`.
     assert_eq!(
         format!("{status:?}"),
         format!("{:?}", ExitCode::SUCCESS),
-        "{}",
-        not_passed(&record)
+        "{}\n{}",
+        not_passed(&record),
+        reasons(directory)
     );
     record
+}
+
+/// Why tests of the run in `directory` did not pass, which a record does not say: what the
+/// target, the build or the program said, once, after the tests that it is of.
+fn reasons(directory: &Path) -> String {
+    let Ok(results) = fs::read(directory.join(RESULTS)) else {
+        return "the run wrote no results: its output says why".to_owned();
+    };
+    let results: Vec<CaseResult> = serde_json::from_slice(&results).unwrap();
+    // A build that fails has one reason for every test.
+    let mut told: Vec<(String, Vec<String>)> = Vec::new();
+    for result in results {
+        let Some(reason) = result.reason else {
+            continue;
+        };
+        let name = format!("{}::{}", result.site.module, result.site.name);
+        match told.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, names)) => names.push(name),
+            None => told.push((reason, vec![name])),
+        }
+    }
+    let told = told.iter();
+    let told = told.map(|(reason, names)| format!("{}: {reason}", names.join(", ")));
+    told.collect::<Vec<_>>().join("\n")
+}
+
+/// TST-15: the message of a run that did not pass says why each test was not run, and a
+/// reason that several have once. No test can run, so Cargo is not started.
+#[test]
+fn a_test_that_is_not_run_says_why() {
+    let source = "module m
+fn held(x: i64) -> i64 {
+    state seen: any = 1
+    when { return x }
+}
+test first { assert eval held([1]) == [1] }
+test second { assert eval held([2]) == [2] }
+";
+    let directory = scratch();
+    let files = [("m.hgl", source)];
+    let (status, record) = tested(directory.path(), &files, &Selection::default());
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::from(EXIT_FAILED))
+    );
+    assert_eq!(
+        not_passed(&record),
+        "m::first\nnot run\nm::second\nnot run\n"
+    );
+    let said = reasons(directory.path());
+    assert!(said.starts_with("m::first, m::second: "), "{said}");
+    assert_eq!(said.matches("the `state` cell `seen`").count(), 1, "{said}");
 }
 
 /// The part of `record` that is of the tests that did not pass.
@@ -297,13 +367,12 @@ fn a_difference_of_two_records_names_its_test_and_lines() {
     assert_eq!(named(&expected, &longer), "test m::b");
 }
 
-/// Holds the program `source` to `expected`, hgraph's record of it. Nor does
-/// Cargo or the compiler warn of anything.
+/// Holds the program `source` to `expected`, hgraph's record of it with the header of this
+/// target. Nor does Cargo or the compiler warn of anything.
 fn one_record_on_both_targets(source: &str, expected: &str) {
     let directory = scratch();
     let made = record(directory.path(), &[("shared.hgl", source)]);
-    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(first_difference(&made, &expected), None);
+    assert_eq!(first_difference(&made, expected), None);
     assert_eq!(made, expected);
 }
 
@@ -336,7 +405,13 @@ fn ends_uncaught(name: &str, uncaught: &str, (count, fault): (usize, &str), fixt
 /// anything does: the target blocks its test or writes none. The error is what the check
 /// reports. It needs no Cargo.
 fn executable_cases(root: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
-    let (sources, prepared) = Checked::prepare(&arguments(root, root));
+    executable_cases_of(Checked::prepare(&arguments(root, root)))
+}
+
+/// The same for a program that is checked.
+fn executable_cases_of(
+    (sources, prepared): (SourceMap, PreparedRun),
+) -> Result<BTreeMap<String, Option<String>>, String> {
     let Some(program) = prepared.program else {
         let problems = prepared.report.problems.iter();
         let mut text: String = problems
@@ -719,11 +794,20 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 /// Run a generated program and keep both the reports and the full record.
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
+    let checked = Checked::prepare(&args);
+    recorded_of(&args, checked, directory)
+}
+
+/// The same for the program of `args` that is checked.
+fn recorded_of(
+    args: &TestArgs,
+    (sources, prepared): (SourceMap, PreparedRun),
+    directory: &Path,
+) -> (Vec<CaseOutcome>, String) {
     shared_runtime::write_to(&directory.join("w"));
-    let (sources, prepared) = Checked::prepare(&args);
     let Some(program) = prepared.program else {
         let _ = print_report(&sources, &prepared.report, None);
-        panic!("could not check {}", file.display());
+        panic!("could not check the program in {}", directory.display());
     };
     let output = transpiled(&program, &mut Diagnostics::new());
     let tests: Vec<_> = prepared
@@ -733,7 +817,7 @@ fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
         .map(|case| test_case(case, &output, &sources))
         .collect();
     let cases: Vec<_> = tests.iter().collect();
-    let (_, ran) = build_and_run(&args, &output, &cases, true).unwrap();
+    let (_, ran) = build_and_run(args, &output, &cases, true).unwrap();
     let record = directory.join("record.txt");
     let (outcomes, entries): (_, Vec<_>) = cases
         .iter()
@@ -1010,6 +1094,75 @@ test far {
             file.display()
         ))
     );
+}
+
+/// TST-3, TST-4, CTRL-10. A comparison is a value too: under a `let`, in `&&`, as the
+/// condition of an `if` and in a branch, and in a cell, an argument and a bound of another
+/// run (TST-5). One that is not evaluated makes no run, and a failure of one is that of its
+/// statement.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_comparison_of_traces_is_a_value() {
+    let directory = scratch();
+    let file = directory.path().join("close.hgl");
+    let source = r#"module demo.close
+fn pass(x: f64) -> f64 => x
+fn divides(x: i64) -> i64 => 12 // x
+fn booked(book: dict<str, f64>) -> dict<str, f64> => book
+fn echo(on: bool) -> bool => on
+fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
+test close_enough {
+    let seen = eval pass([1.0])
+    let close = seen =={abs: 0.5} [1.5]
+    assert close
+    assert (seen !={abs: 0.1} [1.5]) && close
+    assert !(seen == [1.5]) && seen == eval pass([1.0])
+    if seen =={abs: 0.5} [1.5] { assert close } else { assert false }
+    assert (if close { eval pass([2.0]) =={rel: 0.5} [3.0] } else { false })
+    assert close || eval divides([0]) == [1]
+    var near = 0
+    for expected in [1.0, 1.5, 2.0] {
+        if seen =={abs: 0.5} [expected] { near += 1 }
+    }
+    assert near == 2
+}
+test collections {
+    let close = eval booked([{"a": 1.0}, {"a": 1.0, "b": 2.0}]) =={abs: 0.5} [
+        delta<dict<str, f64>>(updated: {"a": 1.5}), {"a": 1.5, "b": 2.5},
+    ]
+    assert close
+}
+test failures {
+    assert raises("numeric.invalid_tolerance") { assert eval pass([]) =={abs: -1.0} [] || true }
+    assert raises("numeric.division_by_zero") { let same = eval divides([0]) == [1] }
+    let seen = eval pass([1.0])
+    assert raises("numeric.invalid_tolerance") { assert eval echo([true]) == [seen =={abs: -1.0} [1.0]] }
+    assert raises("numeric.invalid_tolerance") { eval echo([seen =={abs: -1.0} [1.0]]) }
+}
+test cells {
+    let seen = eval pass([1.0])
+    assert eval echo([true]) == [(seen =={abs: 0.5} [1.5])]
+    assert eval echo([true, false]) == [eval pass([2.0]) == [2.0], seen == [2.0]]
+    assert eval echo([true]) == [seen =={abs: {
+        assert eval pass([2.0]) == [2.0]
+        0.5
+    }} [1.5]]
+    assert eval echo([seen =={abs: 0.5} [1.5], seen != [1.0]]) == [true, false]
+    assert eval gated([7], on: seen == [1.0]) == [7]
+    assert eval{length: if seen == [1.0] { 1us } else { 2us }} pass([1.0, 2.0]) == [1.0]
+}
+test far {
+    let seen = eval pass([1.0])
+    assert seen =={abs: 0.1} [1.5] || false
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let (last, passed) = outcomes.split_last().unwrap();
+    assert_eq!(passed, [const { CaseOutcome::Passed }; 4]);
+    let said = said(last);
+    assert!(said.contains("close.hgl:49:"), "{said}");
+    assert!(said.contains("the assertion is false"), "{said}");
 }
 
 /// TST-3, TST-4, EXPR-13. What an option does comes after the left trace, before the right

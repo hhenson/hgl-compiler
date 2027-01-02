@@ -17,8 +17,8 @@ pub enum Suite {
     Native { integration: bool },
 }
 
-/// TST-12 to TST-15, TST-17: account for each selected case exactly once, by
-/// its kind, its place and the name that the source gives it there.
+/// TST-12 to TST-15, TST-17: account for each selected case exactly once, under the
+/// module and the name that the source gives it (SDOC-9).
 /// `only` names the selected files, or is empty for the entire root.
 pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -> Vec<CaseResult> {
     // UNIT-1: don't let the CLI's directory walk determine what we expect.
@@ -72,7 +72,7 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -
         assert_eq!(
             written.as_ref(),
             Some(site),
-            "unexpected, renamed or duplicate case"
+            "unexpected, duplicate or misnamed case"
         );
     }
     assert!(expected.is_empty(), "missing cases: {expected:?}");

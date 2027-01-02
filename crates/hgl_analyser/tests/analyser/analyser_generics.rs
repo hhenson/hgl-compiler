@@ -1,8 +1,6 @@
 //! Integration tests for generics in the analyser.
 
-use hgl_analyser::{Detail, GenericKind, Type, analyse};
-use hgl_diagnostics::Diagnostics;
-use hgl_source::SourceMap;
+use hgl_analyser::{Detail, GenericKind, Type};
 
 use common::module;
 
@@ -586,21 +584,36 @@ fn a_rejected_application_supplies_no_type_each_time_it_is_read() {
         let text = format!(
             "module m\nstruct Box<T> {{ item: T }}\nconst fn f(x: {written}) -> i64 => 0\n"
         );
-        let mut diagnostics = Diagnostics::new();
-        let parsed = common::with_core(&mut SourceMap::new(), &text, &mut diagnostics);
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        for read in 1..=2 {
-            let program = analyse(&parsed, &mut diagnostics);
-            let codes: Vec<&str> = (diagnostics.as_slice().iter())
-                .map(|report| report.code.as_str())
-                .collect();
-            assert_eq!(codes, ["generic.argument_count"], "{written}, read {read}");
-            let module = program.module("m").expect("the module exists");
+        common::read_twice(&text, "generic.argument_count", |module, read| {
             let Detail::Callable(signature) = &module.details[1] else {
                 panic!("f is {:?}", module.details[1]);
             };
             let ty = &signature.parameters[0].ty;
             assert_eq!(*ty, Type::Unknown, "{written}, read {read}");
-        }
+        });
+    }
+}
+
+/// GEN-10d, GEN-14, ERR-9: an argument that is rejected leaves the kinds of
+/// its list unjudged each time the list is read, into a sink that has the
+/// report too. A list with no such argument is judged each time.
+#[test]
+fn a_list_with_a_rejected_argument_is_left_unjudged_each_time_it_is_read() {
+    for (written, expected) in [
+        ("Two<...Us, str, Box, 2>", "generic.argument_count"),
+        (
+            "Two<...Us, str, Box<i64, i64>, 2>",
+            "generic.argument_count",
+        ),
+        // The pack of `Row` is judged inside the list of `Two`.
+        ("Two<...Us, str, Row<Us>, 2>", "pack.unexpanded"),
+        ("Two<...Us, str, Row<...Us>, 2>", "generic.argument_kind"),
+    ] {
+        let text = format!(
+            "module m\nstruct Box<T> {{ item: T }}\nstruct Row<...Ts> {{ n: i64 }}\n\
+             struct Two<const a: i64, ...Ts, const b: i64> {{ x: i64 }}\n\
+             const fn f<...Us{{0:2}}>(t: {written}) -> i64 => 1\n"
+        );
+        common::read_twice(&text, expected, |_, _| {});
     }
 }

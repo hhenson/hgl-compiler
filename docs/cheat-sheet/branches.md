@@ -13,6 +13,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |
 | `let rate = if a { 1.5 } else if b { 2 } else { null }` | The inferred type is `f64?`. The middle arm gives `2.0` and the last gives `null` | [CTRL-10][ctrl], [EXPR-5][expr], [TYPE-14][types] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
+| `{ let fee = 2`<br>`if size < 0 { return fee }`<br>`total += fee }` | In value code, a block as a statement. It can assign an outer `var` and return from the function. `fee` ends with it. From a size of 5 the total is 7, and from -1 the result is 2 | [CTRL-10][ctrl], [CTRL-5][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if key { if other { return 1 } }`<br>`return 0` | Two paths reach `return 0`, so lowering writes one extra copy. Repeating the guard doubles the paths each time. Each target refuses a graph with more extra copies than [`--returning-passes-limit`](../architecture/cli.md#limits-of-lowering) gives, 128 by default. | [CTRL-5][ctrl], [CTRL-14][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
@@ -33,7 +34,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `switch side { case .buy: { return 1 } case .sell: { return -1 } default: {} }` | Both sides return. The compiler checks the default, but no side can select it. | [CTRL-6][ctrl], [CTRL-11][ctrl] |
 | `default: switch choice { case 1: return x }` | A temporal switch wires even a default that no value selects. The ordinary switch inside it fails at wiring if `choice` is 2. With both named arms empty, execution continues in the parent graph. | [FN-3][fn], [CTRL-6][ctrl] |
-| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case`. A `capture` [takes that failure](failures.md) and keeps the last value | [CTRL-6][ctrl], [ERR-8][err] |
+| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case`. A `capture` [takes that failure](failures.md) of a temporal `switch`, which comes as the graph is evaluated, and keeps the last value. It takes none at wiring: an ordinary `switch` in a graph that matches nothing ends the run before its first cycle | [CTRL-6][ctrl], [ERR-5][err], [ERR-8][err] |
 | `switch key { case 0: return x`<br>`default: let y = x + 1 }`<br>`return (fn(v: i64) => v + y)(x)` | The default binds `y` in the surrounding block. The anonymous call captures it on the path that reaches the call. | [CTRL-6][ctrl], [UNIT-12][unit], [FN-14][fn] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

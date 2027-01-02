@@ -14,6 +14,11 @@ const RUN: &str = "target hgraph\ntest demo::a\neval 2\ncell 0 1\nended\npassed\
 /// The arguments that write every record.
 const WRITE: [&str; 3] = ["--target", "hgraph", "--write-expected"];
 
+/// A source with the test `name` alone.
+fn source(name: &str) -> String {
+    format!("module demo\ntest {name} {{ assert true }}\n")
+}
+
 /// A workspace with a pack of one folder, whose one test passes.
 struct Workspace {
     directory: tempfile::TempDir,
@@ -56,18 +61,24 @@ impl Workspace {
 
     /// The source has the test `name` alone, which passes with `record`.
     fn gives(&self, name: &str, record: &str) -> crate::Result<()> {
-        let source = self.at("demo/a.hgl");
-        fs::write(
-            &source,
-            format!("module demo\ntest {name} {{ assert true }}\n"),
-        )?;
-        let mut case = passed(&format!("demo::{name}"));
-        case.site.place = Place {
-            file: source.display().to_string(),
-            line: 2,
-            column: 6,
-        };
-        fs::write(self.at("results.json"), serde_json::to_vec(&[case])?)?;
+        self.write("demo/a.hgl", &source(name))?;
+        self.reports(&[(name, "demo/a.hgl")], record)
+    }
+
+    /// The run passes each test of `cases`, in the file beside its name, and
+    /// has the record `record`.
+    fn reports(&self, cases: &[(&str, &str)], record: &str) -> crate::Result<()> {
+        let results = cases.iter().map(|(name, file)| {
+            let mut case = passed(&format!("demo::{name}"));
+            case.site.place = Place {
+                file: self.at(file).display().to_string(),
+                line: 2,
+                column: 6,
+            };
+            case
+        });
+        let results: Vec<_> = results.collect();
+        fs::write(self.at("results.json"), serde_json::to_vec(&results)?)?;
         self.write("record.txt", record)
     }
 
@@ -334,6 +345,10 @@ fn the_sources_are_in_the_workspace() -> crate::Result<()> {
         "conformance/pack.toml",
         &PACK.replace("root = \"demo\"", "root = \".\""),
     )?;
+    // The link is now below the root of the sources.
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("linked leads outside"), "{said}");
+    fs::remove_file(pack.at("linked"))?;
     // The compiler names a file by the root that it is given.
     let results = pack.read("results.json")?;
     pack.write(
@@ -513,6 +528,132 @@ fn a_record_breaks_no_link_of_the_sources() -> crate::Result<()> {
         let said = pack.unreadable(&WRITE);
         assert!(said.contains("its link would fail"), "{end}: {said}");
         assert!(!pack.at(expected).exists() && !pack.at("missing").exists());
+    }
+    Ok(())
+}
+
+/// A workspace whose folder has a file link and a directory link to sources
+/// elsewhere in the workspace, and a directory outside it with the same ones.
+fn linked() -> crate::Result<(Workspace, tempfile::TempDir)> {
+    let (pack, outside) = (Workspace::new()?, tempfile::tempdir()?);
+    for shared in [pack.at("shared"), outside.path().to_path_buf()] {
+        fs::create_dir_all(shared.join("below"))?;
+        fs::write(shared.join("b.hgl"), source("b"))?;
+        fs::write(shared.join("below/c.hgl"), source("c"))?;
+    }
+    symlink("../shared/b.hgl", pack.at("demo/file.hgl"))?;
+    symlink("../shared/below", pack.at("demo/directory"))?;
+    let (head, test) = RUN.split_once('\n').unwrap();
+    let tests = ["a", "b", "c"].map(|name| test.replace("demo::a", &format!("demo::{name}")));
+    pack.reports(
+        &[
+            ("a", "demo/a.hgl"),
+            ("b", "demo/file.hgl"),
+            ("c", "demo/directory/c.hgl"),
+        ],
+        &format!("{head}\n{}", tests.concat()),
+    )?;
+    Ok((pack, outside))
+}
+
+/// What the judge says of the link `link` of the workspace `pack`.
+fn leads_outside(pack: &Workspace, link: &str) -> String {
+    let link = pack.at(link);
+    format!(
+        "demo: the link {} leads outside the workspace",
+        link.display()
+    )
+}
+
+/// A link to another place in the workspace is followed. One to nothing is no
+/// source, wherever it points.
+#[test]
+fn a_link_that_stays_in_the_workspace_is_followed() -> crate::Result<()> {
+    let (pack, outside) = linked()?;
+    symlink(outside.path().join("gone"), pack.at("demo/.#lock.hgl"))?;
+    assert_eq!(pack.run(&WRITE)?, 0);
+    assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
+    Ok(())
+}
+
+/// A link that leads outside the workspace is refused before the compiler
+/// starts: to a file, to a directory, and behind a link that stays inside.
+#[test]
+fn a_link_that_leads_outside_the_workspace_is_refused() -> crate::Result<()> {
+    let (pack, outside) = linked()?;
+    assert_eq!(pack.run(&WRITE)?, 0);
+    pack.write("during", ": > \"$here/started\"\n")?;
+    for (target, link, named) in [
+        ("b.hgl", "demo/out.hgl", "demo/out.hgl"),
+        ("below", "demo/out", "demo/out"),
+        ("b.hgl", "shared/below/out.hgl", "demo/directory/out.hgl"),
+    ] {
+        symlink(outside.path().join(target), pack.at(link))?;
+        for arguments in [&["--target", "hgraph"][..], &WRITE] {
+            assert_eq!(pack.unreadable(arguments), leads_outside(&pack, named));
+        }
+        fs::remove_file(pack.at(link))?;
+    }
+    assert!(!pack.at("started").exists());
+    Ok(())
+}
+
+/// So is one that is led outside while the compiler runs, to a source with the
+/// same case at the same place.
+#[test]
+fn a_link_that_changes_during_the_run_is_refused() -> crate::Result<()> {
+    for (link, target) in [("demo/file.hgl", "b.hgl"), ("demo/directory", "below")] {
+        for arguments in [&["--target", "hgraph"][..], &WRITE] {
+            let (pack, outside) = linked()?;
+            assert_eq!(pack.run(&WRITE)?, 0);
+            if arguments == WRITE {
+                fs::remove_file(pack.at("demo.txt"))?;
+            }
+            let target = outside.path().join(target);
+            // Made here, so that no path is quoted for the shell. The old link
+            // goes first: `mv` would move into the directory that it leads to.
+            symlink(&target, pack.at("next"))?;
+            pack.write(
+                "during",
+                &format!("rm \"$here/{link}\"\nmv \"$here/next\" \"$here/{link}\"\n"),
+            )?;
+            assert_eq!(pack.unreadable(arguments), leads_outside(&pack, link));
+            // The run did change it, and a refused run writes nothing.
+            assert_eq!(fs::read_link(pack.at(link))?, target);
+            assert_eq!(pack.at("demo.txt").exists(), arguments != WRITE);
+        }
+    }
+    Ok(())
+}
+
+/// So is the root of a folder that is led outside while the compiler runs, to
+/// a copy with the same case at the same place. Within the workspace it may be
+/// a link.
+#[test]
+fn a_root_that_changes_during_the_run_is_refused() -> crate::Result<()> {
+    for arguments in [&["--target", "hgraph"][..], &WRITE] {
+        let (pack, outside) = (Workspace::new()?, tempfile::tempdir()?);
+        fs::write(outside.path().join("a.hgl"), source("a"))?;
+        fs::rename(pack.at("demo"), pack.at("local"))?;
+        symlink("local", pack.at("demo"))?;
+        assert_eq!(pack.run(&WRITE)?, 0);
+        assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
+        if arguments == WRITE {
+            fs::remove_file(pack.at("demo.txt"))?;
+        }
+        symlink(outside.path(), pack.at("next"))?;
+        pack.write(
+            "during",
+            "rm \"$here/demo\"\nmv \"$here/next\" \"$here/demo\"\n",
+        )?;
+        let said = pack.unreadable(arguments);
+        assert!(
+            said.starts_with("demo: ") && said.ends_with("outside the workspace"),
+            "{said}"
+        );
+        // The run did change it, and a refused run writes nothing.
+        assert_eq!(fs::read_link(pack.at("demo"))?, outside.path());
+        assert_eq!(pack.at("demo.txt").exists(), arguments != WRITE);
     }
     Ok(())
 }

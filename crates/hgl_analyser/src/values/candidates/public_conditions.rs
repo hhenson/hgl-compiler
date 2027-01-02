@@ -316,7 +316,7 @@ impl<'a> Typer<'a> {
             return;
         };
         let declared = &unit.declarations[operator.declaration];
-        let mut named = listed::taken_by_name(program, declared, public);
+        let mut named = listed::slots_by_name(program, (declared, public), signature);
         named.retain(|(index, _)| {
             let said = wanted.said.and_then(|said| said.get(*index));
             said.is_none_or(Option::is_none)
@@ -329,11 +329,10 @@ impl<'a> Typer<'a> {
             return;
         };
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        for (index, generic) in named {
+        for (index, slot) in named {
             if let Some(Argument::Type(ty)) = &trial.bound[index]
                 && !incomplete(ty)
                 && !mentions(ty, &own)
-                && let Some(slot) = listed::type_parameter(signature, &generic.name)
             {
                 found[slot] = Some(Argument::Type(ty.clone()));
             }

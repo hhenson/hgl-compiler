@@ -32,10 +32,10 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
-/// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
-/// candidate ([`ConstantValue::Compared`]).
+/// GEN-5, OPS-12: whether a comparison in `value` waits for its candidate, one
+/// of two scalars or of two collections ([`ConstantValue::Compared`]).
 fn awaits_selection(value: &ConstantValue) -> bool {
-    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
+    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(..)))
 }
 
 /// GEN-3, OPS-12: whether `==` of the known constant `value` is for the scope to
@@ -80,20 +80,83 @@ pub(crate) fn unselected(value: &ConstantValue) -> bool {
     })
 }
 
-/// GEN-5, OPS-12: `read` with its comparisons of two scalars worked out by the
-/// candidates that `scope` sees, once the declarations are read.
+/// GEN-5, OPS-12: `read` with its comparisons of two scalars or collections
+/// worked out by the candidates that `scope` sees, once the declarations are
+/// read.
 pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
-    if scope.constants.defer_type_queries || !awaits_selection(&read.value) {
+    if scope.constants.defer_type_queries
+        || scope.constants.defer_comparisons
+        || !awaits_instance(&read.value)
+    {
         return read;
     }
     compared_in(read, scope)
 }
 
+/// UNIT-13, TST-1: settle comparisons in a constant's declaring view before
+/// caching it, and replace any comparison that remains unsettled there with
+/// [`ConstantValue::Unevaluated`] so another view cannot select for it later.
+pub(super) fn settle_in_scope(read: Typed, scope: &Scope) -> Typed {
+    if scope.constants.defer_type_queries
+        || scope.constants.defer_comparisons
+        || scope.program.comparisons.compare.is_none()
+    {
+        return read;
+    }
+    let mut read = compared_in(read, scope);
+    if unsettled_comparison(&read.value, scope.program, scope.constants) {
+        read.value = drop_unsettled(read.value, scope.program, scope.constants);
+    }
+    read
+}
+
+/// Replace unsettled comparisons with [`ConstantValue::Unevaluated`] while
+/// keeping settled sibling entries intact.
+fn drop_unsettled(value: ConstantValue, program: &Program, constants: &Constants) -> ConstantValue {
+    if !unsettled_comparison(&value, program, constants) {
+        return value;
+    }
+    let part = |value| drop_unsettled(value, program, constants);
+    match value {
+        ConstantValue::List(parts) => ConstantValue::List(parts.into_iter().map(part).collect()),
+        ConstantValue::Tuple(parts) => ConstantValue::Tuple(parts.into_iter().map(part).collect()),
+        ConstantValue::Set(parts, written) => {
+            ConstantValue::Set(parts.into_iter().map(part).collect(), written)
+        }
+        ConstantValue::Dict(parts, written) => {
+            ConstantValue::Dict(parts.into_iter().map(part).collect(), written)
+        }
+        ConstantValue::Struct(ty, fields) => {
+            ConstantValue::Struct(ty, fields.into_iter().map(|(k, v)| (k, part(v))).collect())
+        }
+        ConstantValue::Boxed(ty, inner, lifted) => {
+            ConstantValue::Boxed(ty, Box::new(part(*inner)), lifted)
+        }
+        _ => ConstantValue::Unevaluated,
+    }
+}
+
+/// OPS-2, OPS-12, CTRL-10: `read`, a guard, with its comparisons of constructed
+/// and named constants worked out where their fields tell them. One that names a
+/// generic parameter waits for an instance (GEN-7), and any other that is not
+/// told is left in it.
+pub(super) fn told_in(read: Typed, scope: &Scope) -> Typed {
+    if !holds_comparison(&read.value)
+        || crate::type_facts::symbolic(&read.value)
+        || !comparisons_told(&read.value, scope.program)
+    {
+        return read;
+    }
+    compared_in(read, scope)
+}
 /// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
 pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
-    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
+    awaits_selection(value)
+        || comparisons_in(value)
+            .flatten()
+            .any(|operand| typed_operand(operand).is_some())
 }
 
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
@@ -117,7 +180,7 @@ pub(crate) fn scalars_compared(
 /// ordinary one selects for the module's own code, and what a test declares
 /// changes no type of that. Each comparison of two collections that a test
 /// wrote is settled with the candidates of tests, beside any that the module
-/// wrote: an inherited field's type can hold both. `None` for a constant with
+/// wrote: an inherited field's type can hold both. So is one of two scalars. `None` for a constant with
 /// no such comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
@@ -133,9 +196,9 @@ pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
     comparisons_in(value).next().is_some()
 }
 
-/// The left operand of each comparison in `value` that has a constructed or
-/// named constant on a side.
-fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+/// The operands of each comparison in `value` that has a constructed or named
+/// constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = [&ConstantValue; 2]> {
     computed::copied_parts(value).filter_map(|part| match part {
         ConstantValue::Binary(operator, left, right)
             if operator.is_comparison()
@@ -143,10 +206,10 @@ fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue>
                 && (has_comparison_operand(left) || has_comparison_operand(right)) =>
         {
             // The mark of a comparison of scalars is no part of its operand.
-            Some(match &**left {
-                ConstantValue::Compared(left) => left,
-                left => left,
-            })
+            Some([left, right].map(|operand| match &**operand {
+                ConstantValue::Compared(operand, _) => &**operand,
+                operand => operand,
+            }))
         }
         _ => None,
     })
@@ -183,16 +246,21 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
 }
 
 /// Whether the reader tells each comparison in `value` of a constructed or
-/// named constant ([`parts::compares_every_part`]). One of two outcomes,
-/// `(A <=> B) == .less`, is told where the `<=>` in it is.
+/// named constant ([`parts::compares_every_part`]). OPS-2: its operands are of
+/// one type, so the one whose type is known tells it. One that is an operation,
+/// `(A == C) == true` or `(A <=> B) == .less`, is worked out first, and the
+/// comparisons in it are asked of by themselves.
 fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
     let told = |ty: &Type| parts::compares_every_part(program, ty);
-    comparisons_in(value).all(|operand| match typed_operand(operand) {
-        Some((ty, _)) => told(ty),
-        None => {
-            matches!(operand, ConstantValue::Binary(BinaryOperator::Compare, ..))
-                || given_type(program, operand).is_some_and(|ty| told(&ty))
-        }
+    let told = |operand: &ConstantValue| match (typed_operand(operand), operand) {
+        (Some((ty, _)), _) => Some(told(ty)),
+        (None, ConstantValue::Unary(..) | ConstantValue::Binary(..)) => Some(true),
+        (None, operand) => given_type(program, operand).map(|ty| told(&ty)),
+    };
+    comparisons_in(value).all(|operands| match operands.map(told) {
+        [Some(left), Some(right)] => left && right,
+        [Some(told), None] | [None, Some(told)] => told,
+        [None, None] => false,
     })
 }
 
@@ -318,7 +386,7 @@ fn unvalued_operand(
     match operand {
         ConstantValue::BoxRead(_, value)
         | ConstantValue::Boxed(_, value, _)
-        | ConstantValue::Compared(value)
+        | ConstantValue::Compared(value, _)
         | ConstantValue::Unary(_, value) => of(value),
         ConstantValue::Binary(operator, left, right) if !operator.is_comparison() => {
             Some(of(left)? | of(right)?)
@@ -342,9 +410,12 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => {
-                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
-                    }
+                    false => operator_calls::may_compare(
+                        program,
+                        BinaryOperator::NotEqual,
+                        pair,
+                        Some(view.candidates()),
+                    ),
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

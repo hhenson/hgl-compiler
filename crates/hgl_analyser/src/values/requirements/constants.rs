@@ -99,7 +99,7 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
         | ConstantValue::Dict(values, _) => values.iter().all(known_constant),
         ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
         ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_)
+        | ConstantValue::DeferredDefaultQuery { .. }
         | ConstantValue::InstanceTypeQuery { .. } => false,
         _ => resolved_default_constant(value),
     }
@@ -116,7 +116,7 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
         // OPS-12: one still held waits for the candidate that it selects.
         ConstantValue::Binary(crate::hir::BinaryOperator::Compare, _, _) => true,
         ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand)
+        | ConstantValue::Compared(operand, _)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

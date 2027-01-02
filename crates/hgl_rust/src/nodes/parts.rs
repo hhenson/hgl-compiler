@@ -12,14 +12,16 @@ use std::fmt::Write as _;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{PartEqualities, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Collection, Constant, Make, Part, Step, Value, ValueKind};
+use hgl_lower::code::{Collection, Constant, Endless, Make, Part, Source, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
 use hgl_lower::types::fields_of;
 
 use super::repr::Repr;
 use super::{EXITS, Writer, ordinary_type};
 use crate::collections::Keyed;
-use crate::composites::{Held as Lies, PATH, Shape, atomic_type, converts, member, together};
+use crate::composites::{
+    Held as Lies, PATH, Shape, atomic_type, converts, member, nullable_shape, or_null, together,
+};
 use crate::graphs;
 use crate::reasons;
 
@@ -144,6 +146,21 @@ impl Writer<'_> {
     /// How the node takes `input`, whose parameter is at `at`.
     pub(super) fn input(&mut self, input: &Input, at: Location, role: &str) -> Port {
         let name = self.locals[input.local].clone();
+        if let Some(shape) = nullable_shape(self.lowered.program, &input.ty) {
+            let given = (name.as_str(), &input.ty, at);
+            let apart = graphs::given_apart(self.lowered, self.names, self.module, given);
+            let apart = self.piece.expression(apart);
+            // The null is the first leaf, and the parts of the V come after it.
+            let null = format!("{name}.first.node()");
+            let leaves = shape.leaves().into_iter();
+            let leaves = leaves.map(|leaf| format!("{name}.rest{leaf}.node()"));
+            return Port {
+                parameter: graphs::STRUCT_WIRE.to_owned(),
+                ty: format!("{PATH}::Group<{}>", or_null(&shape.places())),
+                apart: Some(apart),
+                endpoints: std::iter::once(null).chain(leaves).collect(),
+            };
+        }
         let Some(shape) = self.shape(&input.ty) else {
             let ty = self.port(&input.ty, at, role);
             return Port {
@@ -175,7 +192,8 @@ impl Writer<'_> {
 
     /// TIME-1, TIME-9. A part of an input, of `out` or of the value in a
     /// local, read or asked where it is needed. `composite` says that one with parts of
-    /// its own is wanted in the engine's form.
+    /// its own is wanted in the engine's form. A read through a nullable fails first where
+    /// that holds a null.
     pub(super) fn part(
         &mut self,
         of: &Part,
@@ -183,7 +201,22 @@ impl Writer<'_> {
         composite: bool,
         depth: usize,
     ) -> String {
+        let guard = self.null_guard(of, value.at);
+        let part = self.part_held(of, value, composite, depth);
+        if guard.is_empty() {
+            part
+        } else {
+            format!("{{ {guard}{part} }}")
+        }
+    }
+
+    /// The same for a nullable that holds no null.
+    fn part_held(&mut self, of: &Part, value: &Value, composite: bool, depth: usize) -> String {
         let at = value.at;
+        let root = self.part_root(of);
+        if of.nullable && self.bindings[of.root].role == Role::Out {
+            return self.missing_for(at, &reasons::OUTPUT_PART, None);
+        }
         if of.asks == Some(EndpointOperation::Invalidate) {
             let Some(shape) = self.edited() else {
                 return self.missing_for(at, &reasons::OUTPUT_INVALIDATE, None);
@@ -191,16 +224,21 @@ impl Writer<'_> {
             return self.edit(&shape, &of.path, None, at, depth);
         }
         if let [Step::Key(key)] = of.path.as_slice() {
-            let ty = &self.bindings[of.root].ty;
-            let key_ty = match Keyed::of(ty) {
+            let key_ty = match Keyed::of(&root) {
                 Some(Keyed::Dict(key_ty, _)) => Some(key_ty),
                 // These two ask each part of the entry.
                 _ if matches!(of.asks, None | Some(EndpointOperation::AllValid)) => None,
-                _ => self.entries(ty).map(|entries| entries.key),
+                _ => self.entries(&root).map(|entries| entries.key),
             };
             if let Some(key_ty) = key_ty {
                 return self.entry(of, (&**key, key_ty), at, depth);
             }
+        }
+        if let [Step::Position(index)] = of.path.as_slice()
+            && self.endpoint(of.root)
+            && matches!(Keyed::of(&root), Some(Keyed::List(_)))
+        {
+            return self.position(of, index, at, depth);
         }
         if let Type::Atomic(whole) = &self.bindings[of.root].ty
             && !self.plain(of.root)
@@ -279,12 +317,16 @@ impl Writer<'_> {
         }
         let bindings = self.bindings;
         let binding = &bindings[of.root];
-        let ty = &binding.ty;
-        let view = if self.plain(of.root) {
+        let ty = &self.part_root(of);
+        let mut view = if self.plain(of.root) {
             self.name(of.root)
         } else {
             self.view(of.root).to_owned()
         };
+        // TYPE-9. The parts of the V come after the null.
+        if of.nullable && self.null_shape(of.root).is_some() {
+            view.push_str(".rest");
+        }
         let entries = self.entries(ty);
         let (held, mut place, mut shape, path) =
             if let ([Step::Key(key), path @ ..], Some(entries)) = (of.path.as_slice(), entries) {
@@ -376,7 +418,10 @@ impl Writer<'_> {
             };
         }
         let mut optional = None;
-        if matches!(shape, Shape::Nullable(_)) && held == Held::Views && of.asks.is_none() {
+        // TIME-1, TIME-9. Only a guard makes a null of a part that is not valid. Without one
+        // the read fails, also where the parent is all valid as it runs.
+        let admitted = of.admitted && of.asks.is_none();
+        if matches!(shape, Shape::Nullable(_)) && held == Held::Views && admitted {
             // EXPR-2. The way to the parent can have a key or an index that changes a value.
             optional = Some(format!(
                 "{{ {selectors}let {PARENT} = {parent}; {PATH}::optional(&{PARENT}, {last}) }}"
@@ -495,8 +540,12 @@ impl Writer<'_> {
     }
 
     /// The Rust types of a value of `ty` in an endpoint and in value code, where it
-    /// converts.
+    /// converts. Those of a nullable are each an `Option` of what its V has (TYPE-14).
     fn forms(&self, ty: &Type) -> Option<[String; 2]> {
+        if let Type::Nullable(held) = ty {
+            let forms = self.forms(held)?;
+            return Some(forms.map(|form| format!("::std::option::Option<{form}>")));
+        }
         if !self.converts(ty) {
             return None;
         }
@@ -726,8 +775,8 @@ impl Writer<'_> {
         self.assembled(make, &forms, assemble, depth)
     }
 
-    /// EXPR-2. The parts of `make`, each evaluated once in the order written and bound by
-    /// its place, and then put together by `assemble` in the order of the type. `forms` has
+    /// EXPR-2, TYPE-5. The parts of `make`, each evaluated once in the order written, with the
+    /// fields left out after them. Each is bound by its place, and all are then put together by `assemble` in the order of the type. `forms` has
     /// what is expected of each place and its Rust type.
     pub(super) fn assembled(
         &mut self,
@@ -742,6 +791,30 @@ impl Writer<'_> {
                 return self.missing_for(part.at, &reasons::MADE_PART, None);
             };
             let from = self.fitted(part, Some(repr), depth);
+            let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
+        }
+        // TYPE-5, UNIT-7. Then each field left out. A default has a scope of its own.
+        for field in &make.left_out {
+            let (place, at) = (field.place, field.value.at);
+            let Some((repr, ty)) = forms.get(place) else {
+                return self.missing_for(at, &reasons::MADE_PART, None);
+            };
+            if let Some(endless) = field.endless {
+                let reason = match endless {
+                    Endless::Itself => &reasons::RECURSIVE_DEFAULT,
+                    Endless::Count => &reasons::NESTED_DEFAULTS,
+                };
+                return self.missing_for(at, reason, None);
+            }
+            // A field that is null for want of a default has nothing written out in it.
+            let counted = matches!(field.source, Source::Default(_));
+            if counted && !self.defaults.enter() {
+                return self.missing_for(at, &reasons::NESTED_DEFAULTS, None);
+            }
+            let from = self.sourced((&field.value, &field.source), repr, depth);
+            if counted {
+                self.defaults.leave();
+            }
             let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
         let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));

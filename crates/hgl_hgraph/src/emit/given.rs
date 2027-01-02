@@ -20,10 +20,11 @@
 //! | The result of a `dispatch` that gives one | `::hglrt::declared_result(wiring_, result)` of each implementation's, which has the struct declared alone |
 //! | `capture(f, shape)`, `reduce(f, shapes, seed)`, of a `Shape` or a `Shape?` | `::hglrt::given_capture<...>`, `::hglrt::given_list_reduce<...>`: each connection crosses as samples of the struct it was given, those of a `Shape?` beside its null mark |
 
-use hgl_analyser::hir::{Expr, ExprKind, LocalId, Value};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Raise};
 use hgl_analyser::{DeclarationKind, Detail, EndpointShapes, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value as Code;
+use hgl_lower::endpoints::{self, Read, Root};
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::statement::Statement;
 use hgl_lower::types::has_members;
@@ -55,9 +56,10 @@ impl Emitter<'_> {
         if !self.keeps_given(&declared) {
             return None;
         }
+        let view = self.read_endpoint_view(scope, value)?;
         scope.read = true;
         scope.acted = true;
-        self.read_endpoint_view(scope, value)
+        Some(view)
     }
 
     /// TIME-7: a child with no delta passes nothing on, "and nothing fails".
@@ -106,61 +108,81 @@ impl Emitter<'_> {
     /// for a part of an ordinary value that a child holds, `shape.name[0]` or
     /// `event.at.hour`.
     pub(super) fn shown_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
+        let path = endpoints::read_path(value)?;
+        let Root::Local(local) = path.root else {
+            return None;
+        };
+        if !scope.shown.contains(&local) || !path.steps.iter().all(|step| step.read().is_some()) {
+            return None;
+        }
+        let narrowed = path.steps.is_empty() && value.is_narrowed() && has_members(&value.ty);
+        self.shown_steps(scope, path, narrowed)
+    }
+
+    /// Walks a validated [`Scope::shown`] path from root to child, sharing
+    /// [`Emitter::direct_selector`] with endpoint reads for list and dictionary
+    /// indexing (EXPR-2, EXPR-3, IDX-2).
+    fn shown_steps(
+        &mut self,
+        scope: &mut Scope,
+        mut path: endpoints::Path<'_>,
+        narrowed: bool,
+    ) -> Option<String> {
         let lib = runtime::NAMESPACE;
-        if let Some(local) = value.local_read() {
-            if !scope.shown.contains(&local) {
+        let Some(step) = path.steps.pop() else {
+            let Root::Local(local) = path.root else {
                 return None;
-            }
+            };
             let view = scope.local(local);
             // ERR-12: a test proved that a `V?` with children holds a V.
-            return Some(if value.is_narrowed() && has_members(&value.ty) {
+            return Some(if narrowed {
                 format!("::{lib}::held_view({view})")
             } else {
                 view
             });
-        }
-        match &value.kind {
-            // TIME-9: a held null fails the read of a child of V.
-            ExprKind::NullRead { value: read, .. } if has_members(&value.ty) => {
-                let view = self.shown_view(scope, read)?;
-                let at = self.source_location(value.at);
-                Some(format!("::{lib}::non_null_view({view}, {at})"))
+        };
+        let read = step.read()?;
+        match read {
+            Read::Payload(None) => {
+                let parent = self.shown_steps(scope, path, false)?;
+                Some(format!("::{lib}::held_view({parent})"))
             }
-            // A property of a scalar (TYPE-2, TYPE-24) or of a native type
-            // (NATIVE-6) is no child: it is read of the value its base holds.
-            ExprKind::Field { base, member }
-                if matches!(
-                    base.ty,
-                    Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
+            Read::Payload(Some(raise)) => {
+                let parent = self.shown_steps(scope, path, false)?;
+                scope.read = true;
+                scope.acted = true;
+                Some(match raise {
+                    Raise::Return => format!("::{lib}::propagate_non_null_view({parent})"),
+                    _ => {
+                        let at = self.source_location(step.at);
+                        format!("::{lib}::non_null_view({parent}, {at})")
                     }
-                ) =>
-            {
-                let view = self.shown_view(scope, base)?;
-                Some(format!("::{lib}::child<{member}>({view})"))
+                })
             }
-            ExprKind::Index { base, index } => match &base.ty {
-                Type::Tuple(_) => {
-                    let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                        return None;
-                    };
-                    let view = self.shown_view(scope, base)?;
-                    Some(format!("::{lib}::child<{position}>({view})"))
-                }
-                Type::List { .. } => {
-                    let view = self.shown_view(scope, base)?;
-                    let index = self.expression(scope, index);
-                    Some(format!("::{lib}::child({view}, {index})"))
-                }
-                Type::Dict { .. } => {
-                    let view = self.shown_view(scope, base)?;
-                    let index = self.expression(scope, index);
-                    Some(format!("::{lib}::keyed_child({view}, {index})"))
-                }
-                _ => None,
-            },
-            _ => None,
+            Read::Field(member) => {
+                let parent = self.shown_steps(scope, path, false)?;
+                Some(format!("::{lib}::child<{member}>({parent})"))
+            }
+            Read::Tuple(position) => {
+                let parent = self.shown_steps(scope, path, false)?;
+                Some(format!("::{lib}::child<{position}>({parent})"))
+            }
+            Read::Position(index) | Read::Key(index) => {
+                let select = |parent: &str, position: &str| {
+                    if matches!(read, Read::Position(_)) {
+                        format!("::{lib}::child({parent}, {position})")
+                    } else {
+                        format!("::{lib}::keyed_child({parent}, {position})")
+                    }
+                };
+                self.direct_selector(
+                    scope,
+                    step.base,
+                    index,
+                    |emitter, scope| emitter.shown_steps(scope, path, false),
+                    select,
+                )
+            }
         }
     }
 

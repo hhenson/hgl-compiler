@@ -4,6 +4,7 @@
 //! including reads inside short-circuiting conditions and branch blocks.
 
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
@@ -106,6 +107,9 @@ impl<'a> Writer<'a> {
         let intrinsic = self.repr(&value.ty);
         let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
+        if composite && let Some(made) = self.row_by_loop(value, depth) {
+            return made;
+        }
         if composite && !self.composes(value) {
             return self.missing_for(at, &reasons::VALUE_HERE, Some(&value.ty.to_string()));
         }
@@ -131,6 +135,7 @@ impl<'a> Writer<'a> {
                 self.part(of, value, composite, depth)
             }
             _ if let Some(of) = value.collection() => self.collection(of, value, depth),
+            _ if let Some(from) = value.enum_from() => self.member_from(from, value, depth),
             _ if let Some(of) = value.member() => self.member(of, value, depth),
             _ if let Some(of) = value.compare() => self.compare(of, value, depth),
             _ if let Some(make) = value.make() => {
@@ -429,16 +434,28 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// UNIT-7. A default has its own local IDs and can call other functions.
+    /// An argument of a call, as one of the form `repr`.
     pub(super) fn argument(
         &mut self,
         argument: &hgl_lower::code::Argument,
         repr: &Repr,
         depth: usize,
     ) -> String {
-        if let Source::Default(scope) = &argument.source {
+        self.sourced((&argument.value, &argument.source), repr, depth)
+    }
+
+    /// UNIT-7, TYPE-5. The value of an argument or of a field, which comes from `source`. A
+    /// default has its own local IDs and can call other functions.
+    pub(super) fn sourced(
+        &mut self,
+        (value, source): (&Value, &Source),
+        repr: &Repr,
+        depth: usize,
+    ) -> String {
+        if let Source::Default(scope) = source {
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
+            nested.defaults = Rc::clone(&self.defaults);
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
             // targets would disagree.
@@ -448,10 +465,10 @@ impl<'a> Writer<'a> {
             {
                 return self.missing_for(read.at, &reasons::RAISING_DEFAULT, None);
             }
-            nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
+            nested.piece.text = nested.fitted(value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
-            self.fitted(&argument.value, Some(repr), depth)
+            self.fitted(value, Some(repr), depth)
         }
     }
 
@@ -542,8 +559,14 @@ impl<'a> Writer<'a> {
         else {
             return String::new();
         };
-        let closure =
-            super::functions::anonymous(self.lowered, self.names, self.module, &function, depth);
+        let closure = super::functions::anonymous(
+            self.lowered,
+            self.names,
+            self.module,
+            &function,
+            &self.defaults,
+            depth,
+        );
         let closure = self.piece.expression(closure);
         format!("{{ {before}({closure})({args})? }}")
     }
@@ -837,6 +860,9 @@ impl<'a> Writer<'a> {
                 if let Some(read) = self.whole_entries(local, at) {
                     return format!("{PATH}::dict({read})");
                 }
+                if let Some(read) = self.read_nullable(local, at) {
+                    return read;
+                }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
@@ -897,6 +923,10 @@ impl<'a> Writer<'a> {
     fn test_null(&mut self, value: &Value, equal: bool, tested: Tested, depth: usize) -> String {
         let test = if equal { "is_none" } else { "is_some" };
         match tested {
+            // TIME-9. No need to read the whole of a composite.
+            Tested::Binding(local) if let Some(null) = self.tested_null(local, value.at) => {
+                if equal { null } else { format!("(!{null})") }
+            }
             Tested::Binding(local) => format!("({}).{test}()", self.read(local, value.at)),
             Tested::Optional => format!("({}).{test}()", self.value(value, depth)),
             Tested::Null | Tested::Present => {

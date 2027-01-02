@@ -4,11 +4,222 @@
 use crate::common;
 
 use common::{Checked, body, module};
-use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Raise, Value, walk_statements};
-use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
+use hgl_analyser::hir::{
+    Answer, Body, Callee, Expr, ExprKind, Raise, TypePackArgument, Value, walk_statements,
+};
+use hgl_analyser::limits::{Limit, Limits};
+use hgl_analyser::{
+    Argument, CallableLimit, CallableLimits, Constant, ConstantValue, Detail, EndpointShapes,
+    Scalar, Signature, Type,
+};
+use hgl_diagnostics::{Code, Diagnostics, Location};
 
 /// No lines.
 const NONE: [&str; 0] = [];
+
+/// The declaration `name` of the module `m`.
+fn position_of(checked: &Checked, name: &str) -> (usize, usize) {
+    let modules = &checked.program.modules;
+    let own = modules.iter().position(|one| one.path == "m").unwrap();
+    let mut declarations = modules[own].declarations.iter();
+    (own, declarations.position(|one| one.name == name).unwrap())
+}
+
+/// How many instances of `declaration` the pass makes for a target.
+fn made(checked: &Checked, declaration: (usize, usize)) -> usize {
+    let mut diagnostics = Default::default();
+    let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    let all = made.instances().iter();
+    all.filter(|one| one.key.declaration == declaration).count()
+}
+
+/// GEN-13: how many instances of a declaration are made from one call is a
+/// limit that the program has. `more` makes none of `same` beside the one it
+/// reaches, which `go` made.
+#[test]
+fn a_program_limits_the_instances_made_from_one_call() {
+    let mut checked = module(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn second<T>(x: i64, y: T) -> i64 => x\n\
+         const fn both<T>(x: T) -> i64 => second(same(1), same(x))\n\
+         const fn go() -> i64 => same(1)\n\
+         const fn more() -> i64 => both(\"s\")\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let same = position_of(&checked, "same");
+    assert_eq!(made(&checked, same), 2);
+    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
+    assert_eq!(made(&checked, same), 1);
+}
+
+/// The lines of `source`, from zero, with the calls that a target rejects where
+/// one call may reach one instance of a declaration.
+fn rejected_calls(source: &str) -> Vec<usize> {
+    let helpers = "const fn same<T>(x: T) -> T => x\n\
+         const fn second<T>(x: i64, y: T) -> i64 => x\n\
+         const fn keep(x: i64, y: i64) -> i64 => x\n\
+         const fn both<T>(x: T) -> i64 => second(same(1), same(x))\n\
+         const fn inner<T>(x: T) -> i64 => second(0, same(x))\n\
+         const fn outer<T>(x: T) -> i64 => keep(same(1), inner(x))\n\
+         const fn deep<T>(x: T) -> i64 => inner(x)\n";
+    let text = format!("{helpers}{source}");
+    let mut checked = module(&text);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
+    let mut diagnostics = Default::default();
+    common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    let limit = Code::Catalogued(hgl_analyser::codes::INSTANCE_LIMIT);
+    let reports = diagnostics.as_slice().iter();
+    let limited = reports.filter(|report| report.code == limit);
+    // `module` writes one line, `module m`, before the text.
+    let before = "module m\n".len() + helpers.len();
+    let line = |start: u32| source[..start as usize - before].matches('\n').count();
+    limited
+        .map(|report| line(report.primary.span.start))
+        .collect()
+}
+
+/// GEN-13: the instances that other calls made count for each call that
+/// reaches them, through an instance made already too.
+#[test]
+fn a_call_is_held_to_the_limit_by_the_instances_of_others() {
+    let apart = "const fn number() -> i64 => same(1)\n\
+                 const fn text() -> str => same(\"s\")\n";
+    assert!(rejected_calls(apart).is_empty());
+    // Both instances are there before `both` asks for them.
+    let found = format!("{apart}const fn more() -> i64 => both(\"s\")\n");
+    assert_eq!(rejected_calls(&found), [2]);
+    // `outer` finds `inner<str>`, whose body calls `same<str>`.
+    let through = "const fn text() -> i64 => inner(\"s\")\n\
+                   const fn more() -> i64 => outer(\"s\")\n";
+    assert_eq!(rejected_calls(through), [1]);
+    // `both` is refused `same<str>` before `deep` makes it. That holds for each
+    // call of `both`, though its body is followed for the first alone.
+    let later = "const fn more() -> i64 => both(\"s\")\n\
+                 const fn again() -> i64 => both(\"s\")\n\
+                 const fn text() -> i64 => deep(\"s\")\n";
+    assert_eq!(rejected_calls(later), [0, 1]);
+}
+
+/// FN-17: a request refused on a chain that grows is a call of the instance all
+/// the same where a shorter chain makes it later. One that no chain makes stays
+/// without an instance.
+#[test]
+fn a_call_refused_for_growth_reaches_the_instance_made_later() {
+    // `turn(same, f)` asks for `turn(f, f)`, whose first function is deeper.
+    // `last` asks for the same one with no `turn` above it, and a step later.
+    let checked = module(
+        "const fn same(x: i64) -> i64 => x\n\
+         const fn keep(x: i64, y: i64) -> i64 => x\n\
+         const fn turn(f: const fn(i64) -> i64, g: const fn(i64) -> i64, again: bool) -> i64 =>\n    \
+             if again { turn(g, g, false) } else { f(1) }\n\
+         const fn last(f: const fn(i64) -> i64) -> i64 => turn(f, f, false)\n\
+         const fn late(f: const fn(i64) -> i64) -> i64 => last(f)\n\
+         const fn split(f: const fn(i64) -> i64) -> i64 => keep(turn(same, f, true), late(f))\n\
+         const fn made() -> i64 => split(fn(n) => n)\n\
+         const fn alone() -> i64 => turn(same, fn(n) => n, true)\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let limits = CallableLimits {
+        size: 1_000,
+        total: 10_000,
+        depth: 100,
+        growth: 0,
+    };
+    let mut diagnostics = Diagnostics::new();
+    let pass = hgl_analyser::monomorphise(&checked.program, limits, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    // The `turn(f, f)` of each `turn(same, f)` was refused, under `made` too.
+    let declined: Vec<_> = pass.declined().into_iter().map(|(_, why)| why).collect();
+    assert_eq!(declined, [CallableLimit::Growth; 2]);
+
+    let all = pass.instances();
+    let [turn, last, split] = ["turn", "last", "split"].map(|name| position_of(&checked, name));
+    // The instances of `callee` among those that `edges` reach.
+    let reached = |edges: &[(Location, usize)], callee: (usize, usize)| -> Vec<usize> {
+        let indices = edges.iter().map(|&(_, index)| index);
+        indices
+            .filter(|&index| all[index].key.declaration == callee)
+            .collect()
+    };
+    let [split] = reached(pass.roots(), split)[..] else {
+        panic!("one call of `split`");
+    };
+    let [growing] = reached(&all[split].makes, turn)[..] else {
+        panic!("one call of `turn` in `split`");
+    };
+    let last = all.iter().find(|one| one.key.declaration == last);
+    let later = reached(&last.expect("`last` is made").makes, turn);
+    assert_eq!(later.len(), 1);
+    assert_ne!(later, [growing]);
+    assert_eq!(reached(&all[growing].makes, turn), later);
+
+    let [alone] = reached(pass.roots(), turn)[..] else {
+        panic!("one call of `turn` outside every instance");
+    };
+    assert!(reached(&all[alone].makes, turn).is_empty());
+    let turns = all.iter().filter(|one| one.key.declaration == turn);
+    assert_eq!(turns.count(), 3);
+}
+
+/// TIME-9a.3, TYPE-12, GEN-13: what a struct's fields hold does not depend on
+/// the limits of the program, as no instance is made to read it.
+#[test]
+fn a_limit_hides_no_field_of_a_struct() {
+    let mut checked = module(
+        "abstract struct Shape { id: i64 }\n\
+         struct Holder<T> {\n    shape: Shape\n    item: T\n}\n\
+         struct Recent<T> {\n    recent: rolling_window<i64, 2>\n    item: T\n}\n\
+         struct Uses {\n    held: Holder<list<i64>>\n    seen: Recent<list<i64>>\n}\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let (own, uses) = position_of(&checked, "Uses");
+    let Detail::Struct(read) = &checked.program.modules[own].details[uses] else {
+        panic!("a struct");
+    };
+    let [held, seen] = [0, 1].map(|index| read.members[index].ty.clone());
+    for limit in [Limit::TypeNesting, Limit::ArgumentText, Limit::Instances] {
+        checked.program.limits = Limits::DEFAULT.with(limit, 1);
+        assert!(held.has_abstract_endpoint(&checked.program), "{limit:?}");
+        assert!(seen.has_window_field(&checked.program), "{limit:?}");
+    }
+}
+
+/// GEN-13: an instance that the analysis has read is not made for a target
+/// either where its arguments are past a limit of the program.
+#[test]
+fn a_program_limits_the_arguments_of_the_instances_made() {
+    let mut checked = module(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn go() -> list<i64> => same([1])\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let same = position_of(&checked, "same");
+    assert_eq!(made(&checked, same), 1);
+    for limit in [Limit::TypeNesting, Limit::ArgumentText] {
+        checked.program.limits = Limits::DEFAULT.with(limit, 1);
+        assert_eq!(made(&checked, same), 0, "{limit:?}");
+    }
+}
+
+/// TYPE-25.8: the parts of a key are dropped at a position that is no key's,
+/// whatever weight the program sets: no check refuses the type for it yet.
+#[test]
+fn a_type_weight_does_not_keep_the_parts_of_a_key() {
+    let mut checked = module("struct Row<...Ts> { cells: tuple<...Ts> }\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let row = position_of(&checked, "Row");
+    let plain = Type::Scalar(Scalar::I64);
+    for weight in [10_000, 0] {
+        checked.program.limits = Limits::DEFAULT.with(Limit::TypeWeight, weight);
+        let keyed = Type::Keyed(Box::new(plain.clone()), vec![".id".to_string()]);
+        let mut packs = [TypePackArgument::positional(0, vec![keyed])];
+        let arguments = &mut [Argument::NoResult];
+        let program = &checked.program;
+        program.normalize_service_arguments(row, arguments, &mut packs);
+        assert_eq!(packs[0].types, std::slice::from_ref(&plain), "{weight}");
+    }
+}
 
 const INSTANCE_CALLS: [&str; 4] = [
     "checked(value)",
