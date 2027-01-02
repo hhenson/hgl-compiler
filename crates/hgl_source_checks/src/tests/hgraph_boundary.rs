@@ -81,7 +81,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // GEN-10c: a field that forwards the whole pack is recognized by its declared type.
     // GEN-2, UNIT-13: a struct constant, and a value typed by another parameter, are
     // written by the type that the template's parameter declares.
-    ("composites/layouts.rs", 113, 84),
+    ("composites/layouts.rs", 113, 92),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 26),
 ];

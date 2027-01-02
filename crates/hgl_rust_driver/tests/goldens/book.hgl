@@ -22,3 +22,4 @@ test a_book {
     assert eval deep([1, -1, 3]) == [2, -1, 4]
     assert eval noted([1, -1, 3]) == [true, _, true]
 }
+# eval-run: golden, 1 test: Rust emission and execution for nullable composite traces

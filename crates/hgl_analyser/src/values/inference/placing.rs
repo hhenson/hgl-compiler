@@ -507,9 +507,7 @@ impl<'a> Typer<'a> {
         reflected_trace: bool,
         may_omit: bool,
     ) -> Option<Type> {
-        let Assigned {
-            pack, value: node, ..
-        } = &placing.assigned[position];
+        let node = &placing.assigned[position].value;
         let program = self.env.program;
         let mut resolved_type = |ty| {
             let ty = placing
@@ -528,11 +526,10 @@ impl<'a> Typer<'a> {
             }
             (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
             (Some(ty), _) => (ty.clone(), false),
-            // TST-5 and GEN-17: form the publication type after a
-            // pack input or a reflected member type is substituted.
-            (None, Type::Trace { cell, .. })
-                if reflected_trace || pack.is_some() && names_parameter(cell) =>
-            {
+            // TST-5, UNIT-8 and GEN-17: form the publication type after a
+            // generic parameter or a reflected member type is substituted,
+            // once `input_marks_omission` has checked any outer `?`.
+            (None, Type::Trace { cell, .. }) if reflected_trace || names_parameter(cell) => {
                 (resolved_type(cell), true)
             }
             (None, _) => (resolved_type(pattern), false),
