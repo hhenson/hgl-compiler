@@ -2317,7 +2317,7 @@ mod tests {
         let mut files = ChangedFiles::new();
         let places = embedded::Places::from([(path, BTreeSet::from([line]))]);
         add_readers(&mut files, places);
-        pack_cases_for_diff(&tree, &source, &pack, &written(b""), &files, usize::MAX)?;
+        pack_cases_for_diff(&tree, &source, &pack, &surviving(b""), &files, usize::MAX)?;
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
