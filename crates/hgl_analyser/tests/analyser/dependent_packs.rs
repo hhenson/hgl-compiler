@@ -1413,7 +1413,9 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
             ("a: 1.5, b: 2", None),
         ] {
             check_missing(
-                &format!("{forwarded}const fn run() -> bool => forward(cb, {arguments})\n"),
+                &format!(
+                    "{forwarded}const fn probe_spread() -> bool => forward(cb, {arguments})\n"
+                ),
                 code,
             );
         }
