@@ -245,7 +245,7 @@ fn group_pack() -> String {
 if {GROUP}; then
     note="$HGL_AI_BUILD_DIR/pr-group"
     mkdir -p "$note"
-    printf '#!/bin/sh\necho "A landing group runs no tests: the build of each member ran them."\n' > "$note/hgl-tests"
+    printf '#!/bin/sh\necho "A landing group runs no tests: they run on landed main."\n' > "$note/hgl-tests"
     chmod 755 "$note/hgl-tests"
     tar -C "$note" -czf "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" hgl-tests
     exit 0
