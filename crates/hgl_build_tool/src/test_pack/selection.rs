@@ -1394,7 +1394,10 @@ mod tests {
             .join("../..")
             .canonicalize()?;
         for (krate, program) in UNIT_PROGRAMS {
-            let krate = root.join(krate);
+            let krate = match *krate {
+                "hgl_lower" => root.join("crates/hgl_lower"),
+                _ => unreachable!("a unit-test crate"),
+            };
             let places: BTreeSet<_> = modules(&root, &krate.join("src/lib.rs"))?
                 .into_values()
                 .filter(|module| !module.test)
