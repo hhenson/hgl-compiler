@@ -4540,7 +4540,7 @@ pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
     contains_query(value, &|value| {
         matches!(
             value,
-            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery(_)
+            ConstantValue::DeferredTypeQuery(_) | ConstantValue::DeferredDefaultQuery { .. }
         )
     })
 }
@@ -4594,7 +4594,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
     match value {
         ConstantValue::Unevaluated
         | ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_) => false,
+        | ConstantValue::DeferredDefaultQuery { .. } => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
         ConstantValue::Struct(ty, fields) => {
             !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))

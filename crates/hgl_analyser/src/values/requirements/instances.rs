@@ -790,6 +790,68 @@ pub(in crate::values) fn emit_at_outer_calls(
     }
 }
 
+/// Labels the place in a default that rejects where a call leaves it out.
+const OMITTED_HERE: &str = "the omitted default is checked here";
+
+/// UNIT-8, GEN-7p: reports a fault of an omitted default at the outermost call
+/// of each of `paths`. Two omissions that one call leads to can have the same
+/// fault. That is one error, which names both routes (ERR-9).
+pub(in crate::values) fn emit_omission_report(
+    report: &Diagnostic,
+    paths: &[&[MakingCall]],
+    diagnostics: &mut Diagnostics,
+) {
+    let labelled = report.clone().with_related(report.primary, OMITTED_HERE);
+    for (here, calls) in at_outer_calls(&labelled, paths) {
+        let calls = calls.into_iter().flatten();
+        // A repeated member or key can be told there in other words, as
+        // [`emit_at_outer_calls`] says.
+        match crate::constant::repeat_told(diagnostics, &here, here.primary) {
+            Some(index) => diagnostics.amend(index, |told| naming_instances(told, calls)),
+            None => emit_once(here, calls, diagnostics),
+        }
+    }
+}
+
+/// GEN-7p, condition 3, ERR-9: adds `reports`, what the calls and the omitted
+/// defaults of one instance told, to `diagnostics`. A fault of a default that
+/// another instance told at the same outside call is one error with it, which
+/// gets the names of this instance's route.
+pub(in crate::values) fn extend_with_omissions(
+    diagnostics: &mut Diagnostics,
+    reports: &Diagnostics,
+) {
+    for report in reports.as_slice() {
+        let mut labels = report.related.iter();
+        let source = labels.position(|label| label.message == OMITTED_HERE);
+        let told = source.and_then(|source| {
+            let shared = &report.related[..=source];
+            diagnostics.as_slice().iter().position(|earlier| {
+                (&earlier.code, earlier.rule) == (&report.code, report.rule)
+                    && (earlier.primary, &earlier.message) == (report.primary, &report.message)
+                    && earlier.related.starts_with(shared)
+            })
+        });
+        let Some(index) = told else {
+            diagnostics.emit(report.clone());
+            continue;
+        };
+        diagnostics.amend(index, |mut told| {
+            for label in &report.related {
+                if !told.related.contains(label) {
+                    told.related.push(label.clone());
+                }
+            }
+            for note in &report.notes {
+                if !told.notes.contains(note) {
+                    told.notes.push(note.clone());
+                }
+            }
+            told
+        });
+    }
+}
+
 /// `report` at each call that ends one of `paths`, in the order written, with
 /// the paths that end there.
 fn at_outer_calls<'p>(
@@ -843,7 +905,7 @@ const MAKES_INSTANCE: &str = "this call makes the instance `";
 /// GEN-7p, conditions 2 and 3: `report`, told at the call outside every
 /// generic body, with the instance that each of `calls` makes: in a note for
 /// that call itself, and at its own place for one on the way.
-fn naming_instances<'c>(
+pub(in crate::values) fn naming_instances<'c>(
     mut report: Diagnostic,
     calls: impl Iterator<Item = &'c MakingCall>,
 ) -> Diagnostic {

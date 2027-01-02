@@ -99,7 +99,7 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
         | ConstantValue::Dict(values, _) => values.iter().all(known_constant),
         ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
         ConstantValue::DeferredTypeQuery(_)
-        | ConstantValue::DeferredDefaultQuery(_)
+        | ConstantValue::DeferredDefaultQuery { .. }
         | ConstantValue::InstanceTypeQuery { .. } => false,
         _ => resolved_default_constant(value),
     }
