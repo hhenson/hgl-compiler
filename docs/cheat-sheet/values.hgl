@@ -678,7 +678,8 @@ test a_kept_entry_of_an_atomic {
     assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
 }
 
-# TYPE-5, TYPE-9, TYPE-14: written null publishes levels and leaves sizes out.
+# TYPE-4, TYPE-5, TYPE-9, TYPE-14: leaving levels out gives null as a value
+# and no value in a graph; written null publishes levels and leaves sizes out.
 struct Depth<T> {
     bid: T
     levels: atomic<list<i64>?>
@@ -686,12 +687,15 @@ struct Depth<T> {
 }
 fn has_levels(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.levels) } }
 fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn omitted_levels(bid: i64) -> bool => has_levels(Depth<i64>(bid: bid))
 fn null_levels(bid: i64) -> bool => has_levels(Depth<i64>(bid: bid, levels: null))
 fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, levels: null, sizes: null))
 fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool =>
     has_sizes(Depth<i64>(bid: bid, levels: null, sizes: sizes))
 
 test a_field_left_out {
+    assert Depth<i64>(bid: 1).levels == null
+    assert eval omitted_levels(bid: [1]) == [false]
     assert eval null_levels(bid: [1]) == [true]
     assert eval no_sizes(bid: [1]) == [false]
     assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]

@@ -165,8 +165,9 @@ hgraph: partial
   omission does, and a connected null of an `atomic<W?>?` is a value
   (`hglrt::omitted_value`, #2871). This includes fields declared on a generic
   struct and fields inherited from a generic parent. Fixture `demo.omitted_fields`.
-  Without the outer mark, `levels: atomic<list<i64>?>` requires an argument
-  in both forms. Fixture `demo.nullable_atomics`.
+  Without the outer mark, `levels: atomic<list<i64>?>` is still optional (TYPE-4):
+  omission leaves it `null` as a value and invalid in a graph, while a written or
+  connected `null` publishes a value in both forms. Fixture `demo.nullable_atomics`.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - A one-field aggregate receives its written argument or default as a field

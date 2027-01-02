@@ -127,7 +127,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `Boxed<list<i64, unbounded>>`, `Boxed<list<i64>>` | Both give the same type. A list grows by default when you omit its size | [TYPE-10][types] |
 | `struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }` | `entry.part[1].value` is a whole order | [TYPE-9][types] |
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, levels: null, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
-| `levels: atomic<list<i64>?>`, `Depth<i64>(bid: bid, levels: null)` | The field is required. A written `null` makes it valid from the start | [TYPE-5][types], [TYPE-9][types], [TYPE-14][types] |
+| `levels: atomic<list<i64>?>`, `Depth<i64>(bid: bid)`, `Depth<i64>(bid: bid, levels: null)` | Optional: leaving it out gives `null` as a value and no value in a graph. A written `null` makes it valid from the start | [TYPE-4][types], [TYPE-5][types], [TYPE-9][types], [TYPE-14][types] |
 | `next: atomic<Node<T>?> = null` | One tick carries the rest of the chain. The default `null` marks its end | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
