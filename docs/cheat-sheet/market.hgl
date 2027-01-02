@@ -1,12 +1,8 @@
 module sheet.market
 
-# UNIT-13, UNIT-14, GEN-5
-export operator lot_size<T>(n: T) -> i64
-impl const fn lot_size<T>(n: T) -> i64 => 1
-export const lot: i64 = lot_size(1)
-
 export enum Side { buy, sell }
 
-export fn replay<T>(const value: T) -> T {
-    yield 1s: value
+# FN-18, UNIT-14: an application passes `lot_size`, or has the default.
+export fn replay<T>{const lot_size: i64 = 1}(const value: T) -> tuple<T, i64> {
+    yield 1s: (value, lot_size)
 }

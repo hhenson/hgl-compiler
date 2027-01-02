@@ -12,6 +12,10 @@ TEST_CASE("CSVC-11, END-5: what is published once is what the offers publish in 
     SUBCASE("a dictionary of tuples") {
         merges_as_in_order<TSD<i64, hgraph::UnNamedTSB<Field<"_0", MaybePairTS>, Field<"_1", Rows>>>>();
     }
+    SUBCASE("a dictionary of tuples of structs") {
+        merges_as_in_order<TSD<i64, hgraph::UnNamedTSB<Field<"_0", PairTS>, Field<"_1", PairTS>>>>();
+    }
+    SUBCASE("a dictionary of fixed lists of structs") { merges_as_in_order<TSD<i64, TSL<PairTS, 3>>>(); }
     SUBCASE("a tuple of a tuple with a list") {
         using Inner = hgraph::UnNamedTSB<Field<"_0", Rows>, Field<"_1", Int>>;
         merges_as_in_order<hgraph::UnNamedTSB<Field<"_0", Inner>, Field<"_1", Int>>>();
@@ -113,10 +117,29 @@ TEST_CASE("CSVC-11, TIME-7: a nested key set and then left with no part in one b
         Change<Tuple> cleared;
         cleared.removed.insert(0);
         // The field set before the part's removal does not come back with the key.
-        const std::vector<D> offers{part({.a = 1}), D{{{1, cleared}}, {}}, part({.b = 2}),
-                                    part({.removed_ = {str{"b"}}})};
+        std::vector<D> offers{part({.a = 1}), D{{{1, cleared}}, {}}, part({.b = 2}),
+                              part({.removed_ = {str{"b"}}})};
         check_merged<Keyed>(D{}, offers, "{1:((_ _) _)}");
         check_merged<Keyed>(part({.a = 9, .b = 8}), offers, "{1:((_ _) _)}");
+        // The part is removed with nothing left in it: what it had lost still adds the key.
+        offers.push_back(D{{{1, cleared}}, {}});
+        check_merged<Keyed>(D{}, offers, "{1:((_ _) _)}");
+        check_merged<Keyed>(part({.a = 9, .b = 8}), offers, "{1:((_ _) _)}");
+    }
+    SUBCASE("a fixed list's position left with nothing and then removed") {
+        using Row = TSL<PairTS, 2>;
+        using Keyed = TSD<i64, Row>;
+        using D = Change<Keyed>;
+        const auto position = [](const PairD& pair) {
+            Change<Row> made;
+            made.updated.emplace(0, pair);
+            return D{{{1, made}}, {}};
+        };
+        Change<Row> cleared;
+        cleared.removed.insert(0);
+        const std::vector<D> offers{position({.b = 2}), position({.removed_ = {str{"b"}}}), D{{{1, cleared}}, {}}};
+        check_merged<Keyed>(D{}, offers, "{1:_[(_ _) (_ _)]}");
+        check_merged<Keyed>(position({.a = 9, .b = 8}), offers, "{1:_[(_ _) (_ _)]}");
     }
 }
 

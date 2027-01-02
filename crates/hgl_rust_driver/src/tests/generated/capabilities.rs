@@ -38,7 +38,9 @@ fn integration_record(source: &str, name: &str) -> String {
         ..Selection::default()
     };
     let files = [("m.hgl", source)];
-    passed(ran_selected(scratch().path(), &files, &selection))
+    let directory = scratch();
+    let run = ran_selected(directory.path(), &files, &selection);
+    passed(directory.path(), run)
 }
 
 /// TIME-8, FN-9, CAP-2, CAP-4, CAP-6: what a value function is lent, a timer in a branch,

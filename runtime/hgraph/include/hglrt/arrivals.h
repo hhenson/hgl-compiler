@@ -293,8 +293,11 @@ struct MergedEntry {
 };
 
 /// The same of a list's position or a struct's field, which also keeps what its
-/// last removal took. That is moved and not copied, so a batch that removes the
-/// parts one at a time does no more work for it than one that removes them at once.
+/// last removal took, or what its own parts had lost where no value was left to
+/// take: that adds the dictionary key that it is in, and a delta that only removes
+/// does not (TIME-7). Each removal reads only what was set since the one before, so a
+/// batch that removes the parts one at a time does no more work for it than one that
+/// removes them at once.
 template <class M>
 struct MergedPart : MergedEntry<M> {
     using Delta = typename MergedEntry<M>::Delta;
@@ -302,7 +305,8 @@ struct MergedPart : MergedEntry<M> {
 
     void remove() {
         if (this->set.has_value()) {
-            taken.emplace(this->set->after());
+            auto had = this->set->gives() ? std::nullopt : this->set->lost();
+            taken = had.has_value() ? std::move(had) : std::optional<Delta>{this->set->after()};
         }
         MergedEntry<M>::remove();
     }
