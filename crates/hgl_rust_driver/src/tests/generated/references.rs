@@ -56,7 +56,7 @@ test follows_bid_beside_branched_ask {
     record(scratch().path(), &[("m.hgl", source)]);
 }
 
-/// FN-16, END-10, MAP-8, TIME-10 (#5989, #6050): `saved(take, book[k].bid)` keeps its sampled
+/// FN-16, END-10, MAP-8, TIME-3, TIME-10 (#5989, #6050): `saved(take, book[k].bid)` keeps its sampled
 /// entry across key switches and expires on removal (#5965 program 3); `map` with explicit
 /// `keys`, outer joins and left joins tracks scalar split entry presence (#5965 program 2).
 #[test]
@@ -84,7 +84,7 @@ fn outer_left(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .outer}(fn(l: i64, r: i64) => designations(l), a, b)
 fn left_second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(fn(l: i64, r: i64) => designations(r), a, b)
-fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn offers(on: bool, price: i64) -> ref i64 { when modified(on) && valid([]) { return price } }
 fn wakes(ref x: i64) -> i64 {
     state count: i64 = 0
     when valid([]) {

@@ -148,7 +148,7 @@ fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
         let _ = writeln!(source, "    let s{level} = S{level}({})", fields.join(", "));
     }
     source.push_str("    return noticed(s8.f0.f0.f0.f0.f0.f0.f0.f0.x)\n}\n");
-    source.push_str("fn projected(s: S8, const i: i64) -> bool {\n");
+    source.push_str("fn projected(s: S8, const on: bool) -> bool {\n");
     for level in (0..8).rev() {
         let prev = if level == 7 {
             "s".to_string()
@@ -157,10 +157,7 @@ fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
         };
         let _ = writeln!(source, "    var t{level} = {prev}.f0");
         for field in 1..16 {
-            let _ = writeln!(
-                source,
-                "    if i == {field} {{ t{level} = {prev}.f{field} }}"
-            );
+            let _ = writeln!(source, "    if on {{ t{level} = {prev}.f{field} }}");
         }
     }
     source.push_str("    return noticed(t0.x)\n}\n");
@@ -194,7 +191,7 @@ fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
             dirty_fields.join(", ")
         );
     }
-    dirty.push_str("    return projected(dirty8, 0)\n}\n");
+    dirty.push_str("    return projected(dirty8, false)\n}\n");
     let (_, dirty_said) = written(&dirty);
     assert_eq!(dirty_said.len(), 1, "{dirty_said:?}");
     assert!(

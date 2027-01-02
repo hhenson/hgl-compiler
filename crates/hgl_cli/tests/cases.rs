@@ -63,7 +63,7 @@ test candidate_rejection {
 /// TST-14: a result under the earlier name of a case is none of the case that
 /// is written, though its kind and its place are as before.
 #[test]
-#[should_panic(expected = "unexpected, renamed or duplicate case")]
+#[should_panic(expected = "unexpected, duplicate or misnamed case")]
 fn a_renamed_case_needs_a_result_of_its_own() {
     let root = scratch("test_case_name");
     let named = |name: &str| {

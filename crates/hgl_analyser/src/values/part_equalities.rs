@@ -286,10 +286,21 @@ fn select_comparison(
         {
             return Some(ComparisonSelection::Structural);
         }
-        // OPS-12: only core's own `eq_` is the outcome of the `compare_` it
-        // requires. One that a program declares can require a `compare_` and
-        // answer otherwise, so it has no value here (GEN-8c).
+        // OPS-12: core's concrete scalar `eq_` is read directly. Only core's
+        // own generic `eq_` is the outcome of the `compare_` it requires. One
+        // that a program declares can require a `compare_` and answer
+        // otherwise, so it has no value here (GEN-8c).
         match &answer {
+            Answer::Candidate {
+                module,
+                requirements,
+                ..
+            } if Some(*module) == program.core()
+                && requirements.is_empty()
+                && matches!(ty, Type::Scalar(_)) =>
+            {
+                return Some(ComparisonSelection::Structural);
+            }
             Answer::Candidate {
                 module,
                 requirements,
