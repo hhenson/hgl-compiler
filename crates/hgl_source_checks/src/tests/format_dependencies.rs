@@ -20,7 +20,7 @@ type Dependencies = BTreeSet<(String, Option<PathBuf>)>;
 
 /// The root of the workspace, where its manifest is.
 fn root() -> PathBuf {
-    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
+    crate::workspace("")
 }
 
 /// The manifest in `directory`.

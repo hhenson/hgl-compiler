@@ -11,11 +11,9 @@
 use hgl_diagnostics::Location;
 
 use super::{
-    CompareConstants, ConstantParts, ConstantSubstitution, Constants, Keyed, NoDefault, Repeated,
-    Unvalued, combined, constructed, fails, negated_or_not, parts, skipping, unsettled_comparison,
-    worked_out,
+    CompareConstants, ConstantSubstitution, Constants, Keyed, NoDefault, Repeated, Unvalued,
+    fails_when_given, parts, skipping, unsettled_comparison, worked_out,
 };
-use crate::hir::UnaryOperator;
 use crate::program::Program;
 use crate::types::{Argument, ConstantValue, EntryOrigin};
 
@@ -280,106 +278,4 @@ pub(super) fn repeats_in(
             Some(Repeated { kind, places })
         })
         .collect()
-}
-
-/// True where working `value` out with what `given` gives each generic
-/// value parameter in it fails when it is evaluated ([`fails`]), and not
-/// because this reader does not work it out: `M * 4611686018427387904`
-/// with `M` 4 is an `i64` out of range (NUM-2: "An unrepresentable i64
-/// result produces an HGL error"), and `10 // M` with `M` 0 a division
-/// of two `i64` by zero under the default `.fail` (NUM-12).
-pub(crate) fn fails_when_given(
-    value: &ConstantValue,
-    given: &dyn Fn(Location) -> Option<ConstantValue>,
-) -> bool {
-    match value {
-        ConstantValue::Binary(operator, left, right) => {
-            if fails_when_given(left, given) {
-                return true;
-            }
-            // EXPR-6: an operand `&&` or `||` skips is not evaluated, and
-            // whether it is, is not known before the left one is.
-            if let Some(skips) = skipping(*operator)
-                && !matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
-            {
-                return false;
-            }
-            if fails_when_given(right, given) {
-                return true;
-            }
-            let (left, right) = (left.substituted(given), right.substituted(given));
-            matches!(
-                combined(*operator, &left, &right),
-                ConstantValue::Unevaluated
-            ) && fails(*operator, &left, &right)
-        }
-        ConstantValue::Unary(operator, operand) => {
-            if fails_when_given(operand, given) {
-                return true;
-            }
-            // OPS-10, TEN-2: the negation of the least `i64`, and of
-            // the least duration or tenor count, is none.
-            let operand = operand.substituted(given);
-            *operator == UnaryOperator::Negate
-                && matches!(
-                    negated_or_not(*operator, &operand),
-                    ConstantValue::Unevaluated
-                )
-                && matches!(
-                    operand,
-                    ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
-                )
-        }
-        // CTRL-10: the value the guard does not take is not evaluated, and
-        // which that is, is not known before the guard is.
-        ConstantValue::Choice(parts) => {
-            let [guard, then, otherwise] = &**parts;
-            fails_when_given(guard, given)
-                || match guard.substituted(given) {
-                    ConstantValue::Bool(true) => fails_when_given(then, given),
-                    ConstantValue::Bool(false) => fails_when_given(otherwise, given),
-                    _ => false,
-                }
-        }
-        ConstantValue::BoxRead(required, from) => {
-            fails_when_given(from, given)
-                || *required && matches!(from.substituted(given), ConstantValue::Null)
-        }
-        ConstantValue::Boxed(_, from, _)
-        | ConstantValue::Field(from, _, _)
-        | ConstantValue::Compared(from, _) => fails_when_given(from, given),
-        // EXPR-7: an index outside a list "fails where it is evaluated".
-        ConstantValue::Entry(of, key, _) => {
-            fails_when_given(of, given)
-                || fails_when_given(key, given)
-                || matches!(
-                    of.substituted(given).entry(&key.substituted(given)),
-                    parts::Selected::Outside
-                )
-        }
-        // TYPE-7, ERR-12: the constructor fails on a missing member or null.
-        ConstantValue::Constructed { from, members, .. } => {
-            fails_when_given(from, given)
-                || matches!(constructed(members, &from.substituted(given)), Some(None))
-        }
-        ConstantValue::Struct(_, fields) => fields
-            .iter()
-            .any(|(_, value)| fails_when_given(value, given)),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().any(|value| fails_when_given(value, given))
-        }
-        // EXPR-9: so do braces in which two members or keys are then the same.
-        ConstantValue::Set(values, origins) | ConstantValue::Dict(values, origins) => {
-            let kind = match value {
-                ConstantValue::Set(..) => Keyed::Member,
-                _ => Keyed::Key,
-            };
-            let placed = || values.iter().map(|value| value.substituted(given));
-            values.iter().any(|value| fails_when_given(value, given))
-                || kind
-                    .repeated(&placed().collect::<Vec<_>>(), origins)
-                    .is_some()
-        }
-        _ => false,
-    }
 }

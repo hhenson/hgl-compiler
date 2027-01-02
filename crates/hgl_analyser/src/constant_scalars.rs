@@ -1,5 +1,5 @@
-//! Scalar operations for the analyser's constant reader (layer 5).
-//! The reader supplies operands. These helpers handle unary operations,
+//! Scalar operations on constant values (layer 5).
+//! The caller supplies operands. These helpers handle unary operations,
 //! date and duration arithmetic, and comparisons of constant values.
 
 use crate::hir::{BinaryOperator, Temporal, UnaryOperator};
@@ -42,7 +42,7 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
 }
 
 /// OPS-10: apply core's checked date arithmetic and return the civil parts.
-pub(super) fn displaced_date(
+pub(crate) fn displaced_date(
     date: &Temporal,
     micros: i64,
     operator: BinaryOperator,
@@ -75,7 +75,7 @@ pub(super) fn displaced_date(
 /// result rounded to the nearest duration the type holds, a tie to the
 /// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
 /// and for a quotient out of range.
-pub(super) fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+pub(crate) fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
     // An `i128` holds every step, the least `i64` by -1 included.
     let sign = i128::from(divisor.signum());
     let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
@@ -123,7 +123,7 @@ fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option
 /// one out of range, and for a NaN or an infinity, which is out of range
 /// too. Worked out as the runtime library works it out
 /// (`runtime/hgraph/src/temporal.cpp`).
-pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
+pub(crate) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
     if !factor.is_finite() {
         return None;
     }
@@ -149,7 +149,7 @@ pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
 /// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
 /// (NUM-12), for a NaN or an infinity, and for a quotient out of range
 /// (OPS-10).
-pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
+pub(crate) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
     if !divisor.is_finite() || divisor == 0.0 {
         return None;
     }
@@ -177,7 +177,7 @@ pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
 
 /// An `f64` result as a constant: a NaN and an infinity too (UNIT-13:
 /// "any two NaNs, `0.0 / 0.0` among them, are one constant").
-pub(super) fn float(value: f64) -> Option<ConstantValue> {
+pub(crate) fn float(value: f64) -> Option<ConstantValue> {
     Some(ConstantValue::Float(value))
 }
 
@@ -185,7 +185,7 @@ pub(super) fn float(value: f64) -> Option<ConstantValue> {
 /// which OPS-2 gives no `==`: `1` and `"a"`, two enums' members, a date
 /// and a time, lists of those. An `i64` and an `f64` compare (OPS-2,
 /// "an `i64` with an `f64` included").
-pub(super) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
+pub(crate) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
     use ConstantValue as V;
     match (left, right) {
         (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => true,
@@ -270,5 +270,75 @@ fn mixed(whole: i64, real: f64) -> std::cmp::Ordering {
     match whole.cmp(&floor_whole) {
         Ordering::Equal if real > floor => Ordering::Less,
         order => order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OPS-10: a duration times or divided by an `f64` is the exact
+    /// result rounded to the microsecond, a tie to the even one. The
+    /// cases are those of the runtime library
+    /// (`runtime/hgraph/tests/temporal_tests.cpp`), so that a constant
+    /// has the value its expression has when the program runs.
+    #[test]
+    fn a_duration_is_scaled_by_a_fraction_exactly() {
+        const S: i64 = 1_000_000;
+        let tiny = f64::from_bits(1);
+        for (count, factor, product) in [
+            (10 * S, 0.5, Some(5 * S)),
+            (1, 0.5, Some(0)),
+            (3, 0.5, Some(2)),
+            (5, 0.5, Some(2)),
+            (-3, 0.5, Some(-2)),
+            (3, -0.5, Some(-2)),
+            (-5, -0.5, Some(2)),
+            // No tie: the `f64` 0.1 is a little more than a tenth.
+            (5, 0.1, Some(1)),
+            (S, 1.5, Some(1_500_000)),
+            (1, tiny, Some(0)),
+            (i64::MIN, tiny, Some(0)),
+            (1, -0.0, Some(0)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 1.0, Some(i64::MAX)),
+            (1, 2f64.powi(62), Some(1 << 62)),
+            (S, f64::INFINITY, None),
+            (0, f64::NAN, None),
+            (i64::MIN, -1.0, None),
+            (1, 2f64.powi(63), None),
+            (-1, 2f64.powi(63), Some(i64::MIN)),
+            (S, 1e300, None),
+        ] {
+            assert_eq!(
+                scaled_duration(count, factor),
+                product,
+                "{count} * {factor}"
+            );
+        }
+        for (count, divisor, quotient) in [
+            (5 * S, 2.0, Some(2_500_000)),
+            (3, 2.0, Some(2)),
+            (1, 3.0, Some(0)),
+            (1, 1e300, Some(0)),
+            (-3, 0.5, Some(-6)),
+            (1, 2f64.powi(-62), Some(1 << 62)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 2f64.powi(63), Some(1)),
+            (i64::MIN, 2f64.powi(64), Some(0)),
+            (0, tiny, Some(0)),
+            (1, 2f64.powi(-63), None),
+            (S, tiny, None),
+            (S, f64::INFINITY, None),
+            (S, f64::NAN, None),
+            (5 * S, 0.0, None),
+            (5 * S, -0.0, None),
+        ] {
+            assert_eq!(
+                divided_duration(count, divisor),
+                quotient,
+                "{count} / {divisor}"
+            );
+        }
     }
 }
