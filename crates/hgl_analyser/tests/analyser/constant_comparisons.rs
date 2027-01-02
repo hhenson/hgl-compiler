@@ -1037,6 +1037,9 @@ struct Around<T> { w: Open<T, C> }
 struct Need<const s: S> { q: i64 }
 struct Whole { p: atomic<S>? }
 struct Kept<const s: Whole> { q: i64 }
+struct Plain { p: atomic<S> }
+struct Shown<const s: Plain> { q: i64 }
+const V: Plain = Plain(p: C)
 struct K { n: i64 }
 struct Tagged { k: K? }
 struct Bag<const s: set<K>> { q: i64 }
@@ -1086,6 +1089,9 @@ const fn defaulted() -> Maybe<S(a: 1, b: 2.0)> => by_default()
         ["Open<S?, C>", "Open<S?, S(a: 1, b: 2.0)>"],
         ["Kept<Whole(p: C)>", "Kept<Whole(p: S(a: 1, b: 2.0))>"],
         ["Kept<Whole(p: A)>", "Kept<W>"],
+        ["Kept<Whole(p: null)>", "Kept<Whole(p: N)>"],
+        ["Shown<Plain(p: C)>", "Shown<Plain(p: S(a: 1, b: 2.0))>"],
+        ["Shown<Plain(p: C)>", "Shown<V>"],
         ["Bag<{K1, K2}>", "Bag<{K(n: 2), K(n: 1)}>"],
         ["Bag<KS>", "Bag<{K2, K1}>"],
         ["Group<{Tagged(k: K1),}>", "Group<{Tagged(k: K(n: 1)),}>"],

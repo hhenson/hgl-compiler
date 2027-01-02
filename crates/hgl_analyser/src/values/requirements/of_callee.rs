@@ -96,7 +96,7 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
     ) {
-        let report = super::unmet(self.env.program, callee, at, condition);
+        let report = self.unmet_with_field(callee, at, condition, (generics, type_packs));
         self.reject(report, callee, generics, type_packs);
     }
 

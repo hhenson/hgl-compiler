@@ -3,6 +3,9 @@ application sheet.live
 use sheet.link as link
 
 inject run_config{length: 500ms}
+inject global_state
+# TIME-12, UNIT-14: sheet.backtest keeps an integer under this key.
+put(global_state, "opened", "early")
 
 bind link::quoted{symbols: {"VOD.L", "BT.L"}}
 # LEX-5, SVC-20: options can start on the next line at file scope.
