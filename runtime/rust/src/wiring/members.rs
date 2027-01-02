@@ -75,6 +75,12 @@ impl Wiring {
         self.node::<Silent<T>>((), ())
     }
 
+    /// The one such connection of this graph, for what stands beside a connection that lacks
+    /// it: two equal calls that are given it stay one node (FN-3).
+    pub(crate) fn shared_silent<T: Stored + Default>(&mut self) -> Wire<T> {
+        self.written::<Silent<T>, 0, 0>((), (), [], [])
+    }
+
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
     pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Clone>(
         &mut self,

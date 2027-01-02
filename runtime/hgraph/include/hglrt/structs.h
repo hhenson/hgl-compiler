@@ -38,6 +38,7 @@
 #include <hgraph/types/native_bundle.h>
 #include <hgraph/types/value/value_builder.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <concepts>
@@ -1299,43 +1300,82 @@ inline constexpr std::size_t part_count = [] {
     }
 }();
 
-/// Whether `property`, a delta of a value of `F`, removes a part of it at any
-/// depth (TYPE-16i).
-template <class F, class P>
-bool removes_part_within(const P& property) {
+/// Walks a delta `property` of a value of `F` through nullable, struct, tuple
+/// and list shapes, asking `Check` for the base answer at each shape.
+template <class Check, class F, class P>
+bool match_part_within([[maybe_unused]] const P& property) {
     if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return property.value.has_value() && removes_part_within<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        return removes_any(property) || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = typename part_type<I, F>::type;
-                const auto& given = part_of<I>(property);
-                return given.has_value() && removes_part_within<Part>(*given);
-            }() || ...);
-        }(std::make_index_sequence<part_count<F>>{});
+        return property.value.has_value() ? match_part_within<Check, typename F::value_type>(*property.value)
+                                          : Check::on_null;
+    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> &&
+                         (struct_change<P> || is_tuple_delta<P>::value)) {
+        if (Check::template on_bundle<F>(property)) {
+            return true;
+        }
+        if constexpr (part_count<F> == 0) {
+            return false;
+        } else {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return ([&] {
+                    using Part = typename part_type<I, F>::type;
+                    const auto& given = part_of<I>(property);
+                    return given.has_value() && match_part_within<Check, Part>(*given);
+                }() || ...);
+            }(std::make_index_sequence<part_count<F>>{});
+        }
+    } else if constexpr ((is_fixed_list<F>::value || (Check::walks_growing_list && is_list<F>::value)) &&
+                         is_list_delta<P>::value) {
+        return Check::template on_list<F>(property) || std::ranges::any_of(property.updated, [](const auto& entry) {
+            return match_part_within<Check, typename F::value_type>(entry.second);
+        });
     } else {
-        return false;
+        return Check::on_leaf;
     }
 }
 
+struct RemovesPartCheck {
+    static constexpr bool on_null = false;
+    static constexpr bool on_leaf = false;
+    static constexpr bool walks_growing_list = true;
+
+    template <class F, class P>
+    static bool on_bundle(const P& property) {
+        return removes_any(property);
+    }
+    template <class F, class P>
+    static bool on_list(const P& property) {
+        return !property.removed.empty();
+    }
+};
+
+struct SetsPartCheck {
+    static constexpr bool on_null = true;
+    static constexpr bool on_leaf = true;
+    static constexpr bool walks_growing_list = false;
+
+    template <class F, class P>
+    static bool on_bundle(const P&) {
+        return part_count<F> == 0;
+    }
+    template <class F, class P>
+    static bool on_list(const P&) {
+        return std::tuple_size_v<F> == 0;
+    }
+};
+
+/// Whether `property`, a delta of a value of `F`, removes a part of it at any
+/// depth (TYPE-16, TYPE-16i).
+template <class F, class P>
+bool removes_part_within(const P& property) {
+    return match_part_within<RemovesPartCheck, F>(property);
+}
+
 /// Whether `property`, a delta of a value of `F`, sets a part of it, at any
-/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct with no field is set
-/// by its delta, as an empty collection is.
+/// depth (TIME-7: `delta<Quote>()` "sets no child"). A struct or a fixed list
+/// with no part is set by its delta, as a growing collection is.
 template <class F, class P>
 bool sets_part(const P& property) {
-    if constexpr (is_optional<F>::value && is_nullable_delta<P>::value) {
-        return !property.value.has_value() || sets_part<typename F::value_type>(*property.value);
-    } else if constexpr (value_with_parts<F> && !std::is_same_v<F, P> && std::is_same_v<P, delta_t<F>>) {
-        return part_count<F> == 0 || [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return ([&] {
-                using Part = typename part_type<I, F>::type;
-                const auto& given = part_of<I>(property);
-                return given.has_value() && sets_part<Part>(*given);
-            }() || ...);
-        }(std::make_index_sequence<part_count<F>>{});
-    } else {
-        return true;
-    }
+    return match_part_within<SetsPartCheck, F>(property);
 }
 } // namespace detail
 

@@ -1,0 +1,375 @@
+//! A nullable set, dictionary or list that grows, as a connection (TYPE-9, TYPE-14): the
+//! same output as that of its V, with a mark that says whether it holds a null.
+//!
+//! ```text
+//! out = null        publish_null       nothing in it, and the mark. It has a value
+//! out = {1, 2}      publish_present    the mark goes, and then the write of a V
+//! ```
+//!
+//! So a connection of a V is one of a `V?` as it is, and a child of a null has no value
+//! because there is none in the table. What is given after a null starts from nothing.
+
+use super::{DictRecord, ListRecord, Record, SetRecord, holding};
+use crate::memory::Stored;
+use crate::piece::{Cx, Fault, Place};
+use crate::replay::Publishes;
+use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
+use crate::table::set::Set;
+use crate::types::Value;
+use crate::views::{In, Out};
+
+/// An output that can hold a null in place of its value.
+pub trait Nullable: Stored + Sized {
+    /// Whether it holds a null. Only one that has a value holds anything.
+    fn is_null(&self) -> bool;
+    /// Takes out all that is in it. It fails after an `invalidate` (END-4).
+    #[doc(hidden)]
+    fn empty(out: &mut Out<'_, Self>, at: Place) -> Result<(), Fault>;
+    /// Sets or takes the mark.
+    #[doc(hidden)]
+    fn mark(out: &mut Out<'_, Self>, null: bool);
+}
+
+impl<T: Nullable> Out<'_, T> {
+    /// Publishes a null, also where it holds one (TYPE-15, TIME-7). Each child loses its
+    /// value.
+    pub fn publish_null(&mut self, at: Place) -> Result<(), Fault> {
+        self.note_null();
+        T::empty(self, at)?;
+        T::mark(self, true);
+        self.publish();
+        Ok(())
+    }
+
+    /// Does the write of a V or of its change. After a null that is one of a V with no
+    /// value. An empty V is a tick where the evaluation began with a null, however often it
+    /// is written, and is none where it began with an empty V (END-5).
+    pub fn publish_present(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        self.note_null();
+        let null = self.stored().is_null();
+        if null {
+            T::mark(self, false);
+        }
+        let written = write(self);
+        // ERR-5. A write that is refused has changed nothing, so the null still stands.
+        if written.is_err() && null {
+            T::mark(self, true);
+        }
+        written
+    }
+
+    /// Keeps what it held as the evaluation began.
+    fn note_null(&mut self) {
+        let null = self.stored().is_null();
+        self.was_null.get_or_insert(null);
+    }
+
+    /// CTRL-13. Takes the mark of `input`, whose content this has a copy of already.
+    pub(crate) fn retain_null(&mut self, input: In<'_, T>) {
+        let null = input.value().is_some_and(T::is_null);
+        if self.stored().is_null() != null {
+            T::mark(self, null);
+        }
+    }
+}
+
+impl<T> Out<'_, T> {
+    /// END-5. Whether the writes so far made a value of a null, or a null of a value, where
+    /// it holds a null now if `null` says so.
+    pub(crate) fn null_changed(&self, null: bool) -> bool {
+        self.was_null.is_some_and(|before| before != null)
+    }
+}
+
+impl<T: Nullable> In<'_, T> {
+    /// Whether it holds a null, or `None` where it has no value (ERR-12).
+    pub fn null(self) -> Option<bool> {
+        self.value().map(T::is_null)
+    }
+}
+
+/// What one cell of the trace of such a connection publishes, or expects of a result
+/// (TST-5). `E` is the edit of its V.
+#[derive(Clone, Debug)]
+pub enum NullEdit<E> {
+    /// A null.
+    Null,
+    /// A value or a change of the V.
+    Held(E),
+}
+
+registered! {
+    [E: Stored] NullEdit<E> { Self::Null, Self::Held(edit) }
+}
+
+impl<T: Nullable, E: Publishes<T>> Publishes<T> for NullEdit<E> {
+    fn publish(&self, out: &mut Out<'_, T>, at: Place, cx: &mut Cx<'_>) -> Result<(), Fault> {
+        match self {
+            Self::Null => out.publish_null(at),
+            Self::Held(edit) => out.publish_present(|out| edit.publish(out, at, cx)),
+        }
+    }
+}
+
+/// The record of a V, from which that of a `V?` is made.
+pub trait RecordOf: Stored + Clone + Default {
+    /// The output that it is of.
+    type Of: Nullable;
+
+    /// What `input` published in this cycle, if it did, with what it holds where `held`
+    /// says so.
+    #[doc(hidden)]
+    fn of(input: In<'_, Self::Of>, held: bool) -> Option<Self>;
+    /// The V as the language writes it.
+    #[doc(hidden)]
+    fn type_text() -> String;
+    /// The text of the change, and that of what it holds.
+    #[doc(hidden)]
+    fn texts(&self) -> (String, Option<String>);
+}
+
+impl<K: Key> RecordOf for SetRecord<K> {
+    type Of = Set<K>;
+
+    fn of(input: In<'_, Set<K>>, held: bool) -> Option<Self> {
+        super::Collection::observe(input, held)
+    }
+
+    fn type_text() -> String {
+        format!("set<{}>", K::NAME)
+    }
+
+    fn texts(&self) -> (String, Option<String>) {
+        let Record { change, held } = self;
+        (
+            change.to_text(),
+            held.as_ref().map(|held| super::members_text(held)),
+        )
+    }
+}
+
+impl<K: Key, V: Value + Stored> RecordOf for DictRecord<K, V> {
+    type Of = Dict<K, V>;
+
+    fn of(input: In<'_, Dict<K, V>>, held: bool) -> Option<Self> {
+        super::Collection::observe(input, held)
+    }
+
+    fn type_text() -> String {
+        format!("dict<{}, {}>", K::NAME, V::NAME)
+    }
+
+    fn texts(&self) -> (String, Option<String>) {
+        let Record { change, held } = self;
+        (
+            change.to_text(),
+            held.as_ref().map(|held| super::entries_text(held)),
+        )
+    }
+}
+
+impl<V: Value + Stored> RecordOf for ListRecord<V> {
+    type Of = Dict<i64, V>;
+
+    fn of(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
+        ListRecord::observe(input, held)
+    }
+
+    fn type_text() -> String {
+        format!("list<{}>", V::NAME)
+    }
+
+    fn texts(&self) -> (String, Option<String>) {
+        ListRecord::texts(self)
+    }
+}
+
+/// What such a connection published in one cycle.
+#[derive(Clone, Debug)]
+pub struct NullRecord<R> {
+    null: bool,
+    of: R,
+}
+
+registered! {
+    [R: Stored] NullRecord<R> { Self { null, of } }
+}
+
+impl<R: Default> Default for NullRecord<R> {
+    fn default() -> Self {
+        Self {
+            null: false,
+            of: R::default(),
+        }
+    }
+}
+
+impl<R: RecordOf> NullRecord<R> {
+    /// The record of what `input` published in this cycle, if it did.
+    pub(crate) fn observe(input: In<'_, R::Of>, held: bool) -> Option<Self> {
+        let null = input.null()?;
+        Some(Self {
+            null,
+            of: R::of(input, held)?,
+        })
+    }
+
+    /// The record of the V, where it published no null.
+    pub fn present(&self) -> Option<&R> {
+        (!self.null).then_some(&self.of)
+    }
+
+    /// The same record, with what `of` makes of that of the V.
+    pub fn with(&self, of: impl FnOnce(&R) -> R) -> Self {
+        Self {
+            null: self.null,
+            of: of(&self.of),
+        }
+    }
+
+    /// The text of a record (`docs/architecture/runner.md`).
+    pub fn to_text(&self) -> String {
+        let (change, held) = self.of.texts();
+        nullable_text(&R::type_text(), self.present().map(|_| (change, held)))
+    }
+}
+
+/// The text of a publication of a `V?`, where `ty` is the V: that of its change and of
+/// what it holds, or of a null.
+pub(crate) fn nullable_text(ty: &str, of: Option<(String, Option<String>)>) -> String {
+    match of {
+        Some((change, held)) => holding(format!("delta<{ty}?>(value: {change})"), held),
+        None => holding(format!("delta<{ty}?>()"), Some("null".to_owned())),
+    }
+}
+
+/// What a null does to the readers of a collection, and what comes after it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collections::{DictEdit, ListDelta, ListEdit, SetDelta, SetEdit};
+    use crate::memory::Stamped;
+    use crate::views::{Evaluation, Time};
+
+    const AT: Place = Place {
+        file: "m.hgl",
+        line: 1,
+    };
+
+    /// What a reader records in the cycle at `now`, in which `edit` is published.
+    fn cycle<R: RecordOf, E: Publishes<R::Of>>(
+        place: &mut Stamped<R::Of>,
+        now: Time,
+        edit: &NullEdit<E>,
+    ) -> String {
+        edit.publish(&mut Evaluation::new(place, now), AT, &mut Cx::ending(now))
+            .unwrap();
+        let record = NullRecord::<R>::observe(In::new(place, now), true);
+        record.map_or_else(String::new, |record| record.to_text())
+    }
+
+    /// TYPE-9, TYPE-15, TIME-9: a null is a value with no child, a second one ticks, and a
+    /// change after it is one of a list that has nothing.
+    #[test]
+    fn a_change_after_a_null_starts_from_nothing() {
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        let mut at = |now, edit| cycle::<ListRecord<i64>, _>(&mut list, now, &edit);
+        let whole = |list| NullEdit::Held(ListEdit::Whole(list));
+        assert_eq!(
+            at(1, whole(vec![1, 2])),
+            "delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1, 1: 2}, size_modified: 2)), \
+             holding [1, 2]"
+        );
+        let null = "delta<list<i64>?>(), holding null";
+        assert_eq!(at(2, NullEdit::Null), null);
+        assert_eq!(at(3, NullEdit::Null), null);
+        let second = ListDelta {
+            updated: vec![(1, 7)],
+            ..ListDelta::default()
+        };
+        assert_eq!(
+            at(4, NullEdit::Held(ListEdit::Delta(second))),
+            "delta<list<i64>?>(value: delta<list<i64>>(updated: {1: 7}, size_modified: 2))"
+        );
+        assert!(In::new(&list, 4).at_position(1).valid());
+        assert!(!In::new(&list, 4).at_position(0).valid());
+    }
+
+    /// TIME-7: an empty set after a null is a change, and after an empty set it is none.
+    #[test]
+    fn an_empty_set_is_no_null() {
+        let mut set = Stamped::never(Set::<i64>::default());
+        let mut at = |now, edit| cycle::<SetRecord<i64>, _>(&mut set, now, &edit);
+        let nothing = || NullEdit::Held(SetEdit::Delta(SetDelta::default()));
+        assert_eq!(at(1, NullEdit::Null), "delta<set<i64>?>(), holding null");
+        assert_eq!(
+            at(2, nothing()),
+            "delta<set<i64>?>(value: delta<set<i64>>()), holding {,}"
+        );
+        assert_eq!(at(3, nothing()), "");
+    }
+    /// Two empty values written in one evaluation at `now`, and whether that was a tick.
+    fn twice<T: Nullable, E: Publishes<T>>(
+        place: &mut Stamped<T>,
+        now: Time,
+        edits: [NullEdit<E>; 2],
+    ) -> (bool, Option<bool>) {
+        let mut out = Evaluation::new(place, now);
+        for edit in edits {
+            edit.publish(&mut out, AT, &mut Cx::ending(now)).unwrap();
+        }
+        drop(out);
+        let view = In::new(place, now);
+        (view.modified(), view.null())
+    }
+
+    /// END-5: the change of an evaluation is against what it began with, and not against its
+    /// own write before. From a null, two empty values are one tick. From an empty value, a
+    /// null and an empty value are none.
+    #[test]
+    fn an_evaluation_settles_against_the_null_it_began_with() {
+        fn holds<T: Nullable + Default, E: Publishes<T>>(empty: impl Fn() -> E) {
+            let mut place = Stamped::never(T::default());
+            let held = || NullEdit::Held(empty());
+            let place = &mut place;
+            twice(place, 1, [NullEdit::<E>::Null, NullEdit::Null]);
+            assert_eq!(twice(place, 2, [held(), held()]), (true, Some(false)));
+            assert_eq!(twice(place, 3, [held(), held()]), (false, Some(false)));
+            assert_eq!(
+                twice(place, 4, [NullEdit::Null, held()]),
+                (false, Some(false))
+            );
+            assert_eq!(
+                twice(place, 5, [held(), NullEdit::Null]),
+                (true, Some(true))
+            );
+        }
+        holds::<Set<i64>, _>(|| SetEdit::Whole(Vec::<i64>::new()));
+        holds::<Dict<i64, i64>, _>(|| DictEdit::Whole(Vec::<(i64, i64)>::new()));
+        holds::<Dict<i64, i64>, _>(|| ListEdit::Whole(Vec::<i64>::new()));
+    }
+    /// ERR-5, TYPE-16f: a change that the list cannot take leaves the null that the same
+    /// evaluation published before it.
+    #[test]
+    fn a_refused_change_leaves_the_null() {
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        let whole = NullEdit::Held(ListEdit::Whole(vec![1, 2]));
+        cycle::<ListRecord<i64>, _>(&mut list, 1, &whole);
+        let before = ListDelta {
+            updated: vec![(-1, 7)],
+            ..ListDelta::default()
+        };
+        let mut out = Evaluation::new(&mut list, 2);
+        out.publish_null(AT).unwrap();
+        let refused =
+            NullEdit::Held(ListEdit::Delta(before)).publish(&mut out, AT, &mut Cx::ending(2));
+        assert_eq!(refused.unwrap_err().code, "value.index_out_of_range");
+        drop(out);
+        let view = In::new(&list, 2);
+        assert_eq!((view.modified(), view.null()), (true, Some(true)));
+    }
+}

@@ -1045,7 +1045,10 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = HglTest::of(test_run(scratch, ".", &["--target=hgraph".to_owned()]));
+    let ran = HglTest::of(
+        test_run(scratch, Some("."), &["--target=hgraph".to_owned()]),
+        scratch,
+    );
     let mut problems = ran.problems(checked);
     let passed =
         |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
@@ -1062,6 +1065,10 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
 /// are not run.
 pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
+    // LIB-12: an example with a manifest keeps its providers beside `hgl.toml`,
+    // so omit the source root for it. The cheat sheet's manifest is shown only.
+    let manifest = checked.document != cheat_sheet().document && scratch.join("hgl.toml").is_file();
+    let root = (!manifest).then_some(".");
     let is = |row: &CaseResult, case: &WrittenCase| {
         row.kind == case.kind && row.site.place == case.place
     };
@@ -1077,7 +1084,7 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     } else {
         // The name of a documentation example counts those of its whole module
         // (SDOC-9), so the command itself says what each case is called.
-        let listed = HglTest::of(test_list(scratch, ".", &files, true));
+        let listed = HglTest::of(test_list(scratch, root, &files, true), scratch);
         let names: BTreeSet<_> = listed
             .rows
             .iter()
@@ -1091,7 +1098,7 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         arguments.extend(names);
     }
     arguments.push("--target=hgraph".to_owned());
-    let ran = HglTest::of(test_run(scratch, ".", &arguments));
+    let ran = HglTest::of(test_run(scratch, root, &arguments), scratch);
     let mut problems = ran.problems(checked);
     for case in cases {
         if !ran.rows.iter().any(|row| is(row, case)) {
@@ -1114,15 +1121,26 @@ struct HglTest {
 }
 
 impl HglTest {
-    /// What `run` gave, a [`test_run`] of `.` in the copy.
-    fn of(run: TestRun) -> HglTest {
+    /// What `run` gave, a [`test_run`] in `directory`, with each file's path
+    /// made relative to `directory`.
+    fn of(run: TestRun, directory: &Path) -> HglTest {
         let TestRun { output, results } = run;
         let mut rows = results.unwrap_or_default();
+        let canonical = directory.canonicalize().ok();
         for row in &mut rows {
-            // `.` is the root that the command was given.
+            // `.` is the given root, and a manifest resolves from the canonical
+            // directory (LIB-12).
             let file = &mut row.site.place.file;
-            if let Ok(inside) = Path::new(&*file).strip_prefix(".") {
-                *file = inside.display().to_string();
+            let path = Path::new(&*file);
+            let inside = canonical
+                .as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .or_else(|| path.strip_prefix(directory).ok())
+                .or_else(|| path.strip_prefix(".").ok());
+            if let Some(inside) = inside {
+                let inside = inside.strip_prefix(".").unwrap_or(inside);
+                let relative = inside.display().to_string();
+                *file = relative;
             }
         }
         let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));

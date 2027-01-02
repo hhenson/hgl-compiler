@@ -591,3 +591,30 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     let problems = run_cases(&checked, &copy, &cases);
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
+
+/// LIB-12, NATIVE-7: an example with `hgl.toml` runs selected cases from its
+/// manifest so that providers beside it are found.
+#[test]
+fn an_example_with_a_manifest_uses_it_for_selected_cases() {
+    let root = scratch("manifest-example");
+    write(&root, "hgl.toml", "source = [\".\"]\n");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module demo.manifest\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "test checks { assert outline<Row>() == \"\" }\n",
+        ),
+    );
+    let cases = written(&root.join("m.hgl"), "m.hgl");
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("manifest-example-run"),
+        &cases,
+    );
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+}

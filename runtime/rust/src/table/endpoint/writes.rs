@@ -3,7 +3,7 @@
 //! value after an `invalidate` in the same evaluation fails (END-4, TIME-7).
 
 use super::{Dict, Key, Store};
-use crate::collections::DictDelta;
+use crate::collections::{DictDelta, Nullable};
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::table::dict;
@@ -39,6 +39,22 @@ impl<K: Key, V: Stored> Dict<K, V> {
             walked();
             Some((self.key(at), value))
         })
+    }
+}
+
+impl<K: Key, V: Stored> Nullable for Dict<K, V> {
+    fn is_null(&self) -> bool {
+        each!(self, table => table.null)
+    }
+
+    fn empty(out: &mut Out<'_, Self>, at: Place) -> Result<(), Fault> {
+        out.admit(std::iter::empty(), at)?;
+        out.edit().table.remove_all();
+        Ok(())
+    }
+
+    fn mark(out: &mut Out<'_, Self>, null: bool) {
+        out.edit().table.null = null;
     }
 }
 

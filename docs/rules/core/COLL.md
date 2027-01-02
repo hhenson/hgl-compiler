@@ -19,7 +19,8 @@ hgl-rust: partial
   octets. Emission for these types waits.
 - Value code reads the length of lists, windows, sets and dictionaries. The
   three private collection lengths use the same readers (#5147). List length
-  lifts over windows, and that of a set or a dictionary over its connection (#5199).
+  lifts over windows, and that of a set, a dictionary (#5199) or a growing list (#5215) over
+  its connection.
   Other lifted collection lengths still wait.
 
 ## COLL-2

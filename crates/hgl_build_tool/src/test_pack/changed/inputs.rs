@@ -47,6 +47,11 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
     Reader {
+        program: DRIVER,
+        test: "tests::generated::captures::a_reference_made_in_a_part_is_written",
+        inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
+    },
+    Reader {
         program: TARGET,
         test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
         inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],

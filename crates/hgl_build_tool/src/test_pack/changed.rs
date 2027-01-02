@@ -1021,11 +1021,12 @@ fn without_warning(mut log: fs::File) -> io::Result<fs::File> {
     Ok(plain)
 }
 
-/// The libtest events of a line. A process that the case started can write to
-/// the same log, and leave its last line open before an event, also within
-/// JSON of its own. The limit can stop a process while it writes the output of
-/// a failed case: what comes before that output still counts.
-fn events(mut line: &[u8]) -> Vec<Value> {
+/// The libtest events of a line, each paired with the slice it occupies. A
+/// process that the case started can write to the same log, and leave its last
+/// line open before an event, also within JSON of its own. The limit can stop a
+/// process while it writes the output of a failed case: what comes before that
+/// output still counts.
+fn events(mut line: &[u8]) -> Vec<(Value, &[u8])> {
     // No output inside an event matches either, as its quotes are escaped there.
     const START: &[u8] = br#"{ "type": ""#;
     const OUTPUT: &[u8] = br#", "stdout": "#;
@@ -1036,15 +1037,20 @@ fn events(mut line: &[u8]) -> Vec<Value> {
         // The stream reads one value and leaves what follows it.
         let mut values = serde_json::Deserializer::from_slice(line).into_iter::<Value>();
         if let Some(Ok(event)) = values.next() {
-            events.push(event);
-            line = &line[values.byte_offset()..];
+            let end = values.byte_offset();
+            events.push((event, &line[..end]));
+            line = &line[end..];
             continue;
         }
         // Look at bytes, as the cut can be inside a character.
-        let cut = find(line, OUTPUT)
-            .and_then(|end| serde_json::from_slice::<Value>(&[&line[..end], b"}"].concat()).ok());
-        events.extend(cut);
-        line = &line[START.len()..];
+        let next = find(&line[START.len()..], START).map_or(line.len(), |at| START.len() + at);
+        let span = &line[..next];
+        if let Some(event) = find(span, OUTPUT)
+            .and_then(|end| serde_json::from_slice::<Value>(&[&span[..end], b"}"].concat()).ok())
+        {
+            events.push((event, span));
+        }
+        line = &line[next..];
     }
     events
 }
@@ -1105,7 +1111,7 @@ fn batch_results(
 /// first test, as where the loader does not find a library (#5874).
 fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
     for line in log.split(b'\n') {
-        let began = events(&line?).iter().any(|event| {
+        let began = events(&line?).iter().any(|(event, _)| {
             event["type"] == "test"
                 && event["name"] == name
                 && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
@@ -1231,9 +1237,11 @@ fn record_stopped(
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if events(&line).iter().any(failed) {
-                out.write_all(&line)?;
-                writeln!(out)?;
+            for (event, span) in events(&line) {
+                if failed(&event) {
+                    out.write_all(span)?;
+                    writeln!(out)?;
+                }
             }
         }
         writeln!(
@@ -1571,9 +1579,11 @@ mod tests {
             r#"{ "type": "artifact", "size": "#,
             r#"{ "type": "artifact", "stdout": "cut"#,
         ] {
-            let read = events(format!("{open}{event}").as_bytes());
-            let last = read.last().expect("the event");
+            let line = format!("{open}{event}");
+            let read = events(line.as_bytes());
+            let (last, span) = read.last().expect("the event");
             assert!(last["name"] == "a" && last["event"] == "ok", "{open}");
+            assert_eq!(*span, event.as_bytes(), "{open}");
         }
         // An event without an end of line does not hide the next one.
         assert_eq!(events(format!("{event}{event}").as_bytes()).len(), 2);
@@ -1596,37 +1606,46 @@ mod tests {
         let inner = r#"{ "type": "test", "event": "failed", "name": "late", "stdout": "inner" }"#;
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
-                let mut log = tempfile::tempfile()?;
-                let results = NamedTempFile::new()?;
-                if names.len() > 1 {
-                    writeln!(log, "{first}")?;
-                    let word = if code == 0 { "ok" } else { "failed" };
-                    fs::write(results.path(), format!("{word} early\n"))?;
+                for shared_line in [false, true] {
+                    let mut log = tempfile::tempfile()?;
+                    let results = NamedTempFile::new()?;
+                    if names.len() > 1 {
+                        let word = if code == 0 { "ok" } else { "failed" };
+                        fs::write(results.path(), format!("{word} early\n"))?;
+                        if shared_line {
+                            // A child failure for `late` without a trailing newline stands on
+                            // the same line as `early`'s outer event.
+                            writeln!(log, "{started}\n{inner}{first}")?;
+                        } else {
+                            writeln!(log, "{first}\n{started}\n{inner}")?;
+                        }
+                    } else {
+                        writeln!(log, "{started}\n{inner}")?;
+                    }
+                    let harness = Harness {
+                        program: &program,
+                        path: PathBuf::new(),
+                        case: String::new(),
+                        header: "Running the batch".into(),
+                        log,
+                        state: Ok(Ok(None)),
+                    };
+                    let mut record = tempfile::tempfile()?;
+                    let ended = Cases { harness, results };
+                    let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
+                    record.rewind()?;
+                    let mut text = String::new();
+                    record.read_to_string(&mut text)?;
+                    assert!(result.retry);
+                    assert_eq!(result.crash, None);
+                    assert_eq!(result.codes.last(), Some(&None));
+                    assert!(!text.contains("late"), "{text}");
+                    if names.len() > 1 {
+                        assert_eq!(result.codes[0], Some(code));
+                    }
+                    assert_eq!(text.contains(failed), names.len() > 1 && code != 0);
+                    assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
                 }
-                writeln!(log, "{started}\n{inner}")?;
-                let harness = Harness {
-                    program: &program,
-                    path: PathBuf::new(),
-                    case: String::new(),
-                    header: "Running the batch".into(),
-                    log,
-                    state: Ok(Ok(None)),
-                };
-                let mut record = tempfile::tempfile()?;
-                let ended = Cases { harness, results };
-                let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
-                record.rewind()?;
-                let mut text = String::new();
-                record.read_to_string(&mut text)?;
-                assert!(result.retry);
-                assert_eq!(result.crash, None);
-                assert_eq!(result.codes.last(), Some(&None));
-                assert!(!text.contains("late"), "{text}");
-                if names.len() > 1 {
-                    assert_eq!(result.codes[0], Some(code));
-                }
-                assert_eq!(text.contains(failed), names.len() > 1 && code != 0);
-                assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
             }
         }
         Ok(())
