@@ -417,6 +417,24 @@ fn store_first(books: list<dict<str, Shape>>, quit: bool) -> i64 {
         return if hit { 1 } else { 2 }
     }
 }
+fn nested_shown_key_first(
+    outer: list<list<list<dict<str, Shape>>>>,
+    const i: i64,
+    quit: bool,
+) -> i64 {
+    when {
+        for nested in outer {
+            let hit = has(
+                getitem_(key: if quit { return 7 } else { 0 }, container: nested[i]),
+                \"k\",
+            )
+            if hit {
+                return 1
+            }
+        }
+        return 2
+    }
+}
 ",
         )],
         &|_| true,
@@ -428,7 +446,7 @@ fn store_first(books: list<dict<str, Shape>>, quit: bool) -> i64 {
         .iter()
         .find(|file| file.path.ends_with(".cpp"))
         .expect("a module unit");
-    has(&unit.text, "::hglrt::structural_has(", 2);
+    has(&unit.text, "::hglrt::structural_has(", 3);
 
     // An early-returning `if` must not hoist ahead of an earlier `key` with
     // side effects or ahead of an earlier fallible selector (input or `for`).

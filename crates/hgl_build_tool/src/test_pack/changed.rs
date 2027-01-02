@@ -321,10 +321,10 @@ impl Hunk {
         (next == line).then(|| self.removed_tokens())
     }
 
-    /// The tokens that it removed right after the line, if it did.
-    fn removed_after(&self, line: usize) -> Option<Vec<TokenTree>> {
-        let next = line + usize::from(self.count != 0);
-        (self.start == next).then(|| self.removed_tokens())
+    /// The tokens that it removed after `first` and before `last`, if it did.
+    /// Comments or empty lines can stand between `first` and the deleted lines.
+    fn removed_between(&self, first: usize, last: usize) -> Option<Vec<TokenTree>> {
+        (first < last && self.changes(first, last)).then(|| self.removed_tokens())
     }
 
     /// None for lines that are no whole tokens, as a part of a long literal.
@@ -463,23 +463,23 @@ fn end_with_attribute(tokens: &[TokenTree]) -> bool {
 impl EditedFunctions<'_> {
     /// Take the name where the change edits a line from `first` to `last`. What
     /// it deletes right before them counts if that ends with an attribute. What it
-    /// deletes right after them counts if they end with a body in braces and it
-    /// starts no other row. `body_until` is then the line of what follows the body:
-    /// the next row or the closing delimiter. Where that is on the line `last`, the
-    /// deleted lines stood behind it, and so are no argument of this row.
+    /// deletes after them counts if they end with a body in braces and it starts
+    /// no other row. `body_until` is then the line of what follows the body: the
+    /// next row or the closing delimiter. Comments or empty lines can stand
+    /// between `last` and the deleted argument. Where `body_until` is on the line
+    /// `last`, the deleted lines stood behind it, and so are no argument of this
+    /// row.
     fn take(&mut self, name: &Ident, first: usize, last: usize, body_until: Option<usize>) {
         let edited = self.hunks.iter().any(|hunk| {
             let attribute = || {
                 let removed = hunk.removed_before(first);
                 removed.is_some_and(|tokens| end_with_attribute(&tokens))
             };
-            let argument = || {
-                let removed = hunk.removed_after(last).unwrap_or_default();
+            let argument = |until| {
+                let removed = hunk.removed_between(last, until).unwrap_or_default();
                 removed.first().is_some_and(|token| !starts_row(token))
             };
-            hunk.changes(first, last)
-                || attribute()
-                || (body_until.is_some_and(|until| last < until) && argument())
+            hunk.changes(first, last) || attribute() || body_until.is_some_and(argument)
         });
         if edited {
             let edited = self.starts.entry(name.span().start().line).or_default();
@@ -1790,7 +1790,9 @@ mod tests {
         Ok(())
     }
 
-    /// #5943: text deleted at the edge of a test is of the test, or of another one.
+    /// #5943, #6022: text deleted at the edge of a test is of the test, or of
+    /// another one, also where a retained comment stands between a body and the
+    /// deletion.
     #[test]
     fn a_deletion_beside_a_test_is_an_edit_where_it_was_of_the_test() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1798,9 +1800,20 @@ mod tests {
         fs::write(
             &path,
             "#[test]\nfn plain() {\n}\nignored_case!(price, {\n    check(1);\n}\n);\n\
-             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n}\n",
+             ignored_case!(commented, {\n    check(1);\n}\n    // Repeat count\n);\n\
+             ignored_case!(blanked, {\n    check(1);\n}\n    // Repeat count\n\n);\n\
+             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n    // A note.\n    \
+             fn third() {\n    }\n}\n",
         )?;
-        let tests = [(2, "plain"), (4, "price"), (9, "first"), (11, "second")];
+        let tests = [
+            (2, "plain"),
+            (4, "price"),
+            (8, "commented"),
+            (13, "blanked"),
+            (20, "first"),
+            (22, "second"),
+            (25, "third"),
+        ];
         for (hunk, edited) in [
             // An attribute, a whole test and a comment before a function.
             ("@@ -1 +0,0 @@\n-#[should_panic]\n", "plain"),
@@ -1810,11 +1823,21 @@ mod tests {
             ("@@ -7 +6,0 @@\n-    , 2\n", "price"),
             ("@@ -7,2 +6,0 @@\n-    // Twice.\n-    , 2\n", "price"),
             ("@@ -7 +6,0 @@\n-    // A note.\n", ""),
-            // The same between two rows, and the attribute of the later one.
-            ("@@ -11 +10,0 @@\n-    => 2\n", "first"),
-            ("@@ -11 +10,0 @@\n-    #[ignore]\n", "second"),
-            ("@@ -11 +10,0 @@\n-    fn gone() {}\n", ""),
-            ("@@ -13 +12,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -7 +7 @@\n-    , 2\n+\n", "price"),
+            // The same with a retained comment before the deletion, behind `);`,
+            // and where the deleted argument left an empty line before `);`.
+            ("@@ -12 +11,0 @@\n-    , 2\n", "commented"),
+            ("@@ -12 +11,0 @@\n-    // More.\n", ""),
+            ("@@ -13 +12,0 @@\n-::some_crate::register!();\n", ""),
+            ("@@ -17 +17 @@\n-    , 2\n+\n", "blanked"),
+            // The same between two rows, with and without a retained comment.
+            ("@@ -22 +21,0 @@\n-    => 2\n", "first"),
+            ("@@ -22 +21,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -22 +21,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -25 +24,0 @@\n-    => 2\n", "second"),
+            ("@@ -25 +24,0 @@\n-    #[ignore]\n", "third"),
+            ("@@ -25 +24,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -27 +26,0 @@\n-    fn gone() {}\n", ""),
         ] {
             let file = ChangedFile {
                 hunks: hunks(hunk.as_bytes())?,
@@ -1825,12 +1848,6 @@ mod tests {
                 assert_eq!(found, name == edited, "{name}: {hunk}");
             }
         }
-        // The deleted argument left an empty line.
-        let file = ChangedFile {
-            hunks: hunks(b"@@ -7 +7 @@\n-    , 2\n+\n")?,
-            ..ChangedFile::default()
-        };
-        assert!(file.edits_function(&path, 4)?);
         Ok(())
     }
 

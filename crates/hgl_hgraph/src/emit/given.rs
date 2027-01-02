@@ -151,21 +151,47 @@ impl Emitter<'_> {
                     let view = self.shown_view(scope, base)?;
                     Some(format!("::{lib}::child<{position}>({view})"))
                 }
-                Type::List { .. } => {
-                    let view = self.shown_view(scope, base)?;
-                    let index = self.expression(scope, index);
-                    // EXPR-2, EXPR-3: record the bounds-checked selection
-                    // before any outer selector runs.
+                Type::List { .. } | Type::Dict { .. } => {
+                    if !is_shown(scope, base) {
+                        return None;
+                    }
+                    let select = |parent: &str, position: &str| {
+                        if matches!(base.ty, Type::List { .. }) {
+                            format!("::{lib}::child({parent}, {position})")
+                        } else {
+                            format!("::{lib}::keyed_child({parent}, {position})")
+                        }
+                    };
+                    // EXPR-2, IDX-2: evaluate a key written before its
+                    // container ahead of the container's own selectors.
+                    if super::endpoints::key_before_parent(base, index) {
+                        let selected = super::names::temporary("selector", self.temporary());
+                        let key = self.expression(scope, index);
+                        let parent = self.shown_view(scope, base)?;
+                        scope.read = true;
+                        scope.acted = true;
+                        let view = select(&parent, &selected);
+                        return Some(format!(
+                            "[&]() {{ const auto {selected} = {key}; return {view}; }}()"
+                        ));
+                    }
+                    let parent = self.shown_view(scope, base)?;
+                    let index_code = self.expression(scope, index);
+                    // EXPR-2, EXPR-3: record the fallible selection before
+                    // any outer selector runs.
+                    let written = if self.held_read(scope, base, index) {
+                        let held = super::names::temporary("parent", self.temporary());
+                        let selected = super::names::temporary("selector", self.temporary());
+                        let view = select(&held, &selected);
+                        format!(
+                            "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
+                        )
+                    } else {
+                        select(&parent, &index_code)
+                    };
                     scope.read = true;
                     scope.acted = true;
-                    Some(format!("::{lib}::child({view}, {index})"))
-                }
-                Type::Dict { .. } => {
-                    let view = self.shown_view(scope, base)?;
-                    let index = self.expression(scope, index);
-                    scope.read = true;
-                    scope.acted = true;
-                    Some(format!("::{lib}::keyed_child({view}, {index})"))
+                    Some(written)
                 }
                 _ => None,
             },
@@ -641,6 +667,36 @@ pub(super) fn held_cast(scope: &Scope, of: &Result<Operand, Unwritten>) -> Optio
 /// The typed form of `value`, a read of `local`.
 pub(super) fn local_leaf(value: &Code, local: LocalId) -> Expr {
     leaf(value, ExprKind::Local(local))
+}
+
+/// True where `value` is a local in `scope.shown` or a child path rooted at
+/// one, without evaluating any selector expression.
+fn is_shown(scope: &Scope, value: &Expr) -> bool {
+    if let Some(local) = value.local_read() {
+        return scope.shown.contains(&local);
+    }
+    match &value.kind {
+        ExprKind::NullRead { value: read, .. } if has_members(&value.ty) => is_shown(scope, read),
+        ExprKind::Field { base, .. }
+            if matches!(
+                base.ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+            ) =>
+        {
+            is_shown(scope, base)
+        }
+        ExprKind::Index { base, index } => match &base.ty {
+            Type::Tuple(_) => {
+                matches!(index.kind, ExprKind::Literal(Value::Int(_))) && is_shown(scope, base)
+            }
+            Type::List { .. } | Type::Dict { .. } => is_shown(scope, base),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// True for a test that a graph may ask of a connection.

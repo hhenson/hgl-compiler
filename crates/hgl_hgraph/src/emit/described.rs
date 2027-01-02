@@ -55,20 +55,51 @@ pub(super) fn parameter(name: &str) -> String {
     )
 }
 
+/// Counts `Type::Atomic` wrappers in `ty` (including inside `Type::Named`
+/// type arguments) so normalization terminates strictly by decreasing count.
+fn atomic_count(ty: &Type) -> usize {
+    match ty {
+        Type::Atomic(inner) => 1 + atomic_count(inner),
+        Type::Nullable(inner)
+        | Type::List { element: inner, .. }
+        | Type::Set(inner)
+        | Type::Delta(inner)
+        | Type::Endpoint(inner)
+        | Type::Keyed(inner, _)
+        | Type::RollingWindow { value: inner, .. } => atomic_count(inner),
+        Type::Dict { key, value } => atomic_count(key) + atomic_count(value),
+        Type::Result { value, error } => atomic_count(value) + atomic_count(error),
+        Type::Tuple(positions) => positions.iter().map(atomic_count).sum(),
+        Type::Named { arguments, .. } => arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Type(given) => atomic_count(given),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// `ty` as an ordinary value holds it: with no `atomic` except where a struct
 /// uses the parameter inside a `delta` (TYPE-9, TYPE-16), one null where that
 /// leaves two (TYPE-14), and no size of a list of any length (TYPE-10).
 /// Windows stay unexpanded so [`undescribed`] still refuses them.
 fn held(program: &Program, ty: &Type) -> Type {
     let mut current = held_value(program, ty, true, &Type::clone);
-    // `held_value` returns an `atomic<V>` payload as-is; repeat until fixed
-    // point if unwrapping exposes another `atomic` (e.g. `atomic<Box<atomic<Leg>>>`).
-    loop {
+    let mut remaining = atomic_count(&current);
+    // `held_value` returns an `atomic<V>` payload as-is; repeat only while
+    // another pass strictly removes `atomic` wrappers (e.g. `atomic<Box<atomic<Leg>>>`).
+    // Never compare `Type` for equality here: unresolved list sizes are not equal
+    // to themselves (ERR-9).
+    while remaining > 0 {
         let next = held_value(program, &current, true, &Type::clone);
-        if next == current {
+        let next_count = atomic_count(&next);
+        if next_count >= remaining {
             break;
         }
         current = next;
+        remaining = next_count;
     }
     strip_unbounded_sizes(&mut current);
     current
@@ -406,6 +437,35 @@ impl Emitter<'_> {
             let definition = Arc::clone(&description.definition);
             if self.piece.descriptions.insert(index, definition).is_none() {
                 pending.extend(&description.parts);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_analyser::Constant;
+
+    /// ERR-9, TYPE-10: normalizing a list with an unresolved size terminates
+    /// and leaves `undescribed` to refuse it.
+    #[test]
+    fn unresolved_list_size_terminates_and_is_refused() {
+        let program = Program::default();
+        for value in [ConstantValue::Unknown, ConstantValue::Unevaluated] {
+            let list = Type::List {
+                element: Box::new(Type::Scalar(Scalar::I64)),
+                size: Some(Constant {
+                    text: "N".to_string(),
+                    value,
+                }),
+            };
+            let wrapped = Type::Atomic(Box::new(list.clone()));
+            for ty in [&list, &wrapped] {
+                let normalized = held(&program, ty);
+                assert!(matches!(normalized, Type::List { size: Some(_), .. }));
+                let refused = undescribed(&program, ty, "list<i64, N>");
+                assert!(refused.is_some());
             }
         }
     }
