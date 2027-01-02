@@ -574,7 +574,17 @@ impl<'a, S> Harness<'a, S> {
 
 impl Harness<'_, Result<Option<ExitStatus>>> {
     /// Write the transcript and the result, and give the exit code.
-    fn record(self, report: &Report, mut output: impl Write) -> HarnessResult<Option<u8>> {
+    fn record(self, report: &Report, output: impl Write) -> HarnessResult<Option<u8>> {
+        self.record_with(report, children::stopped(), output)
+    }
+
+    /// [`Self::record`], with whether the run was `stopped` as a value.
+    fn record_with(
+        self,
+        report: &Report,
+        stopped: bool,
+        mut output: impl Write,
+    ) -> HarnessResult<Option<u8>> {
         let Self {
             program,
             path,
@@ -591,6 +601,11 @@ impl Harness<'_, Result<Option<ExitStatus>>> {
                     "error: could not start {}{case}: {error}",
                     path.display()
                 )?;
+                if stopped {
+                    writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
+                    output.flush()?;
+                    return Err("the run was stopped: tests interrupted".into());
+                }
                 report.result(output, &program.id(), false)?;
                 return Ok(Some(1));
             }
@@ -598,10 +613,10 @@ impl Harness<'_, Result<Option<ExitStatus>>> {
         writeln!(output, "{header}")?;
         log.rewind()?;
         report.replay(BufReader::new(log), &mut output)?;
-        if children::stopped() {
+        if stopped {
             writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
             output.flush()?;
-            return Err("tests interrupted".into());
+            return Err("the run was stopped: tests interrupted".into());
         }
         let Some(status) = status.map_err(|e| e.to_string())? else {
             return Ok(None);

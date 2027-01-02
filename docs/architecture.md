@@ -324,7 +324,8 @@ see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
 with gzip compression. By default it includes the workspace and doctests.
 For a pull request, `pack-tests --pull-request` can select list
-checks and changed harnesses from Cargo metadata and Rust module paths.
+checks and changed harnesses from Cargo metadata and Rust module paths, those of a
+literal `include!` too.
 A changed file of `runtime/` selects the programs that embed, carry or open it,
 by the list in `list_checks/runtime_readers.rs`, which a list check compares
 with the sources file by file; for the files that `hgl_hgraph` and `hgl_rust` carry,

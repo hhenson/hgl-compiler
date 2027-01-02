@@ -1177,20 +1177,28 @@ fn record_cases(
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
+    record_ended(ended, names, group, children::stopped(), out)
+}
+
+/// [`record_cases`], with whether the run was `stopped` as a value.
+fn record_ended(
+    ended: Cases<'_, Result<Option<ExitStatus>>>,
+    names: &[&str],
+    group: Group,
+    stopped: bool,
+    out: &mut fs::File,
+) -> HarnessResult<runner::BatchResult> {
     let written = fs::read(ended.results.path())?;
     let mut ended = ended.harness;
     ended.log = without_warning(ended.log)?;
     let report = Report::default();
+    if stopped || matches!(ended.state, Ok(Err(_))) {
+        let _ = ended.record_with(&report, stopped, out)?;
+        return Err("the run was stopped: tests interrupted".into());
+    }
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
         return record_stopped(ended, &written, names, out);
-    }
-    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
-        let ran = ended.state.is_ok();
-        return Ok(runner::BatchResult {
-            ran,
-            ..vec![ended.record(&report, out)?].into()
-        });
     }
     let status = ended
         .state
@@ -1547,6 +1555,54 @@ mod tests {
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
+        }
+        Ok(())
+    }
+
+    /// #5959: a signal before the results of a batch are written. The run ends with that,
+    /// and writes the stop to the transcript, rather than a count of results or a timeout.
+    #[test]
+    fn a_stopped_batch_says_that_the_run_was_stopped() -> HarnessResult<()> {
+        let program = Program {
+            crate_dir: "crates/sample".into(),
+            kind: "lib".into(),
+            label: "unittests src/lib.rs".into(),
+            path: PathBuf::new(),
+        };
+        let states = [
+            Ok(Ok(Some(ExitStatus::default()))),
+            Ok(Ok(None)),
+            Ok(Err("packed tests interrupted".into())),
+            Err(io::Error::other("no such program")),
+        ];
+        for state in states {
+            let harness = Harness {
+                program: &program,
+                path: PathBuf::new(),
+                case: String::new(),
+                header: "Running the batch".into(),
+                log: tempfile::tempfile()?,
+                state,
+            };
+            let results = NamedTempFile::new()?;
+            fs::write(results.path(), "failed early\n")?;
+            let ended = Cases { harness, results };
+            let names = ["early", "late"];
+            let mut record = tempfile::tempfile()?;
+            let result = record_ended(ended, &names, Group::Crate(0), true, &mut record);
+            let error = result.err().ok_or("expected an error")?;
+            assert!(error.to_string().contains("the run was stopped"), "{error}");
+            record.rewind()?;
+            let mut transcript = String::new();
+            record.read_to_string(&mut transcript)?;
+            assert!(
+                transcript.contains("unittests src/lib.rs interrupted by SIGTERM"),
+                "{transcript}"
+            );
+            assert!(
+                !transcript.contains("failed before the step limit"),
+                "{transcript}"
+            );
         }
         Ok(())
     }
