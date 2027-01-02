@@ -1405,6 +1405,16 @@ impl fmt::Display for Type {
     }
 }
 
+impl Type {
+    /// The type as a sentence names one: "a `str`", "an `i64`".
+    pub fn with_article(&self) -> String {
+        let text = self.to_string();
+        // `f64` is said with its letter's name, and `_` is no word.
+        let vowel = text == "f64" || text.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+        format!("{} `{text}`", if vowel { "an" } else { "a" })
+    }
+}
+
 impl FunctionType {
     /// The type as source writes it, such as `fn(x: i64) -> str`.
     fn fmt_with_aliases<'a>(
