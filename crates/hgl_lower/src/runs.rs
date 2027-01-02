@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use hgl_analyser::hir::{
     Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
+    walk_statements,
 };
 use hgl_analyser::monomorphise::Wiring;
 use hgl_analyser::{
@@ -537,6 +538,15 @@ pub enum Other {
     /// TST-3: any other value code, named for diagnostics: a statement inside
     /// another, and one with no lowered form.
     Value(&'static str),
+}
+
+/// Whether `source` holds a trace comparison, including one in a nested statement (TST-4).
+pub fn compares_traces(source: &Expr) -> bool {
+    let mut compares = false;
+    walk_statements(&[Stmt::Expr(source.clone())], &mut |part| {
+        compares |= matches!(part.kind, ExprKind::TraceCompare { .. });
+    });
+    compares
 }
 
 /// A comparison of two traces that is a value, and no assertion of its own (TST-4): bound by

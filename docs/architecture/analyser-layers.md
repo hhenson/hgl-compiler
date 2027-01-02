@@ -125,7 +125,8 @@ defined, and what a macro expands to is not read.
 
 ## Counts
 
-There are 10 upward dependencies with 11 uses, and each use is a door's call.
+There are 18 upward dependencies with 22 uses; the 11 uses listed as doors above are
+calls of the language's recursions.
 
 | Count | Meaning |
 | --- | --- |
