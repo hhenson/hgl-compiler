@@ -513,13 +513,13 @@ fn settled_written_index_types() {
             "result<list<i64>, error>?",
             "list<i64>, i64, i64",
             "chosen, 0",
-            "",
+            "#! type/type.mismatch ERR-15",
         ),
         (
             "result<list<i64>, error>?",
             "list<i64>, i64, bool",
             "chosen, 0",
-            "#! type/type.mismatch EXPR-5",
+            "#! type/type.mismatch ERR-15",
         ),
         (
             "result<list<i64>, error>",
@@ -537,7 +537,7 @@ fn read<T>(const input: T, const rows: {rows}) -> i64 {{
     let chosen = if predicate(input) {{ rows }}
     return getitem_<{types}>({operands})
 }}
-fn used(const rows: {rows}) -> i64 => read("s", rows) {finding}
+fn used(const rows: {rows}) -> i64 => read(1, rows) {finding}
 "#
         );
         marked(&[("m.hgl", &source)]);
