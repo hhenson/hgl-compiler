@@ -486,6 +486,11 @@ impl Numbers {
     fn push(&mut self) {
         let id = ReportId(self.next);
         self.next += 1;
+        self.push_back(id);
+    }
+
+    /// Gives a new last report the number `id`, which it had before.
+    fn push_back(&mut self, id: ReportId) {
         self.places.insert(id, self.given.len());
         self.given.push(id);
     }
@@ -584,6 +589,19 @@ impl Diagnostics {
     /// notes ([`Diagnostic::same_report`], ERR-9). False where one is, and
     /// then [`Diagnostics::len`] stays as it was.
     pub fn emit(&mut self, diagnostic: Diagnostic) -> bool {
+        self.take_in(diagnostic).1
+    }
+
+    /// Appends a diagnostic as [`Diagnostics::emit`] does, and gives the number
+    /// of the report that then says it: the equal one, where one was there. For
+    /// a stage that changes its report later ([`Diagnostics::index_of`]).
+    pub fn emit_numbered(&mut self, diagnostic: Diagnostic) -> ReportId {
+        let (index, _) = self.take_in(diagnostic);
+        self.numbers.given[index]
+    }
+
+    /// Where the report that says `diagnostic` is, and whether it is new.
+    fn take_in(&mut self, diagnostic: Diagnostic) -> (usize, bool) {
         let alike = self
             .said
             .entry((diagnostic.primary, diagnostic.code.clone()))
@@ -600,13 +618,14 @@ impl Diagnostics {
         if let Some(at) = equal {
             let index = alike[at];
             self.note(index);
-            return false;
+            return (index, false);
         }
-        alike.push(self.items.len());
+        let index = self.items.len();
+        alike.push(index);
         self.items.push(diagnostic);
         self.numbers.push();
-        self.note(self.items.len() - 1);
-        true
+        self.note(index);
+        (index, true)
     }
 
     /// Notes each report told from here on, until [`Diagnostics::noted`]: one
@@ -690,6 +709,14 @@ impl Diagnostics {
             })
     }
 
+    /// Where the report is that says the same as `diagnostic`, as
+    /// [`Diagnostics::emit`] has it. It looks at the reports of that place and
+    /// code alone.
+    pub fn position(&self, diagnostic: &Diagnostic) -> Option<usize> {
+        let alike = (self.said).get(&(diagnostic.primary, diagnostic.code.clone()))?;
+        (alike.iter().copied()).find(|&index| self.items[index].same_report(diagnostic))
+    }
+
     /// Appends each of `reports` as [`Diagnostics::emit`] does.
     pub fn extend(&mut self, reports: impl IntoIterator<Item = Diagnostic>) {
         for report in reports {
@@ -764,6 +791,55 @@ impl Diagnostics {
             self.numbers.remove(self.items.len());
             self.forget(&dropped, self.items.len());
         }
+    }
+
+    /// Removes and returns, in their order, the diagnostics from `start` on
+    /// that `taken` picks by place and report. The others keep their order and
+    /// their numbers ([`ReportId`]).
+    pub fn take_from(
+        &mut self,
+        start: usize,
+        mut taken: impl FnMut(usize, &Diagnostic) -> bool,
+    ) -> Vec<Diagnostic> {
+        // `taken` can panic, so every decision finishes before the sink is touched.
+        let picked: Vec<bool> = self.items[start..]
+            .iter()
+            .enumerate()
+            .map(|(at, report)| taken(start + at, report))
+            .collect();
+        if !picked.contains(&true) {
+            return Vec::new();
+        }
+        let mut later = Vec::with_capacity(picked.len());
+        let mut given = Vec::with_capacity(picked.len());
+        while self.items.len() > start {
+            let index = self.items.len() - 1;
+            let report = self.items.pop().expect("longer than `start`");
+            let id = self.numbers.given[index];
+            self.numbers.remove(index);
+            self.forget(&report, index);
+            later.push(report);
+            given.push(id);
+        }
+        let mut removed = Vec::new();
+        for ((report, id), take) in later
+            .into_iter()
+            .rev()
+            .zip(given.into_iter().rev())
+            .zip(picked)
+        {
+            if take {
+                removed.push(report);
+                continue;
+            }
+            self.said
+                .entry((report.primary, report.code.clone()))
+                .or_default()
+                .push(self.items.len());
+            self.items.push(report);
+            self.numbers.push_back(id);
+        }
+        removed
     }
 
     /// Removes and returns the diagnostic at `index`, shifting every
@@ -933,6 +1009,62 @@ mod tests {
         assert_eq!(sink.index_of(fifth), None);
         // Nothing is noted unless it is asked for.
         assert!(sink.noted().is_empty());
+    }
+
+    /// ERR-9: a report emitted for its number has that of an equal one before
+    /// it, and keeps it where others are taken from around it.
+    #[test]
+    fn a_report_keeps_its_number_where_others_are_taken() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "0123456789").unwrap();
+        let at = |start| sample(file, start, Severity::Error);
+        let mut sink = Diagnostics::new();
+        let ids = [1, 2, 3, 4].map(|start| sink.emit_numbered(at(start)));
+        assert_eq!(sink.emit_numbered(at(3)), ids[2]);
+        assert_eq!(sink.len(), 4);
+        let taken = sink.take_from(1, |place, report| place == 1 || *report == at(4));
+        assert_eq!(taken, [at(2), at(4)]);
+        assert_eq!(sink.as_slice(), [at(1), at(3)]);
+        assert_eq!(
+            ids.map(|id| sink.index_of(id)),
+            [Some(0), None, Some(1), None]
+        );
+        assert_eq!(sink.position(&at(3)), Some(1));
+        assert_eq!(sink.position(&at(4)), None);
+        // One told again is another report.
+        let again = sink.emit_numbered(at(4));
+        assert!(!ids.contains(&again));
+        assert!(!sink.emit(at(3)));
+    }
+
+    /// ERR-9: a selection that panics leaves the sink, its numbers and its
+    /// index as they were, even after earlier reports were picked.
+    #[test]
+    fn a_take_from_that_panics_leaves_the_sink_as_it_was() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "0123456789").unwrap();
+        let at = |start| sample(file, start, Severity::Error);
+        let mut sink = Diagnostics::new();
+        let ids = [1, 2, 3, 4].map(|start| sink.emit_numbered(at(start)));
+        // The sink is looked at after the panic, which the compiler asks to
+        // have stated.
+        let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = sink.take_from(1, |place, _| {
+                if place == 2 {
+                    panic!("the selection fails");
+                }
+                true
+            });
+        }));
+        assert!(taken.is_err());
+        assert_eq!(sink.as_slice(), [at(1), at(2), at(3), at(4)]);
+        assert_eq!(
+            ids.map(|id| sink.index_of(id)),
+            [Some(0), Some(1), Some(2), Some(3)]
+        );
+        for start in [1, 2, 3, 4] {
+            assert!(!sink.emit(at(start)));
+        }
     }
 
     /// ERR-9: a change that panics leaves the report as it was, and an equal

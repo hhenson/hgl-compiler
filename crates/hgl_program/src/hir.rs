@@ -1587,8 +1587,8 @@ pub enum ExprKind {
     /// `result<T, error>`, or what a binding holds; or, in a value
     /// function that gives a `result<U, E>`, a `result<T, E>` of that
     /// same E. The expression is of the T; `raise` says where a failure
-    /// goes. In composition, where the result is a connection, the
-    /// expression is a connection of T.
+    /// goes. An accepted graph has none of a connection, which no place
+    /// reads (ERR-15).
     Raised {
         /// The result.
         result: Box<Expr>,
@@ -1617,7 +1617,10 @@ pub enum ExprKind {
     /// execution failure raised as a result's failure is (ERR-5)"). The
     /// expression is of the T. A null written there is no such read: it
     /// rejects (TYPE-14). A binding a null test has proved not null is
-    /// read as its T, and is not one either.
+    /// read as its T, and is not one either. In composition one of a
+    /// connection stands only where a child is selected through it (TIME-9)
+    /// or a part of an error's context is read (ERR-4): no other place reads
+    /// a connection (ERR-15).
     NullRead {
         /// The nullable value read.
         value: Box<Expr>,
@@ -1796,17 +1799,13 @@ pub enum Raise {
     Test,
     /// Among an application's statements: a failure of the run.
     Application,
-    /// In composition, a connection a call gives, of a temporal function
-    /// or one that is lifted (FN-6): "a success publishes its value and
-    /// a failure fails the call's node in that cycle, as a failure
-    /// raised in a `when` does, within whatever `capture` bounds it
-    /// (ERR-7)".
+    /// In composition, a connection of a result that a call gives. No place
+    /// reads one (ERR-15): the analyser marks it so to reject it.
     CallNode,
-    /// In composition, any other connection, one a binding holds among
-    /// them, given where a connection of T is taken: the node that reads
-    /// it fails in a cycle that publishes a failure, or a null (ERR-12:
-    /// "the node that reads it failing in a cycle that publishes a
-    /// null").
+    /// In composition, any other connection. Of a result it is rejected as
+    /// [`Raise::CallNode`] is. Of a nullable it is the lifted read of a part
+    /// of an error's context, which fails for a null (ERR-4), or marks a
+    /// child selected through the nullable, which reads nothing (TIME-9).
     Reader,
 }
 

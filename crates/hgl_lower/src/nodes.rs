@@ -127,6 +127,15 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
 
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    /// Calls of [`observed_inputs`] on this test thread.
+    pub static OBSERVED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Count only a signature with these parameter names, or every signature where `None`.
+    pub static OBSERVED_WALK_PARAMETERS: std::cell::Cell<Option<&'static [&'static str]>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
 /// modification or delta, including an input, or a child of one, passed on to
@@ -141,6 +150,16 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
 /// parameter counts as given to a reference input where a call's argument is
 /// routed (`references`). Parameter positions, in order.
 pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
+    #[cfg(feature = "test_hooks")]
+    if OBSERVED_WALK_PARAMETERS.get().is_none_or(|parameters| {
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .eq(parameters.iter().copied())
+    }) {
+        OBSERVED_WALKS.set(OBSERVED_WALKS.get() + 1);
+    }
     let mut read: Vec<usize> = Vec::new();
     for statement in &body.statements {
         if let Stmt::Hook {

@@ -37,8 +37,8 @@ fn a_cast_is_asked_as_the_graph_is_built() {
         let temp0 = round.clone().or_silent(|| ::hgl_engine::StructWire::new(\
                     &::hgl_engine::StructType { \
                     name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, \
-                    [(\"name\", wiring.replay::<::hgl_engine::types::Str>(vec![]).into()), \
-                    (\"radius\", wiring.replay::<i64>(vec![]).into()), ]));
+                    [(\"name\", wiring.silent::<::hgl_engine::types::Str>().into()), \
+                    (\"radius\", wiring.silent::<i64>().into()), ]));
         return temp0.field_or_silent::<i64>(\"radius\", wiring);
     }
     wiring.replay::<i64>(vec![(0, 0)])
@@ -112,11 +112,95 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(said, [""; 0]);
     let silent = "or_silent(|| { let silent0 = ::hgl_engine::StructWire::new(\
                   &::hgl_engine::StructType { name: \"m.S0\", open: false, parents: &[] }, \
-                  [(\"x\", wiring.replay::<i64>(vec![]).into()), ]); let silent1 = ";
+                  [(\"x\", wiring.silent::<i64>().into()), ]); let silent1 = ";
     assert!(text.contains(silent), "{text}");
     let last = "[(\"a\", silent39.clone().into()), (\"b\", silent39.clone().into()), ]) });";
     assert!(text.contains(last), "{text}");
-    assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
+    // The input of the trace has a connection of its own (TST-5).
+    for made in ["wiring.silent::<", "wiring.silent_input::<"] {
+        assert_eq!(text.matches(made).count(), 1, "{made}\n{text}");
+    }
+}
+
+/// TYPE-3, FN-16: counting structural slots, constructing shared struct DAGs, and projecting
+/// through wide compile-time branches stay bounded (`type_slots`, `MAX_NODES`, and
+/// `MAX_PARAM_PATHS`) so an 8-level 16-wide struct with a `ref` node does not blow up memory
+/// or time, and still refuses a branched field through the collapsed whole-subtree path (#6050).
+#[test]
+fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
+    let mut source = "struct S0 { x: i64 }\n".to_string();
+    for level in 1..=8 {
+        let below = level - 1;
+        let _ = writeln!(source, "struct S{level} {{");
+        for field in 0..16 {
+            let _ = writeln!(source, "    f{field}: S{below}");
+        }
+        source.push_str("}\n");
+    }
+    source.push_str(
+        "fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }\n\
+         fn read(s: S8) -> bool => noticed(s.f0.f0.f0.f0.f0.f0.f0.f0.x)\n\
+         fn built(x: i64) -> bool {\n    let s0 = S0(x: x)\n",
+    );
+    for level in 1..=8 {
+        let below = level - 1;
+        let fields: Vec<String> = (0..16).map(|f| format!("f{f}: s{below}")).collect();
+        let _ = writeln!(source, "    let s{level} = S{level}({})", fields.join(", "));
+    }
+    source.push_str("    return noticed(s8.f0.f0.f0.f0.f0.f0.f0.f0.x)\n}\n");
+    source.push_str("fn projected(s: S8, const i: i64) -> bool {\n");
+    for level in (0..8).rev() {
+        let prev = if level == 7 {
+            "s".to_string()
+        } else {
+            format!("t{}", level + 1)
+        };
+        let _ = writeln!(source, "    var t{level} = {prev}.f0");
+        for field in 1..16 {
+            let _ = writeln!(
+                source,
+                "    if i == {field} {{ t{level} = {prev}.f{field} }}"
+            );
+        }
+    }
+    source.push_str("    return noticed(t0.x)\n}\n");
+    let (_, said) = written(&source);
+    assert_eq!(said, [""; 0]);
+
+    let mut dirty = source;
+    dirty.push_str(
+        "fn projected_dirty(on: bool, a: i64, b: i64) -> bool {\n\
+             let clean0 = S0(x: a)\n\
+             let dirty0 = S0(x: if on { a } else { b })\n",
+    );
+    for level in 1..=8 {
+        let below = level - 1;
+        if level < 8 {
+            let clean_fields: Vec<String> =
+                (0..16).map(|f| format!("f{f}: clean{below}")).collect();
+            let _ = writeln!(
+                dirty,
+                "    let clean{level} = S{level}({})",
+                clean_fields.join(", ")
+            );
+        }
+        let dirty_fields: Vec<String> = (0..15)
+            .map(|f| format!("f{f}: clean{below}"))
+            .chain(std::iter::once(format!("f15: dirty{below}")))
+            .collect();
+        let _ = writeln!(
+            dirty,
+            "    let dirty{level} = S{level}({})",
+            dirty_fields.join(", ")
+        );
+    }
+    dirty.push_str("    return projected(dirty8, 0)\n}\n");
+    let (_, dirty_said) = written(&dirty);
+    assert_eq!(dirty_said.len(), 1, "{dirty_said:?}");
+    assert!(
+        dirty_said[0].ends_with(": a `ref` input that is given what an `if` or a `switch` gives"),
+        "{dirty_said:?}"
+    );
 }
 
 /// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
@@ -262,6 +346,126 @@ fn back(x: Base<i64>) -> i64 {
     let (_, parents) = text.split_once("parents: &[\"").unwrap();
     assert!(parents.starts_with("m.Base "), "{parents}");
     assert!(!text.contains("parents: &[\"m.Base T"), "{text}");
+}
+
+/// UNIT-13, TYPE-3, TYPE-14 (#5962): a struct constant given to a nullable parameter is its
+/// fields, so its name and the fields written out are one type, and other fields another.
+#[test]
+fn a_struct_constant_for_a_nullable_parameter_is_one_type() {
+    let (text, said) = module(
+        "module m
+struct Pair {
+    a: i64
+    b: f64
+}
+abstract struct Base { value: i64 }
+struct Maybe<const s: Pair?> : Base { n: i64 }
+const C: Pair = Pair(a: 1, b: 2.0)
+const A: Pair? = C
+fn named(x: Base) -> i64 {
+    let held = x as Maybe<C>
+    if held != null { return held.n }
+    return 0
+}
+fn nullable(x: Base) -> i64 {
+    let held = x as Maybe<A>
+    if held != null { return held.n }
+    return 0
+}
+fn written(x: Base) -> i64 {
+    let held = x as Maybe<Pair(a: 1, b: 2.0)>
+    if held != null { return held.n }
+    return 0
+}
+fn other(x: Base) -> i64 {
+    let held = x as Maybe<Pair(a: 2, b: 2.0)>
+    if held != null { return held.n }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let types: std::collections::BTreeSet<_> = text
+        .split("StructType { name: \"")
+        .skip(1)
+        .filter_map(|rest| rest.split(" }").next())
+        .collect();
+    assert_eq!(types.len(), 2, "{types:?}");
+}
+
+/// UNIT-13, TYPE-3, GEN-8 (#5962): so it is in a list, a tuple, a set and a dictionary, and in
+/// an atomic field that can be null.
+#[test]
+fn a_struct_constant_in_a_collection_is_one_type() {
+    for (slot, named, written, other) in [
+        (
+            "list<Pair?>",
+            "[C, null]",
+            "[Pair(a: 1, b: 2.0), null]",
+            "[null, C]",
+        ),
+        (
+            "tuple<Pair?, i64>",
+            "(C, 1)",
+            "(Pair(a: 1, b: 2.0), 1)",
+            "(C, 2)",
+        ),
+        (
+            "dict<str, Pair>",
+            "{\"k\": C}",
+            "{\"k\": Pair(a: 1, b: 2.0)}",
+            "{\"j\": C}",
+        ),
+        (
+            "set<Id>",
+            "{ONE, Id(n: 2)}",
+            "{Id(n: 2), Id(n: 1)}",
+            "{ONE,}",
+        ),
+        (
+            "Whole",
+            "Whole(p: C)",
+            "Whole(p: Pair(a: 1, b: 2.0))",
+            "Whole(p: null)",
+        ),
+    ] {
+        let casts: String = ["G", named, written, other]
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                format!(
+                    "fn cast_{index}(x: Base) -> i64 {{
+    let held = x as Given<{value}>
+    if held != null {{ return held.n }}
+    return 0
+}}
+"
+                )
+            })
+            .collect();
+        let (text, said) = module(&format!(
+            "module m
+struct Pair {{
+    a: i64
+    b: f64
+}}
+struct Id {{ n: i64 }}
+struct Whole {{ p: atomic<Pair>? }}
+abstract struct Base {{ value: i64 }}
+struct Given<const s: {slot}> : Base {{ n: i64 }}
+const C: Pair = Pair(a: 1, b: 2.0)
+const ONE: Id = Id(n: 1)
+const G: {slot} = {named}
+{casts}"
+        ));
+        assert_eq!(said, [""; 0], "{slot}");
+        let types: std::collections::BTreeSet<_> = text
+            .split("StructType { name: \"")
+            .skip(1)
+            .filter_map(|rest| rest.split(" }").next())
+            .collect();
+        assert_eq!(types.len(), 2, "{slot}: {types:?}");
+    }
 }
 
 /// TYPE-5, TYPE-14, TIME-9: a nullable and an enum are one wire each, and a list or a tuple

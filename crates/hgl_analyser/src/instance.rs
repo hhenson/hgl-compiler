@@ -1754,38 +1754,7 @@ fn place_callee(
                 place_answer(answer, instance);
             }
         }
-        Callee::Required {
-            requirement,
-            operator_generics,
-            operator_type_packs,
-            ..
-        } => {
-            if let Some(Answer::Candidate {
-                operator,
-                module,
-                declaration,
-                generics,
-                type_packs,
-                defaulted,
-                operator_defaulted,
-                requirements,
-            }) = instance.requirements.get(*requirement)
-            {
-                *callee = Callee::Candidate {
-                    operator: *operator,
-                    operator_generics: std::mem::take(operator_generics),
-                    operator_type_packs: std::mem::take(operator_type_packs),
-                    module: *module,
-                    declaration: *declaration,
-                    generics: generics.clone(),
-                    type_packs: type_packs.clone(),
-                    defaulted: defaulted.clone(),
-                    operator_defaulted: operator_defaulted.clone(),
-                    requirements: requirements.clone(),
-                    test_candidates: instance.test_candidates,
-                };
-            }
-        }
+        Callee::Required { .. } => resolve_required_callee(callee, instance),
         Callee::Parameter { .. }
         | Callee::Anonymous(_)
         | Callee::DeferredOperator(_)
@@ -1794,6 +1763,45 @@ fn place_callee(
         | Callee::UnreadWithConnection
         | Callee::UnreadWithoutResult
         | Callee::Unread => {}
+    }
+}
+
+/// GEN-16: replaces a required operator callee with the candidate that answers
+/// its requirement in `instance`, when one is recorded.
+fn resolve_required_callee(callee: &mut Callee, instance: &InstanceArguments<'_>) {
+    let Callee::Required {
+        requirement,
+        operator_generics,
+        operator_type_packs,
+        ..
+    } = callee
+    else {
+        return;
+    };
+    if let Some(Answer::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        type_packs,
+        defaulted,
+        operator_defaulted,
+        requirements,
+    }) = instance.requirements.get(*requirement)
+    {
+        *callee = Callee::Candidate {
+            operator: *operator,
+            operator_generics: std::mem::take(operator_generics),
+            operator_type_packs: std::mem::take(operator_type_packs),
+            module: *module,
+            declaration: *declaration,
+            generics: generics.clone(),
+            type_packs: type_packs.clone(),
+            defaulted: defaulted.clone(),
+            operator_defaulted: operator_defaulted.clone(),
+            requirements: requirements.clone(),
+            test_candidates: instance.test_candidates,
+        };
     }
 }
 

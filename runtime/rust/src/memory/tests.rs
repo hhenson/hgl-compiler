@@ -60,16 +60,6 @@ mod values {
         DROPPED.take()
     }
 
-    #[test]
-    fn scratch_freed_read() {
-        let ptr = Box::into_raw(Box::new(42_i64));
-        // SAFETY: intentionally reading freed memory for Miri scratch verification (#3003).
-        unsafe {
-            drop(Box::from_raw(ptr));
-            let _ = std::hint::black_box(*ptr);
-        }
-    }
-
     /// A value whose `drop` is heard, and panics if it is negative.
     pub struct Loud(pub i64);
     impl Drop for Loud {
@@ -772,6 +762,7 @@ fn up(host: Lower<'_>) -> Up<'_> {
         splits: &NO_SPLITS,
         slots: &[],
         valid: 0,
+        arrived: 0,
         started: 5,
         stops: false,
     }
@@ -942,10 +933,10 @@ fn a_node_reads_the_entry_of_its_key() {
         };
         tell(dict.link().entry(0))(&lower, 12, None)
     };
-    assert_eq!(news(LEFT, 5), (News::Keys, false));
-    assert_eq!(news(LEFT, 12), (News::None, false));
-    assert_eq!(news(GONE, 5), (News::Value, false));
-    assert_eq!(news(ABSENT, 5), (News::None, false));
+    assert_eq!(news(LEFT, 5), (News::Keys, false, true));
+    assert_eq!(news(LEFT, 12), (News::None, false, false));
+    assert_eq!(news(GONE, 5), (News::Value, false, true));
+    assert_eq!(news(ABSENT, 5), (News::None, false, false));
     // It started at 11, after the entry was published.
     let later = (Some(70), false, false, Some(11));
     assert_eq!(seen(&splits, 0, (11, false), 0), later);

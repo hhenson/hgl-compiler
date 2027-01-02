@@ -12,7 +12,7 @@ use super::{
     Declaration, ResolveDefaults, builtin_operation, callback_arguments, cmp_result_member_name,
     comparison_answer, comparison_call, is_core_length, key_value,
 };
-use crate::constant::ConstantSubstitution;
+use crate::constant_values::ConstantSubstitution;
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Local, LocalId, Stmt, Value,
     selected_case,
@@ -441,6 +441,7 @@ impl<'a> Reader<'a> {
         // guard can close over constants already substituted by the typer.
         if let Callee::Anonymous(function) = callee
             && function.captures.is_empty()
+            && function.pack_captures.is_empty()
         {
             let (frame, functions) = self.argument_values(arguments, depth, generics)?;
             let called = (&function.body, expression.at);
@@ -719,7 +720,7 @@ impl<'a> Reader<'a> {
             if number(&left) && number(&right) && (nan(&left) || nan(&right)) {
                 return Ok(Some("unordered"));
             }
-            return match crate::constant::ordered(&left, &right).ok_or_else(unread)? {
+            return match crate::constant_values::ordered(&left, &right).ok_or_else(unread)? {
                 std::cmp::Ordering::Less => Ok(Some("less")),
                 std::cmp::Ordering::Equal => Ok(Some("equivalent")),
                 std::cmp::Ordering::Greater => Ok(Some("greater")),

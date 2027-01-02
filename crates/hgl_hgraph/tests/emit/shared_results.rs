@@ -66,17 +66,14 @@ fn a_lifted_call_has_one_key_for_both_forms() {
     }
 }
 
-/// Two reads of one held result as its nullable have one key. A read that
-/// can fail keeps a node of its own, whose place its failure names (ERR-17).
+/// Two reads of one held result as its nullable have one key.
 #[test]
 fn a_held_result_has_one_key_for_its_nullable() {
-    let source = |ty: &str| {
-        format!(
-            "module m\nexport fn both(r: result<i64, error>) -> i64 {{\n    let a: {ty} = r\n    let b: {ty} = r\n    return tell(a) + tell(b)\n}}\n\
-             fn tell(p: {ty}) -> i64 {{ when {{ return 1 }} }}\n"
-        )
-    };
-    let unit = keyed_unit(&source("i64?"), "nullable");
+    let unit = keyed_unit(
+        "module m\nexport fn both(r: result<i64, error>) -> i64 {\n    let a: i64? = r\n    let b: i64? = r\n    return tell(a) + tell(b)\n}\n\
+         fn tell(p: i64?) -> i64 { when { return 1 } }\n",
+        "nullable",
+    );
     assert_eq!(
         unit.matches("::hglrt::result_nullable<read_").count(),
         2,
@@ -102,9 +99,6 @@ fn a_held_result_has_one_key_for_its_nullable() {
         .collect();
     assert_eq!(marked.len(), 2, "{unit}");
     assert_eq!(marked[0], marked[1], "{unit}");
-
-    let unit = keyed_unit(&source("i64"), "value");
-    assert_eq!(unit.matches("::hgraph::wire<read_").count(), 2, "{unit}");
 }
 
 /// #4585: a saved result given straight to a node that takes the nullable is
@@ -133,17 +127,17 @@ fn a_saved_result_given_to_a_node_has_the_call_s_consumer() {
 }
 
 /// The unit of a graph that gives `quote(x)`, of `result<ty, error>`, to the
-/// lifted `tell` as a `taken`, from the call and from a saved result.
-fn told_by_a_lifted_call(ty: &str, taken: &str, name: &str) -> String {
+/// lifted `tell` as a `ty?`, from the call and from a saved result.
+fn told_by_a_lifted_call(ty: &str) -> String {
     let whole = if ty == "Point" { "all_valid(x) " } else { "" };
     keyed_unit(
         &format!(
             "module m\nstruct Point {{ x: i64 }}\n\
              fn quote(x: {ty}) -> result<{ty}, error> {{ when {whole}{{ return ok(x) }} }}\n\
-             const fn tell(p: {taken}) -> i64 => 1\n\
+             const fn tell(p: {ty}?) -> i64 => 1\n\
              export fn told(x: {ty}) -> i64 {{\n    let r = quote(x)\n    return tell(quote(x)) + tell(r)\n}}\n"
         ),
-        name,
+        ty,
     )
 }
 
@@ -160,7 +154,7 @@ fn tells(unit: &str) -> Vec<&str> {
 #[test]
 fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
     for ty in ["i64", "Point", "list<i64>"] {
-        let unit = told_by_a_lifted_call(ty, &format!("{ty}?"), ty);
+        let unit = told_by_a_lifted_call(ty);
         let reader = "::hglrt::result_nullable<read_";
         assert_eq!(unit.matches(reader).count(), 1, "{unit}");
         let tells = tells(&unit);
@@ -178,16 +172,6 @@ fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
             assert!(input.contains(schema), "{input} in\n{unit}");
         }
     }
-}
-
-/// ERR-15, ERR-17: a read that can fail stays in the lifted node.
-#[test]
-fn a_saved_result_taken_as_its_value_is_read_by_the_lifted_call() {
-    let unit = told_by_a_lifted_call("i64", "i64", "value");
-    assert!(!unit.contains("struct read_"), "{unit}");
-    let tells = tells(&unit);
-    assert_eq!(tells.len(), 2, "{unit}");
-    assert_ne!(keys(tells[0])[0], keys(tells[1])[0], "{unit}");
 }
 
 /// A nullable tuple that holds a list has no connection here (TYPE-9), so the

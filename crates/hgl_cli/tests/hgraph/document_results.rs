@@ -4,7 +4,9 @@
 //! that of the code before it (`HGL_DOCUMENT_FILES`, `HGL_DOCUMENT_TESTS`), and
 //! names nothing that came with the first. So this file shows on either code
 //! which outcomes the run accepts. `providers.rs` has a provider that does not
-//! compile: a document's own run reads no manifest and so has none (LIB-12).
+//! compile: the cheat sheet's own run reads no manifest and these scratch
+//! fixtures write none, whereas an example with `hgl.toml` runs as its project
+//! (LIB-12, #5992).
 
 use std::fs;
 use std::os::unix::fs::symlink;

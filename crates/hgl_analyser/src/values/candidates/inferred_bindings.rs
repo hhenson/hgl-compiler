@@ -91,7 +91,7 @@ pub(super) fn instance<'s>(
     // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
     let call = (declaration, signature, given, bound, wanted);
     packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
-    typer.give_struct_fields(generics, &mut found);
+    typer.give_struct_fields(generics, &mut found, None);
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -547,6 +547,7 @@ pub(super) fn candidate_bindings(
                 counted_input(&parameter.ty, given, actual)
             };
             let input = counted.as_ref().unwrap_or(actual);
+            let pattern = typer.success_pattern(pattern, &given.value, input);
             infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {

@@ -195,6 +195,35 @@ test the_opening_price_follows_its_venue {
 }
 ```
 
+A `ref f64` parameter can also sample a field of a quote selected from a
+dictionary by key: switching the active venue leaves the saved reference
+following the opening venue's entry ([FN-16][functions], [END-10][core-endpoints]).
+This runs on both hgraph and hgl-rust.
+
+```hgl
+/** Saves the bid of the venue active when `take` ticks. */
+fn saved_bid(take: bool, ref price: f64) -> ref f64 {
+    when modified(take) && valid(take) { return price }
+}
+
+/** Keeps following the opening venue's bid from a book of venue quotes across a key switch. */
+export fn opening_venue_bid(take: bool, venue: str, book: dict<str, Quote>) -> f64 =>
+    saved_bid(take, book[venue].bid)
+
+# FN-16, END-10: switching `venue` leaves the saved bid following the opening venue's entry.
+test the_opening_venue_bid_stays_with_its_venue {
+    assert eval opening_venue_bid(
+        take:  [true, _, _],
+        venue: ["XNYS", "XLON", _],
+        book:  [
+            {"XNYS": Quote(bid: 99.0, ask: 101.0), "XLON": Quote(bid: 98.0, ask: 102.0)},
+            _,
+            delta<dict<str, Quote>>(updated: {"XNYS": delta<Quote>(bid: 99.5)}),
+        ],
+    ) == [99.0, _, 99.5]
+}
+```
+
 The venues' prices can also arrive as one dictionary, which holds only the
 venues that show a price. `all_valid(prices)` admits the entries it holds,
 and does not say that a given venue is among them. So the read of one takes
@@ -822,6 +851,7 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[core-endpoints]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
 [mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

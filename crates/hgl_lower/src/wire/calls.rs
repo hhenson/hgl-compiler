@@ -7,7 +7,7 @@ use std::rc::Rc;
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
     DeclarationKind, Detail, InterfaceKind, LocalKind, Parameter, Program, REQUEST_TIMEOUT, Type,
-    interface_signature, omission_removed,
+    interface_signature, native_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
 
@@ -124,52 +124,6 @@ impl Builder<'_, '_> {
                 // be wired here. Leave other natives (including MAP-6 packs)
                 // to the target to diagnose at the call, before binding slots.
                 let kind = &program.modules[module].declarations[declaration].kind;
-                // MESH-1: an ask names the mesh and no body of it, not even its
-                // default block. What it chooses from is with the ask.
-                if *kind == DeclarationKind::Mesh {
-                    signature = interface_signature(
-                        program,
-                        (module, declaration),
-                        callee.generics(),
-                        callee.type_packs(),
-                    )
-                    .ok_or_else(unknown)?;
-                    return self.call_with(
-                        expr,
-                        held,
-                        callee,
-                        &signature.parameters,
-                        arguments,
-                        Placed::Declared,
-                    );
-                }
-                // SVC-2: an interface has no body and no instance of one.
-                // Admission says what serves it (`crate::services`), and a
-                // target makes a client of what a run opens for it.
-                if let Some(kind) = kind.interface() {
-                    let mut taken = interface_signature(
-                        program,
-                        (module, declaration),
-                        callee.generics(),
-                        callee.type_packs(),
-                    )
-                    .ok_or_else(unknown)?;
-                    if kind == InterfaceKind::Channel {
-                        // SVC-12: an adaptor's body gives its call the
-                        // instance. Only such a body calls one (SVC-13).
-                        let inputs = ChannelInput::ALL.map(|input| input.parameter(at));
-                        taken.parameters.extend(inputs);
-                    }
-                    signature = taken;
-                    return self.call_with(
-                        expr,
-                        held,
-                        callee,
-                        &signature.parameters,
-                        arguments,
-                        Placed::Declared,
-                    );
-                }
                 // GEN-39e: a dispatch has no code of its own to call.
                 if *kind == DeclarationKind::Dispatch {
                     return self.dispatch(expr, held, callee, arguments);
@@ -191,6 +145,35 @@ impl Builder<'_, '_> {
                         None => Unwritten::new(at, &reasons::WIRE_NATIVE),
                     };
                     return Ok(self.refused(expr, refusal));
+                }
+                // What no instance is made of has the call's generic arguments
+                // put in its own signature. MESH-1: an ask names the mesh and no
+                // body of it, not even its default block. What it chooses from is
+                // with the ask. SVC-2: an interface has no body. Admission says
+                // what serves it (`crate::services`), and a target makes a client
+                // of what a run opens for it. FN-3, SET-3: an ordinary argument of
+                // a native candidate is a constant of the type that the call gives
+                // the parameter, not of the declared `set<T>`.
+                let native = matches!(kind, DeclarationKind::NativeCandidate(..));
+                if native || *kind == DeclarationKind::Mesh || kind.interface().is_some() {
+                    let id = (module, declaration);
+                    let (generics, packs) = (callee.generics(), callee.type_packs());
+                    let applied = if native {
+                        native_signature(program, id, generics, packs)
+                    } else {
+                        interface_signature(program, id, generics, packs)
+                    };
+                    let mut applied = applied.ok_or_else(unknown)?;
+                    if kind.interface() == Some(InterfaceKind::Channel) {
+                        // SVC-12: an adaptor's body gives its call the
+                        // instance. Only such a body calls one (SVC-13).
+                        let inputs = ChannelInput::ALL.map(|input| input.parameter(at));
+                        applied.parameters.extend(inputs);
+                    }
+                    signature = applied;
+                    let placed = Placed::Declared;
+                    let parameters = &signature.parameters;
+                    return self.call_with(expr, held, callee, parameters, arguments, placed);
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(

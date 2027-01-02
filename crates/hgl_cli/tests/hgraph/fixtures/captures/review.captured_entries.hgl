@@ -1,0 +1,42 @@
+module review.captured_entries
+
+# ERR-8.5 (#5921): `.value` goes on with an entry outside the part that has ended, whatever
+# else its dictionary does in that cycle. `demo.captures` has the other forms, for both targets.
+
+fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
+
+fn entry(d: dict<str, i64>, key: str, x: i64) -> i64 {
+    check(x)
+    return d[key]
+}
+fn kept(d: dict<str, i64>, key: str, x: i64) -> i64 => capture{restart: false}(entry, d, key, x).value
+
+test one_entry { assert eval kept([{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
+test a_sibling_stays {
+    assert eval kept([{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3})], ["a"], [2, 0]) == [1, _, 3]
+}
+test a_sibling_ticks { assert eval kept([{"a": 1, "b": 2}, _, {"a": 3, "b": 4}], ["a"], [2, 0]) == [1, _, 3] }
+test a_sibling_arrives { assert eval kept([{"a": 1}, _, {"a": 3, "b": 4}], ["a"], [2, 0]) == [1, _, 3] }
+test a_sibling_leaves { assert eval kept([{"a": 1, "b": 2}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3] }
+test a_sibling_leaves_and_no_part_fails {
+    assert eval kept([{"a": 1, "b": 2}, _, {"a": 3}], ["a"], [2]) == [1, _, 3]
+}
+test a_sibling_leaves_before {
+    assert eval kept([{"a": 1, "b": 2}, _, delta<dict<str, i64>>(removed: {"b",}), {"a": 3}], ["a"], [2, 0]) == [1, _, _, 3]
+}
+
+# END-10: the entry of a key is one until the key leaves. A later one is new.
+test the_entry_leaves {
+    assert eval kept([{"a": 1, "b": 2}, _, {"a": 3, "b": 2}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3]
+}
+
+fn inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 {
+    check(y)
+    let seen = capture{restart: false}(entry, d, key, x)
+    return seen.value
+}
+fn kept_inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 =>
+    capture{restart: false}(inner, d, key, x, y).value
+test the_outer_part_fails_alone { assert eval kept_inner([{"a": 1}, _, {"a": 3}], ["a"], [2], [2, 0]) == [1, _, 3] }
+
+# eval-run: compiler, 9 tests: the outside entry an Hgraph capture goes on with once its part has ended, as other keys come and go #5921

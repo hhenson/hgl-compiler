@@ -418,12 +418,14 @@ fn index_source(
 
 /// GEN-21a.2: the type of the connection that `index` is given as to a
 /// dictionary with keys of the type `key`: an atomic of it where `index` is an
-/// atomic, which may hold a struct that inherits it, and `key` otherwise.
+/// atomic, which may hold a struct that inherits it, and `key` otherwise. A key
+/// that goes by parts is given as its plain value (TYPE-25.7).
 fn key_form(key: &Type, index: &Expr) -> Type {
+    let plain = key.without_key_parts();
     if matches!(index.ty.omission_removed(), Type::Atomic(_)) {
-        Type::atomic(key.clone())
+        Type::atomic(plain)
     } else {
-        key.clone()
+        plain
     }
 }
 

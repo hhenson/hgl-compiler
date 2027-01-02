@@ -155,6 +155,10 @@ pub(crate) struct Hearers {
     all: Box<[u32]>,
     /// How many of them, the first ones, hear also of keys without a value.
     splitters: usize,
+    /// How many of them, the first ones, hear of the value.
+    values: usize,
+    /// Where those begin that hear of a split entry's designation (MAP-8, TIME-10).
+    names: usize,
 }
 
 impl Hearers {
@@ -163,7 +167,48 @@ impl Hearers {
         match news {
             News::None => &[],
             News::Keys => &self.all[..self.splitters],
-            News::Value => &self.all,
+            News::Value => &self.all[..self.values],
+        }
+    }
+
+    /// Those that a change of a split entry's presence wakes (MAP-8, TIME-10).
+    pub(crate) fn named(&self) -> &[u32] {
+        &self.all[self.names..]
+    }
+
+    /// Whether any reader hears of `news`, or of a split designation change when `named`.
+    pub(crate) fn hears(&self, news: News, named: bool) -> bool {
+        !self.hearing(news).is_empty() || (named && !self.named().is_empty())
+    }
+
+    /// Calls `wake` with each reader slice woken by `news` and `named`.
+    pub(crate) fn wake(&self, news: News, named: bool, mut wake: impl FnMut(&[u32])) {
+        if !named {
+            let readers = self.hearing(news);
+            if !readers.is_empty() {
+                wake(readers);
+            }
+            return;
+        }
+        match news {
+            News::None => {
+                if !self.named().is_empty() {
+                    wake(self.named());
+                }
+            }
+            News::Keys => {
+                if self.splitters > 0 {
+                    wake(&self.all[..self.splitters]);
+                }
+                if !self.named().is_empty() {
+                    wake(self.named());
+                }
+            }
+            News::Value => {
+                if !self.all.is_empty() {
+                    wake(&self.all);
+                }
+            }
         }
     }
 }
@@ -458,7 +503,7 @@ fn after<P: Piece>(own: &mut P, done: &Result<(), Fault>, earliest: Time, cx: &m
 pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let Wiring {
         mut layout,
-        graph,
+        mut graph,
         mut kinds,
         sinks,
         result,
@@ -470,11 +515,12 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         services,
         ..
     } = wiring;
-    let results = result
-        .iter()
-        .flat_map(|result| result.nodes.iter().copied());
-    let ends = sinks.into_iter().chain(results);
+    let results = result.as_ref().map_or(&[][..], |result| &result.nodes);
+    let ends = sinks.into_iter().chain(results.iter().copied());
     let mut used = used(&graph, ends);
+    if outer.is_none() {
+        graph.trim_forwarders(&used, results);
+    }
     kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
     // They have readers and nothing else.
@@ -541,9 +587,28 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     follows.sort_unstable();
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
-        let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
-        let all = all.into();
-        Hearers { all, splitters }
+        let Heard {
+            all,
+            splitters,
+            values,
+            names,
+            ..
+        } = readers.hear(port.node, &seqs, &mut woken);
+        let all: Box<[u32]> = all.into();
+        // A `Through::Name` port carries the designation itself as its value, so
+        // `News::Value` wakes all its readers. Only a split port keeps value ticks
+        // apart from designation changes (MAP-8, TIME-10).
+        let (values, names) = if graph.is_split(port.node) {
+            (values, names)
+        } else {
+            (all.len(), all.len())
+        };
+        Hearers {
+            all,
+            splitters,
+            values,
+            names,
+        }
     });
     let ports = ports.collect();
     let key = outer.as_ref().and_then(|outer| outer.key);

@@ -88,13 +88,8 @@ impl Writer<'_> {
                 }
             };
             let input = &map.inputs[slot];
-            let from = match &input.source {
-                MapSource::Split(from) | MapSource::Whole(from) | MapSource::Configured(from) => {
-                    &from.binding.from
-                }
-                MapSource::Captured(from) => from,
-                MapSource::Key => unreachable!("the key is no operand of the graph around"),
-            };
+            let from = input.source.operand();
+            let from = from.expect("the key is no operand of the graph around");
             let name = names::member(first + slot);
             match from {
                 Ok(from) => {

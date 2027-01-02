@@ -152,7 +152,7 @@ use super::inference::{
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
-use super::requests::{Requested, each_public_input, from_place};
+use super::requests::{OutputForm, Requested, each_public_input, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
@@ -377,7 +377,7 @@ impl<'a> BoundCandidate<'_, 'a> {
             stated: &[],
             value_of: &|_| None,
             constant: &|_, _| None,
-            equal: &|_, _, _| None,
+            compares: &|_, _, _| None,
             type_of: &|written| (written == generic.name).then(|| ty.clone()),
             declared: &|_| None,
             annotation: &|node| {
@@ -1087,7 +1087,8 @@ impl<'a> Typer<'a> {
         if let Some(result @ Type::Result { value, error }) = not_null(wanted.place)
             && **error == Type::Error
             && (wanted.lifted.as_ref()).is_none_or(|lifted| {
-                self.result_passes(&lifted.place, result, options.requirement_probe)
+                let form = self.output_form(false, given, options.requirement_probe);
+                self.result_passes(&lifted.place, result, form)
             })
         {
             let payload = Wanted {
@@ -1700,6 +1701,7 @@ impl<'a> Typer<'a> {
     ) -> Option<Result<Vec<Given>, Failure>> {
         let program = self.env.program;
         let candidate = &program.modules[module].declarations[declaration];
+        let arguments = given;
         let functions = given
             .iter()
             .zip(bound)
@@ -1911,8 +1913,9 @@ impl<'a> Typer<'a> {
             if !errors.is_empty() {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
+                let form = self.output_form(!value_candidate, arguments, false);
                 let places = packs::keyed_places(signature, &type_packs, &checking, bound);
-                if !self.candidate_result_admits(wanted, partial.result.as_ref(), false)
+                if !self.candidate_result_admits(wanted, partial.result.as_ref(), form)
                     || !checking.iter().zip(&places).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {
@@ -2521,6 +2524,14 @@ impl Chosen<'_> {
     /// The result of the candidate as this call takes it.
     pub(super) fn result(&self) -> Option<&Type> {
         self.taken.result.as_ref()
+    }
+
+    /// The type its call gives: the success made of its result where the
+    /// place takes one (GEN-6d).
+    pub(super) fn gives(&self) -> Type {
+        (self.success.as_ref().or(self.result()))
+            .cloned()
+            .unwrap_or(Type::Unknown)
     }
 
     /// The resolved signature of this operator candidate.

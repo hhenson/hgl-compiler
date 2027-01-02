@@ -27,6 +27,10 @@ hgraph: planned
 
 ## SET-3
 
-hgraph: planned
+hgraph: partial
 
-- `difference`'s value and temporal candidates on the hgraph target (#1338). Core's `examples.collections` is a pending module of the analyser corpus until core declares them (hgl_core#282).
+- The runtime and the lowering have both candidates, ahead of the pinned core. Nobody can call `difference` until the pin declares it (hgl_core#282, #6066), and core's ten cases run from then. Until then `examples.collections` is a pending module of the analyser corpus.
+- `difference` of two ordinary sets is a value, in a graph too. The temporal candidate evaluates once on a wake from either set, after both have settled, and compares with what it holds. The first wake publishes, even an empty set. An input that is not valid has no members, and an unchanged result is silent. The temporal result takes the value that the first set holds as a member enters.
+- An ordinary set beside a connection is wired as a constant of the type that the call gives `set<T>`, also where the call is captured (FN-3, ERR-7).
+- Left: which of two values of one key the result holds. No test covers entry after the second set loses an equal key with another value, nor silence as the first set switches to one. The target compares keys by their declared parts (TYPE-25, COLL-11), so both can be tested now (#6066).
+- With that pin `difference` becomes a prelude name. A module that declares its own is then rejected (`name.duplicate`, UNIT-12) until it renames it.

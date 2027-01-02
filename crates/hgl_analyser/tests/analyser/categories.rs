@@ -892,13 +892,17 @@ fn a_generic_collection_sizes_each_composition_loop_instance() {
 
 /// EXPR-9, UNIT-13, EXPR-17: only known member and key identities
 /// justify counting the written entries. A list keeps both positions. The
-/// constant reader does not follow a generic function's call.
+/// compiler gives no value to a call of more steps than a read may take.
 #[test]
 fn a_module_collection_counts_positions_or_distinct_keys() {
     let checked = module(
         r#"
-const fn one<T>(x: T) -> T => x
-const fn k<T>(x: T) -> T => x
+const fn one<T>(x: T) -> T {
+    var last = x
+    for i in 0..<100_000 { last = x }
+    return last
+}
+const fn k<T>(x: T) -> T => one(x)
 const ONE: i64 = one(1)
 const S: set<i64> = {one(1), 1}
 const ALIAS: set<i64> = S
@@ -938,13 +942,20 @@ fn a_named_argument_cannot_defer_the_instances_size_check() {
         r#"
 const D: dict<str, i64> = {"a": 1, "b": 2}
 const fn make<T>(x: T) -> list<T> => [x, x]
+const fn slow<T>(x: T) -> list<T> {
+    var last = [x]
+    for i in 0..<100_000 { last = [x, x] }
+    return last
+}
 const L: list<i64> = make(10)
+const S: list<i64> = slow(10)
 fn pairs<const d: dict<str, i64>>(x: i64) -> list<i64, 2> => [for k, v in d: v + x]
 fn triple<const d: dict<str, i64>>(x: i64) -> list<i64, 3> => [for k, v in d: v + x]
 fn items<const xs: list<i64>>(x: i64) -> list<i64, 3> => [for v in xs: v + x]
 fn fits(x: i64) -> list<i64, 2> => pairs<D>(x)
 fn wrong(x: i64) -> list<i64, 3> => triple<D>(x)
-fn unknown(x: i64) -> list<i64, 3> => items<L>(x)
+fn computed(x: i64) -> list<i64, 3> => items<L>(x)
+fn unknown(x: i64) -> list<i64, 3> => items<S>(x)
 "#,
     );
     assert_eq!(
@@ -955,7 +966,8 @@ fn unknown(x: i64) -> list<i64, 3> => items<L>(x)
             .collect::<Vec<_>>(),
         [
             ("triple<D>(x)", "type/type.mismatch"),
-            ("items<L>(x)", "type/list.size")
+            ("items<L>(x)", "type/type.mismatch"),
+            ("items<S>(x)", "type/list.size")
         ],
         "{}",
         checked.report
@@ -1073,10 +1085,10 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
     );
 }
 
-/// ERR-12, EXPR-6: a graph's test of a var does not refine the read
-/// after an operand rebinds it. Lowering needs the contextual read.
+/// ERR-12, EXPR-6: a graph's test of a `var` proves nothing of it, and `>`
+/// takes no connection of an `i64?`.
 #[test]
-fn a_rebound_connection_keeps_its_nullable_read() {
+fn a_rebound_connection_is_not_proved_present() {
     let checked = module(
         r#"fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
     var x: i64? = a
@@ -1088,22 +1100,10 @@ fn a_rebound_connection_keeps_its_nullable_read() {
 }
 "#,
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let body = body(&checked, "step");
-    let x = body
-        .locals
-        .iter()
-        .position(|local| local.name == "x")
-        .unwrap();
-    let mut reads = 0;
-    walk_statements(&body.statements, &mut |expr| {
-        assert!(!matches!(expr.kind, ExprKind::Narrowed(id) if id == x));
-        if let ExprKind::NullRead { value, .. } = &expr.kind
-            && value.local_read() == Some(x)
-        {
-            assert!(value.is_connection());
-            reads += 1;
-        }
-    });
-    assert_eq!(reads, 1);
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [only] if only.contains("operator/operator.no_candidate")),
+        "{}",
+        checked.report
+    );
 }

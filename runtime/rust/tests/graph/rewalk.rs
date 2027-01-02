@@ -433,6 +433,117 @@ fn a_later_walk_checks_each_kind_of_input() {
 }
 
 node! {
+    /// TIME-7. Publish whole and partial price updates on successive walks.
+    Prices, 8, {step: i64 = 0}, () -> Dict<i64, InPlace<Row<Leaf<i64>, 2>>>,
+    |own, out, _cx| {
+        use Moved::{Given, Kept};
+        // TIME-3, CTRL-13. A whole write republishes the ask even
+        // when a later edit on this walk withdraws only the bid.
+        if own.step == 5 {
+            out.put(1, InPlace::of(Row([4, 5])), Self::DESC.at)?;
+        }
+        let (key, change) = match own.step {
+            1 => (2, [Kept, Given(3)]),
+            2 => (1, [Given(4), Kept]),
+            3 | 5 => (1, [Moved::Lost, Kept]),
+            _ => (1, [Kept, Given(2)]),
+        };
+        own.step += 1;
+        out.change_entry(key, Row(change), Self::DESC.at)?;
+    }
+}
+
+node! {
+    /// Record every publication of the chosen price.
+    PriceSink, 9, {}, (price: i64) -> (),
+    |_own, _out, _cx| { say(i64::whole(price)); }
+    const SINK: bool = true;
+}
+
+/// TIME-1, TIME-3, TIME-10. Only the chosen field wakes the sink.
+/// Equal writes publish again, and a move samples the new target.
+#[test]
+fn selected_price_hears_only_its_own_writes() {
+    let mut graph = Wiring::new();
+    let d = graph.node::<Prices>((), ());
+    let key = crate::common::members::value(&mut graph, vec![(1, 1), (2, 1), (3, 2)]);
+    let ask = graph.select_parts(d, key)[1];
+    graph.node::<PriceSink>((), (ask,));
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(key.node());
+    for expected in [vec!["2"], vec![], vec![], vec![], vec!["2"], vec!["5"]] {
+        run.wake(d.node());
+        run.cycle(10).unwrap();
+        assert_eq!(said(), expected);
+    }
+    run.wake(key.node());
+    run.cycle(10).unwrap();
+    assert!(said().is_empty());
+    run.wake(key.node());
+    run.cycle(10).unwrap();
+    assert_eq!(said(), ["3"]);
+    run.stop().unwrap();
+}
+
+/// TIME-3, TIME-10. A bid-only member edit leaves the selected ask quiet.
+/// Publishing the same ask again still wakes its reader.
+#[test]
+fn selected_member_price_hears_only_its_own_writes() {
+    let steps = [(10, 2, Some("3")), (10, 3, None), (10, 2, Some("3"))];
+    for through_switch in [false, true] {
+        for by in [By::Map, By::Gathered] {
+            check_member_price(through_switch, by, steps);
+        }
+    }
+}
+
+/// CTRL-13, TIME-3. Both walks at 11 change only the bid. Gathering the
+/// quote must not make the continuing arm publish the ask held since 10.
+#[test]
+fn a_switch_skips_an_older_ask_in_a_gathered_quote() {
+    check_member_price(
+        true,
+        By::Gathered,
+        [(10, 2, Some("3")), (11, 3, None), (11, 5, None)],
+    );
+}
+
+fn check_member_price<const N: usize>(
+    through_switch: bool,
+    by: By,
+    steps: [(Time, i64, Option<&str>); N],
+) {
+    use crate::common::branches::SWITCH;
+
+    let mut graph = Wiring::new();
+    let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, _)| x));
+    let key = crate::common::members::value(&mut graph, vec![(1, 1)]);
+    let quotes = if through_switch {
+        graph.switch(SWITCH, key, |cases| {
+            cases.case(1, |arm| arm.outer(quotes));
+        })
+    } else {
+        quotes
+    };
+    let ask = graph.select_parts(quotes, key).rest.first;
+    graph.node::<PriceSink>((), (ask,));
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    run.wake(key.node());
+    for (now, _, expected) in steps {
+        run.wake(source);
+        run.cycle(now).unwrap();
+        assert_eq!(
+            said(),
+            expected.as_slice(),
+            "{by:?}, switch {through_switch}, time {now}"
+        );
+    }
+    run.stop().unwrap();
+}
+
+node! {
     /// The same edits as [`PartialQuote`], in a dictionary of its own.
     Quotes, 5, {},
     (x: i64) -> Dict<i64, InPlace<Quote>>,
@@ -723,13 +834,16 @@ fn a_captured_part_is_told_once_for_each_edit() {
     let fails: &[usize] = if cfg!(miri) { &[1, 5] } else { &[1, 2, 5, 8] };
     for &fails_at in fails {
         for late in [false, true] {
-            check_captured(fails_at, late);
+            for chosen in [false, true] {
+                check_captured(fails_at, late, chosen);
+            }
         }
     }
 }
 
 /// The part fails at the step `fails_at`, before its selection runs or, if `late`, after.
-fn check_captured(fails_at: usize, late: bool) {
+/// With `chosen`, the dictionary comes through a branch inside the part (#5501).
+fn check_captured(fails_at: usize, late: bool, chosen: bool) {
     check_quotes(EDITS, |graph, quotes, ask| {
         // Their own times are after all of the steps: only the wakes at a step play them.
         let key = maybe(graph, vec![(100, Some(1))]);
@@ -744,6 +858,13 @@ fn check_captured(fails_at: usize, late: bool) {
             }
             part.node::<Fails>((), (failing,));
             let key = part.node::<Positive>((), (key,));
+            let quotes = if chosen {
+                part.switch(MAP, key, |cases| {
+                    cases.case(1, |b| b.outer(quotes));
+                })
+            } else {
+                quotes
+            };
             let parts = part.select_parts(quotes, key);
             if ask { parts.rest.first } else { parts.first }
         });

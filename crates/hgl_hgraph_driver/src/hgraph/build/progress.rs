@@ -2,12 +2,12 @@
 //! (hgl-compiler#1941).
 //!
 //! Ninja prints a status line as each step of the build finishes, in the
-//! form its `NINJA_STATUS` variable gives. The build sets that form to
-//! [`FORMAT`], which this module reads back: the steps finished, the
-//! steps in the build, the steps running, then the step's description,
-//! `compile ...` or `link ...` as `build.ninja` names them. A dry run
-//! first, which builds nothing, says how many steps of each kind the
-//! build will run, so that each phase has its total from the start.
+//! form its `NINJA_STATUS` variable gives. The build sets that form to a
+//! fresh per-build [`Steps::format`], which this module reads back: the
+//! steps finished, the steps in the build, the steps running, then the
+//! step's description, `compile ...` or `link ...` as `build.ninja` names
+//! them. A dry run first, which builds nothing, says how many steps of each
+//! kind the build will run, so that each phase has its total from the start.
 //!
 //! A step's status line is when it ended, and so moves the phases on at
 //! once: linking begins as the last compile ends, not when the next line
@@ -23,21 +23,36 @@
 //! would have printed it, so what a failed build says does not change.
 
 use std::collections::BTreeSet;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher as _;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hgl_driver::progress::{self, Phase};
 
 /// The variable that gives Ninja the form of its status line.
 pub(super) const STATUS: &str = "NINJA_STATUS";
 
-/// The status line's form: finished, total and running steps.
-pub(super) const FORMAT: &str = "[hgl %f/%t %r] ";
+/// The prefix used for Ninja's dry run, which runs no tools.
+const DRY_PREFIX: &str = "[hgl ";
+
+/// The status line's form for a dry run: finished, total and running steps.
+const DRY_FORMAT: &str = "[hgl %f/%t %r] ";
 
 /// The form Ninja has where the variable is not set, in which [`Steps::line`]
 /// gives a line back.
 pub(super) const DEFAULT: &str = "[%f/%t] ";
+
+/// A fresh status prefix for one build, so lines echoed from an earlier build
+/// cannot be mistaken for this build's Ninja status lines (#6064).
+fn unique_prefix() -> String {
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, Ordering::Relaxed);
+    let tag = RandomState::new().hash_one((std::process::id(), run));
+    format!("[hgl-{run:x}-{tag:016x} ")
+}
 
 /// Whether `line` is Ninja's status line of a step, in the form `form` of
 /// its variable: the form's text, with a value at each `%` letter, and then a
@@ -95,9 +110,9 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    /// Reads a line Ninja printed in [`FORMAT`]; `None` for any other.
-    fn read(line: &'a str) -> Option<Self> {
-        let rest = line.strip_prefix("[hgl ")?;
+    /// Reads a line Ninja printed with `prefix` (`<prefix>%f/%t %r] `); `None` for any other.
+    fn read(line: &'a str, prefix: &str) -> Option<Self> {
+        let rest = line.strip_prefix(prefix)?;
         let (counts, description) = rest.split_once("] ")?;
         let (finished, rest) = counts.split_once('/')?;
         let (total, running) = rest.split_once(' ')?;
@@ -143,6 +158,8 @@ enum Pending {
 
 /// The build's steps of each kind, and how many of each have finished.
 pub(super) struct Steps {
+    /// The per-build prefix that Ninja prints on each status line.
+    prefix: String,
     /// What the dry run found, or `None` where it failed: the totals are
     /// then unknown, which is not the same as none.
     planned: Option<Planned>,
@@ -167,7 +184,7 @@ pub(super) struct Steps {
 
 /// Adds the arguments of a dry run to `command`, a launch of Ninja: it
 /// says which steps building `targets` in `directory` would run, in
-/// [`FORMAT`], and builds nothing.
+/// [`DRY_FORMAT`], and builds nothing.
 pub(super) fn dry_run<'c>(
     command: &'c mut Command,
     directory: &Path,
@@ -179,7 +196,7 @@ pub(super) fn dry_run<'c>(
         .arg(directory)
         .args(["-k", "0"])
         .args(targets)
-        .env(STATUS, FORMAT)
+        .env(STATUS, DRY_FORMAT)
 }
 
 impl Steps {
@@ -194,7 +211,7 @@ impl Steps {
                     links: 0,
                 };
                 for line in String::from_utf8_lossy(&dry.stdout).lines() {
-                    match Line::read(line).and_then(|line| line.kind()) {
+                    match Line::read(line, DRY_PREFIX).and_then(|line| line.kind()) {
                         Some(Kind::Compile) => planned.compiles += 1,
                         Some(Kind::Link) => planned.links += 1,
                         None => {}
@@ -222,6 +239,7 @@ impl Steps {
 
     fn new(planned: Option<Planned>, objects: usize) -> Self {
         Self {
+            prefix: unique_prefix(),
             planned,
             last_finished: 0,
             ended: 0,
@@ -233,6 +251,11 @@ impl Steps {
             pending: Pending::None,
             running: 0,
         }
+    }
+
+    /// The `NINJA_STATUS` format for this build.
+    pub(super) fn format(&self) -> String {
+        format!("{}%f/%t %r] ", self.prefix)
     }
 
     /// Reads one line of the build's output, and gives it back as
@@ -252,7 +275,7 @@ impl Steps {
             }
             Pending::None => {}
         }
-        let Some(line) = Line::read(text) else {
+        let Some(line) = Line::read(text, &self.prefix) else {
             return text.to_string();
         };
         // Ninja's completion ordinal increases across compiles and links.
@@ -338,10 +361,14 @@ mod tests {
         Steps::new(Some(Planned { compiles, links }), 3)
     }
 
+    fn status(steps: &Steps, rest: &str) -> String {
+        format!("{}{rest}", steps.prefix)
+    }
+
     #[test]
     fn a_status_line_is_read_back_and_other_lines_are_not() {
         assert_eq!(
-            Line::read("[hgl 3/7 2] compile modules/mod-demo.cpp"),
+            Line::read("[hgl 3/7 2] compile modules/mod-demo.cpp", DRY_PREFIX),
             Some(Line {
                 finished: 3,
                 total: 7,
@@ -349,9 +376,15 @@ mod tests {
                 description: "compile modules/mod-demo.cpp",
             })
         );
-        assert_eq!(Line::read("[3/7] compile modules/mod-demo.cpp"), None);
-        assert_eq!(Line::read("modules/mod-demo.cpp:3:1: error: oops"), None);
-        assert_eq!(Line::read("[hgl 3/x 2] link bin/demo"), None);
+        assert_eq!(
+            Line::read("[3/7] compile modules/mod-demo.cpp", DRY_PREFIX),
+            None
+        );
+        assert_eq!(
+            Line::read("modules/mod-demo.cpp:3:1: error: oops", DRY_PREFIX),
+            None
+        );
+        assert_eq!(Line::read("[hgl 3/x 2] link bin/demo", DRY_PREFIX), None);
     }
 
     #[test]
@@ -386,33 +419,43 @@ mod tests {
     fn a_line_is_given_back_in_ninjas_default_form() {
         let mut steps = steps(1, 1);
         assert_eq!(
-            steps.line("[hgl 1/2 1] compile modules/a.cpp"),
+            steps.line(&status(&steps, "1/2 1] compile modules/a.cpp")),
             "[1/2] compile modules/a.cpp"
         );
-        assert_eq!(steps.line("[hgl 2/2 0] link bin/a"), "[2/2] link bin/a");
+        assert_eq!(
+            steps.line(&status(&steps, "2/2 0] link bin/a")),
+            "[2/2] link bin/a"
+        );
         assert_eq!(steps.line("warning: kept"), "warning: kept");
         assert_eq!((steps.compiled, steps.linked, steps.linking), (1, 1, true));
     }
 
-    /// #5943, #6022: the failed step is looked for in the lines as given back,
-    /// so in the default form also where Ninja printed them in [`FORMAT`], and
-    /// the progress counter agrees with the summary on `FAILED:` output from a
-    /// compile that succeeded.
+    /// #5943, #6022, #6064: the failed step is looked for in the lines as given
+    /// back, so in the default form also where Ninja printed them in
+    /// [`Steps::format`], and the progress counter agrees with the summary on
+    /// `FAILED:` output or an earlier build's status lines from a compile that
+    /// succeeded.
     #[test]
     fn the_failed_step_is_found_in_the_lines_given_back() {
+        let earlier = steps(2, 0);
         for warning in [
-            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
-            "[hgl 1/2 1] compile a.cpp\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
-            "FAILED: optional check",
-            "FAILED: optional check\na.cpp:1: note: of the check",
+            "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o".to_string(),
+            "[hgl 1/2 1] compile a.cpp\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o".to_string(),
+            "[hgl 2/2 1] compile b.cpp".to_string(),
+            status(&earlier, "2/2 1] compile b.cpp"),
+            "FAILED: optional check".to_string(),
+            "FAILED: optional check\na.cpp:1: note: of the check".to_string(),
         ] {
+            let mut steps = steps(2, 0);
+            assert_ne!(earlier.format(), steps.format());
+            let first = status(&steps, "1/2 1] compile a.cpp");
+            let second = status(&steps, "2/2 1] compile b.cpp");
             let printed = format!(
-                "[hgl 1/2 1] compile a.cpp\n{warning}\n\
-                 [hgl 2/2 1] compile b.cpp\nFAILED: [code=1] obj/b.o\n\
+                "{first}\n{warning}\n\
+                 {second}\nFAILED: [code=1] obj/b.o\n\
                  g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
                  ninja: build stopped: subcommand failed.\n"
             );
-            let mut steps = steps(2, 0);
             let given: Vec<String> = printed.lines().map(|line| steps.line(line)).collect();
             steps.confirm();
             assert_eq!(
@@ -426,12 +469,34 @@ mod tests {
                 "{warning}"
             );
         }
+        // Replaying the current build's already-seen status line also leaves the
+        // real failure intact.
+        let mut replayed = steps(2, 0);
+        let first = status(&replayed, "1/2 1] compile a.cpp");
+        let second = status(&replayed, "2/2 1] compile b.cpp");
+        let printed = format!(
+            "{first}\n{first}\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o\n\
+             {second}\nFAILED: [code=1] obj/b.o\n\
+             g++ -c b.cpp -o obj/b.o\nb.cpp:1:1: error: oops\n\
+             ninja: build stopped: subcommand failed.\n"
+        );
+        let given: Vec<String> = printed.lines().map(|line| replayed.line(line)).collect();
+        replayed.confirm();
+        assert_eq!(
+            (replayed.ended, replayed.compiled, replayed.failed),
+            (2, 1, 1)
+        );
+        assert_eq!(
+            super::super::first_failure(&given.join("\n"), DEFAULT),
+            "FAILED: [code=1] obj/b.o\nb.cpp:1:1: error: oops"
+        );
         // A `FAILED:` warning on the last line of the build is no failure either.
-        let mut steps = steps(1, 0);
-        steps.line("[hgl 1/1 1] compile a.cpp");
-        steps.line("FAILED: optional check");
-        steps.confirm();
-        assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 1, 0));
+        let mut last = steps(1, 0);
+        let only = status(&last, "1/1 1] compile a.cpp");
+        last.line(&only);
+        last.line("FAILED: optional check");
+        last.confirm();
+        assert_eq!((last.ended, last.compiled, last.failed), (1, 1, 0));
     }
 
     /// Ninja prints the last compile's status line as it ends, and the
@@ -439,22 +504,23 @@ mod tests {
     #[test]
     fn linking_begins_as_the_last_compile_ends_before_the_link_does() {
         let mut steps = steps(2, 1);
-        let first = "[hgl 1/3 1] compile modules/a.cpp";
-        steps.line(first);
+        let first = status(&steps, "1/3 1] compile modules/a.cpp");
+        steps.line(&first);
         assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 0, false));
         // An echoed status line right after the real one is not `FAILED:`, so
         // the compile succeeded, while the replay itself is kept untouched and
         // moves nothing on.
-        assert_eq!(steps.line(first), first);
+        assert_eq!(steps.line(&first), first);
         assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 1, false));
-        steps.line("[hgl 2/3 1] compile entries/main.cpp");
+        let second = status(&steps, "2/3 1] compile entries/main.cpp");
+        steps.line(&second);
         assert_eq!((steps.ended, steps.linking, steps.linked), (2, true, 0));
         // Its success is known once the next line is not `FAILED:`.
         assert_eq!(steps.compiled, 1);
-        let last = "[hgl 3/3 0] link bin/main";
-        steps.line(last);
-        steps.line(last);
-        steps.line(first);
+        let last = status(&steps, "3/3 0] link bin/main");
+        steps.line(&last);
+        steps.line(&last);
+        steps.line(&first);
         steps.confirm();
         assert_eq!((steps.ended, steps.compiled, steps.linked), (2, 2, 1));
     }
@@ -464,8 +530,10 @@ mod tests {
     #[test]
     fn a_last_compile_that_fails_is_not_counted_as_compiled() {
         let mut steps = steps(2, 1);
-        steps.line("[hgl 1/3 1] compile modules/a.cpp");
-        steps.line("[hgl 2/3 0] compile entries/main.cpp");
+        let first = status(&steps, "1/3 1] compile modules/a.cpp");
+        let second = status(&steps, "2/3 0] compile entries/main.cpp");
+        steps.line(&first);
+        steps.line(&second);
         steps.line("FAILED: [code=1] obj/entries/main.o");
         steps.line("g++ -c entries/main.cpp -o obj/entries/main.o");
         steps.line("ninja: build stopped: subcommand failed.");
@@ -479,11 +547,11 @@ mod tests {
     #[test]
     fn a_replayed_status_does_not_turn_a_failed_compile_into_a_success() {
         let mut steps = steps(1, 0);
-        let compile = "[hgl 1/1 1] compile modules/a.cpp";
-        steps.line(compile);
+        let compile = status(&steps, "1/1 1] compile modules/a.cpp");
+        steps.line(&compile);
         steps.line("FAILED: [code=1] obj/modules/a.o");
         steps.line("g++ -c modules/a.cpp -o obj/modules/a.o");
-        steps.line(compile);
+        steps.line(&compile);
         steps.confirm();
         assert_eq!((steps.ended, steps.compiled, steps.failed), (1, 0, 1));
     }
@@ -493,15 +561,18 @@ mod tests {
     #[test]
     fn the_step_a_line_reports_is_not_shown_running() {
         let mut two = steps(2, 1);
-        two.line("[hgl 1/3 2] compile modules/a.cpp");
+        let first = status(&two, "1/3 2] compile modules/a.cpp");
+        two.line(&first);
         assert_eq!(two.running, 1);
         // The last compile, failed: linking begins with nothing running.
-        two.line("[hgl 2/3 1] compile entries/main.cpp");
+        let second = status(&two, "2/3 1] compile entries/main.cpp");
+        two.line(&second);
         two.line("FAILED: [code=1] obj/entries/main.o");
         two.line("g++ -c entries/main.cpp -o obj/entries/main.o");
         assert_eq!((two.linking, two.running), (true, 0));
         let mut one = steps(1, 1);
-        one.line("[hgl 1/2 3] compile modules/a.cpp");
+        let only = status(&one, "1/2 3] compile modules/a.cpp");
+        one.line(&only);
         assert_eq!((one.linking, one.running), (true, 1));
     }
 
@@ -510,15 +581,15 @@ mod tests {
     fn a_failed_compile_is_not_counted_and_linking_begins_as_the_compiles_end() {
         let mut steps = steps(3, 1);
         for line in [
-            "[hgl 1/4 3] compile modules/a.cpp",
-            "[hgl 2/4 2] compile modules/b.cpp",
-            "FAILED: [code=1] obj/modules/b.o",
-            "g++ -c modules/b.cpp -o obj/modules/b.o",
-            "modules/b.cpp:1:1: error: oops",
-            "[hgl 3/4 1] compile modules/c.cpp",
-            "ninja: build stopped: subcommand failed.",
+            status(&steps, "1/4 3] compile modules/a.cpp"),
+            status(&steps, "2/4 2] compile modules/b.cpp"),
+            "FAILED: [code=1] obj/modules/b.o".to_string(),
+            "g++ -c modules/b.cpp -o obj/modules/b.o".to_string(),
+            "modules/b.cpp:1:1: error: oops".to_string(),
+            status(&steps, "3/4 1] compile modules/c.cpp"),
+            "ninja: build stopped: subcommand failed.".to_string(),
         ] {
-            steps.line(line);
+            steps.line(&line);
         }
         steps.confirm();
         assert_eq!((steps.compiled, steps.failed, steps.linking), (2, 1, true));
@@ -530,19 +601,20 @@ mod tests {
     fn a_link_that_survives_a_failed_compile_is_timed_as_linking() {
         let mut steps = steps(2, 2);
         for line in [
-            "[hgl 1/4 1] compile entries/a.cpp",
-            "FAILED: [code=1] obj/entries/a.o",
-            "g++ -c entries/a.cpp -o obj/entries/a.o",
-            "[hgl 2/4 1] compile entries/b.cpp",
+            status(&steps, "1/4 1] compile entries/a.cpp"),
+            "FAILED: [code=1] obj/entries/a.o".to_string(),
+            "g++ -c entries/a.cpp -o obj/entries/a.o".to_string(),
+            status(&steps, "2/4 1] compile entries/b.cpp"),
         ] {
-            steps.line(line);
+            steps.line(&line);
         }
         // Before link B ends.
         assert_eq!(
             (steps.ended, steps.failed, steps.linked, steps.linking),
             (2, 1, 0, true)
         );
-        steps.line("[hgl 3/4 0] link bin/b");
+        let link = status(&steps, "3/4 0] link bin/b");
+        steps.line(&link);
         assert_eq!((steps.compiled, steps.linked), (1, 1));
     }
 
@@ -551,16 +623,17 @@ mod tests {
     fn a_link_that_ends_while_units_compile_is_counted_when_linking_begins() {
         let mut steps = steps(2, 2);
         for line in [
-            "[hgl 1/4 2] compile entries/a.cpp",
-            "[hgl 2/4 2] link bin/a",
-            "[hgl 3/4 1] compile entries/b.cpp",
+            status(&steps, "1/4 2] compile entries/a.cpp"),
+            status(&steps, "2/4 2] link bin/a"),
+            status(&steps, "3/4 1] compile entries/b.cpp"),
         ] {
-            steps.line(line);
+            steps.line(&line);
         }
         // The last compile has ended, so linking has begun, with the link
         // that ended before it counted.
         assert_eq!((steps.linked, steps.linking), (1, true));
-        steps.line("[hgl 4/4 1] link bin/b");
+        let link = status(&steps, "4/4 1] link bin/b");
+        steps.line(&link);
         assert_eq!((steps.compiled, steps.linked), (2, 2));
     }
 

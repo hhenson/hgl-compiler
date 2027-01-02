@@ -94,14 +94,15 @@ hgraph: partial
   input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
   and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
   #1930, #2050). A start-cycle initial designation with no payload also passes the
-  wake guards of a `ref` result's designation prologue and of failure-watched
-  inputs (ERR-12, ERR-15), and is an input wake ahead of a due alarm (TIME-11);
+  wake guards of a node and of a `ref` result's designation prologue, and is an
+  input wake ahead of a due alarm (TIME-11);
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Widening `ref T` to `ref T?` fails in hgraph.
 
 hgl-rust: partial
 
+- In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
@@ -113,16 +114,24 @@ hgl-rust: partial
   So too where the member that gives the entry puts it together from parts (#5267).
   Nor does a reader of a part selected by key, where that walk edits a sibling or another
   entry, or gives the same key again (#5628).
-  Tested in `graph::rewalk`.
+  Equal writes still publish through a continuing switch, and a move samples the new field
+  (#4825). Tested in `graph::rewalk`.
 - A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
   member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
   (#5301). See `graph::refs::brought_in`.
+- Each scalar or nullable leaf of a composite entry selected by key (`book[k].bid`) is a resolver of that
+  entry's leaf (`Wiring::select_leaf`), so a `ref` input or `ref` result follows or expires with that entry
+  (END-10, #6050). A scalar split entry of a `map` with explicit `keys`, an outer join or a non-first left
+  join tracks entry presence apart from value ticks (`NamedLink::Split`), so a `ref` reader or an ordinary
+  input followed by a `ref` result wakes on arrival and loss (MAP-8, #6050). Independent fields and fixed
+  positions of structs, tuples and fixed lists keep separate designation tracking (`hgl_rust::designations`,
+  TYPE-5, #6050).
 - Left: references to composites and to collections, and one that an argument of a `capture` carries to a `ref`
   parameter, also through a graph that the `capture` calls (ERR-8.3). The
   engine copies what leaves a branch, a member of a `map`, a step of a `reduce` or a `capture`, so the
   designation is lost there. A `ref` input that is given such a connection is refused, through graph calls
   too, and where a function at a position of a fixed list captures it (`hgl_rust::designations`, CTRL-13,
-  MAP-7, MAP-10). So is an entry that a live key chose, once it left a `capture`. So too, also where
-  an ordinary input is designated: a part of an entry that a live key selects, `book[k].bid`, which the engine
-  copies from whichever entry the key has (END-10), and an entry of a split argument of a `map` with explicit
-  `keys`, an outer join or, but for the first, a left join, which a member can lack (MAP-8, #5965).
+  MAP-7, MAP-10). So is an entry that a live key chose, once it left a `capture`. So too: a composite entry
+  of a split argument of a `map` that a member can lack (which goes through `OwnLeaf`), and a `ref` result
+  that samples a missing-capable scalar split entry (whose `To::At` would not expire on removal, END-10,
+  MAP-8, #6050).

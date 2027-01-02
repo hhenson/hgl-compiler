@@ -259,6 +259,19 @@ impl Inferred {
             }
         }
     }
+
+    /// GEN-2, GEN-7: the graph instance decides the reopened parameters, so
+    /// the call leaves them unknown.
+    fn leave_reopened(&mut self, generics: &[GenericParameter]) {
+        for (generic, found) in generics.iter().zip(&mut self.found) {
+            if self.reopened.contains(&generic.at) {
+                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
+                // even though a nested input can still widen this binding.
+                self.unknown = true;
+                *found = None;
+            }
+        }
+    }
 }
 
 impl<'a> Typer<'a> {
@@ -469,31 +482,14 @@ impl<'a> Typer<'a> {
 
         let value_names = generic_value_names(generics);
         let reported = self.results.diagnostics.len();
-        let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, &sources));
-        // FN-8d, EXPR-2: a generic value rejected in the braces of a call
-        // with a pack declared for its callback, a `without` exclusion
-        // given twice among them, leaves the pack's keys unknown (ERR-9).
-        // A constant of the wrong type is read as unknown without a report
-        // here; `generic_values` reports it, below or at the early return.
-        let mistyped = values.iter().any(|(index, node)| {
-            matches!(&found[*index], Some(Argument::Constant(constant))
-                if matches!(constant.value, ConstantValue::Unknown))
-                && !program.is_field_name_argument(node.owner, node.used)
-        });
-        // ERR-9: a written value that was refused where it stands is not read
-        // again for its place.
-        values.retain(|(index, node)| {
-            !(faulty
-                && sources
-                    .iter()
-                    .flatten()
-                    .any(|source| source.at() == node.at())
-                && matches!(&found[*index], Some(Argument::Constant(constant))
-                    if matches!(constant.value, ConstantValue::Unknown)))
-        });
-        let rejected_generics =
-            braces_only && (self.results.diagnostics.len() != reported || mistyped);
+        let (values, rejected_generics) = self.written_generic_values(
+            list,
+            signature,
+            given,
+            (&sources, faulty, braces_only),
+            reported,
+            &mut found,
+        );
 
         // GEN-2b.1: what the call writes, then what its place expects.
         let mut decided = Sources::new(generics.len());
@@ -551,15 +547,7 @@ impl<'a> Typer<'a> {
             read.reopen_list_sizes(&places);
         }
         let defaults = places.defaults;
-        // GEN-2, GEN-7: the graph instance decides these.
-        for (generic, found) in generics.iter().zip(&mut read.found) {
-            if read.reopened.contains(&generic.at) {
-                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
-                // even though a nested input can still widen this binding.
-                read.unknown = true;
-                *found = None;
-            }
-        }
+        read.leave_reopened(generics);
         let taken = read.omitted.defaults();
         let unstated = self.unstated_laws(call.callee, signature, &read.arguments, &taken);
         let (inferred, bound) = if unstated.is_empty() {
@@ -590,6 +578,47 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// Collects named and dependent written generic value arguments and notes
+    /// whether a braces-only call already rejected one (FN-8d, EXPR-2, ERR-9).
+    fn written_generic_values(
+        &mut self,
+        list: &SourceUse,
+        signature: &Signature,
+        given: Option<&CallArguments>,
+        (sources, faulty, braces_only): (&[Option<super::Written<'_>>], bool, bool),
+        reported: usize,
+        found: &mut [Option<Argument>],
+    ) -> (Vec<(usize, SourceUse)>, bool) {
+        let mut values = self.named_generics(list, signature, found, braces_only);
+        values.extend(self.dependent_written_values(given, signature, sources));
+        // FN-8d, EXPR-2: a generic value rejected in the braces of a call
+        // with a pack declared for its callback, a `without` exclusion
+        // given twice among them, leaves the pack's keys unknown (ERR-9).
+        // A constant of the wrong type is read as unknown without a report
+        // here; `generic_values` reports it, below or at the early return.
+        let mistyped = values.iter().any(|(index, node)| {
+            matches!(&found[*index], Some(Argument::Constant(constant))
+                if matches!(constant.value, ConstantValue::Unknown))
+                && !self
+                    .env
+                    .program
+                    .is_field_name_argument(node.owner, node.used)
+        });
+        // ERR-9: a written value that was refused where it stands is not read
+        // again for its place.
+        values.retain(|(index, node)| {
+            !(faulty
+                && sources
+                    .iter()
+                    .flatten()
+                    .any(|source| source.at() == node.at())
+                && matches!(&found[*index], Some(Argument::Constant(constant))
+                    if matches!(constant.value, ConstantValue::Unknown)))
+        });
+        let rejected = braces_only && (self.results.diagnostics.len() != reported || mistyped);
+        (values, rejected)
     }
 
     /// [`Typer::binding_place`], after what goes before it: a nullable
@@ -1059,6 +1088,7 @@ impl<'a> Typer<'a> {
                 &own,
             )
         });
+        self.report_type_struct_repeats(&ty);
         let (requirements, defer_pack_members) = self.function_requirements(
             call,
             &arguments,
@@ -1125,33 +1155,51 @@ impl<'a> Typer<'a> {
         if !call.evaluating && self.results.diagnostics.len() == read.reported {
             (kind, ty) = self.settle_where_written(call, read.late, (kind, ty));
         }
+        let ty = self.finished_type(
+            judgement.reports_unresolved,
+            (read.faulty, read.reported),
+            read.result_fallback,
+            (&mut kind, ty),
+        );
+        (kind, ty)
+    }
+
+    /// The type `ty` of the finished generic call `kind`, as its caller may
+    /// check it: unknown or rejected where the call's own reports cover it,
+    /// and then nothing in `kind` is still to be inferred. `faulty` and
+    /// `reported` are those of [`ReadCall`].
+    fn finished_type(
+        &self,
+        reports_unresolved: bool,
+        (faulty, reported): (bool, usize),
+        result_fallback: Option<(&Type, &Type)>,
+        (kind, ty): (&mut ExprKind, Type),
+    ) -> Type {
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
         if matches!(&ty, Type::Nullable(inner) if inner.is_untold())
-            && self.results.diagnostics.as_slice()[read.reported..]
+            && self.results.diagnostics.as_slice()[reported..]
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
         {
-            let ty = rejected_call_of(&mut kind, Type::Unknown);
-            return (kind, ty);
+            return rejected_call_of(kind, Type::Unknown);
         }
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
-        if judgement.reports_unresolved
+        if reports_unresolved
             && matches!(&ty, Type::Result { value, .. } if value.is_untold())
-            && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
+            && result_fallback.is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
-            let ty = rejected_call_of(&mut kind, Type::Unknown);
-            return (kind, ty);
+            return rejected_call_of(kind, Type::Unknown);
         }
-        if read.faulty
-            || self.results.diagnostics.as_slice()[read.reported..]
+        if faulty
+            || self.results.diagnostics.as_slice()[reported..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            ty = rejected_call_of(&mut kind, ty);
+            return rejected_call_of(kind, ty);
         }
-        (kind, ty)
+        ty
     }
 
     /// GEN-7a (D1), GEN-10b: whether a call in a generic graph that keeps

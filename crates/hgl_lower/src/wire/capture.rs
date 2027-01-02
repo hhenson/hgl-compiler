@@ -13,7 +13,9 @@ use crate::reasons;
 use crate::selection::{Captures, Graph, Output, Step, bind_expression};
 use crate::statement::Statement;
 use hgl_analyser::hir::{Callee, Expr, ExprKind};
-use hgl_analyser::{DeclarationKind, Detail, Role, Type, dispatch_selector, interface_signature};
+use hgl_analyser::{
+    DeclarationKind, Detail, Role, Type, dispatch_selector, interface_signature, native_signature,
+};
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
@@ -116,6 +118,19 @@ impl Builder<'_, '_> {
             );
             let declared = if kind == DeclarationKind::Mesh {
                 asked = interface_signature(
+                    site.program,
+                    (module, declaration),
+                    callee.generics(),
+                    callee.type_packs(),
+                )
+                .ok_or_else(unknown)?;
+                &asked
+            } else if matches!(kind, DeclarationKind::NativeCandidate(..))
+                && declared.parameters.iter().all(|item| item.pack.is_none())
+            {
+                // FN-3, SET-3: a constant is formed outside the child, of the
+                // type the call gives the parameter.
+                asked = native_signature(
                     site.program,
                     (module, declaration),
                     callee.generics(),

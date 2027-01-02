@@ -27,11 +27,6 @@ use crate::body::{OwnerBody, OwnerId, Slot, Term, TermId, Use, WrittenForm};
 use crate::constant_terms::{constant_expression, constant_type, default_of};
 use crate::program::{Binding, DeclarationKind, Program, Role as FunctionRole};
 
-/// What such a value is, for a message that needs a constant.
-pub(crate) const LEFT_OUT: &str = "it reads a `zoned_datetime` written without its offset, which \
-     is found only when the program runs: write the offset, as in \
-     `@2026-09-03T09:30+01:00[Europe/London]`";
-
 /// What is known of the constants, functions and candidates followed so far,
 /// in one view of the program's candidates.
 #[derive(Default)]

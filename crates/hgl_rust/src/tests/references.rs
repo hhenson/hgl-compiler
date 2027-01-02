@@ -397,12 +397,19 @@ fn all(on: bool, d: dict<str, i64>) -> i64 => sees(a(on, d, 1))
     );
 }
 
-/// MAP-5, MAP-8, TIME-10. A member without an entry has no reference, and the engine would give
-/// it one. So an entry that a member can lack is no reference, and one that each has is.
+/// MAP-5, MAP-8, TIME-10, END-10. A scalar split entry tracks entry presence (`NamedLink::Split`)
+/// so a `ref` reader and an ordinary followed input work on explicit `keys`, outer joins and
+/// non-first left joins (#5989, #6050). A composite split entry goes through `OwnLeaf` and is
+/// still refused, and sampling a missing-capable scalar split into a `ref` result is refused so
+/// it cannot survive removal.
 #[test]
 fn an_entry_that_a_member_can_lack_is_no_reference() {
     let (_, said) = module(
         "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
 fn designations(ref data: i64) -> i64 {
     state count: i64 = 0
     when modified(data) && valid([]) {
@@ -413,6 +420,9 @@ fn designations(ref data: i64) -> i64 {
 fn both(ref left: i64, right: i64) -> i64 { when modified(left) { return 1 } }
 fn other(left: i64, ref right: i64) -> i64 { when modified(right) { return 1 } }
 fn offers(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn wrap_offers(on: bool, price: i64) -> i64 => offers(on, price)
+fn count_and_offer(ref data: i64, price: i64) -> ref i64 { when modified(data) { return price } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
 fn by_keys(ks: set<i64>, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(designations, items)
 fn own(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
 fn inner(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .inner}(other, a, b)
@@ -420,18 +430,29 @@ fn outer(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .o
 fn first(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(both, a, b)
 fn second(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(other, a, b)
 fn followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(offers, a, b)
+fn counted_not_sampled(ks: set<i64>, items: dict<i64, i64>, fixed: i64) -> dict<i64, i64> => map{keys: ks}(fn(x: i64) => count_and_offer(x, fixed), items)
+fn composite_missing(ks: set<i64>, quotes: dict<i64, Quote>) -> dict<i64, i64> => map{keys: ks}(fn(q: Quote) => designations(q.bid), quotes)
+fn sampled_missing(ks: set<i64>, take: bool, items: dict<i64, i64>) -> dict<i64, i64> => map{keys: ks}(fn(x: i64) => saved(take, x), items)
+fn sampled_followed(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(fn(on: bool, price: i64) => saved(on, offers(on, price)), a, b)
+fn sampled_wrapped(a: dict<i64, bool>, b: dict<i64, i64>) -> dict<i64, i64> => map{join: .left}(fn(on: bool, price: i64) => saved(on, wrap_offers(on, price)), a, b)
 ",
     );
     let missing = "a `ref` input that is given an entry that a member of a `map` can lack";
+    let sampled = "a `ref` result that samples an entry that a member of a `map` can lack";
     assert_eq!(
         said,
-        [12, 15, 17, 18].map(|line| format!("{line}: {missing}"))
+        [
+            format!("27: {missing}"),
+            format!("28: {sampled}"),
+            format!("29: {sampled}"),
+            format!("30: {sampled}"),
+        ]
     );
 }
 
-/// FN-16, END-10. The engine copies each part of an entry that a key selects, so a saved
-/// reference to one would move to the next entry. An entry that is a scalar is named itself, and
-/// an ordinary reader takes either.
+/// FN-16, END-10, TYPE-5. Each scalar or nullable leaf of a composite entry selected by key
+/// (`book[k].bid`) keeps its entry reference (`Wiring::select_leaf`), and independent fields of
+/// structs, tuples and fixed lists do not taint one another (#6048, #5989, #6050).
 #[test]
 fn a_part_of_a_selected_entry_is_no_reference() {
     let (_, said) = module(
@@ -443,14 +464,184 @@ struct Quote {
 fn follow(x: i64) -> i64 { when { return x } }
 fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
 fn offer(take: bool, x: i64) -> ref i64 { when modified(take) { return x } }
+fn field_offer(take: bool, quote: Quote) -> ref i64 { when modified(take) { return quote.bid } }
 fn first_bid(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(saved(take, book[k].bid))
 fn offered(take: bool, k: str, book: dict<str, Quote>) -> i64 => follow(offer(take, book[k].bid))
 fn bid(take: bool, quote: Quote) -> i64 => follow(saved(take, quote.bid))
 fn through(take: bool, k: str, book: dict<str, Quote>) -> i64 => bid(take, book[k])
 fn scalar(take: bool, k: str, book: dict<str, i64>) -> i64 => follow(saved(take, book[k]))
 fn ordinary(k: str, book: dict<str, Quote>) -> i64 => follow(book[k].bid)
+fn sibling_selected(take: bool, price: i64, k: str, book: dict<str, Quote>) -> i64 => bid(take, Quote(bid: price, ask: book[k].ask))
+fn sibling_branch(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => bid(take, Quote(bid: price, ask: if on { a } else { b }))
+fn sibling_reduce(take: bool, price: i64, d: dict<str, i64>) -> i64 => bid(take, Quote(bid: price, ask: reduce(add_, d)))
+fn sibling_node_field(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => follow(field_offer(take, Quote(bid: price, ask: if on { a } else { b })))
+fn bad_field_direct(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => bid(take, Quote(bid: if on { a } else { b }, ask: price))
+fn bad_node_field(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 => follow(field_offer(take, Quote(bid: if on { a } else { b }, ask: price)))
+fn tuple_sibling(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {
+    let pair: tuple<i64, i64> = (price, if on { a } else { b })
+    return follow(saved(take, pair[0]))
+}
+fn list_sibling(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {
+    let xs: list<i64, 2> = [price, if on { a } else { b }]
+    return follow(saved(take, xs[0]))
+}
+fn map_bids(take: bool, xs: list<Quote, 2>) -> list<i64, 2> => map(fn(q: Quote) => follow(saved(take, q.bid)), xs)
+fn map_bids_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 2> =>
+    map_bids(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)])
+fn map_bids_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 2> =>
+    map_bids(take, [Quote(bid: price, ask: if on { a } else { b }), Quote(bid: price, ask: price)])
+fn map_pairs_bad_second(take: bool, on: bool, xs: list<i64, 2>, a: i64, b: i64) -> i64 {
+    let pairs: list<tuple<i64, i64>, 2> = map(fn(x: i64) => (x, if on { a } else { b }), xs)
+    return follow(saved(take, pairs[0][1]))
+}
+fn map_pairs_good_first(take: bool, on: bool, xs: list<i64, 2>, a: i64, b: i64) -> i64 {
+    let pairs: list<tuple<i64, i64>, 2> = map(fn(x: i64) => (x, if on { a } else { b }), xs)
+    return follow(saved(take, pairs[0][0]))
+}
+fn loop_bids(take: bool, xs: list<Quote, 2>) -> i64 {
+    var last = follow(saved(take, xs[0].bid))
+    for q in xs { last = follow(saved(take, q.bid)) }
+    return last
+}
+fn loop_bids_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    loop_bids(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)])
+fn nonliteral_bid(take: bool, xs: list<Quote, 2>, const i: i64) -> i64 => follow(saved(take, xs[i].bid))
+fn nonliteral_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_bid(take, [Quote(bid: price, ask: price), Quote(bid: if on { a } else { b }, ask: price)], 1)
+fn nonliteral_ask_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_bid(take, [Quote(bid: price, ask: if on { a } else { b }), Quote(bid: price, ask: price)], 0)
 ",
     );
-    let part = "a `ref` input that is given a part of an entry that a key selects";
-    assert_eq!(said, [9, 10, 12].map(|line| format!("{line}: {part}")));
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(
+        said,
+        [20, 21, 32, 37, 49, 52].map(|line| format!("{line}: {selected}"))
+    );
+}
+
+/// MAP-7, CTRL-13, CTRL-15, TYPE-5 (#6050): position-level tracking via `PathStep::Any` and
+/// `Carried::of_elements` works past 64 elements (here 65 `Quote`s, fitting the 1024-leaf
+/// limit) for `map`, `for`, and nonliteral indexing, and nested 64-position maps settle in a
+/// single child walk rather than `64^5`.
+#[test]
+fn wide_fixed_lists_preserve_position_level_and_settle_quickly() {
+    let clean = "Quote(bid: price, ask: price)";
+    let bad_bid = "Quote(bid: if on { a } else { b }, ask: price)";
+    let bad_ask = "Quote(bid: price, ask: if on { a } else { b })";
+    let rest = vec![clean; 63].join(", ");
+    let list_bad_bid = format!("[{clean}, {bad_bid}, {rest}]");
+    let list_bad_ask = format!("[{clean}, {bad_ask}, {rest}]");
+    let source = format!(
+        "module m
+struct Quote {{
+    bid: i64
+    ask: i64
+}}
+fn follow(x: i64) -> i64 {{ when {{ return x }} }}
+fn saved(take: bool, ref x: i64) -> ref i64 {{ when modified(take) {{ return x }} }}
+fn map_bids_65(take: bool, xs: list<Quote, 65>) -> list<i64, 65> => map(fn(q: Quote) => follow(saved(take, q.bid)), xs)
+fn map_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 65> =>
+    map_bids_65(take, {list_bad_bid})
+fn map_65_ask_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> list<i64, 65> =>
+    map_bids_65(take, {list_bad_ask})
+fn loop_bids_65(take: bool, xs: list<Quote, 65>) -> i64 {{
+    var last = follow(saved(take, xs[0].bid))
+    for q in xs {{ last = follow(saved(take, q.bid)) }}
+    return last
+}}
+fn loop_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    loop_bids_65(take, {list_bad_bid})
+fn nonliteral_65(take: bool, xs: list<Quote, 65>, const i: i64) -> i64 => follow(saved(take, xs[i].bid))
+fn nonliteral_65_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_65(take, {list_bad_bid}, 1)
+fn nonliteral_65_ask_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    nonliteral_65(take, {list_bad_ask}, 0)
+fn map_identity_first_ok(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {{
+    let ys: list<i64, 2> = map(fn(x: i64) => x, [price, if on {{ a }} else {{ b }}])
+    return follow(saved(take, ys[0]))
+}}
+fn map_identity_second_bad(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 {{
+    let ys: list<i64, 2> = map(fn(x: i64) => x, [price, if on {{ a }} else {{ b }}])
+    return follow(saved(take, ys[1]))
+}}
+fn nested_64(xs: list<i64, 64>) -> i64 =>
+    map(fn(x1: i64) =>
+        map(fn(x2: i64) =>
+            map(fn(x3: i64) =>
+                map(fn(x4: i64) =>
+                    map(fn(x5: i64) => x5, xs)[0],
+                xs)[0],
+            xs)[0],
+        xs)[0],
+    xs)[0]
+"
+    );
+    let (_, said) = module(&source);
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(
+        said,
+        [10, 19, 22, 31].map(|line| format!("{line}: {selected}"))
+    );
+}
+
+/// FN-16c, CTRL-13 (#6050): wrapping a struct past [`MAX_DEPTH`] (9 levels) and unwrapping it
+/// in a helper graph keeps flattened dependencies as whole-subtree checks (`PathStep::All`) so
+/// later projections cannot narrow them to a clean sibling field.
+#[test]
+fn depth_truncation_keeps_whole_subtree_check_across_graph_call() {
+    let (_, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct S1 { inner: Quote }
+struct S2 { inner: S1 }
+struct S3 { inner: S2 }
+struct S4 { inner: S3 }
+struct S5 { inner: S4 }
+struct S6 { inner: S5 }
+struct S7 { inner: S6 }
+struct S8 { inner: S7 }
+struct S9 { inner: S8 }
+fn follow(x: i64) -> i64 { when { return x } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn deep_ask(take: bool, q: Quote) -> i64 {
+    let s9 = S9(inner: S8(inner: S7(inner: S6(inner: S5(inner: S4(inner: S3(inner: S2(inner: S1(inner: q)))))))))
+    return follow(saved(take, s9.inner.inner.inner.inner.inner.inner.inner.inner.inner.ask))
+}
+fn caller_bad_ask(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    deep_ask(take, Quote(bid: price, ask: if on { a } else { b }))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [format!("22: {selected}")]);
+}
+
+/// TYPE-3, FN-16c, CTRL-13 (#6050): struct fields are keyed by name so multiple inheritance
+/// aligns the second parent's field (`Ask.ask`) with the subtype's field (`Quote.ask`) rather
+/// than colliding with `Quote`'s slot 0 (`bid`), both in graph helpers and in node designations.
+#[test]
+fn multiple_inheritance_keys_struct_fields_by_name() {
+    let (_, said) = module(
+        "module m
+abstract struct Bid { bid: i64 }
+abstract struct Ask { ask: i64 }
+struct Quote : Bid, Ask {}
+fn follow(x: i64) -> i64 { when { return x } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn ask_of(take: bool, q: Ask) -> i64 => follow(saved(take, q.ask))
+fn ask_offer(take: bool, q: Quote) -> ref i64 { when modified(take) { return q.ask } }
+fn bad_second_parent(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    ask_of(take, Quote(bid: price, ask: if on { a } else { b }))
+fn ok_first_parent_branched(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    ask_of(take, Quote(bid: if on { a } else { b }, ask: price))
+fn bad_node_second_parent(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    follow(ask_offer(take, Quote(bid: price, ask: if on { a } else { b })))
+fn ok_node_first_parent_branched(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    follow(ask_offer(take, Quote(bid: if on { a } else { b }, ask: price)))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [10, 14].map(|line| format!("{line}: {selected}")));
 }

@@ -272,29 +272,72 @@ fn has_cases(path: &Path) -> bool {
     path.starts_with("crates") || path.starts_with("runtime/rust")
 }
 
+/// The canonical source files compiled by programs in `pack`, including
+/// literal `include!` targets (#6064).
+fn included_files(source: &Path, pack: &Pack) -> BTreeSet<PathBuf> {
+    let mut files = BTreeSet::new();
+    for program in &pack.programs {
+        if !has_cases(&program.crate_dir) {
+            continue;
+        }
+        let root = match program.kind.as_str() {
+            "test" => Some(program.label.as_str()),
+            "lib" | "bin" => program.label.strip_prefix("unittests "),
+            _ => None,
+        };
+        if let Some(root) = root {
+            let root = source.join(&program.crate_dir).join(root);
+            files.extend(
+                super::selection::known_modules(source, &root)
+                    .files
+                    .into_keys(),
+            );
+        }
+    }
+    files
+}
+
+#[cfg(test)]
 fn changed_files(
     paths: &[u8],
     source: &Path,
+    patch: impl FnMut(&Path) -> Result<Vec<u8>>,
+) -> Result<ChangedFiles> {
+    changed_files_in(paths, source, &BTreeSet::new(), patch)
+}
+
+fn changed_files_in(
+    paths: &[u8],
+    source: &Path,
+    included: &BTreeSet<PathBuf>,
     mut patch: impl FnMut(&Path) -> Result<Vec<u8>>,
 ) -> Result<ChangedFiles> {
     let mut files = ChangedFiles::new();
     let paths = paths
         .split(|&byte| byte == 0)
-        .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| has_cases(path) && path.extension() == Some(OsStr::new("rs")));
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| Path::new(OsStr::from_bytes(entry)));
     for path in paths {
+        let rust = has_cases(path) && path.extension() == Some(OsStr::new("rs"));
+        if !rust && included.is_empty() {
+            continue;
+        }
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
             continue;
         };
+        if !rust && !included.contains(&file) {
+            continue;
+        }
         let changed = files.entry(file).or_default();
         // A symlink's patch describes the link text, not the target's lines.
         if source_path.is_symlink() {
             continue;
         }
         let hunks = hunks(&patch(path)?)?;
-        changed.edits_source |= crate_tests::in_src(path)
-            && crate_tests::edits_source(&fs::read_to_string(&source_path)?, &hunks);
+        let in_src = crate_tests::in_src(path) || (!rust && crate_tests::in_crate_src(path));
+        changed.edits_source |=
+            in_src && crate_tests::edits_source(&fs::read_to_string(&source_path)?, &hunks);
         changed.hunks.extend(hunks);
     }
     Ok(files)
@@ -875,7 +918,20 @@ pub(super) fn pack_cases(
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let mut files = changed_files(&diff.present, source, |path| patch(base, path))?;
+    let has_other_paths = diff
+        .present
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let path = Path::new(OsStr::from_bytes(entry));
+            !(has_cases(path) && path.extension() == Some(OsStr::new("rs")))
+        });
+    let included = if has_other_paths {
+        included_files(source, pack)
+    } else {
+        BTreeSet::new()
+    };
+    let mut files = changed_files_in(&diff.present, source, &included, |path| patch(base, path))?;
     add_readers(&mut files, embedded::readers(source, &diff.present)?);
     documents::pack(tree, source, &diff.present, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
@@ -1269,23 +1325,55 @@ fn record_stopped(
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
     let (codes, _) = batch_results(written, names, None);
-    if codes.contains(&Some(101)) {
-        let failed = |event: &Value| {
-            let mut results = names.iter().zip(&codes);
-            event["type"] == "test"
-                && event["event"] == "failed"
-                && results.any(|(name, code)| *code == Some(101) && event["name"] == *name)
-        };
+    let failed: BTreeSet<&str> = names
+        .iter()
+        .zip(&codes)
+        .filter_map(|(&name, code)| (*code == Some(101)).then_some(name))
+        .collect();
+    if !failed.is_empty() {
+        // Each confirmed failure happened once in the outer harness. Track nested
+        // `suite` events so a child harness failure with the same name neither
+        // duplicates nor replaces the outer failure (#6064).
+        let mut outer = BTreeMap::<&str, (usize, Vec<u8>)>::new();
+        let mut nested = BTreeMap::<&str, (usize, Vec<u8>)>::new();
+        let mut depth = 0usize;
+        let mut seen = 0usize;
         ended.log.rewind()?;
-        writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
             for (event, span) in events(&line) {
-                if failed(&event) {
-                    out.write_all(span)?;
-                    writeln!(out)?;
+                if event["type"] == "suite" {
+                    match event["event"].as_str() {
+                        Some("started") => depth += 1,
+                        Some("ok" | "failed") if depth > 1 => depth -= 1,
+                        _ => {}
+                    }
+                    continue;
+                }
+                if event["type"] == "test"
+                    && event["event"] == "failed"
+                    && let Some(name) = event["name"].as_str()
+                    && let Some(&key) = failed.get(name)
+                {
+                    let at = seen;
+                    seen += 1;
+                    if depth <= 1 {
+                        outer.entry(key).or_insert_with(|| (at, span.to_vec()));
+                    } else {
+                        nested.insert(key, (at, span.to_vec()));
+                    }
                 }
             }
+        }
+        let mut chosen: Vec<_> = failed
+            .iter()
+            .filter_map(|name| outer.remove(name).or_else(|| nested.remove(name)))
+            .collect();
+        chosen.sort_unstable_by_key(|(at, _)| *at);
+        writeln!(out, "{}", ended.header)?;
+        for (_, span) in chosen {
+            out.write_all(&span)?;
+            writeln!(out)?;
         }
         writeln!(
             out,
@@ -1766,6 +1854,58 @@ mod tests {
         Ok(())
     }
 
+    /// #6064: when outer `early` fails and a child harness also fails under
+    /// `early`, a stopped batch prints only the outer failure.
+    #[test]
+    fn a_stopped_crate_batch_prints_only_the_outer_failure_for_a_reused_name() -> HarnessResult<()>
+    {
+        let program = Program {
+            crate_dir: "crates/sample".into(),
+            kind: "lib".into(),
+            label: "unittests src/lib.rs".into(),
+            path: PathBuf::new(),
+        };
+        let suite_start = r#"{ "type": "suite", "event": "started", "test_count": 2 }"#;
+        let child_start = r#"{ "type": "suite", "event": "started", "test_count": 1 }"#;
+        let child_end = r#"{ "type": "suite", "event": "failed", "passed": 0, "failed": 1 }"#;
+        let started = r#"{ "type": "test", "event": "started", "name": "late" }"#;
+        let outer = r#"{ "type": "test", "event": "failed", "name": "early", "stdout": "why" }"#;
+        let inner = r#"{ "type": "test", "event": "failed", "name": "early", "stdout": "inner" }"#;
+        let logs = [
+            // Outer fails first, then `late`'s child harness fails with the same name.
+            format!("{outer}\n{started}\n{inner}\n"),
+            // Child suite finishes with a failure under `early` before outer `early` fails.
+            format!("{suite_start}\n{child_start}\n{inner}\n{child_end}\n{outer}\n{started}\n"),
+            // Child suite crashes with its suite open before outer `early` fails.
+            format!("{suite_start}\n{child_start}\n{inner}\n{outer}\n{started}\n"),
+        ];
+        for contents in logs {
+            let mut log = tempfile::tempfile()?;
+            write!(log, "{contents}")?;
+            let results = NamedTempFile::new()?;
+            fs::write(results.path(), "failed early\n")?;
+            let harness = Harness {
+                program: &program,
+                path: PathBuf::new(),
+                case: String::new(),
+                header: "Running the batch".into(),
+                log,
+                state: Ok(Ok(None)),
+            };
+            let mut record = tempfile::tempfile()?;
+            let ended = Cases { harness, results };
+            let result = record_cases(ended, &["early", "late"], Group::Crate(0), &mut record)?;
+            record.rewind()?;
+            let mut text = String::new();
+            record.read_to_string(&mut text)?;
+            assert_eq!(result.codes, [Some(101), None]);
+            assert!(text.contains(outer), "{contents}\n---\n{text}");
+            assert!(!text.contains("inner"), "{contents}\n---\n{text}");
+            assert_eq!(text.matches(outer).count(), 1, "{contents}\n---\n{text}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn edits_without_a_result_are_counted_and_named() -> Result<()> {
         let mut out = Vec::new();
@@ -2010,6 +2150,77 @@ mod tests {
             taken,
             [source.join("runtime/rust/src/a.rs").canonicalize()?]
         );
+        Ok(())
+    }
+
+    /// #6064: a changed non-`.rs` file pulled in by a literal `include!` is
+    /// collected for changed-test planning, while unincluded files are dropped.
+    #[test]
+    fn a_changed_literal_include_is_collected_for_changed_tests() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().canonicalize()?;
+        let dir = source.join("crates/sample");
+        fs::create_dir_all(dir.join("src/made"))?;
+        fs::create_dir_all(dir.join("tests/made"))?;
+        fs::write(dir.join("src/lib.rs"), "include!(\"made/code.inc\");\n")?;
+        fs::write(dir.join("src/made/code.inc"), "pub fn f() -> i64 { 1 }\n")?;
+        fs::write(
+            dir.join("tests/root.rs"),
+            "include!(\"made/checks.inc\");\n",
+        )?;
+        fs::write(
+            dir.join("tests/made/checks.inc"),
+            "#[test]\nfn edited() {}\n#[test]\nfn other() {}\n",
+        )?;
+        fs::write(dir.join("tests/made/notes.txt"), "not included\n")?;
+        let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
+            programs: vec![
+                Program {
+                    crate_dir: "crates/sample".into(),
+                    kind: "lib".into(),
+                    label: "unittests src/lib.rs".into(),
+                    path: "target/debug/tests/sample-lib-sample".into(),
+                },
+                Program {
+                    crate_dir: "crates/sample".into(),
+                    kind: "test".into(),
+                    label: "tests/root.rs".into(),
+                    path: "target/debug/tests/sample-test-root".into(),
+                },
+            ],
+        };
+        let included = included_files(&source, &pack);
+        let paths = b"crates/sample/tests/made/checks.inc\0\
+                      crates/sample/tests/made/notes.txt\0\
+                      crates/sample/src/made/code.inc\0";
+        let files = changed_files_in(paths, &source, &included, |path| {
+            Ok(if path.ends_with("checks.inc") {
+                b"@@ -2 +2 @@\n".to_vec()
+            } else {
+                b"@@ -1 +1 @@\n-pub fn f() -> i64 { 0 }\n+pub fn f() -> i64 { 1 }\n".to_vec()
+            })
+        })?;
+        let checks = dir.join("tests/made/checks.inc").canonicalize()?;
+        let code = dir.join("src/made/code.inc").canonicalize()?;
+        let taken: Vec<_> = files.keys().cloned().collect();
+        assert_eq!(taken, [code.clone(), checks.clone()]);
+        assert!(files[&code].edits_source);
+        assert!(!files[&checks].edits_source);
+        let edited = Case {
+            name: "edited".into(),
+            ignore: false,
+            source_path: PathBuf::from("crates/sample/tests/made/checks.inc"),
+            start_line: 2,
+        };
+        let other = Case {
+            name: "other".into(),
+            ignore: false,
+            source_path: PathBuf::from("crates/sample/tests/made/checks.inc"),
+            start_line: 4,
+        };
+        assert_eq!(edited.in_changed_file(&files, &source, &dir)?, Some(true));
+        assert_eq!(other.in_changed_file(&files, &source, &dir)?, Some(false));
         Ok(())
     }
 

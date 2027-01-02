@@ -7,7 +7,7 @@ use std::cell::Ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostic, Location};
+use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
 use crate::apart::Table;
@@ -387,10 +387,26 @@ pub struct Program {
     pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
-    /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
-    /// names where only a generic argument tells that a struct stands there:
-    /// the `C` of `W<T, C>`. An instance gives the type its fields.
-    pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
+    /// UNIT-13, GEN-13: the fields and materialization step cost of each struct
+    /// constant that a declaration names where only a generic argument tells
+    /// that a struct stands there: the `C` of `W<T, C>`. An instance gives the
+    /// type its fields within the per-argument materialization bound. `None`
+    /// before the members of each struct are known, and in a program with no
+    /// struct that can take such a constant.
+    pub struct_constants: Option<HashMap<(usize, usize), (crate::types::ConstantValue, usize)>>,
+    /// UNIT-13: the constants that are or hold a struct and whose fields the
+    /// analyser has read, by module and declaration, with each constant's
+    /// materialization step cost. No type that it gives a target holds one of
+    /// these by its name when the argument fits within the materialization
+    /// bound; any other name is kept because its fields are not all known or
+    /// expanding the whole argument would exceed the bound. Empty until the
+    /// bodies are typed, and in a program with no struct that can take such a
+    /// constant.
+    pub read_struct_constants: HashMap<(usize, usize), usize>,
+    /// UNIT-13: the value of each module constant that only its typed
+    /// expression tells, by module and declaration. It is known before any
+    /// type is read, so every reader has the one value.
+    pub constant_values: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -433,7 +449,7 @@ pub struct Program {
     /// FMT-3: append in reading order so a trial can discard its own suffix.
     pub(crate) unplanned_module_patterns: std::cell::RefCell<Vec<(PatternKey, PendingPattern)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
-    pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
+    pub(crate) pack_branch_reports: HashMap<Site, hgl_diagnostics::Diagnostics>,
     /// The instances of generic declarations, each made once by its key
     /// (`Program::make_instance`). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).
@@ -1259,6 +1275,8 @@ const _: fn(&Program, &Module) = |program, module| {
         body_tree: _,
         has_dependent_type_queries: _,
         struct_constants: _,
+        constant_values: _,
+        read_struct_constants: _,
         rejected_recursive_fields: _,
         argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.

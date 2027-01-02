@@ -340,6 +340,23 @@ impl<'a> Typer<'a> {
         ConstantValue::Unknown
     }
 
+    /// GEN-13a: the report where `node`, a value that the body's own generic
+    /// parameter gives, does not fit one of the types `fixed` of its `place`.
+    fn forwarded_value_mismatch(
+        &mut self,
+        node: &SourceUse,
+        fixed: &[Type],
+        place: &str,
+    ) -> Option<hgl_diagnostics::Diagnostic> {
+        fixed.iter().find_map(
+            |expected| match self.typed_value(node.view(), Some(expected)) {
+                Ok(actual) => self.conformance_fault(actual.ty()?, expected, node.at(), place),
+                Err(fault @ Fault::Mismatch(_)) => fault.report(node.at(), place, expected),
+                Err(_) => None,
+            },
+        )
+    }
+
     /// GEN-13a, EXPR-5: fit written generic values after their places settle.
     pub(in crate::values) fn generic_values(
         &mut self,
@@ -404,17 +421,7 @@ impl<'a> Typer<'a> {
                 }
             }
             if let Some(value) = symbolic {
-                let mismatch = fixed.iter().find_map(|expected| {
-                    match self.typed_value(node.view(), Some(expected)) {
-                        Ok(actual) => {
-                            self.conformance_fault(actual.ty()?, expected, node.at(), &place)
-                        }
-                        Err(fault @ Fault::Mismatch(_)) => {
-                            fault.report(node.at(), &place, expected)
-                        }
-                        Err(_) => None,
-                    }
-                });
+                let mismatch = self.forwarded_value_mismatch(node, &fixed, &place);
                 if let Some(report) = mismatch {
                     self.report_branch_admission(report);
                 }
@@ -456,39 +463,13 @@ impl<'a> Typer<'a> {
             }
             // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
-                let read = self.computed_constant(node, Some(&expected));
-                let known = matches!(&read, Ok(value)
-                if crate::constant::worked_out(value)
-                    && !crate::constant::unsettled_comparison(
-                        value,
-                        self.env.program,
-                        self.constants_at(node.view()),
-                    ));
-                let quiet = self.results.diagnostics.len() == reported;
-                let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
-                    self.resolve_deferred_constant(
-                        node.at(),
-                        Some(node.view()),
-                        Some(&expected),
-                        Some(&place),
-                    )
-                } else {
-                    // GEN-8, TYPE-8: braces that were a constant before their
-                    // place had a type can be none in it: those of a `set<T>`
-                    // hold boxes once the call gives `any` for `T`.
-                    if quiet
-                        && let (Some(Argument::Constant(untyped)), Ok(typed)) =
-                            (&found[*index], &read)
-                        && crate::constant::worked_out(&untyped.value)
-                        && crate::constant::braces_lost(&untyped.value, typed)
-                        && let Some(why) = self.not_constant(&read, node.view(), Some(&expected))
-                    {
-                        let name = format!("`{}`", generics[*index].name);
-                        self.results.diagnostics.emit(why.report(node.at(), &name));
-                    }
-                    read.unwrap_or(ConstantValue::Unknown)
-                };
-                found[*index] = Some(self.fitted_named_value(node, value, &expected));
+                found[*index] = Some(self.fit_generic_value_constant(
+                    node,
+                    (signature, *index, pattern),
+                    (&expected, &place),
+                    reported,
+                    found[*index].as_ref(),
+                ));
             }
         }
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
@@ -504,11 +485,55 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-5, GEN-8, TYPE-8: computes and fits a written generic value
+    /// argument once its expected type is whole.
+    fn fit_generic_value_constant(
+        &mut self,
+        node: &SourceUse,
+        (signature, index, pattern): (&Signature, usize, &Type),
+        (expected, place): (&Type, &str),
+        reported: usize,
+        prior: Option<&Argument>,
+    ) -> Argument {
+        let read = self.computed_constant(node, Some(expected));
+        let known = matches!(&read, Ok(value)
+        if crate::constant::worked_out(value)
+            && !crate::constant::unsettled_comparison(
+                value,
+                self.env.program,
+                self.constants_at(node.view()),
+            ));
+        let quiet = self.results.diagnostics.len() == reported;
+        let value = if !known && quiet && inferred_value_place(signature, index, pattern) {
+            self.resolve_deferred_constant(
+                node.at(),
+                Some(node.view()),
+                Some(expected),
+                Some(place),
+            )
+        } else {
+            // GEN-8, TYPE-8: braces that were a constant before their
+            // place had a type can be none in it: those of a `set<T>`
+            // hold boxes once the call gives `any` for `T`.
+            if quiet
+                && let (Some(Argument::Constant(untyped)), Ok(typed)) = (prior, &read)
+                && crate::constant::worked_out(&untyped.value)
+                && crate::constant::braces_lost(&untyped.value, typed)
+                && let Some(why) = self.not_constant(&read, node.view(), Some(expected))
+            {
+                let name = format!("`{}`", signature.generics[index].name);
+                self.results.diagnostics.emit(why.report(node.at(), &name));
+            }
+            read.unwrap_or(ConstantValue::Unknown)
+        };
+        self.fitted_named_value(node, value, expected)
+    }
+
     /// UNIT-13: the argument that `node`, written by the parameter's name,
     /// gives as `value` of the type `expected`: the one that the same constant
     /// written after the callee's name gives.
     fn fitted_named_value(
-        &self,
+        &mut self,
         node: &SourceUse,
         value: ConstantValue,
         expected: &Type,

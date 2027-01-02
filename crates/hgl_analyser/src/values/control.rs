@@ -14,7 +14,6 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::call_checks::fixed_expression;
 use super::constants::INTEGER;
 use super::constants::RangePasses;
 use super::expressions::{ExpressionFit, ListEntry};
@@ -30,7 +29,7 @@ use super::lifting::{
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_is_null, branch_is_tagged, branch_needs_context};
-use super::read_flow::LoopMark;
+use super::read_flow::{LoopMark, RangeDomain};
 use super::read_results::Reports;
 
 use super::operands::ungrouped;
@@ -444,8 +443,9 @@ impl<'a> Typer<'a> {
     /// CTRL-10: "In a value function the condition of an `if` or a
     /// `while` is a `bool`: a `bool?` there is read, and a null fails the
     /// read (ERR-12); a number, or any other type, rejects." CTRL-13: in
-    /// composition "A `bool?` there is read as ERR-12 says". ERR-15: "a
-    /// condition ... expect[s] the T": a `result<bool, error>` there is
+    /// composition an ordinary `bool?` there is read where the graph is
+    /// built, and a connection of one rejects. ERR-15: "a condition ...
+    /// expect[s] the T": an ordinary `result<bool, error>` there is
     /// its `bool`, a failure raised. For `result<bool?, error>`, the
     /// condition takes the `bool?` and then reads it.
     pub(super) fn condition(&mut self, node: &SourceUse) -> Expr {
@@ -455,7 +455,7 @@ impl<'a> Typer<'a> {
 
     /// Checks the condition's type and takes the reads required by CTRL-13.
     pub(super) fn fit_condition(&mut self, value: Expr) -> Expr {
-        if let Some(taken) = self.taken(&BOOL, &value.ty) {
+        if let Some(taken) = self.taken_of(&BOOL, &value) {
             return self.take(value, taken);
         }
         if !value.ty.is_untold() && value.ty != BOOL {
@@ -1352,14 +1352,12 @@ impl<'a> Typer<'a> {
         let [name] = names else {
             return None;
         };
-        if !self.modes.graph()
-            || !self.constant_range(domain, sequence)
-            || !self.bounds_answered_by_core(sequence)
-        {
+        if !self.modes.graph() || !self.constant_range(domain, sequence) {
             return None;
         }
         let at = Location::new(self.env.file, name.span);
-        let passes = self.range_passes(domain, at, body)?;
+        let passes = self.passes_over(domain, sequence)?;
+        let passes = self.range_passes(passes, at, body)?;
         // GEN-5, GEN-7: an operator can select another candidate in each pass,
         // at one place. An instance selects them as it reads the passes.
         if self.env.inputs.arguments.is_none() && !self.env.generic_locations().is_empty() {
@@ -1770,9 +1768,17 @@ impl<'a> Typer<'a> {
         if self.modes.graph() && self.constant_range(node, sequence) {
             self.flow.bind_range(names);
             if let [name] = names {
-                let known = self.bounds_answered_by_core(sequence);
-                self.flow
-                    .bind_range_domain(*name, known.then(|| node.clone()));
+                let passes = match self.passes_over(node, sequence) {
+                    Some(RangePasses::Known(values)) => Some(values),
+                    _ => None,
+                };
+                self.flow.bind_range_domain(
+                    *name,
+                    RangeDomain {
+                        domain: node.clone(),
+                        passes,
+                    },
+                );
             }
         }
         outer
@@ -1780,29 +1786,19 @@ impl<'a> Typer<'a> {
 
     /// True where `sequence`, read at `node`, is a range whose bounds are
     /// both compile-time constants (EXPR-16, GEN-8c): neither names a local
-    /// or a `const` parameter. The name of an enclosing pass over such a
-    /// range is itself a constant (CTRL-16).
+    /// or a `const` parameter, nor needs the offset that the run's provider
+    /// finds (LEX-12).
     fn constant_range(&self, node: &SourceUse, sequence: &Expr) -> bool {
         let ExprKind::Range { lower, upper } = &sequence.kind else {
             return false;
         };
-        let constant = |local| self.flow.unrolled_range_bindings().contains(&local);
-        // An instance can hold a `const` parameter's value in place of its
-        // name, so the names are those written.
-        let written = node.view();
-        crate::body::walk::references(written.body(), written.used)
-            .filter_map(|name| self.local_use(written.to(name)))
-            .all(constant)
-            && [(lower, Operand::Lower), (upper, Operand::Upper)]
-                .into_iter()
-                .all(|(bound, slot)| {
-                    fixed_expression(bound, &|read| {
-                        matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
-                        if constant(local))
-                    }) || self
-                        .range_bound(node, slot)
-                        .is_some_and(|value| crate::constant::worked_out(&value))
-                })
+        [(lower, Operand::Lower), (upper, Operand::Upper)]
+            .into_iter()
+            .all(|(bound, slot)| {
+                node.operand(slot)
+                    .is_some_and(|written| self.names_constants(written.view()))
+                    && self.bound_value(node, slot, bound).is_some()
+            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -2183,18 +2179,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Constant>,
         over: ValueCategory,
     ) -> Option<Constant> {
-        let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let read = |slot| self.range_bound(node, slot);
-            match (read(Operand::Lower), read(Operand::Upper)) {
-                (Some(lower), Some(upper))
-                    if self.bounds_answered_by_core(sequence)
-                        && crate::constant::worked_out(&lower)
-                        && crate::constant::worked_out(&upper) =>
-                {
-                    Some(ConstantValue::range_length(lower, upper))
-                }
-                _ => None,
-            }
+        let size = if let ExprKind::Range { lower, upper } = &sequence.kind {
+            let lower = self.bound_value(node, Operand::Lower, lower);
+            let upper = self.bound_value(node, Operand::Upper, upper);
+            (lower.zip(upper)).map(|(lower, upper)| ConstantValue::range_length(lower, upper))
         } else if let Some(size) = fixed_list_extent(&sequence.ty) {
             if crate::constant::worked_out(&size.value) {
                 return Some(Constant {

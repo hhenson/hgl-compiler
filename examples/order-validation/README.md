@@ -18,6 +18,9 @@ alongside the accepted orders.
 
 - A struct, `Order` ([TYPE-3][types]), carried whole as `atomic<Order>`
   ([TYPE-9][types]), and a module constant lookup table ([UNIT-13][units]).
+- A type that carries a desk's limit, or null, as a generic value. The
+  limit's name and its fields written out give one type
+  ([GEN-8][generics], [TYPE-14][types], [UNIT-13][units]).
 - A fixed-size list made by a loop over that constant
   ([EXPR-17][expressions], [TYPE-10][types]).
 - A value function returning `result<i64, error>` with `ok` and
@@ -154,7 +157,9 @@ assert describe(reply.request, reply.outcome) == "a2: refused: quantity must be 
 In a graph ([FN-2][functions]), each `Order` arrives whole as
 `atomic<Order>` ([TYPE-9][types]), and `checked(order)` is lifted onto that
 connection ([FN-6][functions]). The call itself does not choose what
-happens on a refusal; the place that receives it does ([ERR-15][errors]):
+happens on a refusal; the place that receives it does ([ERR-15][errors]).
+A connection gives its outcome whole or as a nullable. Only a node's
+handler reads the lots themselves:
 
 ```hgl
 /** Each outcome as data: a refusal is published as an `err` and fails nothing. */
@@ -170,7 +175,7 @@ export fn acknowledged(order: atomic<Order>) -> tuple<>? => ack_of(order)
 export fn was_acknowledged(ack: tuple<>?) -> bool => ack != null
 
 /** The lots of each accepted order; a refusal fails the node. */
-export fn accepted(order: atomic<Order>) -> i64 => checked(order)
+export fn accepted(order: atomic<Order>) -> i64 { when { return checked(order) } }
 ```
 
 - `outcomes` expects `result<i64, error>`, so every `ok` and `err` is
@@ -180,8 +185,9 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
 - `acknowledged` publishes `tuple<>?` ([TYPE-14][types]): `()` for an
   accepted order and `null` for one refused, with no payload beyond presence;
   `was_acknowledged` tests a `tuple<>?` connection against `null`.
-- `accepted` expects `i64`, so a refusal raises its error and fails the
-  node in that cycle ([ERR-5][errors]).
+- `accepted` is a node. Its handler calls `checked` on the order's value and
+  returns an `i64`, so a refusal raises its error and fails the node in that
+  cycle ([ERR-5][errors]).
 
 An order update can carry an order or hold null. A quantity revision writes
 through the nullable field in a local copy. An update with no order fails
@@ -332,6 +338,48 @@ test an_expect_line_fails_the_call {
     assert raises("order.limit") {
         eval sized(order: [Order(id: "a5", instrument: "MSFT", quantity: 100, limit: 0.0)])
     }
+}
+```
+
+An order that passed under a desk's limit can say so in its type. The limit
+is a generic value, null for a desk with none ([GEN-8][generics],
+[TYPE-14][types]). `RETAIL` names a limit, and `book_retail` writes the same
+limit out. Both are one type, so the order goes from one to the other
+([UNIT-13][units]). An order passed under another limit, or under null, is
+rejected there:
+
+```hgl
+/** The most lots and the highest price that a desk takes in one order. */
+struct DeskLimit {
+    lots: i64
+    price: f64
+}
+
+/** An order passed under a desk's limit, or under none. */
+struct Passed<const limit: DeskLimit?> { order: Order }
+
+const RETAIL: DeskLimit = DeskLimit(lots: 10, price: 500.0)
+
+/** Checks an order against `RETAIL` before stamping it with that limit. */
+const fn retail(order: Order) -> Passed<RETAIL>? {
+    let count: i64? = checked(order)
+    if count == null { return null }
+    if count > RETAIL.lots || order.limit > RETAIL.price { return null }
+    return Passed<RETAIL>(order: order)
+}
+
+/** Books only what passed the limit written here, which `RETAIL` names. */
+const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str => passed.order.id
+```
+
+```hgl
+test a_named_limit_is_its_value {
+    let order = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let too_big = Order(id: "a2", instrument: "AAPL", quantity: 1100, limit: 2.5)
+    let passed = retail(order)
+    assert passed != null && book_retail(passed) == "a1"
+    assert retail(too_big) == null
+    assert Passed<null>(order: order).order.id == "a1"
 }
 ```
 

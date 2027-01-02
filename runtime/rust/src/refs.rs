@@ -23,7 +23,7 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::beyond::{self, Beyond, Endpoint};
-use crate::composite::Seen;
+use crate::composite::{EntryParts, InPlace, Seen};
 use crate::flow::{Flow, Job};
 use crate::keep::Kept;
 use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
@@ -103,8 +103,11 @@ impl To<HeldKey> {
 impl To<i64> {
     /// Translate the input's candidate number to the forwarding node's
     /// list, where several inputs may share one candidate (FN-16).
-    fn forwarded(self, indices: &[u32]) -> Self {
-        let index = |at: u32| indices[at as usize];
+    fn forwarded(self, indices: &Translation) -> Self {
+        let index = |at: u32| match indices {
+            Translation::Shift(start) => *start + at,
+            Translation::Table(numbers) => numbers[at as usize],
+        };
         match self {
             // Whoever passes on what has expired names nothing.
             To::Nothing | To::Expired => To::Nothing,
@@ -293,16 +296,32 @@ impl<K: Key, T> KeyedIn<'_, K, T> {
     }
 }
 
+/// TIME-10, FN-16. How a forwarded candidate is numbered by its reader.
+pub enum Translation {
+    /// A consecutive block beginning at this number, zero for identity.
+    Shift(u32),
+    /// The reader's number for each candidate in input order.
+    Table(Box<[u32]>),
+}
+
 /// Where a [`Named`] is found.
 pub enum NamedLink<T> {
     /// The one candidate of an ordinary connection.
     Direct(u32),
+    /// A split entry of a `map`, which has a reference only while its dictionary has the
+    /// member's key (MAP-8, TIME-10).
+    Split {
+        /// The candidate number of the split port.
+        at: u32,
+        /// Where the entry lies, to ask whether the dictionary has the key.
+        link: Link<T>,
+    },
     /// The input designation and its candidates in this node's list.
     Forward {
         /// Where the designation lies.
         cell: Link<Name<T>>,
-        /// Indexed by the input designation's candidate number.
-        indices: Box<[u32]>,
+        /// Translate the input designation into this node's numbering.
+        indices: Translation,
     },
 }
 
@@ -311,6 +330,11 @@ impl<T: Stored> NamedLink<T> {
         let (to, modified, lost) = match self {
             // It was given when the graph started, and stays (TIME-10).
             Self::Direct(at) => (Some(To::At(*at)), lower.started() == now, false),
+            // MAP-8, TIME-10. Present only while the split dictionary has the key.
+            Self::Split { at, link } => {
+                let (present, modified, lost) = lower.split_presence(*link, now);
+                (present.then_some(To::At(*at)), modified, lost)
+            }
             Self::Forward { cell, indices } => {
                 let cell = lower.input(*cell, now);
                 let to = cell.value().map(|cell| cell.to.forwarded(indices));
@@ -438,7 +462,7 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
     }
 
     fn endpoint(&self, entry: EntryId) -> Beyond<T> {
-        Some(Box::new(beyond::Entry { dict: *self, entry }))
+        Some(Box::new(beyond::Entry::new(*self, entry)))
     }
 
     fn want(
@@ -460,6 +484,62 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
         };
         cx.want(want, dict, key);
         true
+    }
+}
+
+/// One leaf `nth` of each composite entry of a dictionary, as [`Entries`] for a resolver
+/// (FN-16, END-10). Each entry keeps its lifetime, and only edits of leaf `nth` publish.
+pub(crate) struct EntryPartDict<K, P> {
+    pub(crate) dict: Link<Dict<K, InPlace<P>>>,
+    pub(crate) nth: u32,
+}
+
+impl<K: Key, P: EntryParts, T: Stored> Entries<T> for EntryPartDict<K, P> {
+    fn holds(&self, lower: &Lower<'_>, now: Time, entry: EntryId) -> bool {
+        self.dict.holds(lower, now, entry)
+    }
+
+    fn find(
+        &self,
+        lower: &Lower<'_>,
+        now: Time,
+        key: &dyn Any,
+        had: Option<EntryId>,
+    ) -> Option<EntryId> {
+        self.dict.find(lower, now, key, had)
+    }
+
+    fn target<'c>(&self, lower: &Lower<'c>, now: Time, entry: EntryId) -> Option<&'c Stamped<T>> {
+        let place = dict_at(self.dict, lower, now)?.named(entry)?;
+        let parts = In::new(place, now).value()?;
+        let leaf: &Stamped<T> = parts
+            .0
+            .leaf(self.nth)?
+            .downcast_ref()
+            .expect("a leaf has the type of its wire");
+        Some(leaf)
+    }
+
+    fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool {
+        let told = Some(lower.publication(self.dict, report));
+        lower
+            .input(self.dict, now)
+            .leaf_ticked(told, entry, self.nth)
+    }
+
+    fn endpoint(&self, entry: EntryId) -> Beyond<T> {
+        Some(Box::new(beyond::EntryPart::new(self.dict, entry, self.nth)))
+    }
+
+    fn want(
+        &self,
+        lower: &Lower<'_>,
+        hears: Hears<'_>,
+        dict: u32,
+        want: &mut Want,
+        cx: &mut Cx<'_>,
+    ) -> bool {
+        self.dict.want(lower, hears, dict, want, cx)
     }
 }
 
@@ -660,6 +740,15 @@ impl<T: Selected> Resolver<T> {
         had: Option<To<i64>>,
     ) -> Selection<'c, T> {
         let found = asked.map(|asked| self.find(lower, now, asked, said, had));
+        // TIME-10. A name-only forwarder retains the chosen identity,
+        // independent of later choices by any earlier resolver.
+        if self.candidates.is_empty() {
+            return Selection {
+                found,
+                target: None,
+                moved: found != had,
+            };
+        }
         let target = found.and_then(|found| self.target(lower, now, found));
         // Aliases such as `pick(flag, x, x)` are quiet (TIME-10). A split port
         // and an entry can share a place but only the entry expires (END-10).

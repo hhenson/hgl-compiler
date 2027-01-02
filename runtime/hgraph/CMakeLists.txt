@@ -369,6 +369,7 @@ if(BUILD_TESTING)
         tests/generator_tests.cpp
         tests/host_entry.cpp
         tests/host_tests.cpp
+        tests/key_parts_tests.cpp
         tests/keyed_dictionary_replay_tests.cpp
         tests/keyed_entries_tests.cpp
         tests/keyed_evaluation_tests.cpp
@@ -409,6 +410,7 @@ if(BUILD_TESTING)
         tests/structs_nullable_tests.cpp
         tests/structs_window_tests.cpp
         tests/structs_tests.cpp
+        tests/set_difference_tests.cpp
         tests/sources_tests.cpp
         tests/store_tests.cpp
         tests/temporal_tests.cpp

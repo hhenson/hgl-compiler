@@ -35,9 +35,11 @@ hgraph: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
-- A split set is the dictionary of its members, a node's own (`map_members`). A member ticks as its child starts or as it enters, and not where it stays as the set comes to be another one (#4519). Tests: `demo.map_over_sets.hgl`, `keyed_tests.cpp`.
+- A split set is the dictionary of its members, a node's own (`map_members`). A member ticks as its child starts or as it enters, and not where the same member stays as the set comes to be another one (#4519). Tests: `demo.map_over_sets.hgl`, `keyed_tests.cpp`.
 - A set whose members are sets splits alike, each set the key of its child (TYPE-1, #4519).
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
+- After a switch a child reads the keys that the new set or dictionary holds, also in a set or a dictionary inside a member or an entry whose keys go by parts, with a value or without (the language's TYPE-25, SET-1, #3966). Test: `demo.selected_keys`.
+- Left: after a switch of a growing list, a child reads the first value of such a key at a position, not the one that the new list holds (#5040).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - A positional map binds each split list's element at the child's position and passes whole inputs unchanged.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
@@ -82,6 +84,7 @@ hgraph: partial
 - A written join runs once during wiring even with explicit keys or a single split (DBG-3, #4818).
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
+- Where the key goes by parts of a struct, or has or can have such a key in it, as a set of them, an abstract struct or an `any` does (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966). A split set does the same. Where the set comes to be another one that holds another value of the key, a child that lives keeps its key, and each child reads the member that the set holds now (MAP-2). Test: `demo.selected_keys`.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
@@ -152,8 +155,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps`, `map_forms` and `map_lists`.
-- Left: a `ref` parameter that is given such an entry, which is refused with its place (`hgl_rust::designations`, #5965).
+- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). A scalar split entry tracks presence for `ref` readers and followed ordinary inputs (`NamedLink::Split`, #6050). Tests: the goldens `maps`, `map_forms` and `map_lists`, `graph::refs::split_refs`, and `generated::references`.
+- Left: a composite split entry that a member can lack (goes through `OwnLeaf`), and a `ref` result that samples a missing-capable scalar split entry (would not expire on removal); each is refused with its place (`hgl_rust::designations`, #6050).
 
 ## MAP-9
 

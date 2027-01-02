@@ -159,18 +159,28 @@ fn in_a_delta(program: &Program, asked: (StructId, usize)) -> bool {
     }
 }
 
+/// How [`held_value_as`] handles a struct's own type arguments (TYPE-3, TYPE-9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StructArguments {
+    /// Replace each `atomic<V>` inside a struct's type arguments with `V`.
+    UnwrapAll,
+    /// Unwrap `atomic<V>` except in arguments that a field places inside a `delta`.
+    KeepDelta,
+    /// Keep a struct's type arguments as written, preserving its nominal identity.
+    KeepAll,
+}
+
 /// TYPE-9: `ty` as the ordinary value held: each `atomic<V>` in it is its V,
-/// in a collection and in a struct's type argument too. A key and a set's
-/// member are ordinary already (TYPE-12), and a `delta` is the type it is
-/// written as. With `deltas`, a struct keeps the argument that its fields have
-/// inside a `delta`. `window` gives what a window is taken as (TYPE-11).
-pub fn held_value(
+/// in a collection and, as `structs` says, in a struct's type argument too. A
+/// key and a set's member are ordinary already (TYPE-12), and a `delta` is the
+/// type it is written as. `window` gives what a window is taken as (TYPE-11).
+pub fn held_value_as(
     program: &Program,
     ty: &Type,
-    deltas: bool,
+    structs: StructArguments,
     window: &dyn Fn(&Type) -> Type,
 ) -> Type {
-    let value = |part: &Type| held_value(program, part, deltas, window);
+    let value = |part: &Type| held_value_as(program, part, structs, window);
     match ty {
         Type::Atomic(payload) => payload.as_ref().clone(),
         Type::RollingWindow { .. } => window(ty),
@@ -187,11 +197,12 @@ pub fn held_value(
             key: key.clone(),
             value: Box::new(value(of)),
         },
-        Type::Named { .. } => {
+        Type::Named { .. } if structs != StructArguments::KeepAll => {
             let mut ty = ty.clone();
             let Some((id, read)) = declared_struct(program, &ty) else {
                 return ty;
             };
+            let deltas = structs == StructArguments::KeepDelta;
             if let Type::Named {
                 arguments, widths, ..
             } = &mut ty
@@ -214,6 +225,22 @@ pub fn held_value(
         }
         other => other.clone(),
     }
+}
+
+/// [`held_value_as`] with [`StructArguments::KeepDelta`] where `deltas`, and
+/// [`StructArguments::UnwrapAll`] otherwise.
+pub fn held_value(
+    program: &Program,
+    ty: &Type,
+    deltas: bool,
+    window: &dyn Fn(&Type) -> Type,
+) -> Type {
+    let structs = if deltas {
+        StructArguments::KeepDelta
+    } else {
+        StructArguments::UnwrapAll
+    };
+    held_value_as(program, ty, structs, window)
 }
 
 // ---- Queries ----
@@ -1753,12 +1780,45 @@ mod tests {
             (delta(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(atomic(three())), Some("list<i64,3>")),
             (delta(window(ConstantValue::Int(3))), Some("i64")),
+            (atomic(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(window(ConstantValue::Unknown)), Some("i64")),
             (atomic(list(ConstantValue::Unknown)), None),
             (delta(list(ConstantValue::Unknown)), None),
             (delta(atomic(window(ConstantValue::Unknown))), None),
         ] {
             assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
+        }
+    }
+
+    /// TYPE-9, TYPE-16, TYPE-18 (#6032): raw `atomic(delta(...))` and
+    /// `Type::atomic(Type::delta(...))` share one identity and one spelling,
+    /// whether the inner delta reduces to a scalar, a composite or a delta.
+    #[test]
+    fn raw_and_constructed_window_deltas_agree() {
+        let three = || list(ConstantValue::Int(3));
+        let window = |value| Type::RollingWindow {
+            value: Box::new(value),
+            maximum: constant(ConstantValue::Int(3)),
+            minimum: None,
+        };
+        let nullable = |inner| Type::Nullable(Box::new(inner));
+        for (inner, expected_id) in [
+            (window(int()), "i64"),
+            (window(three()), "atomic<list<i64,3>>"),
+            (window(nullable(int())), "delta<i64?>"),
+            (window(nullable(three())), "delta<atomic<list<i64,3>?>>"),
+            (atomic(int()), "i64"),
+            (atomic(three()), "atomic<list<i64,3>>"),
+        ] {
+            let raw = atomic(delta(inner.clone()));
+            let formed = Type::atomic(Type::delta(inner));
+            assert_eq!(raw.identity(), formed.identity(), "{raw:?} vs {formed:?}");
+            assert_eq!(
+                raw.canonical_spelling(),
+                formed.canonical_spelling(),
+                "{raw:?} vs {formed:?}"
+            );
+            assert_eq!(raw.identity().as_deref(), Some(expected_id), "{raw:?}");
         }
     }
 

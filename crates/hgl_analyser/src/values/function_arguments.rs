@@ -3,7 +3,8 @@
 //! chooses between those and an anonymous function.
 
 use super::callback_evidence::{
-    CallbackInputs, MemberReading, ReadingFailure, ReflectedResultEvidence, select_readings,
+    CallbackInputs, InputKey, MemberReading, ReadingFailure, ReflectedResultEvidence,
+    select_readings,
 };
 use super::fit::{
     callback_refused, function_type, lifted_template, matches_template, misfit,
@@ -63,6 +64,45 @@ fn apply_callback_inputs(public: &Signature, request: &FunctionType, given: &mut
 }
 
 impl<'a> Typer<'a> {
+    /// Judges the `requires` of `target`, a function given at `node` that fits
+    /// its `template`, where its generic arguments are settled. Returns whether
+    /// they were. `actual` is its own function type.
+    fn callback_requires_tested(
+        &mut self,
+        node: &SourceUse,
+        target: (usize, usize),
+        (template, actual): (&FunctionType, &FunctionType),
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        defaulted: &[usize],
+    ) -> bool {
+        let at = node.at();
+        if !node
+            .configuration()
+            .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
+        {
+            self.omitted_timeout(at, target, generics);
+        }
+        // GEN-3, FN-17: the callback's bindings settle once its own
+        // inputs and result do, though the template's result is
+        // still open, as `R` in `const fn(...{Ps}) -> R`.
+        if type_packs.is_empty() {
+            if template.types().all(whole) || actual.types().all(whole) {
+                self.with_defaulted(target, defaulted, |typer| {
+                    typer.given_on_requires_met(at, target, (generics, &[]), &[]);
+                });
+                return true;
+            }
+        } else if actual.types().all(whole)
+            && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
+        {
+            self.with_defaulted(target, defaulted, |typer| {
+                typer.given_on_requires_met(at, target, (generics, type_packs), &[]);
+            });
+            return true;
+        }
+        false
+    }
+
     pub(super) fn declared_target(
         &mut self,
         node: &SourceUse,
@@ -150,11 +190,12 @@ impl<'a> Typer<'a> {
         // member type another argument supplies to the same generic.
         if let Some(given) = given.filter(|read| read.projected)
             && let Some(argument) = given.given.iter().find(|argument| {
-                argument.key.input_parameter(signature).is_some_and(|slot| {
-                    known.as_ref().is_some_and(|shape| {
-                        mentions(&signature.parameters[slot].ty, &shape.unresolved)
-                    }) && !self.admits(&taken.parameters[slot].ty, argument.ty())
-                })
+                argument.type_evidence
+                    && argument.key.input_parameter(signature).is_some_and(|slot| {
+                        known.as_ref().is_some_and(|shape| {
+                            mentions(&signature.parameters[slot].ty, &shape.unresolved)
+                        }) && !self.admits(&taken.parameters[slot].ty, argument.ty())
+                    })
             })
         {
             self.results.diagnostics.emit(error(
@@ -170,36 +211,14 @@ impl<'a> Typer<'a> {
         let actual = function_type(&taken, value);
         let matched = self.fits_template(template, &actual);
         let reported = self.results.diagnostics.len();
-        // Whether the callback's `requires` was tested here.
-        let mut tested = false;
-        if matched {
-            let target = (module, declaration);
-            let at = node.at();
-            if !node
-                .configuration()
-                .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
-            {
-                self.omitted_timeout(at, target, &generics);
-            }
-            // GEN-3, FN-17: the callback's bindings settle once its own
-            // inputs and result do, though the template's result is
-            // still open, as `R` in `const fn(...{Ps}) -> R`.
-            if type_packs.is_empty() {
-                if template.types().all(whole) || actual.types().all(whole) {
-                    self.with_defaulted(target, &defaulted, |typer| {
-                        typer.given_on_requires_met(at, target, (&generics, &[]), &[]);
-                    });
-                    tested = true;
-                }
-            } else if actual.types().all(whole)
-                && type_packs.iter().flat_map(|pack| &pack.types).all(whole)
-            {
-                self.with_defaulted(target, &defaulted, |typer| {
-                    typer.given_on_requires_met(at, target, (&generics, &type_packs), &[]);
-                });
-                tested = true;
-            }
-        }
+        let tested = matched
+            && self.callback_requires_tested(
+                node,
+                target,
+                (template, &actual),
+                (&generics, &type_packs),
+                &defaulted,
+            );
         let requirements = if type_packs.is_empty() {
             self.answers(module, declaration, &generics)
         } else if tested && self.results.diagnostics.len() == reported {
@@ -260,7 +279,7 @@ impl<'a> Typer<'a> {
                 .project(ty, &map)
                 .inspect_err(|fault| self.pack_member_fault(at, fault))
                 .ok()?;
-            *ty = self.env.program.normalize_keys(projected);
+            *ty = self.normalize_keys_reporting(projected);
         }
         Some(taken)
     }
@@ -597,6 +616,7 @@ impl<'a> Typer<'a> {
             mut given,
             result: reflected_result,
             require_receiver_proof,
+            has_unresolved_waiting,
             ..
         } = if reflected {
             reflected_arguments(
@@ -617,11 +637,12 @@ impl<'a> Typer<'a> {
         } else {
             ReflectedArguments::default()
         };
-        // FN-17: the types that select a candidate are those the call's
-        // other arguments give the pack's parameters; where they give
-        // none and the function still declares parameters, nothing
-        // selects. A function that declares none leaves the pack empty:
-        // it has no parameter types to give, and the receiver's
+        // FN-17, GEN-34.5: the types that select a candidate are those the
+        // call's other arguments give the pack's parameters; where they give
+        // none and the function still declares parameters, or an argument
+        // waited on another unresolved type while its own parameter remained
+        // open, nothing selects. A function that declares none leaves the pack
+        // empty: it has no parameter types to give, and the receiver's
         // requirement on the result selects the candidate alone
         // (GEN-3, GEN-5), ambiguity among satisfying results included.
         if let Some(pack) = &template.named_pack
@@ -629,19 +650,29 @@ impl<'a> Typer<'a> {
                 .parameters
                 .iter()
                 .any(|parameter| !parameter.configuration)
-            && !given
-                .iter()
-                .any(|argument| whole(argument.inference_type()))
+            && (has_unresolved_waiting
+                || !given
+                    .iter()
+                    .any(|argument| whole(argument.inference_type())))
         {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::GENERIC_UNRESOLVED,
-                at,
+            let reason = if has_unresolved_waiting {
+                format!(
+                    "the call leaves `{}` unresolved: an argument waits for another unresolved type before selecting a candidate of `{}`",
+                    pack.name,
+                    name.text.as_ref()
+                )
+            } else {
                 format!(
                     "the call leaves `{}` unresolved: no parameter type selects a candidate of `{}`",
                     pack.name,
                     name.text.as_ref()
-                ),
+                )
+            };
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                at,
+                reason,
                 "FN-17",
             ));
             return None;
@@ -1979,6 +2010,19 @@ impl<'t> ReferenceShape<'t> {
         }
     }
 
+    /// A type of `signature` that `found` resolves completely: none of
+    /// `signature`'s own generics stays open in it (GEN-34.5).
+    fn known(&self, signature: &Signature, ty: &Type) -> Option<Type> {
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(&self.found)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let resolved = substitute_within(ty, &map);
+        (!mentions(&resolved, &self.unresolved) && whole(&resolved)).then_some(resolved)
+    }
+
     /// Trial substitution preserves whatever is already known. A tuple
     /// pack can take the sequence this type gives it, as in the final
     /// reference inference. Keep this trial separate from that inference.
@@ -2059,6 +2103,9 @@ struct ReflectedArguments {
     // Different results can share these operands. Final selection must use
     // the same requirement check that admitted the reading (GEN-7, FN-17).
     require_receiver_proof: bool,
+    /// True where an argument waited on GEN-34.5 and its parameter in `public`
+    /// remained unresolved by the callback's template and non-waiting inputs.
+    has_unresolved_waiting: bool,
 }
 
 fn reflected_arguments<'a>(
@@ -2116,48 +2163,96 @@ fn reflected_arguments<'a>(
     let result_shapes: Vec<_> = inputs
         .known_result_shapes(template, node.bare_function() || written_shape.is_some())
         .collect();
+    let details: Vec<_> = supplied
+        .iter()
+        .zip(&parameters)
+        .map(|((key, value), parameter)| {
+            let slot = key.public_parameter(public);
+            let input_key = InputKey {
+                name: key
+                    .name()
+                    .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str())),
+                position: match key {
+                    Key::Position(position) => position.checked_sub(fixed),
+                    _ => None,
+                },
+            };
+            let fixed_type = slot.and_then(|slot| {
+                let before = public.parameters[..slot]
+                    .iter()
+                    .filter(|parameter| !parameter.configuration)
+                    .count();
+                template
+                    .ordinary_parameters()
+                    .nth(before)
+                    .map(FunctionParameter::ty)
+                    .filter(|ty| whole(ty))
+            });
+            // FN-17: an operator already declares a whole input
+            // when its public parameter has the actual argument type.
+            let fixed_type = fixed_type.or_else(|| {
+                let ty = &public.parameters[slot?].ty;
+                (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
+            });
+            let known_type = fixed_type.cloned().or_else(|| {
+                shape
+                    .zip(*parameter)
+                    .and_then(|(shape, parameter)| shape.known(public, parameter))
+            });
+            (input_key, fixed_type, known_type)
+        })
+        .collect();
+    let declared_result = shape
+        .zip(public.result.as_ref())
+        .and_then(|(shape, result)| shape.known(public, result));
+    let resolved = if let Some(evidence) = evidence {
+        let program = typer.env.program;
+        let reached: Vec<_> = details
+            .iter()
+            .zip(&supplied)
+            .map(|((input_key, _, known_type), (_, value))| {
+                Some((*input_key, known_type.as_ref(), &value.ty))
+            })
+            .collect();
+        evidence
+            .supplied_generics(
+                program,
+                declared_result.as_ref(),
+                &reached,
+                true,
+                &mut || typer.may_reread(),
+            )
+            .map_err(|_| ())?
+    } else {
+        Vec::new()
+    };
     let mut choices = Vec::with_capacity(supplied.len());
-    for ((key, value), parameter) in supplied.iter().zip(&parameters) {
+    for (((_, value), parameter), (input_key, fixed_type, known_type)) in
+        supplied.iter().zip(&parameters).zip(&details)
+    {
         let unchanged = || vec![MemberReading::unchanged(&value.ty)];
         let Some(evidence) = evidence else {
             choices.push(unchanged());
             continue;
         };
-        let slot = key.public_parameter(public);
-        let name = key
-            .name()
-            .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
-        let position = match key {
-            Key::Position(position) => position.checked_sub(fixed),
-            _ => None,
-        };
-        let fixed_type = slot.and_then(|slot| {
-            let before = public.parameters[..slot]
-                .iter()
-                .filter(|parameter| !parameter.configuration)
-                .count();
-            template
-                .ordinary_parameters()
-                .nth(before)
-                .map(FunctionParameter::ty)
-                .filter(|ty| whole(ty))
-        });
-        // FN-17: an operator already declares a whole input
-        // when its public parameter has the actual argument type.
-        let fixed_type = fixed_type.or_else(|| {
-            let ty = &public.parameters[slot?].ty;
-            (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
-        });
         if declared_shape.is_some() && parameter.is_none() {
             choices.push(unchanged());
             continue;
         }
         // A fixed callback input still determines shared generics
         // of the enclosing call, such as a keyed map's K (GEN-3).
+        // GEN-34.5: an alternative that still names more than one unresolved
+        // type waits until something else resolves one of them.
         let mut readings = evidence
-            .readings(name, position, &value.ty, &mut || typer.may_reread())
+            .bare_readings(
+                *input_key,
+                known_type.as_ref(),
+                &value.ty,
+                &resolved,
+                &mut || typer.may_reread(),
+            )
             .map_err(|_| ())?;
-        if let Some(fixed) = fixed_type {
+        if let Some(fixed) = *fixed_type {
             readings.retain(|reading| {
                 reading
                     .evidence_type()
@@ -2251,16 +2346,11 @@ fn reflected_arguments<'a>(
             if !step.whole_call {
                 return true;
             }
-            let (mut given, _) = reflected_operands(
-                public,
-                template,
-                node,
-                at,
-                &supplied,
-                trial
-                    .iter()
-                    .map(|reading| reading.and_then(|reading| reading.ty.as_ref())),
-            );
+            let (mut given, _, has_unresolved_waiting) =
+                reflected_operands((public, shape, template), (node, at), &supplied, trial);
+            if has_unresolved_waiting {
+                return false;
+            }
             let mark = typer.mark();
             if let Some((name, bindings)) = written {
                 let require_proof =
@@ -2394,36 +2484,38 @@ fn reflected_arguments<'a>(
         // Keep the written order, including gaps where a reading binds nothing.
         inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
     }
-    let (given, projected) = reflected_operands(
-        public,
-        template,
-        node,
-        at,
-        &supplied,
-        readings.iter().map(|reading| reading.ty.as_ref()),
-    );
+    let chosen: Vec<_> = readings.iter().copied().map(Some).collect();
+    let (given, projected, has_unresolved_waiting) =
+        reflected_operands((public, shape, template), (node, at), &supplied, &chosen);
     Ok(ReflectedArguments {
         given,
         projected,
         result,
         require_receiver_proof,
+        has_unresolved_waiting,
     })
 }
 
 /// Turn a chosen reading into the synthetic arguments used to check its callback.
-fn reflected_operands<'t>(
-    public: &Signature,
-    template: &FunctionType,
-    node: &SourceUse,
-    at: Location,
+/// Also returns whether any argument waited on GEN-34.5 while its parameter in
+/// `public` remained unresolved by `shape` and the non-waiting arguments.
+fn reflected_operands(
+    (public, shape, template): (&Signature, Option<&ReferenceShape<'_>>, &FunctionType),
+    (node, at): (&SourceUse, Location),
     supplied: &[(Key, &Expr)],
-    readings: impl IntoIterator<Item = Option<&'t Type>>,
-) -> (Vec<Given>, bool) {
+    readings: &[Option<&MemberReading<'_>>],
+) -> (Vec<Given>, bool, bool) {
     let mut projected = false;
+    let mut waited_indices = Vec::new();
     let mut given: Vec<_> = supplied
         .iter()
         .zip(readings)
-        .map(|((key, value), ty)| {
+        .enumerate()
+        .map(|(index, ((key, value), reading))| {
+            let ty = reading.and_then(|reading| reading.ty.as_ref());
+            if reading.is_some_and(|reading| reading.waited()) {
+                waited_indices.push(index);
+            }
             let type_evidence = ty.is_some();
             let ty = ty.unwrap_or(&value.ty);
             projected |= !type_evidence || *ty != value.ty;
@@ -2445,7 +2537,54 @@ fn reflected_operands<'t>(
             given.push(callback_operand(index, node, at, input.ty().clone()));
         }
     }
-    (given, projected)
+    let mut has_unresolved_waiting = false;
+    if !waited_indices.is_empty() {
+        // GEN-34.5: a waiting argument supplies no type of its own. Only if
+        // the callback's signature and the non-waiting arguments already settle
+        // its parameter type can that settled type stand for it; otherwise the
+        // parameter stays unresolved and must not fall back to the raw argument.
+        let mut found = shape.map_or_else(
+            || vec![None; public.generics.len()],
+            |shape| shape.found.clone(),
+        );
+        let mut equations: Vec<(&Type, &Type)> = shape
+            .map(|shape| shape.equations.clone())
+            .unwrap_or_default();
+        for argument in &given {
+            if argument.type_evidence
+                && let Some(slot) = argument.key.input_parameter(public)
+            {
+                equations.push((&public.parameters[slot].ty, argument.ty()));
+            }
+        }
+        infer_equations(&equations, &public.generics, &mut found);
+        let unresolved: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&found)
+            .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
+            .collect();
+        let map: Vec<_> = public
+            .generics
+            .iter()
+            .zip(&found)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        for index in waited_indices {
+            let resolved = given[index]
+                .key
+                .input_parameter(public)
+                .map(|slot| substitute_within(&public.parameters[slot].ty, &map))
+                .filter(|ty| !mentions(ty, &unresolved) && whole(ty));
+            if let Some(ty) = resolved {
+                given[index].value.ty = ty;
+                given[index].type_evidence = true;
+            } else {
+                has_unresolved_waiting = true;
+            }
+        }
+    }
+    (given, projected, has_unresolved_waiting)
 }
 
 fn callback_operand(position: usize, node: &SourceUse, at: Location, ty: Type) -> Given {

@@ -40,8 +40,12 @@ pub(crate) struct Outer {
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
     pub(super) leads: Leads,
+    /// `Graph::by_reference` of that wiring, for as long.
+    by_reference: Vec<u32>,
     /// Where that wiring is itself inside another, its ports for designations.
     pub(super) names: Names,
+    /// Where that wiring is inside a `map`, its ports that stand for split entries.
+    pub(super) splits: HashSet<u32>,
     /// The ports. Those of the splits come first.
     pub(crate) ports: Vec<Port>,
     /// The node that holds the member's key, if a node asked for it.
@@ -345,7 +349,7 @@ impl Map {
             *at
         });
         let mut leaves = Vec::new();
-        V::parts(result, &mut |offset, _| leaves.push(offset));
+        V::parts(result, None, &mut |offset, _| leaves.push(offset));
         let template = Template {
             desc,
             join,
@@ -374,8 +378,11 @@ pub struct Ports<'w> {
 
 impl Ports<'_> {
     fn split<K: Key, V: Stored>(&mut self, dict: Wire<Dict<K, V>>) -> Wire<V> {
-        self.inner
-            .port(dict.node, Through::Split, lead_split::<K, V>)
+        let port = self
+            .inner
+            .port(dict.node, Through::Split, lead_split::<K, V>);
+        self.inner.graph.refs.splits.insert(port.node.index);
+        port
     }
 }
 
@@ -492,12 +499,7 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let taken: Vec<_> = member.taken().collect();
-        let (mut edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
-        // TIME-2.3, FN-3: the host depends on an argument that no node of a member
-        // reads too. These come last, as the record reads only what is before them.
-        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
-        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        let (edges, uses) = member.argument_edges(split, None, |port| self.is_by_key(port));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -528,7 +530,9 @@ impl Wiring {
                 keys,
                 around: self.layout.id(),
                 leads: std::mem::take(&mut self.graph.refs.leads),
+                by_reference: std::mem::take(&mut self.graph.by_reference),
                 names: std::mem::take(&mut self.graph.refs.names),
+                splits: std::mem::take(&mut self.graph.refs.splits),
                 ports: Vec::new(),
                 key: None,
             }),
@@ -542,7 +546,9 @@ impl Wiring {
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.graph.by_reference = std::mem::take(&mut outer.by_reference);
         self.graph.refs.names = std::mem::take(&mut outer.names);
+        self.graph.refs.splits = std::mem::take(&mut outer.splits);
         self.globals = std::mem::take(&mut child.globals);
         if let Some(fault) = &child.fault
             && child.late == 0
@@ -596,6 +602,13 @@ impl Wiring {
         })
     }
 
+    /// ERR-8.5. Where those of these `ports` lead that give no reference on.
+    pub(super) fn plain_ports(&self, ports: &[(Source, Tell, Option<Tell>)]) -> Box<[Source]> {
+        let ports = self.ports().iter().zip(ports);
+        let plain = ports.filter(|(port, _)| !self.graph.is_reference(port.node));
+        plain.map(|(_, (source, ..))| *source).collect()
+    }
+
     pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
         self.whole_ports(around, |led, _| led.seen)
     }
@@ -607,8 +620,11 @@ impl Wiring {
         &mut self,
         items: Wire<Dict<K, V>>,
     ) -> (Wire<V>, Wire<V>) {
-        let mut ports = Ports { inner: self };
-        (ports.split(items), ports.split(items))
+        // RED-2. Both sides of a step are always present; they are not `map` splits.
+        (
+            self.port(items.node, Through::Split, lead_split::<K, V>),
+            self.port(items.node, Through::Split, lead_split::<K, V>),
+        )
     }
 
     /// For the host of these steps: what is new at each port as a step sees it, and
@@ -697,9 +713,10 @@ impl Wiring {
         self.port(dict.node, Through::ByKey, lead_by_key::<Dict<K, T>>)
     }
 
-    /// TIME-10, FN-16. Where `wire` is what a reference around leads to, gives `port`,
-    /// which has its value here, a port for the designation beside it. That one is no
-    /// argument of the graph, and goes where no `ref` parameter reads it.
+    /// TIME-10, FN-16, MAP-8. Where `wire` is what a reference around leads to, or a
+    /// split entry of an enclosing `map`, gives `port`, which has its value here, a port
+    /// for the designation beside it. That one is no argument of the graph, and goes
+    /// where no `ref` parameter reads it.
     fn keep_name<T: Stored>(&mut self, wire: Wire<T>, port: Wire<T>) {
         if self.graph.refs.names.contains_key(&port.node.index) {
             return;
@@ -707,13 +724,24 @@ impl Wiring {
         let outer = self.outer.as_ref().expect(NO_OUTER);
         let around = wire.node.of(outer.around);
         let index = outer.names.get(&around).copied().unwrap_or(around);
-        if !outer.leads.contains_key(&index) {
-            return;
+        if outer.leads.contains_key(&index) {
+            let named = Wire::<T>::of_node(NodeId { index, ..wire.node });
+            let name = self.import_name(named, false);
+            let names = &mut self.graph.refs.names;
+            names.insert(port.node.index, name.node.index);
+        } else if outer.splits.contains(&index) {
+            let named = NodeId { index, ..wire.node };
+            let name = self.import::<T>(named, Through::Name, lead_whole::<T>, false);
+            self.graph.refs.splits.insert(name.node.index);
+            self.graph
+                .refs
+                .names
+                .insert(port.node.index, name.node.index);
+            self.graph
+                .refs
+                .split_values
+                .insert(name.node.index, port.node.index);
         }
-        let named = Wire::<T>::of_node(NodeId { index, ..wire.node });
-        let name = self.import_name(named, false);
-        let names = &mut self.graph.refs.names;
-        names.insert(port.node.index, name.node.index);
     }
 
     /// A dictionary reached through a reference is an implicit input.
@@ -833,6 +861,10 @@ impl Wiring {
         ports.push(None);
         let wire = self.add(kind, of_kind, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
+            // An entry that a `map` splits is an ordinary argument of the member.
+            if how != Through::Split && outer.by_reference.binary_search(&around).is_ok() {
+                self.graph.mark_reference(wire.node.index);
+            }
             outer.ports.push(Port {
                 node: wire.node.index,
                 around,
@@ -887,6 +919,29 @@ impl Wiring {
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
         self.child_edges(split, None, by_key)
+    }
+
+    /// FN-3 item 5, TIME-2 item 3. Evaluate all supplied arguments outside
+    /// a live map or capture. Only the leading edges bind child ports.
+    pub(super) fn argument_edges(
+        &mut self,
+        split: usize,
+        capture: Option<bool>,
+        by_key: impl Fn(u32) -> bool,
+    ) -> (Vec<Edge>, Uses) {
+        let taken: Vec<_> = self.taken().collect();
+        let (mut edges, uses) = self.child_edges(split, capture, by_key);
+        Self::keep_arguments(&mut edges, taken);
+        (edges, uses)
+    }
+
+    /// Append missing dependencies without waking the host for them.
+    pub(super) fn keep_arguments(edges: &mut Vec<Edge>, taken: Vec<Edge>) {
+        if taken.is_empty() {
+            return;
+        }
+        let mut seen: HashSet<_> = edges.iter().map(|e| e.node()).collect();
+        edges.extend(taken.into_iter().filter(|edge| seen.insert(edge.node())));
     }
 
     /// ERR-8. A restartable capture reads every supplied argument

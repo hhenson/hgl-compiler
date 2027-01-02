@@ -88,7 +88,8 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// The arguments whose result a candidate as `taken` takes (ERR-15).
+    /// The arguments whose result a candidate as `taken` takes (ERR-15). One
+    /// made a success is given whole (GEN-5f, condition 4).
     pub(super) fn result_reads(
         &self,
         tried: &BoundCandidate<'_, 'a>,
@@ -104,7 +105,8 @@ impl<'a> Typer<'a> {
                     && given.explicit.is_none()
                     && (given.reads_child()
                         || matches!(given.ty(), Type::Result { .. })
-                            && self.taken(ty, given.ty()).is_some()))
+                            && (self.taken_given(ty, given))
+                                .is_some_and(|form| form != Taken::Success)))
                 .then_some(position)
             })
             .collect()
@@ -133,22 +135,30 @@ impl<'a> Typer<'a> {
             return Ok(false);
         }
         let value_candidate = candidate.kind.role() == Some(Role::Value);
+        let temporal = candidate.kind.role() == Some(Role::Temporal);
+        let form = match self.output_form(temporal, given, requirement_probe) {
+            // GEN-5c, condition 4: a candidate that guarantees the success of
+            // the result its operator declares is asked for that alone. One
+            // that gives the result is asked as any other is.
+            OutputForm::Connection { .. } => OutputForm::Connection {
+                makes_success: matches!(signature.result, Some(Type::Result { .. }))
+                    || !matches!(not_null(public.result.as_ref()), Some(Type::Result { .. })),
+            },
+            form => form,
+        };
         // FN-3, FN-6, GEN-5c: only an unlifted value call can supply
         // the constant payload of a requested atomic connection.
-        let result_fits = self.candidate_result_admits(
-            wanted,
-            signature.result.as_ref(),
-            requirement_probe,
-        ) || value_candidate
-            && !requirement_probe
-            && self.in_composition()
-            && wanted.callback.is_none()
-            && wanted.lifted.is_none()
-            && !wanted.explicit_result
-            && matches!((wanted.place.map(Type::omission_removed), signature.result.as_ref()), (Some(Type::Atomic(payload)), Some(result)) if self.result_meets(payload, result, requirement_probe))
-            && given
-                .iter()
-                .all(|arg| self.category(&arg.value) == ValueCategory::Value);
+        let result_fits = self.candidate_result_admits(wanted, signature.result.as_ref(), form)
+            || value_candidate
+                && !requirement_probe
+                && self.in_composition()
+                && wanted.callback.is_none()
+                && wanted.lifted.is_none()
+                && !wanted.explicit_result
+                && matches!((wanted.place.map(Type::omission_removed), signature.result.as_ref()), (Some(Type::Atomic(payload)), Some(result)) if self.result_meets(payload, result, OutputForm::Value))
+                && given
+                    .iter()
+                    .all(|arg| self.category(&arg.value) == ValueCategory::Value);
         // The operator's own requirement of its result.
         if !result_fits || !wanted.lists_result(signature.result.as_ref()) {
             return Ok(false);
@@ -662,16 +672,42 @@ impl<'a> Typer<'a> {
             || value_candidate
                 && place.parameter().is_some()
                 && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
-            || converting
-                && place.parameter().is_some()
-                // ERR-12: fixing the operand type still permits reading its payload.
-                && self.taken(ty, given.ty()).is_some_and(|form| {
-                    given.explicit.is_none() || form == Taken::Read
+            || place.parameter().is_some()
+                // ERR-12: fixing the operand type still permits reading its
+                // payload. A connection fits only as ERR-15's table has it,
+                // and one made a success is not read (GEN-5d).
+                && self.taken_given(ty, given).is_some_and(|form| {
+                    (converting || form == Taken::Success)
+                        && (given.explicit.is_none() || form == Taken::Read)
                 })
             || widening
                 && given.explicit.is_none()
                 && is_integer_literal(&given.value)
                 && accepts_float(ty)
+    }
+
+    /// What a parameter of type `ty` takes of `given`, as an ordinary value
+    /// or as a connection (ERR-12, ERR-15, GEN-5d).
+    pub(super) fn taken_given(&self, ty: &Type, given: &Given) -> Option<Taken> {
+        self.taken_as(ty, given.ty(), self.composes(&given.value))
+    }
+
+    /// How the result of a candidate's call given `given` meets the place
+    /// that asks for it (GEN-5c, conditions 2 and 3): the call gives a
+    /// connection in composition where the candidate is `temporal`, or where
+    /// a connection it is given lifts it (FN-6).
+    pub(super) fn output_form(&self, temporal: bool, given: &[Given], probe: bool) -> OutputForm {
+        if probe {
+            OutputForm::Written
+        } else if self.in_composition()
+            && (temporal || given.iter().any(|given| self.composes(&given.value)))
+        {
+            OutputForm::Connection {
+                makes_success: true,
+            }
+        } else {
+            OutputForm::Value
+        }
     }
 
     /// Candidate-only context may choose a collection reading or extent.

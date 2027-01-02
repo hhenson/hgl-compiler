@@ -56,10 +56,19 @@ use crate::instance_set::{
 };
 use crate::program::{DeclarationKind, Home, LocalKind, Phase, Program, Typed};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
+    Signature, Type,
 };
 use crate::values;
 
+/// The generic parameters that the declaration of `detail` writes.
+fn generics_of(detail: &Detail) -> &[GenericParameter] {
+    match detail {
+        Detail::Callable(signature) => &signature.generics,
+        Detail::Struct(read) => &read.generics,
+        _ => &[],
+    }
+}
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
@@ -1263,13 +1272,8 @@ impl InstanceWalk<'_> {
         if chain.rejects_names(program, &generics, reports.diagnostics) {
             return ControlFlow::Continue(());
         }
-        let enclosing_packs = match &unit.details[made.callee.1] {
-            Detail::Callable(signature) => &signature.generics[..],
-            Detail::Struct(read) => &read.generics[..],
-            _ => &[],
-        };
         let enclosing_packs =
-            values::dependent_packs::PackTypes::new(enclosing_packs, &given_packs);
+            PackTypes::new(generics_of(&unit.details[made.callee.1]), &given_packs);
         // GEN-7j: of the branches that a test of a type selects, only the
         // one this instance selects is judged, after the rest of the body.
         let places: Vec<_> = inner.iter().map(|call| call.at).collect();
@@ -1320,28 +1324,8 @@ impl InstanceWalk<'_> {
         if inner.is_empty() && selecting.is_empty() && reading.instance_calls.is_empty() {
             return ControlFlow::Continue(());
         }
-        let reread_body = reading.reread_body();
-        // What each call of the instance calls, with what it gives
-        // the callee's generic parameters and what answers the
-        // callee's requirements there, and where it is written.
-        let mut calls: Vec<Resolved> = reading
-            .instance_calls
-            .into_iter()
-            .map(Resolved::reread)
-            .collect();
-        let exhausted = self.place_calls(&placement, &replaced, &mut calls, reports.diagnostics)?;
-        if !reread_body && !selecting.is_empty() {
-            self.select_calls(&placement, &mut calls, reports);
-        }
-        // GEN-3, ERR-9: a call whose `requires` the graph's reading found
-        // not to hold is told above, and makes no instance. A report
-        // from its body would cascade.
-        if rechecks.graph {
-            calls.retain(|call| {
-                let given = (&call.generics[..], &call.type_packs[..]);
-                !rejected_instance(program, (call.callee, call.at), given, &reading.reports)
-            });
-        }
+        let (calls, exhausted) =
+            self.resolve_instance_calls(&placement, &rechecks, &replaced, reading, reports)?;
         let visit = Visit {
             made: &made,
             parent,
@@ -1356,6 +1340,46 @@ impl InstanceWalk<'_> {
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
+    }
+
+    /// Places and selects the calls made by an instance body, dropping calls
+    /// whose `requires` was already rejected during graph reading (GEN-3, ERR-9).
+    fn resolve_instance_calls(
+        &self,
+        placement: &Placement<'_>,
+        rechecks: &Rechecks,
+        replaced: &HashSet<Location>,
+        reading: BodyReading,
+        reports: &mut WalkReports<'_>,
+    ) -> ControlFlow<(), (Vec<Resolved>, bool)> {
+        let reread_body = reading.reread_body();
+        // What each call of the instance calls, with what it gives
+        // the callee's generic parameters and what answers the
+        // callee's requirements there, and where it is written.
+        let mut calls: Vec<Resolved> = reading
+            .instance_calls
+            .into_iter()
+            .map(Resolved::reread)
+            .collect();
+        let exhausted = self.place_calls(placement, replaced, &mut calls, reports.diagnostics)?;
+        if !reread_body && !placement.selecting.is_empty() {
+            self.select_calls(placement, &mut calls, reports);
+        }
+        // GEN-3, ERR-9: a call whose `requires` the graph's reading found
+        // not to hold is told above, and makes no instance. A report
+        // from its body would cascade.
+        if rechecks.graph {
+            calls.retain(|call| {
+                let given = (&call.generics[..], &call.type_packs[..]);
+                !rejected_instance(
+                    self.program,
+                    (call.callee, call.at),
+                    given,
+                    &reading.reports,
+                )
+            });
+        }
+        ControlFlow::Continue((calls, exhausted))
     }
 
     /// Reads the body of an instance as far as `rechecks` asks. `None` where
@@ -1563,7 +1587,7 @@ impl InstanceWalk<'_> {
         if rechecks.graph
             && let Some(instance) = &instance
         {
-            let constants = lifting::instance_constants(program, &instance.body);
+            let constants = lifting::instance_constants(program, &instance.body, body_reports);
             for (reports, message) in [
                 (&constants, "this place in the generic body needs a value"),
                 (
@@ -1942,15 +1966,14 @@ impl InstanceWalk<'_> {
         reports: &mut WalkReports<'_>,
     ) -> bool {
         let program = self.program;
-        let Visit {
+        let &Visit {
             made,
             parent,
             making,
-            root_calls,
             from,
             key: made_key,
-            told,
-        } = visit;
+            ..
+        } = &visit;
         let mut exhausted = false;
         let mut link = None;
         let shape = PackShape::of_struct(program, made.callee, &made.generics);
@@ -1995,36 +2018,16 @@ impl InstanceWalk<'_> {
             // packs are told here, where their arguments are known.
             let applied =
                 program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct;
-            if forwarded || applied && required(program, callee).is_some() {
-                let (module, declaration) = callee;
-                let unit = &program.modules[module];
-                let (written, arguments) = &self.tables[module];
-                let sink = std::cell::RefCell::new(Vec::new());
-                let found = values::Tables {
-                    annotations: written,
-                    applications: arguments,
-                    selecting: &sink,
-                };
-                // TST-1: a struct's requires sees the making call's candidates.
-                let item = &unit.declarations[declaration];
-                let env = values::Env::new(program, unit, item, &self.empty, found)
-                    .with_test_candidates(test_candidates);
-                let mut typer = Typer::from_env(env, found.selecting, reports.diagnostics);
-                let chain = InstanceChain {
-                    made,
-                    from: root_calls,
-                    parent,
-                    parents: &walk.parents,
-                    told,
-                };
-                if chain.rejects_application(
-                    &mut typer,
-                    (callee, at),
+            if (forwarded || applied && required(program, callee).is_some())
+                && self.rejects_forwarded_or_struct_call(
+                    (&visit, &walk.parents),
+                    (callee, at, test_candidates),
                     (&generics, &type_packs),
                     forwarded.then_some(&laws),
-                ) {
-                    continue;
-                }
+                    reports.diagnostics,
+                )
+            {
+                continue;
             }
             if !self.reached.checks_instance(
                 program,
@@ -2054,24 +2057,13 @@ impl InstanceWalk<'_> {
                     .filter(|root| !followed.contains(root))
                     .collect()
             };
-            let mut caller = *link.get_or_insert_with(|| {
-                let index = walk.parents.len();
-                walk.parents.push((made.making_call(program), parent));
-                walk.keys.push(Some(made_key.clone()));
-                index
-            });
-            if let Some(path) = via {
-                // The new instance is the first call on this path.
-                // Keep any omitted defaults between it and its body.
-                let defaults: Vec<_> = path.calls().skip(1).collect();
-                for default in defaults.into_iter().rev() {
-                    let index = walk.parents.len();
-                    walk.parents.push((default.clone(), Some(caller)));
-                    walk.keys.push(None);
-                    caller = index;
-                }
-            }
-            walk.shapes.resize(walk.parents.len(), shape);
+            let caller = record_caller_path(
+                walk,
+                program,
+                (made, parent, made_key, shape),
+                &mut link,
+                via,
+            );
             if !repeated.is_empty() {
                 walk.repeated.push(RepeatedCall {
                     key: key.clone(),
@@ -2107,6 +2099,75 @@ impl InstanceWalk<'_> {
         }
         exhausted
     }
+
+    /// GEN-7, TST-1: judges a struct application or forwarded pack call in its
+    /// callee's scope with the making call's candidate view.
+    fn rejects_forwarded_or_struct_call(
+        &self,
+        (visit, parents): (&Visit<'_>, &[Parent]),
+        (callee, at, test_candidates): (
+            (usize, usize),
+            Location,
+            Option<crate::TestCandidateScope>,
+        ),
+        given: (&[Argument], &[hir::TypePackArgument]),
+        laws: Option<&[LawAnswer]>,
+        diagnostics: &mut Diagnostics,
+    ) -> bool {
+        let program = self.program;
+        let (module, declaration) = callee;
+        let unit = &program.modules[module];
+        let (written, arguments) = &self.tables[module];
+        let sink = std::cell::RefCell::new(Vec::new());
+        let found = values::Tables {
+            annotations: written,
+            applications: arguments,
+            selecting: &sink,
+        };
+        // TST-1: a struct's requires sees the making call's candidates.
+        let item = &unit.declarations[declaration];
+        let env = values::Env::new(program, unit, item, &self.empty, found)
+            .with_test_candidates(test_candidates);
+        let mut typer = Typer::from_env(env, found.selecting, diagnostics);
+        let chain = InstanceChain {
+            made: visit.made,
+            from: visit.root_calls,
+            parent: visit.parent,
+            parents,
+            told: visit.told,
+        };
+        chain.rejects_application(&mut typer, (callee, at), given, laws)
+    }
+}
+
+/// Records the parent call chain for a call made inside `made`, including any
+/// omitted defaults along `via`, and returns the caller index in `walk.parents`.
+fn record_caller_path(
+    walk: &mut RootWalk<'_>,
+    program: &Program,
+    (made, parent, made_key, shape): (&Made, Option<usize>, &InstanceKey, PackShape),
+    link: &mut Option<usize>,
+    via: Option<std::rc::Rc<MakingPath>>,
+) -> usize {
+    let mut caller = *link.get_or_insert_with(|| {
+        let index = walk.parents.len();
+        walk.parents.push((made.making_call(program), parent));
+        walk.keys.push(Some(made_key.clone()));
+        index
+    });
+    if let Some(path) = via {
+        // The new instance is the first call on this path.
+        // Keep any omitted defaults between it and its body.
+        let defaults: Vec<_> = path.calls().skip(1).collect();
+        for default in defaults.into_iter().rev() {
+            let index = walk.parents.len();
+            walk.parents.push((default.clone(), Some(caller)));
+            walk.keys.push(None);
+            caller = index;
+        }
+    }
+    walk.shapes.resize(walk.parents.len(), shape);
+    caller
 }
 
 /// Whether a call or an application that `module`'s declaration at `position`

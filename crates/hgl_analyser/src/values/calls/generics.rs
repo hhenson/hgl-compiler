@@ -6,7 +6,6 @@
 use super::*;
 use crate::values::fit::{display_sized_type, unsized_at_sized_pattern};
 use crate::values::shared_packs::{entries_by_name, fixed_inputs, in_entry_order, key_name};
-use crate::values::unification::whole_parameter;
 
 impl<'a> Typer<'a> {
     /// The slots of a generic call, whose types its arguments are yet to
@@ -347,7 +346,7 @@ impl<'a> Typer<'a> {
                 found,
             );
         }
-        self.give_struct_fields(generics, found);
+        self.give_struct_fields_reporting(generics, found);
     }
 
     /// Checks what was inferred against the arguments and the place it
@@ -389,10 +388,6 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let pattern = &patterns[index];
-                let name = &signature.parameters[index].name;
-                if self.reject_settled_null(pattern, &argument.value, (generics, found), name) {
-                    continue;
-                }
                 let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
                 let actual =
                     self.inference_input(pattern, &actual, generics, found, read.result_fallback);
@@ -416,51 +411,6 @@ impl<'a> Typer<'a> {
                 }
             }
         }
-    }
-
-    /// FN-11, ERR-15: a connection of `T?` given to a parameter declared `T`
-    /// or `atomic<T>` rejects where T was decided as a type that is not
-    /// nullable (GEN-2b). True where it is reported.
-    fn reject_settled_null(
-        &mut self,
-        pattern: &Type,
-        value: &Expr,
-        (generics, found): (&[GenericParameter], &[Option<Argument>]),
-        name: &str,
-    ) -> bool {
-        let ExprKind::NullRead { value: given, .. } = &value.kind else {
-            return false;
-        };
-        let Some(Argument::Type(decided)) =
-            whole_parameter(pattern, generics).and_then(|index| found[index].as_ref())
-        else {
-            return false;
-        };
-        // TYPE-9, TYPE-14: a `?` that marks omission publishes no null. That of
-        // an `atomic<T>?` does so, or waits for T to say, in the instance.
-        let omits = self.omission_removed(&given.ty) != &given.ty
-            || matches!(&given.ty, Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)));
-        if matches!(decided, Type::Nullable(_))
-            || matches!(given.kind, ExprKind::Raised { .. })
-            || !self.composes(given)
-            || omits
-        {
-            return false;
-        }
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                value.at,
-                format!(
-                    "this is a connection of `{}`, and the parameter `{name}` is `{decided}`",
-                    given.ty
-                ),
-                "ERR-15",
-            )
-            .with_note("a connection that can publish a null is given to a nullable parameter"),
-        );
-        true
     }
 
     /// GEN-18b, condition 5: a law that an instance may yet settle keeps

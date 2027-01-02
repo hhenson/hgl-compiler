@@ -14,7 +14,10 @@
 //! has a piece of such a folder's path in it would show the path of another
 //! run, and is not kept. Nor is one that read a file outside those directories,
 //! as through `"../config.h"`: no key would show that the file has changed.
-//! Where anything here is in doubt, the unit is compiled.
+//! A dependency that uses `__has_include`, or could form it by splicing lines
+//! or pasting tokens, keeps the object out too (#6047): an absent target leaves
+//! no dependency, and one outside those directories could appear later without
+//! changing the key. Where anything here is in doubt, the unit is compiled.
 
 use std::collections::HashSet;
 use std::env;
@@ -49,7 +52,7 @@ const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
-const FORMAT: &[u8] = b"hgl packed object 2";
+const FORMAT: &[u8] = b"hgl packed object 5";
 /// The list in an entry, and its first line. A line `KEY DIGEST` follows for
 /// each object, in the order of the keys.
 const LIST: &str = "list";
@@ -60,6 +63,8 @@ const MARK: &str = "@hgl-step-";
 const STEP_PATH: &str = "step-path";
 /// The same, as the unit read a file that the key does not cover.
 const OUTSIDE: &str = "outside-file";
+/// The same, as a dependency uses or could form an optional header probe.
+const OPTIONAL: &str = "optional-header";
 /// The shortest piece of a path that is looked for in an object. A compiler
 /// that copies a text with its instructions does it in pieces of this size.
 const PIECE: usize = 8;
@@ -397,6 +402,9 @@ impl Reuse {
         if !self.covered.holds_all(&deps) {
             return Ok(Some(OUTSIDE));
         }
+        if optional_dependency(&deps)? {
+            return Ok(Some(OPTIONAL));
+        }
         let Some(deps) = self.folders.portable(&deps) else {
             return Ok(Some(STEP_PATH));
         };
@@ -435,6 +443,62 @@ impl Covered {
                 })
             })
     }
+}
+
+/// Whether any dependency file uses an optional header probe or a
+/// construction that can form one.
+fn optional_dependency(deps: &str) -> io::Result<bool> {
+    let Some(files) = named(deps) else {
+        return Ok(false);
+    };
+    for file in files {
+        if optional_include(&fs::read(file)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether source bytes test for a header with `__has_include` or
+/// `__has_include_next`, or could form either by splicing lines or pasting
+/// tokens. Such a construction is left out even where it does not form a probe.
+fn optional_include(source: &[u8]) -> bool {
+    let token = b"__has_include".as_slice();
+    source.windows(token.len()).any(|part| part == token)
+        || source.windows(2).any(|part| part == b"##")
+        || source.windows(4).any(|part| part == b"%:%:")
+        || source.windows(3).any(|part| part == b"??=")
+        || line_splice(source)
+}
+
+/// Whether source bytes have a backslash, or its trigraph, before optional
+/// horizontal whitespace and a newline. GCC also accepts whitespace there.
+fn line_splice(source: &[u8]) -> bool {
+    let mut at = 0;
+    while at < source.len() {
+        let slash = if source[at] == b'\\' {
+            1
+        } else if source[at..].starts_with(b"??/") {
+            3
+        } else {
+            0
+        };
+        if slash == 0 {
+            at += 1;
+            continue;
+        }
+        at += slash;
+        while source
+            .get(at)
+            .is_some_and(|byte| [b' ', b'\t', 11, 12].contains(byte))
+        {
+            at += 1;
+        }
+        if source.get(at).is_some_and(|byte| b"\n\r".contains(byte)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The files that a dependency file names, or `None` where it escapes a
@@ -750,6 +814,23 @@ mod tests {
         ] {
             assert_eq!(covered.holds(&at(file)), held, "{file}");
         }
+    }
+
+    #[test]
+    fn optional_header_tests_and_ways_to_form_them_are_found() {
+        assert!(optional_include(b"#if __has_include(\"a.h\")"));
+        assert!(optional_include(b"__has_include_next(<a.h>)"));
+        assert!(optional_include(
+            br#"__has_\
+include("a.h")"#
+        ));
+        assert!(optional_include(b"__has_\\ \ninclude(\"a.h\")"));
+        assert!(optional_include(b"__has_??/\ninclude(\"a.h\")"));
+        assert!(optional_include(b"__has_ ## include"));
+        assert!(optional_include(b"__has_ %:%: include"));
+        assert!(optional_include(b"__has_ ??= include"));
+        assert!(optional_include(b"#define JOIN(a, b) a ## b"));
+        assert!(!optional_include(b"#include \"a.h\""));
     }
 
     #[test]

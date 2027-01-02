@@ -101,6 +101,11 @@ fn local_bound(offset: i64) -> list<i64> {
     return [for i in 1..<n: offset + i]
 }
 fn called(offset: i64) -> list<i64, 2> => [for i in 0..<(one() + 1): offset + i]
+struct Lots { n: i64 }
+const A: Lots = Lots(n: 1)
+const B: Lots = Lots(n: 2)
+impl const fn add_(lhs: Lots, rhs: Lots) -> i64 => lhs.n + rhs.n
+fn added(offset: i64) -> list<i64, 3> => [for i in 0..<(A + B): offset + i]
 fn selected<T>(const seed: T, offset: i64) -> list<i64> {
     let row = [for i in 0..<pick(seed): offset + i]
     return row
@@ -133,6 +138,7 @@ test ranges_run {
     assert eval ladder(offset: [10], n: 0) == [[]]
     assert eval local_bound(offset: [10]) == [[11, 12]]
     assert eval called(offset: [10]) == [[10, 11]]
+    assert eval added(offset: [10]) == [[10, 11, 12]]
     assert eval at_text(offset: [10]) == [[10, 11]]
     assert eval ordinary(x: [10]) == [13]
     assert eval nested(x: [10], n: 3) == [14]
@@ -154,7 +160,7 @@ fn a_range_counted_when_built_runs_on_the_sdk() {
     assert_eq!(
         text(&output.stdout),
         format!(
-            "passed   rejection   {file}:42 fn sized\n\
+            "passed   rejection   {file}:47 fn sized\n\
              passed   executable  demo.ranges_counted::ranges_run\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 1 passed, 0 failed, 0 not run\n"
