@@ -627,7 +627,7 @@ impl<'a> Typer<'a> {
             return Some(NoDefault::Fails);
         }
         let given = crate::constant::given_to(&own, found);
-        let known = (self.env.program, self.constants_of(default.view()));
+        let known = (self.env.program, self.constants_at(default.view()));
         crate::constant::default_failure(
             &constant.value,
             &given,
@@ -1373,7 +1373,7 @@ impl<'a> Typer<'a> {
                             Argument::Constant(constant) => {
                                 // TST-26: by the candidates of what writes it.
                                 let constants = match sources[position] {
-                                    Some(node) => self.constants_of(node),
+                                    Some(node) => self.constants_at(node),
                                     None => self.own_constants(),
                                 };
                                 let read = crate::constant::compared_read(

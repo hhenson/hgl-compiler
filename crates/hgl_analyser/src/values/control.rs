@@ -2687,7 +2687,7 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && (self.constants_of(written.view()))
+                        && (self.constants_at(written.view()))
                             .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime

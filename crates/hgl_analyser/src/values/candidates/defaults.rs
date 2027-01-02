@@ -722,7 +722,7 @@ impl Typer<'_> {
                 // offset has the call rejected for it where its value is
                 // required, whatever a `requires` reads.
                 Err(Fault::NotConstant)
-                    if (self.constants_of(default.view()))
+                    if (self.constants_at(default.view()))
                         .reads_left_out(program, (default.owner, default.used)) =>
                 {
                     (!self.default_expression_fits(trial, written, &default, resolved, false))
@@ -1078,7 +1078,7 @@ impl Typer<'_> {
         let known = !matches!(value, ConstantValue::Unknown)
             && crate::constant::worked_out(&program.specialize_constant(
                 Some(crate::values::part_equalities::compare_constants),
-                self.constants_of(default.view()),
+                self.constants_at(default.view()),
                 value,
                 given,
             ));
@@ -1096,7 +1096,7 @@ impl Typer<'_> {
             && (self.evaluated_parts(default, given, &evaluates).iter()).any(|part| {
                 // EXPR-6: a side that may yet be skipped says nothing.
                 part.read == Read::Yes
-                    && self.constants_of(default.view()).reads_left_out_short_of(
+                    && self.constants_at(default.view()).reads_left_out_short_of(
                         program,
                         (part.source.owner, part.source.used),
                         &part.short_of,
@@ -1182,7 +1182,7 @@ impl Typer<'_> {
         let types: Vec<_> = types.iter().map(|(at, stands)| (*at, stands)).collect();
         read.constant.value =
             crate::substitution::operand_types_placed(read.constant.value, &types);
-        let constants = self.constants_of(default.view());
+        let constants = self.constants_at(default.view());
         let known = (self.env.program, constants);
         read.failure = (read.failure).or_else(|| {
             crate::constant::default_failure(
@@ -1630,7 +1630,7 @@ impl Typer<'_> {
                 .map(|value| {
                     program.specialize_constant(
                         Some(crate::values::part_equalities::compare_constants),
-                        self.constants_of(guard.view()),
+                        self.constants_at(guard.view()),
                         &value,
                         given,
                     )

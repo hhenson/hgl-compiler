@@ -554,7 +554,7 @@ impl Typer<'_> {
         Some(crate::constant::fold_instance_operation(
             value,
             self.env.program,
-            self.constants_of(node),
+            self.constants_at(node),
             Some(select),
         ))
     }

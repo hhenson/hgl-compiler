@@ -467,7 +467,7 @@ impl<'a> Typer<'a> {
             || !matches!(read.value, ConstantValue::Choice(_))
             || !read.value.names_one_of(&self.env.generic_locations())
             || self
-                .constants_of(node)
+                .constants_at(node)
                 .reads_left_out(self.env.program, (node.owner, node.used))
         {
             return None;
@@ -560,7 +560,7 @@ impl<'a> Typer<'a> {
         // LEX-12: even an argument discarded by the function may contain
         // a zone lookup. Its evaluation must survive until runtime.
         if self
-            .constants_of(node)
+            .constants_at(node)
             .reads_left_out(self.env.program, (node.owner, node.used))
         {
             return Err(Fault::NotConstant);
@@ -786,7 +786,7 @@ impl<'a> Typer<'a> {
             arguments,
             type_packs: &[],
             present: &[],
-            constants: self.constants_of(node),
+            constants: self.constants_at(node),
         })
     }
 
@@ -795,7 +795,7 @@ impl<'a> Typer<'a> {
     /// and the constants that the module writes, a default that the call leaves
     /// out among them, keep their own. GEN-3: a `requires` is judged for the
     /// call, with the candidates that the call sees.
-    pub(super) fn constants_of(&self, node: Written<'_>) -> &Constants {
+    pub(super) fn constants_at(&self, node: Written<'_>) -> &Constants {
         let of_writer = self.constants.of_writer(self.env.program, node.owner);
         let required = || node.body().parents.root(node.used.term) == Some(Slot::Requires);
         if std::ptr::eq(of_writer, &self.constants) || required() {
@@ -805,7 +805,7 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// [`Typer::constants_of`] what the body or the signature being read
+    /// [`Typer::constants_at`] what the body or the signature being read
     /// writes, where only its value is at hand.
     pub(super) fn own_constants(&self) -> &Constants {
         match self.env.declaration.owner {
@@ -998,7 +998,7 @@ impl<'a> Typer<'a> {
         // The pipeline installs the selector, which a higher layer defines.
         match program.comparisons.compare {
             Some(select) => {
-                crate::constant::scalars_compared(placed, program, self.constants_of(node), select)
+                crate::constant::scalars_compared(placed, program, self.constants_at(node), select)
             }
             None => placed,
         }
@@ -1087,7 +1087,7 @@ impl<'a> Typer<'a> {
         // GEN-8, TYPE-18: place arguments inside type descriptors too.
         Ok(self.env.program.specialize_constant(
             Some(select),
-            self.constants_of(node),
+            self.constants_at(node),
             &value,
             &map,
         ))
@@ -1198,7 +1198,7 @@ impl<'a> Typer<'a> {
                     || crate::constant::unsettled_comparison(
                         value,
                         self.env.program,
-                        self.constants_of(node),
+                        self.constants_at(node),
                     ) =>
             {
                 let expected = expected.filter(|expected| whole(expected));
@@ -1214,7 +1214,7 @@ impl<'a> Typer<'a> {
                     self.env.program,
                     used,
                     failed,
-                    self.constants_of(node),
+                    self.constants_at(node),
                 ))
             }
             _ => None,
@@ -1562,7 +1562,7 @@ impl<'a> Typer<'a> {
             Ok(value)
                 if !crate::constant::worked_out(&value)
                     && let Some(node) = self.index_source(index, written)
-                    && (self.constants_of(node))
+                    && (self.constants_at(node))
                         .reads_left_out(self.env.program, (node.owner, node.used)) =>
             {
                 if report {

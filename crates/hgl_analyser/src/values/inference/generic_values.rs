@@ -432,7 +432,7 @@ impl<'a> Typer<'a> {
                     && !crate::constant::unsettled_comparison(
                         value,
                         self.env.program,
-                        self.constants_of(node.view()),
+                        self.constants_at(node.view()),
                     ));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {

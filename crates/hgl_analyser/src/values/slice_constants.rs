@@ -283,7 +283,7 @@ impl<'a> Typer<'a> {
                 crate::constant::unknown_reason(
                     self.env.program,
                     (part.owner, part.used),
-                    self.constants_of(part),
+                    self.constants_at(part),
                 )
             }
             Err(Fault::NotConstant) => "it is known only when the program runs",
