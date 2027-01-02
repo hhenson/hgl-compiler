@@ -378,11 +378,15 @@ const fn rows_by_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tu
     return bid_first(rows)
 }
 
-# FN-8b. The callback needs its bid.
+# FN-8b. The callback needs its bid, directly or through an expanded spread.
 const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 {
     # expect-error(type, "argument.missing")
     return give_named(gap, ask: asks[0])
 }
+const fn forward_named<...Us, ...Ks>(gap: const fn(bid: f64, ...{Us}) -> f64, args: ...{Ks}) -> f64 =>
+    give_named(gap, ...args)
+# expect-error(type, "argument.missing")
+const fn spread_without_bid() -> f64 => forward_named(price_gap, ask: 10.5)
 
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64

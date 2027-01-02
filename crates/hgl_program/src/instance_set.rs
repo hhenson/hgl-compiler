@@ -524,11 +524,25 @@ impl ConstantValue {
 
     /// GEN-5, OPS-12: this operand of a comparison, marked to wait for the
     /// candidate that is selected in scope ([`Self::Compared`]). One with no
-    /// value gives none to the comparison either, and is not marked.
-    pub fn compared_operand(self) -> Self {
+    /// value gives none to the comparison either, and is not marked. TST-1:
+    /// `tests` is the position of the module whose test wrote the comparison.
+    pub fn compared_operand(self, tests: Option<usize>) -> Self {
         match self {
-            Self::Unevaluated | Self::Unknown | Self::Compared(_) => self,
-            value => Self::Compared(Box::new(value)),
+            Self::Unevaluated | Self::Unknown | Self::Compared(..) => self,
+            value => Self::Compared(Box::new(value), tests),
+        }
+    }
+
+    /// TST-1: of a comparison that [`Self::compared_operand`] marked, the
+    /// position of the module whose test wrote it. `None` inside for one that
+    /// a module wrote, and for any other value.
+    pub fn compared_in_tests(&self) -> Option<usize> {
+        match self {
+            Self::Binary(_, left, _) => match &**left {
+                Self::Compared(_, tests) => *tests,
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -537,7 +551,9 @@ impl ConstantValue {
     pub fn scoped_comparison(&self) -> Option<(hir::BinaryOperator, &Self, &Self)> {
         match self {
             Self::Binary(operator, left, right) => match (&**left, &**right) {
-                (Self::Compared(left), Self::Compared(right)) => Some((*operator, left, right)),
+                (Self::Compared(left, _), Self::Compared(right, _)) => {
+                    Some((*operator, left, right))
+                }
                 _ => None,
             },
             _ => None,

@@ -108,9 +108,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
-- A test that tries another desk for the argument a call leaves out, by
-  declaring its own `booking_desk` candidate ([TST-1][tests],
-  [UNIT-8][units]).
+- A test that tries another desk by declaring its own `booking_desk`
+  candidate, while the argument a call leaves out keeps the module's desk
+  ([TST-1][tests], [TST-26][tests], [UNIT-8][units]).
 - A struct with its own `compare_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -1364,18 +1364,19 @@ test the_larger_trade_keeps_its_own_type {
 ```
 
 `book_and_desk` asks `booking_desk` for the desk when the call gives none.
-That default is part of the function, so a test's own candidate decides it
-too ([TST-1][tests], [UNIT-8][units]). Outside this module's tests, the
-desk is still `"general"`:
+A test's own candidate does not change that default, which stays
+`"general"` ([TST-26][tests], [UNIT-8][units]). The test tries another desk
+by giving the answer of its candidate ([TST-1][tests]):
 
 ```hgl
 /** A book and its desk: the one that takes its first trade, unless another is given. */
 const fn book_and_desk(book: str, desk: str = booking_desk(FIRST_TRADE)) -> tuple<str, str> => (book, desk)
 
-# TST-1: the omitted `desk` is chosen among this test's candidates too.
+# TST-26: the omitted `desk` keeps the module's choice. TST-1: the test's own call has its candidate.
 test a_new_book_can_try_another_desk {
     impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
-    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("rates") == ("rates", "general")
+    assert book_and_desk("rates", booking_desk(FIRST_TRADE)) == ("rates", "spot")
     assert book_and_desk("metals", "forwards") == ("metals", "forwards")
 }
 ```

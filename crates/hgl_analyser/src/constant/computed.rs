@@ -253,7 +253,7 @@ fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &Constant
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
             | ConstantValue::BoxRead(_, of)
-            | ConstantValue::Compared(of)
+            | ConstantValue::Compared(of, _)
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
@@ -1081,7 +1081,7 @@ enum End {
 fn may_fail(value: &ConstantValue) -> bool {
     match value {
         _ if is_failure(value) => true,
-        ConstantValue::Compared(_) => true,
+        ConstantValue::Compared(..) => true,
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
@@ -1131,7 +1131,7 @@ fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
         ConstantValue::Unary(_, of)
         | ConstantValue::Boxed(_, of, _)
         | ConstantValue::BoxRead(_, of)
-        | ConstantValue::Compared(of)
+        | ConstantValue::Compared(of, _)
         | ConstantValue::Field(of, _, _)
         | ConstantValue::Octets { read: of, .. }
         | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),

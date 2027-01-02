@@ -360,10 +360,11 @@ impl<'a> Typer<'a> {
             given.rejected_dependent |= rejected;
             packs.bound = bound;
             // FN-8b, ERR-9: the call reports the input it leaves out, and not
-            // the count or the types that follow. A spread can still give it.
+            // the count or the types that follow. A spread can still give it
+            // until the instance expands its entries.
             if !rejected
                 && !given.computed
-                && list.spreads().next().is_none()
+                && (self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none())
                 && self.leaves_out_fixed_input(
                     (name, list),
                     callable,

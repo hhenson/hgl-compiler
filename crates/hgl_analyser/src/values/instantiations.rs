@@ -1198,7 +1198,7 @@ fn take_public_defaults(
                 // Reserve the failure until we know which defaults are required.
                 Argument::Constant(unsaid())
             } else {
-                defaulted_argument(typer, operator, read.constant, index, &own, found)?
+                defaulted_argument(typer, (read.constant, read.writer), index, &own, found)?
             };
             taken.push(index);
             Some(value)
@@ -2147,7 +2147,7 @@ fn fill_defaults(
             && read.fault(&own, found, (typer.env.program, &typer.constants))
                 == Some(NoDefault::LeftOut)
         {
-            return Some((read.constant, true));
+            return Some((read.constant, true, read.writer));
         }
         let expected = generic_value_place(declared, &own, found);
         let given = known_arguments(&cand_sig.generics, found, None);
@@ -2161,7 +2161,7 @@ fn fill_defaults(
         let read = typer.candidate_default_constant(implementation, generic, found, &asked)?;
         let known = (typer.env.program, &typer.constants);
         let fails = read.fails(&own, found, known);
-        Some((read.constant, fails))
+        Some((read.constant, fails, read.writer))
     };
     typer.settle_candidate_omitted(
         candidate,
