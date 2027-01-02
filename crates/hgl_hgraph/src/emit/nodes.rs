@@ -779,7 +779,6 @@ impl Emitter<'_> {
         // TIME-3, TIME-10, TYPE-16e.1: an observed fixed list can wake its
         // readers on a whole switch and report the delta of that sample.
         // A reader variant keeps its own physical form.
-        hgl_lower::nodes::note_observed_input_walk(shown);
         let declared_observed = hgl_lower::nodes::observed_inputs(signature, body);
         let observed: Vec<usize> = declared_observed
             .iter()
