@@ -567,6 +567,14 @@ impl Steps {
                        beside=" $include/../config.h"
                    fi
                fi
+               if [ "${OPTIONAL-}" ]; then
+                   if [ -f "$include/../config.h" ]; then
+                       cat "$include/../config.h" >> unit.o
+                       beside=" $include/../config.h"
+                   else
+                       echo one >> unit.o
+                   fi
+               fi
                echo "unit.o: unit.cpp $include/sdk.h$beside" > unit.d"#,
         );
         Some(Self { root })
@@ -810,6 +818,32 @@ fn a_step_keeps_no_object_that_read_a_file_outside_the_key() {
             second.log
         );
     }
+}
+
+/// #6047: an absent `__has_include` target leaves no dependency. Adding that
+/// header outside every searched folder must not take the old object.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_header_that_becomes_available_is_compiled_again() {
+    let case = "a_header_that_becomes_available_is_compiled_again";
+    let Some(steps) = Steps::new(case) else {
+        return;
+    };
+    let header = "#if __has_include(\"../config.h\")\n#include \"../config.h\"\n#endif\n";
+    let run = |name: &str, config: Option<&str>| {
+        let sdk = steps.root.path().join(name).join("sdk");
+        fs::create_dir_all(&sdk).unwrap();
+        if let Some(config) = config {
+            fs::write(sdk.join("config.h"), config).unwrap();
+        }
+        steps.run(name, "int x;\n", header, "-O0", &[("OPTIONAL", "yes")])
+    };
+    let first = run("first", None);
+    assert_eq!(first.calls, 1);
+    assert_eq!(first.object, format!("int x;\n{header}one\n"));
+    let second = run("second", Some("two\n"));
+    assert_eq!(second.object, format!("int x;\n{header}two\n"));
+    assert_eq!((second.calls, steps.entries().len()), (1, 0));
 }
 
 /// #5860: a link beside the searched folder leads into it, to another header in

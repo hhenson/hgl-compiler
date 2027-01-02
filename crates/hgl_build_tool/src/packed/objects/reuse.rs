@@ -14,7 +14,10 @@
 //! has a piece of such a folder's path in it would show the path of another
 //! run, and is not kept. Nor is one that read a file outside those directories,
 //! as through `"../config.h"`: no key would show that the file has changed.
-//! Where anything here is in doubt, the unit is compiled.
+//! A dependency that uses `__has_include` keeps the object out too (#6047):
+//! an absent target leaves no dependency, and one outside those directories
+//! could appear later without changing the key. Where anything here is in
+//! doubt, the unit is compiled.
 
 use std::collections::HashSet;
 use std::env;
@@ -49,7 +52,7 @@ const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
-const FORMAT: &[u8] = b"hgl packed object 2";
+const FORMAT: &[u8] = b"hgl packed object 3";
 /// The list in an entry, and its first line. A line `KEY DIGEST` follows for
 /// each object, in the order of the keys.
 const LIST: &str = "list";
@@ -394,7 +397,7 @@ impl Reuse {
             return Ok(Some(STEP_PATH));
         }
         let deps = fs::read_to_string(dep)?;
-        if !self.covered.holds_all(&deps) {
+        if !self.covered.holds_all(&deps)? {
             return Ok(Some(OUTSIDE));
         }
         let Some(deps) = self.folders.portable(&deps) else {
@@ -417,9 +420,19 @@ struct Covered {
 }
 
 impl Covered {
-    /// Whether the key holds every file that the dependency file `deps` names.
-    fn holds_all(&self, deps: &str) -> bool {
-        named(deps).is_some_and(|files| files.iter().all(|file| self.holds(Path::new(file))))
+    /// Whether the key holds every file that `deps` names, and no dependency
+    /// can gain an optional header that the key does not hold.
+    fn holds_all(&self, deps: &str) -> io::Result<bool> {
+        let Some(files) = named(deps) else {
+            return Ok(false);
+        };
+        for file in files {
+            let path = Path::new(file);
+            if !self.holds(path) || optional_include(&fs::read(path)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The digest of a tree follows its links, so a path that only goes down
@@ -435,6 +448,13 @@ impl Covered {
                 })
             })
     }
+}
+
+/// Whether source bytes test for a header with `__has_include` or
+/// `__has_include_next`.
+fn optional_include(source: &[u8]) -> bool {
+    let token = b"__has_include".as_slice();
+    source.windows(token.len()).any(|part| part == token)
 }
 
 /// The files that a dependency file names, or `None` where it escapes a
@@ -750,6 +770,13 @@ mod tests {
         ] {
             assert_eq!(covered.holds(&at(file)), held, "{file}");
         }
+    }
+
+    #[test]
+    fn optional_header_tests_are_found_in_source_bytes() {
+        assert!(optional_include(b"#if __has_include(\"a.h\")"));
+        assert!(optional_include(b"__has_include_next(<a.h>)"));
+        assert!(!optional_include(b"#include \"a.h\""));
     }
 
     #[test]
