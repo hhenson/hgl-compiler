@@ -92,6 +92,7 @@ impl Typer<'_> {
         given: &Given,
         ty: &Type,
         widening: bool,
+        lifted: bool,
     ) -> bool {
         let Some(alone) = &given.alone else {
             return false;
@@ -101,7 +102,7 @@ impl Typer<'_> {
             // each reading would read all those inside it again.
             && !(settled(self.env.program, &given.value) && apart(alone, ty))
             && !(whole(alone) && self.awaits_probed_call(given, alone, ty))
-            && self.fits_argument_place(given, ty, widening)
+            && self.fits_candidate_place(given, ty, widening, lifted)
     }
 
     /// FN-4, FN-17: whether `given`, of type `alone`, differs from `ty` where
@@ -137,7 +138,7 @@ impl Typer<'_> {
             || !whole(payload)
             || open(payload)
             || self.admits(other, operand.ty())
-            || !self.adapted_argument_admits(&operand, payload, true)
+            || !self.adapted_argument_admits(&operand, payload, true, false)
         {
             return operand;
         }
@@ -299,7 +300,7 @@ pub(super) fn floats_as_declared(alone: &Type, place: &Type, declared: &Type) ->
     let declared = not_null(Some(declared)).unwrap_or(declared);
     if matches!(
         declared,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     ) {
         return true;
     }

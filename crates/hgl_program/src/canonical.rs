@@ -158,7 +158,8 @@ fn write_canonical(program: &Program, mut ty: &Type, out: &mut String) -> Option
         // wrapper is not whole as the module is written.
         | Type::StripNull(_)
         | Type::Expansion { .. }
-        | Type::Unknown => {
+        | Type::Unknown
+        | Type::Hole => {
             return None;
         }
         Type::List { .. }
@@ -271,8 +272,8 @@ pub fn canonical_value(program: &Program, value: &ConstantValue) -> Option<Strin
 pub enum KeyPathError {
     /// A selector traversed a non-struct.
     Form,
-    /// The struct has no field of this name.
-    Missing(String),
+    /// The struct of this module and declaration has no field of this name.
+    Missing(String, (usize, usize)),
 }
 
 /// TYPE-25.6,10. Use the same nullable traversal and member indices for
@@ -305,7 +306,9 @@ pub fn key_path(
         } = current
         else {
             return match current {
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => Ok(None),
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole => {
+                    Ok(None)
+                }
                 _ => Err(KeyPathError::Form),
             };
         };
@@ -320,7 +323,7 @@ pub fn key_path(
             .members
             .iter()
             .position(|field| field.name == name)
-            .ok_or_else(|| KeyPathError::Missing(name.to_string()))?;
+            .ok_or_else(|| KeyPathError::Missing(name.to_string(), (module, declaration)))?;
         order.push(index);
         let Some(field) = member(read, arguments, widths.as_deref(), index) else {
             return Ok(None);
@@ -394,6 +397,18 @@ mod tests {
             let argument = GenericArgument::Type(ty);
             assert_eq!(argument.display_with_aliases(&alias).to_string(), written);
         }
+    }
+
+    // ERR-9 is of what was reported, which a hole was not.
+    #[test]
+    fn a_hole_is_not_an_unknown_and_is_written_as_one() {
+        let program = Program::default();
+        for hole in [Type::Hole, Type::Set(Box::new(Type::Hole))] {
+            assert_eq!(hole.clone(), hole);
+            assert_eq!(canonical(&program, &hole), None);
+        }
+        assert_ne!(Type::Hole, Type::Unknown);
+        assert_eq!(Type::Hole.to_string(), Type::Unknown.to_string());
     }
 
     // GEN-13: iterative wrapper peeling keeps canonical formatting O(1) stack

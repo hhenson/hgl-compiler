@@ -122,7 +122,11 @@ struct window_read {
     /// first value, and an empty window is not all valid": hgraph's own.
     template <class E>
     static bool all_valid(const E& window) {
-        return present(window) && viewed(window).all_valid();
+        if constexpr (requires { window.staged_all_valid(); }) {
+            return window.staged_all_valid();
+        } else {
+            return present(window) && viewed(window).all_valid();
+        }
     }
 };
 
@@ -143,6 +147,7 @@ list<typename schema_of<E>::value_type> held(const E& window) {
     list<V> values;
     values.reserve(data.size());
     for (std::size_t index = 0; index < data.size(); ++index) {
+        count_copy();
         values.push_back(data.at(index).template checked_as<V>());
     }
     return values;
@@ -173,9 +178,15 @@ template <class S>
 struct whole<S> {
     static constexpr const char* read_error(const auto&) { return "a window that is not all valid is read"; }
 
+    /// TYPE-11: at the window's minimum.
+    template <class E>
+    static bool can_read(const E& window) {
+        return fn_all_valid(window);
+    }
+
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& window) {
-        if (!fn_all_valid(window)) {
+        if (!can_read(window)) {
             return std::nullopt;
         }
         return detail::held(window);
@@ -241,6 +252,21 @@ inline void window_invalidate(const hgraph::TSWOutputView& window) {
     window.begin_mutation(now).clear();
     withdraw();
 }
+
+namespace detail {
+/// TYPE-11, TYPE-16: `value` arrives at `window`, which its evaluation dropped and
+/// fills again: it holds none of the values it held, and none of them leaves it later,
+/// one due to leave in this cycle among them. hgraph takes one change of a window in a
+/// cycle, so both are one mutation, of the storage that a link leads to.
+template <class O>
+void window_refill(const O& window, const typename schema_of<O>::value_type& value) {
+    const hgraph::Value arrival{value};
+    const auto owner = hgraph::resolve_forwarding_source(window.base().borrowed_ref());
+    auto mutation = owner.as_window().begin_mutation(window.evaluation_time());
+    mutation.clear();
+    mutation.push(arrival.view());
+}
+} // namespace detail
 
 /// The arrival that a node's evaluation makes at its window result, held
 /// while the node's handlers run and made once they have run. END-5:

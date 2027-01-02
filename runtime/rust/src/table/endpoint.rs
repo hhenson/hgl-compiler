@@ -16,12 +16,13 @@ use std::hash::Hash;
 
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
+use crate::keep::After;
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
-use crate::views::{In, News, Out, Time};
+use crate::views::{Edited, In, News, Out, Time};
 
 #[cfg(test)]
 mod tests;
@@ -36,8 +37,13 @@ macro_rules! each {
     };
 }
 
+mod exits;
+mod members;
 mod parts;
+mod positions;
 mod writes;
+
+pub use exits::Exits;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked
@@ -71,6 +77,7 @@ registered! {
     }
     fn invalidate_children(out: &mut Out<'_, Self>) {
         out.edit().table.invalidate_all();
+        out.keyed = each!(out.stored(), table => table.so_far()).1;
     }
 }
 
@@ -81,7 +88,9 @@ impl<K: Key, V: Stored + SnapshotField> crate::mesh::Moving for Dict<K, V> {
         let mut copy = Self::default();
         let dict = copy.own();
         dict.begin(now);
-        source.copy_entries(dict, now, true, V::snapshot_field);
+        source.copy_entries(dict, now, true, |to, key, (_, value)| {
+            to.set(key, value.snapshot_field());
+        });
         dict.finish();
         copy
     });
@@ -97,14 +106,29 @@ impl<K: Key, V> Default for Dict<K, V> {
 }
 
 impl<K: Key, V: Stored> Dict<K, V> {
+    /// MAP-10. A child that has yet to publish still holds its key.
+    pub(crate) fn has_keys(&self) -> bool {
+        each!(self, table => table.held != 0)
+    }
+
+    /// TIME-2, TIME-3. Whether this walk published the entry, which is there. `told` is
+    /// what the walk says of the whole dictionary. Without it, as on a first walk, the
+    /// stamps alone tell, and this leaves it to them.
+    pub(crate) fn ticked(&self, told: Option<News>, entry: EntryId) -> bool {
+        told.is_none_or(|news| {
+            news == News::Value && self.slots().look(entry.slot).news == News::Value
+        })
+    }
+
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
+    // `write` gives `target` the entry of a key that has a value here, in this slot.
     fn copy_entries(
         &self,
         target: &mut dict::Dict<K, V>,
         now: Time,
         replace: bool,
-        copy_value: impl Fn(&V) -> V,
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
     ) {
         let slots = self.slots();
         if replace {
@@ -115,7 +139,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
             if !entry.held {
                 target.remove(entry.key);
             } else if let Some(value) = self.value(at) {
-                target.set(entry.key.clone(), copy_value(value));
+                write(target, entry.key.clone(), (at, value));
             } else {
                 let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
                 if target.table.valid(slot) {
@@ -164,6 +188,12 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table)
     }
 
+    /// MAP-10, SET-1. Whether its keys have a value, also where no entry has one. The keys
+    /// of a published empty dictionary have one too (TIME-9), unlike [`Dict::has_keys`].
+    pub(crate) fn keys_valid(&self, now: Time) -> bool {
+        each!(self, table => table.keys(now).valid())
+    }
+
     /// What lies in a slot that holds a key. `None` where that has had no value
     /// since the key came, or lost it in an earlier cycle.
     fn place(&self, at: u32) -> Option<&Stamped<V>> {
@@ -202,6 +232,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.held(at))
     }
 
+    /// The leaves that a later walk of this cycle edited in a slot.
+    fn edited(&self, at: u32) -> Edited<'_> {
+        each!(self, table => table.edited(at))
+    }
+
     fn key(&self, at: u32) -> K {
         each!(self, table => table.key(at)).clone()
     }
@@ -237,6 +272,10 @@ impl<K: Key, V: Stored> Divided for Stamped<Dict<K, V>> {
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
         self.inside().place(at).map(|place| place as _)
     }
+
+    fn edited(&self, at: u32) -> Edited<'_> {
+        self.inside().edited(at)
+    }
 }
 
 impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
@@ -244,10 +283,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// with the [`Evaluation`](crate::views::Evaluation), on every way out of the
     /// body (ERR-5).
     fn edit(&mut self) -> &mut dict::Dict<K, V> {
-        if self.finish.is_none() {
+        if !self.edits() {
             let now = self.now();
             self.inside().own().begin(now);
-            self.finish = Some(|dict| dict.own().finish());
+            self.after =
+                Some(const { &After::Finish(|dict: &mut Dict<K, V>| dict.own().finish()) });
         }
         self.inside().own()
     }
@@ -277,27 +317,73 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// ERR-8. Copy the first result of a part as one replacement. Later
     /// turns visit only the slots edited in this walk. Vacant members
     /// still have keys, including when the last valid member lost its value.
-    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    ///
+    /// `ticked` tells a publication from a change of keys alone.
+    pub(crate) fn retain_dict(
+        &mut self,
+        input: In<'_, Dict<K, V>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News
     where
         V: Clone,
     {
+        self.retain_by(input, ticked, replace, |to, key, (_, value)| {
+            to.set(key, value.clone());
+        })
+    }
+
+    /// The same, where `write` copies the entry of one key.
+    fn retain_by(
+        &mut self,
+        input: In<'_, Dict<K, V>>,
+        ticked: bool,
+        replace: bool,
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
+    ) -> News {
         let Some(source) = input.delta_source() else {
-            self.invalidate();
-            return if self.changed() {
-                News::Value
-            } else {
-                News::None
-            };
+            return self.lose_dict();
         };
+        // CTRL-13. Opening an empty edit would stamp the keys even when
+        // neither side holds a key and the selected map has no value.
+        if !input.valid() && !source.has_keys() && !self.stored().has_keys() {
+            self.lose_value();
+            return self.lost_or_keyed();
+        }
         let now = self.now();
-        source.copy_entries(self.edit(), now, replace, V::clone);
+        source.copy_entries(self.edit(), now, replace, write);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
-        // when both dictionaries are empty and the delta is empty.
-        if replace && input.valid() {
+        // when both dictionaries are empty and the delta is empty. So does
+        // a source that ticks without a change, as a selection in it can.
+        if (replace || ticked) && input.valid() {
             self.publish();
             News::Value
-        } else {
+        } else if input.valid() {
             self.settle()
+        } else {
+            // MAP-10. A `map` with no valid member has keys and no value. With no key
+            // either it is not the empty dictionary: it never published one, or lost it.
+            self.lose_value();
+            self.lost_or_keyed()
+        }
+    }
+
+    /// Takes the value and the keys away (END-4). A `map` over it hears of keys that had
+    /// no value too (MAP-10).
+    pub(crate) fn lose_dict(&mut self) -> News {
+        self.invalidate();
+        self.lost_or_keyed()
+    }
+
+    /// What the readers find of a dictionary with no value.
+    fn lost_or_keyed(&mut self) -> News {
+        self.keyed = each!(self.stored(), table => table.so_far()).1;
+        if self.changed() {
+            News::Value
+        } else if self.keyed {
+            News::Keys
+        } else {
+            News::None
         }
     }
 
@@ -305,8 +391,10 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
         let was = self.was_valid();
-        let (valid, (ticks, keyed)) =
-            each!(self.inside(), table => (table.has_value(), table.so_far()));
+        let (valid, (ticks, keyed), null) =
+            each!(self.inside(), table => (table.has_value(), table.so_far(), table.null));
+        // TYPE-9. An empty dictionary in place of a null is a change, and has no entry.
+        let ticks = ticks || self.null_changed(null);
         if valid && (ticks || !was) {
             self.publish();
             News::Value
@@ -315,6 +403,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             News::Value
         } else {
             self.take_back();
+            // MAP-10. A host that splits it hears of these from the plan.
+            self.keyed = keyed;
             if keyed { News::Keys } else { News::None }
         }
     }
@@ -353,10 +443,8 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
         let dict = self.place()?.inside();
         // A capture copies mapped entries into owned slots. A whole
         // invalidation retires all keys, a mapped loss leaves some held.
-        (self.valid()
-            || matches!(dict.store, Store::Members(..))
-            || each!(dict, table => table.held != 0))
-        .then_some(dict)
+        (self.valid() || matches!(dict.store, Store::Members(..)) || dict.has_keys())
+            .then_some(dict)
     }
 
     /// The slots to look at. Without a dictionary there is none.

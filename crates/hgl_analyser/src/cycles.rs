@@ -56,7 +56,7 @@ use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::body::terms::{Aggregate, CoreName, Head, Operand, Primitive, Role as InputRole};
-use crate::body::{OwnerBody, Slot, Term, TermKey, Use, WrittenForm, walk};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, TermKey, Use, WrittenForm, walk};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_source::Span;
 use petgraph::algo::kosaraju_scc;
@@ -66,7 +66,8 @@ use petgraph::visit::NodeFiltered;
 use crate::constant::is_unevaluated_type_query_use;
 use crate::constant_terms::bare_struct_generic_defaults;
 use crate::hir::{
-    Answer, Argument, Callee, Expr, ExprKind, Value, constructions_at, walk_statements,
+    Answer, Argument, Callee, Expr, ExprKind, TypePackArgument, Value, constructions_at,
+    walk_statements,
 };
 use crate::program::{Binding, DeclarationKind, Program, Role};
 use crate::types::{Detail, NamedKind, Type};
@@ -328,8 +329,10 @@ fn reads_of(
         ExprKind::EnumFrom {
             module,
             declaration,
-            value,
-        } if value.ty == Type::Scalar(crate::types::Scalar::I64) => {
+            ..
+        } => {
+            // TYPE-7, UNIT-13: a dynamic name can select any member's
+            // number too. A statically known member was handled above.
             let Some(Detail::Enum(enumeration)) =
                 program.modules[*module].details.get(*declaration)
             else {
@@ -368,23 +371,32 @@ fn reads_of(
                 &supplied,
                 &mut callback_reads,
             );
-            for (target, supplied) in callbacks.of_call(called, arguments) {
-                if let Some(declared) = target.declaration() {
-                    callback_reads.push(Part::Body(declared));
-                    let slots = callback_slots(program, declared, supplied);
-                    read_call_defaults(
-                        packs,
-                        program,
-                        callbacks,
-                        declared,
-                        target,
-                        &slots,
-                        &mut callback_reads,
-                    );
-                } else if let Callee::Anonymous(function) = target {
-                    walk_statements(&function.body.statements, &mut |value| {
-                        reads_of(program, value, callbacks, packs, &mut callback_reads);
-                    });
+            // TST-1: a module function called in a view with test candidates
+            // selects among them, so whether it invokes a function given is
+            // read from its instance in `tests_view`, not its written body.
+            let in_tests_view = callee
+                .test_candidates()
+                .is_some_and(|view| view.has_test_candidates(program))
+                && !program.modules[called.0].declarations[called.1].test_only;
+            if !in_tests_view {
+                for (target, supplied) in callbacks.of_call(called, arguments) {
+                    if let Some(declared) = target.declaration() {
+                        callback_reads.push(Part::Body(declared));
+                        let slots = callback_slots(program, declared, supplied);
+                        read_call_defaults(
+                            packs,
+                            program,
+                            callbacks,
+                            declared,
+                            target,
+                            &slots,
+                            &mut callback_reads,
+                        );
+                    } else if let Callee::Anonymous(function) = target {
+                        walk_statements(&function.body.statements, &mut |value| {
+                            reads_of(program, value, callbacks, packs, &mut callback_reads);
+                        });
+                    }
                 }
             }
             reads.push(packs.bound_body(called, body, callback_reads));
@@ -496,18 +508,11 @@ fn read_call_defaults(
     supplied: &[usize],
     reads: &mut Vec<Part>,
 ) {
-    match callee {
-        Callee::Function { defaulted, .. } => read_generics(called, defaulted, reads),
-        Callee::Candidate {
-            operator,
-            defaulted,
-            operator_defaulted,
-            ..
-        } => {
-            read_generics(called, defaulted, reads);
-            read_generics(*operator, operator_defaulted, reads);
-        }
-        _ => return,
+    if !matches!(callee, Callee::Function { .. } | Callee::Candidate { .. }) {
+        return;
+    }
+    for (taken, slots) in omitted_generics(callee) {
+        read_generics(taken.owner, slots, reads);
     }
     let public = match callee {
         Callee::Candidate {
@@ -528,6 +533,55 @@ fn read_call_defaults(
         public,
         reads,
     );
+}
+
+/// The function or the operator whose generic defaults a call takes, with what
+/// the call gives its generic parameters (GEN-2).
+#[derive(Clone, Copy)]
+struct Application<'c> {
+    owner: Declared,
+    generics: &'c [crate::types::Argument],
+    type_packs: &'c [TypePackArgument],
+    /// GEN-6g: whether it is the operator of the candidate called.
+    inherited: bool,
+}
+
+/// GEN-2d, GEN-6g: the generic parameters that the selection `callee` leaves to
+/// their defaults, by position: its own, and those it has of its operator.
+fn omitted_generics(callee: &Callee) -> impl Iterator<Item = (Application<'_>, &[usize])> {
+    let (own, inherited) = match callee {
+        Callee::Function { defaulted, .. } => (Some(defaulted.as_slice()), None),
+        Callee::Candidate {
+            operator,
+            operator_defaulted,
+            operator_generics,
+            operator_type_packs,
+            defaulted,
+            ..
+        } => {
+            let operator = Application {
+                owner: *operator,
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                inherited: true,
+            };
+            (
+                Some(defaulted.as_slice()),
+                Some((operator, &operator_defaulted[..])),
+            )
+        }
+        _ => (None, None),
+    };
+    let own = callee.declaration().zip(own).map(|(owner, slots)| {
+        let own = Application {
+            owner,
+            generics: callee.generics(),
+            type_packs: callee.type_packs(),
+            inherited: false,
+        };
+        (own, slots)
+    });
+    own.into_iter().chain(inherited)
 }
 
 fn read_generics(owner: Declared, slots: &[usize], reads: &mut Vec<Part>) {
@@ -643,8 +697,9 @@ impl AnswerReads<'_> {
                 reads.push(Part::Default(called, position));
             } else if let Some((_, Some(owner))) = declaration.kind.candidate() {
                 let operator = (owner.module, owner.declaration);
-                if let Some((slot, initializer)) =
-                    program.operator_parameter_default(operator, called, position, false)
+                if let Some((slot, initializer)) = program
+                    .operator_parameter_default(operator, called, position, false)
+                    .given()
                 {
                     reads.push(Part::Default(operator, slot));
                     if let Some(arguments) = public {
@@ -873,7 +928,8 @@ fn declaring_field(program: &Program, at: Location) -> Option<Part> {
 /// Where module `index` of `program` constructs a struct.
 fn constructions(program: &Program, index: usize, headers: &HeaderConstants) -> HashSet<Location> {
     let module = &program.modules[index];
-    let mut found = HashSet::new();
+    // GEN-8, TYPE-5: even nested folded literals have their own site.
+    let mut found = module.folded_structs.clone();
     let mut visit = |expression: &Expr| {
         constructions_at(expression, &mut |at| {
             found.insert(at);
@@ -923,6 +979,79 @@ fn keyed_literal(body: &OwnerBody, node: Use) -> Option<Span> {
         .then(|| body.origin(body.term_site(literal.term)).span)
 }
 
+/// The part of `declared` that `slot` of its `body` is written in. `None` is a
+/// name that no term holds, which is the declaration's own.
+fn part_at(program: &Program, declared: Declared, body: &OwnerBody, slot: Option<Slot>) -> Part {
+    let (index, position) = declared;
+    let module = &program.modules[index];
+    // TYPE-4, TYPE-7: only named members occupy a checked slot.
+    let member = |n: u32| {
+        body.declaration.members[..n as usize]
+            .iter()
+            .filter(|member| member.name.is_some())
+            .count()
+    };
+    if let Some(Slot::GenericDefault(n)) = slot {
+        Part::GenericDefault(declared, n as usize)
+    } else if let Some(Slot::MemberValue(n)) = slot
+        && module.declarations[position].kind == DeclarationKind::Enum
+    {
+        Part::Number(declared, member(n))
+    } else if module.declarations[position].kind == DeclarationKind::Constant {
+        match slot {
+            Some(Slot::Type) => Part::ConstantType(declared),
+            _ => Part::Constant(declared),
+        }
+    } else if let Some(Detail::Struct(_)) = module.details.get(position) {
+        match slot {
+            Some(Slot::MemberValue(n)) => Part::FieldDefault(declared, member(n)),
+            Some(Slot::MemberType(n)) => Part::FieldType(declared, member(n)),
+            Some(Slot::GenericType(_))
+                if bare_struct_generic_defaults(program, index, position).is_some() =>
+            {
+                Part::StructDefaults(declared)
+            }
+            _ => Part::Struct(declared),
+        }
+    } else {
+        // UNIT-8: configuration parameters precede ordinary parameters.
+        match slot {
+            Some(Slot::ConfigDefault(n)) => Part::Default(declared, n as usize),
+            Some(Slot::ParamDefault(n)) => {
+                Part::Default(declared, body.declaration.configuration.len() + n as usize)
+            }
+            _ => Part::Body(declared),
+        }
+    }
+}
+
+fn is_named_type(body: &OwnerBody, node: Use) -> bool {
+    walk::form(body, node) == WrittenForm::NamedType
+}
+
+/// What the name of `constant` at `node` of `owner` reads of it.
+///
+/// TYPE-18, UNIT-13: only a name in a cold operand reads the constant's
+/// declared type. A reference made for a constructor head keeps its value
+/// dependency. A GEN-14 comparison uses names.
+fn constant_reads(
+    program: &Program,
+    owner: OwnerId,
+    body: &OwnerBody,
+    (node, constant): (Option<Use>, Declared),
+) -> Vec<Part> {
+    if let Some(node) = node
+        && (is_named_type(body, node) || walk::form(body, node) == WrittenForm::Name)
+        && is_unevaluated_type_query_use(program, owner, body, node)
+    {
+        let mut reads = vec![Part::ConstantType(constant)];
+        reads.extend(queried_field_types(program, constant, body, node));
+        reads
+    } else {
+        vec![Part::Constant(constant)]
+    }
+}
+
 /// Each name of module `index` of `program` that is bound to a
 /// constant, of that module or of one it imports: the part it is
 /// written in, and the constant.
@@ -960,12 +1089,12 @@ fn named_constants(
         else {
             continue;
         };
-        let constants: Vec<Part> = declarations
+        let constants: Vec<Declared> = declarations
             .iter()
             .filter(|&&declaration| {
                 program.modules[*bound].declarations[declaration].kind == DeclarationKind::Constant
             })
-            .map(|&declaration| Part::Constant((*bound, declaration)))
+            .map(|&declaration| (*bound, declaration))
             .collect();
         let bare_structs: Vec<Part> = declarations
             .iter()
@@ -980,45 +1109,7 @@ fn named_constants(
         let body = store.owner(owner);
         let declared = (index, position);
         let slot = reference.and_then(|term| body.parents.root(term));
-        // TYPE-4, TYPE-7: only named members occupy a checked slot.
-        let member = |n: u32| {
-            body.declaration.members[..n as usize]
-                .iter()
-                .filter(|member| member.name.is_some())
-                .count()
-        };
-        let source_part = if let Some(Slot::GenericDefault(n)) = slot {
-            Part::GenericDefault(declared, n as usize)
-        } else if let Some(Slot::MemberValue(n)) = slot
-            && module.declarations[position].kind == DeclarationKind::Enum
-        {
-            Part::Number(declared, member(n))
-        } else if module.declarations[position].kind == DeclarationKind::Constant {
-            match slot {
-                Some(Slot::Type) => Part::ConstantType(declared),
-                _ => Part::Constant(declared),
-            }
-        } else if let Some(Detail::Struct(_)) = module.details.get(position) {
-            match slot {
-                Some(Slot::MemberValue(n)) => Part::FieldDefault(declared, member(n)),
-                Some(Slot::MemberType(n)) => Part::FieldType(declared, member(n)),
-                Some(Slot::GenericType(_))
-                    if bare_struct_generic_defaults(program, index, position).is_some() =>
-                {
-                    Part::StructDefaults(declared)
-                }
-                _ => Part::Struct(declared),
-            }
-        } else {
-            // UNIT-8: configuration parameters precede ordinary parameters.
-            match slot {
-                Some(Slot::ConfigDefault(n)) => Part::Default(declared, n as usize),
-                Some(Slot::ParamDefault(n)) => {
-                    Part::Default(declared, body.declaration.configuration.len() + n as usize)
-                }
-                _ => Part::Body(declared),
-            }
-        };
+        let source_part = part_at(program, declared, body, slot);
         let node = reference.map(|term| Use {
             term,
             at: body.term_site(term),
@@ -1030,36 +1121,15 @@ fn named_constants(
         {
             continue;
         }
-        let form = node.map(|node| walk::form(body, node));
-        let named_type = form == Some(WrittenForm::NamedType);
-        // TYPE-18, UNIT-13: only a name in a cold operand reads the
-        // constant's declared type. A reference made for a constructor
-        // head keeps its value dependency. A GEN-14 comparison uses names.
-        let mut targets = if !constants.is_empty()
-            && let Some(node) = node
-            && (named_type || form == Some(WrittenForm::Name))
-            && is_unevaluated_type_query_use(program, owner, body, node)
-        {
-            constants
-                .into_iter()
-                .flat_map(|target| match target {
-                    Part::Constant(declared) => {
-                        let mut reads = vec![Part::ConstantType(declared)];
-                        reads.extend(queried_field_types(program, declared, body, node));
-                        reads
-                    }
-                    other => vec![other],
-                })
-                .collect()
-        } else {
-            constants
-        };
+        let mut targets: Vec<Part> = (constants.into_iter())
+            .flat_map(|constant| constant_reads(program, owner, body, (node, constant)))
+            .collect();
         // GEN-2: a bare `NamedType` for a struct with generic value defaults
         // applies those defaults when forming the declared type.
         if !bare_structs.is_empty()
             && let Some(node) = node
             && matches!(body.term(node.term), Term::Ref(_))
-            && named_type
+            && is_named_type(body, node)
             && body
                 .use_at(node.at)
                 .is_some_and(|name| name.term == node.term)

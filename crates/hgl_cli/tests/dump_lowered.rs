@@ -61,6 +61,84 @@ fn a_lifted_input_names_its_recursive_admission() {
     assert!(!dump.contains(" all_valid"), "{dump}");
 }
 
+/// CTRL-5: a graph whose loop returns is written out up to the command's
+/// limit, which may be raised past the default.
+#[test]
+fn the_limit_of_returning_passes_is_the_commands() {
+    let root = scratch("lowered-passes");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "fn found(key: bool) -> i64 {\n",
+            "    for item in 0..<300 { if key { return item } }\n",
+            "    return 0\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let refused = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-lowered", root.as_str()], limit].concat());
+        assert_eq!(text(&dumped.stderr), "");
+        assert_eq!(dumped.status.code(), Some(0));
+        text(&dumped.stdout).contains("unwritten(PASS_EXPANSION_LIMIT")
+    };
+    assert!(refused(&[]));
+    assert!(refused(&["--returning-passes-limit", "299"]));
+    assert!(!refused(&["--returning-passes-limit", "300"]));
+}
+
+/// FN-17, CTRL-5: the cheat sheet's source is within the default limits, and
+/// past the ones that its comments and its rows say it is past.
+#[test]
+fn the_cheat_sheets_limits_are_as_it_says() {
+    let sheet = common::workspace().join("docs/cheat-sheet/limits.hgl");
+    let source = std::fs::read_to_string(&sheet).unwrap();
+    let sheet = argument(&sheet);
+    let dump = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-lowered", sheet.as_str()], limit].concat());
+        assert_eq!(dumped.status.code(), Some(0), "{}", text(&dumped.stderr));
+        text(&dumped.stdout)
+    };
+    let usual = dump(&[]);
+    assert!(!usual.contains("unwritten(PASS_EXPANSION_LIMIT"), "{usual}");
+    let (option, past) = ("--returning-passes-limit", "2");
+    assert!(source.contains(&format!("hgl check {option} {past}")));
+    let passes = dump(&[option, past]);
+    assert!(
+        passes.contains("unwritten(PASS_EXPANSION_LIMIT"),
+        "{passes}"
+    );
+    // One node is too few for any instance, and for all of them.
+    for option in ["--instance-size-limit", "--instance-total-limit"] {
+        assert!(source.contains(&format!("hgl check {option} 1")));
+        assert_ne!(dump(&[option, "1"]), usual, "{option}");
+    }
+    // FN-17: the first request is past this, and the later one still fits.
+    let (option, total) = ("--instance-total-limit", "10");
+    assert!(source.contains(&format!("hgl check {option} {total}")));
+    let made = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-typed-bodies", sheet.as_str()], limit].concat());
+        assert_eq!(dumped.status.code(), Some(0), "{}", text(&dumped.stderr));
+        let dumped = text(&dumped.stdout);
+        ["applied_four_times", "applied"].map(|name| {
+            (dumped.lines()).any(|line| {
+                line.starts_with("--- sheet.limits concrete ")
+                    && line.contains(&format!(" `{name}` @"))
+            })
+        })
+    };
+    assert_eq!(made(&[]), [true, true]);
+    assert_eq!(made(&[option, total]), [false, true]);
+    // The program has no instance near these.
+    for option in ["--instance-depth-limit 512", "--instance-growth-limit 64"] {
+        assert!(source.contains(&format!("hgl check {option}")));
+        let option: Vec<_> = option.split(' ').collect();
+        assert_eq!(dump(&option), usual, "{option:?}");
+    }
+}
+
 /// A program with errors is not lowered: the dump is empty and the
 /// command exits as `hgl check` does.
 #[test]
@@ -79,10 +157,27 @@ fn a_rejected_program_is_not_lowered() {
 /// A program whose `+` of two `Money` gives another type, so an instance for
 /// `Money` that compares a sum with a `Money` rejects. The `==` of its `Held`
 /// is one. The analyser's test of structural comparisons reads it too.
-const HELD: &str = include_str!("fixtures/m.part_equality.hgl");
+const HELD: &str = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/m.part_equality.hgl");
 
 /// After [`HELD`], a struct that core compares by the `==` of its field.
 const PAIR: &str = "struct Pair { held: Held<Money> }\n";
+
+/// GEN-7, OPS-2: check the rejection at the call that makes the instance
+/// and return the diagnostic so callers can also check its related labels.
+fn rejected_instance(root: &std::path::Path, command: &str, at: &str) -> String {
+    let output = hgl(&[command, &argument(root)]);
+    let errors = text(&output.stderr);
+    assert!(
+        errors.contains("operator/operator.no_candidate"),
+        "{errors}"
+    );
+    assert!(errors.contains(at), "{errors}");
+    assert_ne!(output.status.code(), Some(0));
+    if command == "dump-lowered" {
+        assert_eq!(text(&output.stdout), "");
+    }
+    errors
+}
 
 /// GEN-7, GEN-8, OPS-2: the checks alone reject the instance that an
 /// `instantiate` or a structural `==` asks for, where it is asked for.
@@ -113,45 +208,26 @@ test compares_it {
         let root = scratch(name);
         write(&root, "m.hgl", &format!("{HELD}{body}"));
         for command in ["check", "dump-typed-bodies"] {
-            let checked = hgl(&[command, &argument(&root)]);
-            let errors = text(&checked.stderr);
-            assert!(
-                errors.contains("operator/operator.no_candidate"),
-                "{errors}"
-            );
-            assert!(errors.contains(at), "{errors}");
-            assert_ne!(checked.status.code(), Some(0));
+            rejected_instance(&root, command, at);
         }
     }
 }
 
-/// GEN-7: a program the analyser accepts and lowering rejects, for an
-/// instance only the target's pass finds faulty, prints nothing. Here a
-/// generic body's `==` is core's structural one for a `Pair`, which calls the
-/// program's `==` of its field (OPS-2).
+/// GEN-7, GEN-16, OPS-2: the required comparison calls the equality
+/// of the field. The analyser rejects its instance at the call of same.
 #[test]
-fn a_program_lowering_rejects_prints_nothing() {
-    let root = scratch("lowered-instance-rejected");
+fn a_required_structural_comparison_rejects_before_lowering() {
+    let root = scratch("required-instance-rejected");
     let entry = "\
 const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b
 const fn compares_it(pair: Pair) -> bool => same(pair, pair)
 ";
     write(&root, "m.hgl", &format!("{HELD}{PAIR}{entry}"));
-    // The analyser accepts it, as `hgl check` and the typed dump do.
-    let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
-    assert_eq!(text(&typed.stderr), "");
-    assert_eq!(typed.status.code(), Some(0));
-    // Lowering makes `eq_<Money>`, whose body rejects (GEN-7, OPS-2).
-    let dumped = hgl(&["dump-lowered", &argument(&root)]);
-    let errors = text(&dumped.stderr);
-    assert!(
-        errors.contains("operator/operator.no_candidate"),
-        "{errors}"
-    );
-    assert!(
-        errors.contains("the instance's body rejects here"),
-        "{errors}"
-    );
-    assert_eq!(text(&dumped.stdout), "");
-    assert_ne!(dumped.status.code(), Some(0));
+    for command in ["check", "dump-typed-bodies", "dump-lowered"] {
+        let errors = rejected_instance(&root, command, "m.hgl:14:45");
+        assert!(
+            errors.contains("the instance's body rejects here"),
+            "{errors}"
+        );
+    }
 }

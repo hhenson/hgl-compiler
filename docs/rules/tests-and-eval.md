@@ -15,8 +15,10 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A parameter default is part of the function or operator, so a call in one selects so where a test's call leaves it out (#771). A module constant's initialiser and a field default keep the production candidate. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). So does a `switch` label that a module's function writes (#5758, `scalar_comparisons`). TST-26 has the defaults and the const expressions. What a test declares, a type of its own function among it, is worked out with the candidates of tests (#5825, `scalar_comparisons`). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
+- Left: a size or a `switch` label that a program's `getitem_` gives, `TOP[0]` on a struct, is not worked out in any view, so a type with it fits no known size and a `case` with it reports `switch.label_constant` (#5758).
+- Left: `<=>` of two scalars in the type of a test's own generic declaration, `Truth<((N <=> 3) == .less)>`, is settled without the candidates of tests.
 
 ## TST-2
 
@@ -60,26 +62,30 @@ analyser: partial
 hgl-rust: partial
 
 - Executes statements in order through the first failure. This includes ordinary assertions, `let`, `var`, assignments, expression statements, `if`, `for`, `while` and `switch`, with assertions and evals inside them (#4682).
-- Left: a `let` of a trace, a `bind`, and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
+- A `let` of an `eval`, or of another such `let`, keeps what the run recorded (TST-16).
+- Left: a `let` of a trace that is written out or chosen by an `if` or a `switch`, or of a `run` in real time; a `bind`; and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
 
 ## TST-4
 
-analyser: partial
+analyser: done
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. The typed comparison keeps its options in that order, each an `f64` (`type.mismatch`). Tests: `evals`.
 
 lowering: done
 
-- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality. Its `abs` and `rel` are `code::Value`s, evaluated between the two sides (EXPR-13). One that is a value, under a `let` or in a condition, has the same parts beside its typed form (`ResultOp::Compared`, #5942).
 
 hgraph: partial
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
-  deltas even when they hold different types (TYPE-16, TST-16).
-- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
+  deltas at the recorded instants, even when their runs start at different times
+  or they hold different types (TYPE-16, TST-16).
+- Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
+- Compares each number of the data within `abs` and `rel`, at any depth, for written traces and for two recordings (NUM-4, NUM-5). Keys, set members, positions, sizes, times and presence are exact. The options are evaluated between the operands and checked when the traces are compared, empty ones too. A mismatch of two numbers gives both and the tolerance. Tests: `demo.trace_tolerance`, `demo.tolerance_order`, `traces_tests.cpp`.
+- Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
 runner: planned
 
@@ -87,7 +93,14 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
+- Compares two recordings with results of one type by their instants and changes, each an `eval` or a `let` of one (TST-16). No result is a window of `CmpResult`, which is not written (TYPE-11). Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. So are the numbers of a nullable list, dictionary or struct, and a null is met by a null alone (#5215). The left trace, the options and the right trace are evaluated in this order (EXPR-13). The options are checked next, before the times of a written trace (TST-7). An option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_kept_trace_is_compared_after_the_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`, `the_numbers_are_named_before_a_removed_key`.
+- What a collection holds is kept for the whole cells of a written trace alone, with a tolerance too, where their times are written out. Test: `a_tolerance_keeps_no_more_than_the_cells_read`.
+- A comparison is a value under a `let`, in `&&` and `||`, in an `if` and in its branches (CTRL-10), and in a cell of an expectation (TST-5). One of recordings can also be a cell of an input, an ordinary argument or a bound of a run (RUN-6). Tests: `a_comparison_of_traces_is_a_value`, `a_comparison_is_a_cell_of_an_expectation`, `a_comparison_is_given_to_a_run`.
+- A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
+- A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
+- Left: a trace that is chosen by a branch (#5388), an `eval`, an `assert` or another statement of the test in what another run is given (#5999), and two recordings with results of different types.
 
 ## TST-5
 
@@ -97,11 +110,13 @@ parser: done
 
 analyser: partial
 
+- Signal traces reject untyped cells. A dependent pack takes tick types from named and positional callback inputs (FN-8) and recognizes omitted nulls (UNIT-8). Tested in `declaration_calls`.
 - An eval can target a module function, a helper of its test, a service, a dispatch or a mesh in scope. It selects the temporal definition where both roles exist. An operator or struct gives `eval.target`.
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14), one of an `atomic<T>` that is kept, as of a list, at neither. An `atomic<i64>` is `i64` (TYPE-9).
+- A constructor with written type arguments and a local in a block cell hold ordinary values even when their types contain `atomic` (TYPE-9, #4139).
 - Cells and timed keys must be available before replay starts. A connection in either reports `connection.as_constant`.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known
@@ -129,6 +144,8 @@ hgraph: partial
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
+- An eval can replay a recording selected by an `if` and bound to a local
+  (CTRL-10, CEVAL-2, #4763). Tests: `demo.delta_results`.
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
 - A dictionary, a list, a fixed list or a tuple that holds a window names its
@@ -150,6 +167,18 @@ hgraph: partial
   matches silence. Payload cells that require conversion to the result
   delta remain unsupported (TST-6, TYPE-16, #4442).
 
+hgl-rust: partial
+
+- A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
+- A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
+- A cell, or a member, a key, a value or a field of one, can be any ordinary value of its type: a local, a constant or a call. It is worked out once, in the order written. That of an input is worked out as the run is wired, after its bounds are checked, and its failure is the run's (RUN-4). A whole set, dictionary, list, struct or tuple can be such a value.
+- A cell of a growing list of scalars, whole or a change with what it removes and its size
+  (#5192), and one of a nullable struct, set, dictionary or growing list of scalars, a null among
+  them (#5215), is published and expected.
+- A change takes parts of a struct, a tuple or a fixed list away by their written names or positions, in the same cycle as what it gives (TYPE-16i, #5307). An expectation with a loss inside a part that has parts itself is declined.
+- Left: a change (`delta<T>`) that is not written out, nullable parts, the nullable of a tuple or a
+  fixed list, and a cell of a nullable composite that is worked out as a nullable.
+
 ## TST-6
 
 hgraph: done
@@ -163,7 +192,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares dense scalar publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+- Compares dense publications by microsecond offset, skipping placeholders including trailing ones. A recording that a `let` keeps is compared with cells in the same way.
 
 ## TST-7
 
@@ -178,6 +207,7 @@ runner: planned
 
 hgraph: done
 
+- An input before the resolved start fails construction with `trace.before_start` (ERR-19).
 - Emits timed replay from duration offsets or absolute times and compares a timed
   expectation at its recorded timestamps.
 - The C++ harness checks the order of absolute datetime keys in both input
@@ -185,7 +215,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Replay inputs must be at or after the start (CEVAL-2). Computed keys remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Earlier replay inputs raise `trace.before_start` during construction (CEVAL-2, ERR-19).
+- A key can be any `duration` or `datetime` of the test. Its offset from the start, and whether the keys rise, are found as the test runs. Keys that do not rise fail with no code, as on hgraph.
 
 ## TST-8
 
@@ -200,6 +231,10 @@ lowering: done
 runner: planned
 
 - Eval builds core replay, the target and core record; fresh state for each invocation
+
+hgl-rust: partial
+
+- Records each eval separately. The result wires of a fixed composite feed one recorder (#4692). See TST-5 for the remaining forms.
 
 ## TST-9
 
@@ -239,6 +274,7 @@ runner: planned
 hgl-rust: partial
 
 - Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary statement or assertion of the block can match.
+- A `stop` that fails where nothing failed before is the run's own failure and can match, as on hgraph (CRUN-6, CEVAL-6, #5224). One that fails after another failure, of a `stop` too, fails the test.
 - Left: the statements and types that TST-3 names.
 
 ## TST-11
@@ -273,11 +309,12 @@ diagnostics: done
 parser: done
 
 - An error at the end of the file points at the end of the file
-- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395).
+- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395). This includes private declarations in named tests, so a bad candidate result type reports only the syntax error (TST-1, ERR-9, #4196).
 
 runner: done
 
-- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (#1940, hgl_spec#504); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (TST-14, #1940); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- A case leaves unread the surviving bodies that its item neither reaches nor changes; its errors are those of the whole check (#5260)
 
 ## TST-14
 
@@ -285,7 +322,7 @@ runner: done
 
 - Invalid metadata and surviving-source errors stop the run, and nothing is then executed, and are errors of `check` and `build` (#1940); selectors; counts of rejection cases and of tests passed, failed and not run
 - The given source roots determine which modules' named tests and documentation examples are checked and run.
-- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395).
+- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395). Both target drivers apply the selection before judging owners (#4898).
 
 hgraph: partial
 
@@ -299,7 +336,8 @@ runner: done
 
 - The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
   It publishes the completed report at a new path. Core suite and documentation
-  checks compare the reported locations with the selected source cases.
+  checks compare the reported locations and names with the selected source
+  cases, so a result under another name is none of the case at its place.
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.
@@ -321,6 +359,7 @@ analyser: done
 
 hgraph: partial
 
+- Two recordings keep their publication times in a comparison (TST-4).
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
   An inferred optional recording keeps the run's result type through aliases,
   including atomic and delta results, and is checked for presence before
@@ -343,8 +382,16 @@ runner: planned
 
 hgl-rust: partial
 
-- A count or duration window replays and records scalar arrivals. A departure
-  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
+- Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
+- A count or duration window replays and records arrivals that are scalars (#4524), members of an
+  enum but `CmpResult` (TYPE-11), or the nullable of one, a null among them (#5316). A departure alone gives no trace cell.
+  Left: arrivals that are collections or composites, and a trace of what holds a window.
+- A recording that a `let` keeps is compared with cells or another recording, replayed in
+  another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
+- Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
+  window of any of these is only compared. A window of `CmpResult` is not written
+  at all (TYPE-11), so no recording has one. One of a nullable is given to no
+  `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17
 
@@ -411,3 +458,33 @@ runner: done
 analyser: done
 
 - Proposed: an `assert` in a block outside a test's own statements has the code `assert.position`, at the word
+
+## TST-23
+
+runner: done
+
+- Proposed: each case is checked beside every module and application of the surviving source, whether or not a `use` connects it to the owner's. Tests: `rejection_owners`.
+
+## TST-24
+
+analyser: done
+
+- Proposed: a production build reports each error of the named tests, one that only their candidates cause among them (`impl.option_kind`, #5707). Tests: `application_candidates`, `rejection_owners`.
+
+runner: done
+
+- Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An error in an example rejects none of `emit`, `build` and `run`, whether a rejection owner causes it or not (#5660). One in the owner's own example is its case's. Tests: `rejection_owners`.
+
+## TST-25
+
+driver: done
+
+- Proposed: a file that fails rejects `run` of an application whose program does not have that file, and `check` and `build` of everything beside it. Tests: `rejection_owners`.
+
+## TST-26
+
+analyser: partial
+
+- Proposed: a default that a module declares, of a parameter, of a field or of a generic value parameter, keeps the production candidate in a test, also for a call that the declaration's `requires` answers (GEN-16). A test's own default has the candidates of tests (#5706). Tests: `parameter_defaults`, `generic_defaults`, `omitted_defaults` of the emitter, SDK `demo.inherited_defaults`.
+- Proposed: so does an expression that a declaration of the module writes for a generic value parameter, `flag<(1 < 2)>()` or `flag<(N < 3)>()`, where a test calls the declaration. Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons`.
+- Left: an expression that a hook or a value function of the module writes for a `const` parameter (FN-1) still selects a test's candidate where a test calls it (#5706)

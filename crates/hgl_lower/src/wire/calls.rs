@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
+    DeclarationKind, Detail, InterfaceKind, LocalKind, Parameter, Program, REQUEST_TIMEOUT, Type,
     interface_signature, native_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
@@ -16,16 +16,18 @@ use super::{
     anonymous_arguments, anonymous_signature, reader_operand,
 };
 use crate::body::{GraphBody, Lowering};
-use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::calls::{
+    DefaultValue, LeftOut, changes, changes_in_scope, left_out, may_fail, runtime_arguments,
+};
 use crate::instances::Instance;
 use crate::packs::Slot;
 use crate::reasons;
-use crate::selection::bind_expression;
+use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
-use crate::types::unwidened;
+use crate::types::{fixed_list_size, unwidened};
 use crate::work::{Work, note};
 
-/// EXPR-2: sequence even one argument that runs statements (EXPR-3).
+/// EXPR-2, FN-15: sequence even one argument that can write a place.
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) failing: usize,
@@ -37,11 +39,18 @@ impl Order {
         self.failing > 1 || self.changing
     }
 
-    pub(super) fn include(&mut self, value: &Expr) -> bool {
+    pub(super) fn include(&mut self, site: &Site, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
-        let changing = changes(value);
+        let changing = changes_in_scope(site.program, site.locals, value);
         self.changing |= changing;
         changing
+    }
+
+    /// UNIT-7: defaults have their own locals. Only a block can introduce
+    /// a mutable place there, and it cannot change a caller's local.
+    pub(super) fn include_default(&mut self, value: &DefaultValue<'_>) {
+        self.failing += usize::from(may_fail(value));
+        self.changing |= changes(value);
     }
 }
 
@@ -247,6 +256,12 @@ impl Builder<'_, '_> {
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         let mut path = None;
+        let last_change = runtime_arguments(arguments)
+            .filter(|(position, arg)| {
+                !held.given.contains(position) && changes_in_scope(program, site.locals, &arg.value)
+            })
+            .map(|(position, _)| position)
+            .last();
         for (position, argument) in runtime_arguments(arguments) {
             let value = &argument.value;
             let index = parameter_for(argument)
@@ -260,13 +275,11 @@ impl Builder<'_, '_> {
             let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
             let reading = reads.iter().find(|read| read.parameter == index);
             let given = held.given.iter().position(|&p| p == position);
+            // TYPE-10: taken as the fixed-size list that it is, and then grown.
+            let grows = !parameter.constant && grows_list(&parameter.ty, &value.ty);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if !parameter.constant
-                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
-            {
-                Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
-            } else if let Some(index) = given {
+            let mut from = if let Some(index) = given {
                 let mut of = Operand::Input { index };
                 // ERR-7: reads without a consuming node belong inside the boundary.
                 if held.raw.contains(&position) && reading.is_none() {
@@ -283,7 +296,7 @@ impl Builder<'_, '_> {
                         );
                     }
                 }
-                if held.widened.contains(&position) {
+                if held.widened.contains(&position) && !grows {
                     of = self.push(
                         value.at,
                         Wired::View {
@@ -298,13 +311,32 @@ impl Builder<'_, '_> {
             } else if parameter.constant {
                 Ok(self.ordinary(value))
             } else if leaves_out(program, &parameter.ty, value) {
-                let ty = parameter.ty.clone();
-                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
+                // UNIT-8, TYPE-14: the caller's instance has settled the
+                // omission mark. Leave the slot for the ordinary default
+                // pass, in declaration order, just as if it were absent.
+                continue;
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
-                self.connection(value, if signal { &value.ty } else { &parameter.ty })
+                let own = signal || grows;
+                self.connection(value, if own { &value.ty } else { &parameter.ty })
             };
+            // EXPR-2: take the current connection before a later argument
+            // can rebind the local. The call then reads the temporary.
+            if last_change.is_some_and(|later| position < later)
+                && let Ok(Operand::Local { local }) = from
+                && site.locals[local].kind == LocalKind::Var
+            {
+                from = Ok(self.push(
+                    value.at,
+                    Wired::Alias { of: from },
+                    &site.locals[local].ty,
+                    false,
+                ));
+            }
+            if grows && let Ok(of) = from {
+                from = Ok(self.grown(value.at, of, &value.ty, &parameter.ty));
+            }
             // TYPE-12: this also applies to a replay supplied by the harness.
             if signal && let Ok(of) = from {
                 from = Ok(self.push(
@@ -337,7 +369,7 @@ impl Builder<'_, '_> {
                     false,
                 ));
             }
-            let changing = order.include(value);
+            let changing = order.include(self.site, value);
             if changing && given.is_none() && from.is_ok() {
                 bind_expression(&mut self.bound, value);
             }
@@ -364,7 +396,7 @@ impl Builder<'_, '_> {
         let defaults = held_defaults(held.defaults);
         for (index, parameter) in parameters.iter().enumerate() {
             // What a channel call leaves out it does not have: a `reset`
-            // (SVC-47), or what is sent beside the child it stands in.
+            // (SVC-47).
             if interface == Some(InterfaceKind::Channel) {
                 break;
             }
@@ -388,7 +420,7 @@ impl Builder<'_, '_> {
             {
                 // SVC-3a: a `request` given as a function has its options
                 // with it.
-                order.include(timeout);
+                order.include(self.site, timeout);
                 Ok(self.ordinary(timeout))
             } else {
                 self.omitted(at, callee, declared, parameter, &mut order)
@@ -435,6 +467,8 @@ impl Builder<'_, '_> {
             received: None,
             graph: self.anonymous(callee),
             dispatch: None,
+            fold: self.fixed_fold(expr),
+            positions: self.fixed_map(expr),
         };
         // GEN-6d, FN-17: convert the producer inside its graph, including
         // the child of a map, reduction or capture (MAP-1, RED-5, ERR-7).
@@ -486,6 +520,17 @@ impl Builder<'_, '_> {
         )))
     }
 
+    /// TYPE-10, GEN-5d: `of`, a fixed-size list's connection of the type
+    /// `from`, as the unsized list that a parameter of `ty` takes.
+    fn grown(&mut self, at: Location, of: Operand, from: &Type, ty: &Type) -> Operand {
+        let what = Wired::Unsized {
+            of: Ok(of),
+            from: omission_removed(self.site.program, from).clone(),
+            ty: ty.clone(),
+        };
+        self.push(at, what, ty, false)
+    }
+
     fn omitted(
         &mut self,
         at: Location,
@@ -499,7 +544,7 @@ impl Builder<'_, '_> {
             return match omitted {
                 Some(LeftOut::Default(default)) => {
                     order.failing += usize::from(may_fail(&default));
-                    Ok(default_operand(index, default))
+                    Ok(default_operand(index, default, self.steps.len()))
                 }
                 Some(LeftOut::Null) => Ok(Operand::Null {}),
                 None => Err(Unwritten::ruled_out(at, "UNIT-8")),
@@ -511,13 +556,13 @@ impl Builder<'_, '_> {
                 if !matches!(ty.omission_removed(), Type::Signal)
                     && !matches!(default.kind, ExprKind::Literal(Value::Null)) =>
             {
-                order.include(&default);
+                order.include_default(&default);
                 let at = default.at;
                 // UNIT-8: a null makes only an input "whose type is written
                 // `T?`" never valid. That of an `atomic<V?>` is its constant.
                 let silent_null = matches!(default.ty, Type::Nullable(_))
                     && written_optional(self.site.program, callee, index, parameter);
-                let value = default_operand(index, default);
+                let value = default_operand(index, default, self.steps.len());
                 // TYPE-14: a `?` that marks omission is no part of what the
                 // constant publishes.
                 let published = omission_removed(self.site.program, ty);
@@ -644,10 +689,25 @@ fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool 
     )
 }
 
-pub(crate) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
+/// TYPE-10, TYPE-14: whether a connection of the type `given` is a fixed-size
+/// list, null or not, and a temporal parameter takes it as a growing one. A
+/// `list<T, unbounded>` grows already.
+fn grows_list(parameter: &Type, given: &Type) -> bool {
+    matches!(
+        (unwidened(parameter), unwidened(given)),
+        (Type::List { size: None, .. }, Type::List { size, .. })
+            if fixed_list_size(size.as_ref()).is_some()
+    )
+}
+
+pub(crate) fn default_operand(parameter: usize, default: DefaultValue, after: usize) -> Operand {
     let value: Box<DefaultExpr> = match default {
         DefaultValue::Declared(expr) => Box::new(expr.clone()),
         DefaultValue::Specialized(expr) => expr,
     };
-    Operand::Default { parameter, value }
+    Operand::Default {
+        parameter,
+        value,
+        after,
+    }
 }

@@ -1573,3 +1573,82 @@ fn ordinary(const row: Row) -> str {
         ]
     );
 }
+
+/// EXPR-3, MESH-1, EXPR-18. A mesh is immutable. A connection is read
+/// before the right operand, even when that operand first assigns it.
+#[test]
+fn mesh_writes_and_unassigned_connection_reads_are_rejected() {
+    let checked = module(
+        r#"mesh quotes(sym: str) -> result<i64, error> => ok(1)
+const fn write_mesh() -> i64 {
+    quotes = 2
+    quotes += 3
+    return 0
+}
+fn live(input: i64) -> i64 {
+    var count: i64
+    count += { count = input
+        2 }
+    return count
+}
+fn ordinary() -> i64 {
+    var count: i64
+    count += { count = 1
+        2 }
+    return count
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:5 name/binding.immutable EXPR-3",
+            "m.hgl:5:5 name/binding.immutable EXPR-3",
+            "m.hgl:10:5 name/binding.unassigned EXPR-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-3, EXPR-18, GEN-7. The same first assignment is legal when
+/// selection makes it ordinary work and too late for a connection.
+#[test]
+fn placement_decides_when_a_compound_assignment_reads_its_var() {
+    let declarations = r#"operator initial<T>(x: T) -> i64
+impl const fn initial<T>(x: T) -> i64 => 1
+impl fn initial(x: i64) -> i64 { when { return x } }
+fn apply_count(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+"#;
+    // FN-7, FN-14: both a direct graph and a callback capture the
+    // selected result. The count slot belongs to the anonymous body.
+    let update = r#"var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count"#;
+    let callback = format!("fn(y: i64) -> i64 {{\n        {update}\n    }}");
+    for body in [
+        update.replace("seed", "initial(input)"),
+        format!("let seed = initial(input)\n    return ({callback})(x)"),
+        format!("let seed = initial(input)\n    return apply_count({callback}, x)"),
+    ] {
+        let source = format!(
+            r#"{declarations}fn total<T>(const input: T, x: i64) -> i64 {{
+    {body}
+}}
+fn ordinary(x: i64) -> i64 => total("a", x)
+"#
+        );
+        let ordinary = module(&source);
+        assert_eq!(ordinary.summary(), NONE, "{body}\n{}", ordinary.report);
+        let live = module(&format!("{source}fn live(x: i64) -> i64 => total(1, x)\n"));
+        assert_eq!(live.findings.len(), 1, "{body}\n{}", live.report);
+        assert_eq!(
+            live.findings[0].code, "name/binding.unassigned",
+            "{body}\n{}",
+            live.report
+        );
+    }
+}

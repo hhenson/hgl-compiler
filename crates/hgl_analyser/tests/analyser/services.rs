@@ -409,6 +409,33 @@ request missing{timeout: duration = 1s}(x: atomic<Missing>) -> response<i64, i64
     )]);
 }
 
+/// MESH-1, GEN-40, ERR-9: the warning at a mesh's key does not hide that a
+/// key takes no default. An error inside a result does hide that the result
+/// is of no fallible type.
+#[test]
+fn an_error_and_no_warning_hides_the_form_of_an_interface() {
+    let checked = module(concat!(
+        "abstract struct Instrument { id: str }\n",
+        "struct Option : Instrument {}\n",
+        "mesh defaulted(what: atomic<Instrument> with key {.id} = Option(id: \"a\")) -> result<i64, error>\n",
+        "impl fn defaulted(what: atomic<Option>) -> result<i64, error> => ok(1)\n",
+        "mesh missing(k: str) -> Missing\n",
+    ));
+    // What is said of the default itself is not this test's.
+    let mut found = checked.summary();
+    found.retain(|line| line.starts_with("m.hgl:4:16 ") || line.starts_with("m.hgl:6:"));
+    assert_eq!(
+        found,
+        [
+            "m.hgl:4:16 warning/mesh.key_struct GEN-40",
+            "m.hgl:4:16 local:type/interface.form MESH-1",
+            "m.hgl:6:25 name/name.unknown UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 // ---- Clients (SVC-3 to SVC-7) ----
 
 /// The interfaces the client tests call.

@@ -122,15 +122,17 @@ done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, t
    once per wholly matching job. Label this gross job CPU, including
    checks and emission that still run. For a mixed job report only its
    total as an upper bound and leave matching CPU unknown unless the
-   report times the matching work separately. With reporting enabled,
-   each Core root has a separate job and Linux adds `core:docs`.
+   report times the matching work separately. Parallel runs give one
+   `SDK job pool` total because the child CPU counter includes all
+   overlapping groups. On serial runs with reporting enabled, each
+   Core root has a separate job and Linux adds `core:docs`.
    The two SDK groups `sdk:gate-runtime` and `sdk:gate-rest` each
    span harness entries. Without reporting the jobs collapse to
    `core:all` (plus Linux docs) and `sdk:gate`.
    Never prorate CPU by case count or add Ninja edge seconds to it.
 
 Use the final passing attempt for each job. The [packed runner](../../crates/hgl_build_tool/src/packed.rs)
-prints `SDK job` before validating the documentation report, so a timing
+can print `SDK job` before validating the documentation report, so a timing
 line alone cannot establish success. Record missing CPU readings as unknown.
 The [build driver's object counts](hgraph.md#the-build-driver) measure
 sharing within a run. Neither a restored object nor a ready-made runtime
@@ -384,7 +386,7 @@ done
 | `outputs` | value + reject + trace | `audit.collection_operations.hgl` |
 | `selection` | trace | `demo.dictionary_selection.hgl`, `demo.dispatch_across.hgl`, `demo.dispatch_basket.hgl`, `demo.dispatch_options.hgl`, `demo.dispatch_parts.hgl`, `demo.live_list_index.hgl` |
 | `selection` | trace | `demo.ordered_bindings.hgl`, `demo.saved_entries.hgl`, `demo.widened_branch.hgl`, `probe.list_branch_entry.hgl`, `probe.list_whole_selection.hgl`, `returning_readers.hgl` |
-| `selection` | trace | `review.first_written_fields.hgl`, `review.moved_collections.hgl`, `review.moved_members.hgl`, `review.moved_readers.hgl`, `review.split_inputs.hgl` |
+| `selection` | trace | `review.first_written_fields.hgl`, `review.forwarded_positions.hgl`, `review.moved_collections.hgl`, `review.moved_members.hgl`, `review.moved_readers.hgl`, `review.split_inputs.hgl` |
 | `selection` | value + trace | `demo.dispatch_generic_child.hgl`, `demo.negative_list_indices.hgl` |
 | `services` | trace | `demo.atomic_collections.hgl`, `demo.channels.hgl`, `demo.service_eval.hgl`, `demo.service_timing.hgl`, `demo.service_windows.hgl`, `demo.services.hgl` |
 | `services` | trace | `demo.window_samples.hgl`, `examples.services.desk.hgl` |

@@ -1,7 +1,9 @@
-//! Cargo paths for workspace tests and the build tool that runs them.
+//! Paths and file copies for workspace tests and the build tool that runs them.
 //! A packed command and all its descendants inherit the unpacked tree root.
 
 use std::path::{Path, PathBuf};
+
+pub mod copy;
 
 /// Read a Cargo path at the call site, where Cargo supplies the fallback.
 /// Each invocation keeps its path so callers can borrow it like a literal.
@@ -12,6 +14,22 @@ macro_rules! path {
         PATH.get_or_init(|| $crate::resolve($key, env!($key)))
             .as_path()
     }};
+}
+
+/// The text of a fixture, read when the caller is compiled. Its path is from the
+/// root of the repository, the same in every file that names it:
+/// `fixture!("crates/hgl_cli/tests/fixtures/accepted.hgl")`. The path is
+/// one literal, so that the file can be told from the call alone.
+///
+/// The caller is a crate in `crates/`: `env!` gives the folder of the crate that
+/// the macro is used in, not of this one. Use [`path!`] for a file that a test
+/// opens when it runs. The build tool's check of step inputs knows this macro by
+/// its name (`list_checks/step_inputs/sources.rs`).
+#[macro_export]
+macro_rules! fixture {
+    ($path:literal $(,)?) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", $path))
+    };
 }
 
 /// Resolve a path for [`path!`]. The pack keeps the workspace layout but

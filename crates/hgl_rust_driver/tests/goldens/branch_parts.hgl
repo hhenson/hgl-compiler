@@ -1,0 +1,164 @@
+# What a branch gives and takes that has parts or members, and an enum that selects
+# (CTRL-2, CTRL-6, CTRL-7, CTRL-13, CTRL-15).
+module demo.branch_parts
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+struct Deal {
+    quote: Quote
+    size: i64
+}
+
+enum Side { buy, sell }
+
+fn wide(mid: f64) -> Quote {
+    when valid(mid) { return Quote(bid: mid - 1.0, ask: mid + 1.0) }
+}
+
+fn tight(mid: f64) -> Quote {
+    when valid(mid) { return Quote(bid: mid - 0.25, ask: mid + 0.25) }
+}
+
+# How many of the parts have a value, and which ticked: 1 for the bid, 2 for the ask.
+fn seen(q: Quote) -> list<i64, 2> {
+    when {
+        var held = 0
+        var ticked = 0
+        if valid(q.bid) { held += 1 }
+        if valid(q.ask) { held += 1 }
+        if modified(q.bid) { ticked += 1 }
+        if modified(q.ask) { ticked += 2 }
+        return [held, ticked]
+    }
+}
+
+fn spread(q: Quote) -> f64 {
+    when all_valid(q) { return q.ask - q.bid }
+}
+
+fn quoted(stressed: bool, mid: f64) -> Quote => if stressed { wide(mid) } else { tight(mid) }
+
+fn quoted_bid(stressed: bool, mid: f64) -> f64 {
+    let quote = quoted(stressed, mid)
+    return quote.bid
+}
+
+fn quoted_spread(stressed: bool, mid: f64) -> f64 => spread(quoted(stressed, mid))
+
+fn edge(side: Side, quote: Quote) -> f64 {
+    switch side {
+        case .buy: { return quote.bid }
+        default: { return quote.ask }
+    }
+}
+
+fn one_sided(both: bool, bid: f64, ask: f64) -> Quote {
+    let silent = if both { ask }
+    return if both { Quote(bid: bid, ask: ask) } else { Quote(bid: bid, ask: silent) }
+}
+
+fn chosen(first: bool, a: Quote, b: Quote) -> Quote => if first { a } else { b }
+
+fn chosen_ask(first: bool, a: Quote, b: Quote) -> f64 {
+    let quote = chosen(first, a, b)
+    return quote.ask
+}
+
+fn chosen_ticks(first: bool, a: Quote, b: Quote) -> i64 {
+    let marks = seen(chosen(first, a, b))
+    return marks[1]
+}
+
+fn chosen_held(first: bool, a: Quote, b: Quote) -> i64 {
+    let marks = seen(chosen(first, a, b))
+    return marks[0]
+}
+
+fn nested(side: Side, stressed: bool, mid: f64, other: Quote) -> f64 {
+    var quote = other
+    switch side {
+        case .buy: { if stressed { quote = wide(mid) } else { quote = tight(mid) } }
+        case .sell: { quote = other }
+    }
+    return quote.bid
+}
+
+fn deal(large: bool, quote: Quote, size: i64) -> Deal {
+    if large { return Deal(quote: quote, size: size) }
+    return Deal(quote: tight(quote.ask), size: 1)
+}
+
+fn deal_ask(large: bool, quote: Quote, size: i64) -> f64 {
+    let made = deal(large, quote, size)
+    return made.quote.ask
+}
+
+fn paired(first: bool, x: f64, n: i64) -> tuple<f64, i64> => if first { (x, n) } else { (x + 1.0, 0) }
+
+fn paired_first(first: bool, x: f64, n: i64) -> f64 {
+    let pair = paired(first, x, n)
+    return pair[0]
+}
+
+fn laddered(up: bool, x: i64, y: i64) -> i64 {
+    let row = if up { [x, y] } else { [y, x] }
+    return row[0]
+}
+
+fn booked(live: bool, book: dict<str, f64>, held: dict<str, f64>) -> dict<str, f64> {
+    return if live { book } else { held }
+}
+
+fn gated(live: bool, book: dict<str, f64>) -> dict<str, f64> => if live { book }
+
+fn one_price(live: bool, book: dict<str, f64>, key: str) -> f64 => if live { book[key] } else { 0.0 }
+
+fn members(first: bool, a: set<str>, b: set<str>) -> set<str> => if first { a } else { b }
+
+test struct_through_a_part {
+    assert eval quoted_bid([false, true, _], [10.0, _, 20.0]) == [9.75, 9.0, 19.0]
+    assert eval quoted_spread([false, true, _], [10.0, _, 20.0]) == [0.5, 2.0, 2.0]
+}
+
+test enum_selector {
+    assert eval edge(side: [Side.buy, Side.sell], quote: [Quote(bid: 1.0, ask: 2.0), _]) == [1.0, 2.0]
+    assert eval edge([Side.sell, _, Side.sell], [Quote(bid: 1.0, ask: 2.0), delta<Quote>(ask: 3.0), _]) == [2.0, 3.0]
+}
+
+# The ask of the branch that was left is no part of the new value.
+test a_field_with_no_value_in_the_new_branch {
+    assert eval chosen_held([true, false, true], [Quote(bid: 1.0, ask: 9.0), _, _], [delta<Quote>(bid: 2.0), _, _]) == [2, 1, 2]
+    assert eval chosen_ticks([true, false, _, true], [Quote(bid: 1.0, ask: 9.0), _, _, _], [delta<Quote>(bid: 2.0), _, delta<Quote>(ask: 3.0), _]) == [3, 1, 2, 3]
+    assert eval chosen_ask([true, false, _], [Quote(bid: 1.0, ask: 9.0), _, _], [delta<Quote>(bid: 2.0), _, delta<Quote>(ask: 3.0)]) == [9.0, _, 3.0]
+}
+
+test a_branch_in_a_branch {
+    assert eval nested([Side.buy, _, Side.sell, Side.buy], [true, false, _, _], [10.0, _, _, _], [Quote(bid: 5.0, ask: 6.0), _, _, _]) == [9.0, 9.75, 5.0, 9.75]
+}
+
+test the_other_composites {
+    assert eval deal_ask([true, false], [Quote(bid: 1.0, ask: 2.0), _], [7, _]) == [2.0, 2.25]
+    assert eval paired_first([true, false], [1.5, _], [3, _]) == [1.5, 2.5]
+    assert eval laddered([true, false, _], [1, _, 5], [2, _, _]) == [1, 2, _]
+}
+
+test a_dictionary_left_and_entered_again {
+    assert eval booked([true, false, true, _], [{"a": 1.0, "b": 2.0}, _, delta<dict<str, f64>>(updated: {"c": 3.0}, removed: {"b",}), delta<dict<str, f64>>(updated: {"a": 4.0})], [{"a": 5.0}, _, _, _])
+        == [{"a": 1.0, "b": 2.0}, delta<dict<str, f64>>(updated: {"a": 5.0}, removed: {"b",}), {"a": 1.0, "c": 3.0}, delta<dict<str, f64>>(updated: {"a": 4.0})]
+    eval gated([true, false, true, false], [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0}), _, _])
+    assert eval one_price([true, _, false, true], [{"a": 1.0}, delta<dict<str, f64>>(updated: {"a": 2.0}), _, _], ["a", _, _, _]) == [1.0, 2.0, 0.0, 2.0]
+}
+
+test a_set {
+    eval members([true, false, _, true, false], [{"a", "b"}, _, _, _, _], [{"b", "c"}, _, delta<set<str>>(added: {"d",}), _, _])
+    eval members([true, false], [{"a",}, _], [{"a",}, _])
+}
+
+test struct_result {
+    assert eval quoted(stressed: [false, true], mid: [10.0, _]) == [Quote(bid: 9.75, ask: 10.25), Quote(bid: 9.0, ask: 11.0)]
+}
+
+# eval-run: compiler, 8 tests: structs, collections and enums at an if and a switch, by one record for both targets

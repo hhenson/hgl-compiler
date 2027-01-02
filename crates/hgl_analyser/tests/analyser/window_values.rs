@@ -103,12 +103,49 @@ fn a_windows_value_is_a_list_wherever_it_is_read() {
         "fn generic<T, const N: i64>(held: rolling_window<T, N, 1>) -> list<T> {\n",
         "    when all_valid(held) { return held }\n",
         "}\n",
-        "fn not_a_window(held: rolling_window<i64, 3, 2>) -> rolling_window<i64, 3, 2> {\n",
+        "fn not_a_window(held: rolling_window<i64, 3, 2>) -> rolling_window<i64, 4, 2> {\n",
         "    inject out\n",
         "    when all_valid(held) { out = held }\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), ["m.hgl:24:34 type/type.mismatch EXPR-5"]);
+}
+
+/// TIME-7, TYPE-11: a window, or a child that is one, is passed on to a place of
+/// its own type. Its admission is that of any other input. A copy holds a list, and
+/// a `ref` input has no value to pass on (FN-16).
+#[test]
+fn a_window_is_passed_on_to_its_own_type() {
+    let checked = module(concat!(
+        "struct Recent { prices: rolling_window<i64, 3> }\n",
+        "fn returned(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when { return w } }\n",
+        "fn assigned(w: rolling_window<i64, 3s>) -> rolling_window<i64, 3s> { inject out\n    when { out = w } }\n",
+        "fn named(w: rolling_window<i64?, 3>) -> rolling_window<i64?, 3> { when { let same = w\n    return same } }\n",
+        "fn child(r: Recent) -> rolling_window<i64, 3> { when valid(r.prices) { return r.prices } }\n",
+        "fn entry(d: dict<str, rolling_window<i64, 3>>, k: str) -> rolling_window<i64, 3> { when { return d[k] } }\n",
+        "fn held(d: list<rolling_window<i64, 3>>) -> rolling_window<i64, 3> { when valid(d[0]) { let w = d[0]\n    return w } }\n",
+        "fn placed(w: rolling_window<i64, 3>) -> Recent { inject out\n    when { out.prices = w } }\n",
+        "fn generic<T>(w: rolling_window<T, 3>) -> rolling_window<T, 3> { when { return w } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = module(concat!(
+        "fn copied(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when { var v = w\n    return v } }\n",
+        "fn itself(x: i64) -> rolling_window<i64, 3> { inject out\n    when valid(out) { return out } }\n",
+        "fn unguarded(w: rolling_window<i64, 3>) -> rolling_window<i64, 3> { when valid([]) { return w } }\n",
+        "fn referred(ref w: dict<str, rolling_window<i64, 3>>) -> rolling_window<i64, 3> { when { return w[\"a\"] } }\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &*found.code).collect();
+    assert_eq!(
+        codes,
+        [
+            "type/type.mismatch",
+            "type/type.mismatch",
+            "phase/payload.unguarded",
+            "phase/ref.read",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TIME-1, TYPE-9, TYPE-11: in a hook a loop's item is a value, an
@@ -444,14 +481,14 @@ fn hook(d: i64) -> i64 {
 }
 fn initialized(d: i64) -> i64 {
     state level: i64 = if 1 < 2 {
-        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
         1
     } else { 0 }
     when { return d }
 }
 fn source_initialized() -> i64 {
     cache level: i64 = if 1 < 2 {
-        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
         1
     } else { 0 }
     for x in [1] { yield 1us: x }
@@ -461,7 +498,7 @@ fn sourced() -> i64 {
     yield 1s: 1
 }
 test in_a_test {
-    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-14
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
     assert true
 }
 "#,
@@ -940,6 +977,93 @@ fn wired() -> i64 {
 }
 fn published(x: i64) -> Rows { when { return Rows(n: x, rows: []) } }
 fn yielded() -> Rows { yield 1us: Rows(n: 7, rows: []) }
+"#,
+    )]);
+}
+
+/// TYPE-12, TST-3, GEN-7 (#4773): a test and a nested initializer need
+/// whole values. A graph can still alias the same connection.
+/// UNIT-12: keep the local b distinct from the module functions.
+#[test]
+fn test_and_initializer_locals_require_ordinary_values() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+struct Plain : Base { size: i64 }
+struct Recent { w: rolling_window<i64, 3> }
+test hidden {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    assert b.n == 7
+}
+test ordinary {
+    let b: Base = Plain(n: 7, size: 1)
+    assert b.n == 7
+}
+fn alias(r: Rows) -> i64 {
+    let b: Base = r
+    return b.n
+}
+fn stated<T>(x: T) -> i64 {
+    state s: i64 = if 1 < 2 {
+        let q: list<T> = []
+        1
+    } else { 0 }
+    when { return s }
+}
+fn cached<T>(x: T) -> i64 {
+    cache s: i64 = if 1 < 2 {
+        let q: list<T> = []
+        1
+    } else { 0 }
+    when { return s }
+}
+fn a(r: Recent) -> i64 => stated(r) #! type/type.not_ordinary TYPE-12
+fn read_cached(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
+fn c(x: i64) -> i64 => stated(x)
+fn d(x: i64) -> i64 => cached(x)
+"#,
+    )]);
+}
+
+/// TYPE-12, TYPE-14, TST-3, TST-17, RUN-6: configuration locals take
+/// values. Only the target call is composition. Report each local once.
+#[test]
+fn run_configuration_locals_are_checked_once() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+fn pass(value: i64) -> i64 => value
+test configured {
+    assert eval{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+test target {
+    assert eval pass(value: [{
+        let v: Recent? = null #! type/type.not_ordinary TYPE-14
+        7
+    }]) == [7]
+}
+integration_test injected {
+    inject run_config{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}
+    assert run{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+integration_test mixed {
+    inject run_config{length: { #! phase/test.statement_phase TST-3
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}, clock
+}
 "#,
     )]);
 }

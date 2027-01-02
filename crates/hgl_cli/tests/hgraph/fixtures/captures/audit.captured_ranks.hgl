@@ -1,0 +1,138 @@
+module audit.captured_ranks
+
+# TIME-2, item 2 (#5347): what a `capture` holds runs at the rank of its host:
+# after every lower rank and before every higher one. The store adds no edges, so
+# what a reader finds in it says which of the two ran first.
+
+fn pass(x: i64) -> i64 { when { return x } }
+
+fn offer(x: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "offer", x)
+        return x
+    }
+}
+
+# It fails after the offer is stored.
+fn accept(x: i64) -> i64 {
+    when {
+        if x < 0 {
+            let failure: result<i64, error> = err(error(message: "refused"))
+            return failure
+        }
+        return x
+    }
+}
+
+fn whole(x: i64) -> i64 => accept(offer(x))
+
+fn last_offer(x: i64) -> i64 {
+    inject global_state
+    when {
+        if has(global_state, "offer") { return get<i64>(global_state, "offer") }
+        return 0
+    }
+}
+
+# The offers that the readers one, two and three ranks above the host find, and
+# what the part gave last.
+fn above(x: i64) -> str {
+    let seen = capture(whole, x)
+    let one = last_offer(pass(x))
+    let two = last_offer(pass(pass(x)))
+    let three = last_offer(pass(pass(pass(x))))
+    return format("{} {} {} {}", one, two, three, seen.value)
+}
+
+# The third, the fourth and the last cycle start a part anew (ERR-8).
+test a_part_runs_before_each_higher_rank {
+    assert eval above([1, -1, -2, 3, -4, _, 5]) ==
+        ["1 1 1 1", "-1 -1 -1 1", "-2 -2 -2 1", "3 3 3 3", "-4 -4 -4 3", _, "5 5 5 5"]
+}
+
+# TIME-2: the order of two nodes of one rank is undefined, so a reader at the rank
+# of the host finds this offer or the one before.
+fn is_either(found: i64, x: i64) -> bool {
+    state before: i64 = 0
+    when {
+        let either = found == x || found == before
+        before = x
+        return either
+    }
+}
+
+fn beside(x: i64) -> str {
+    let seen = capture(whole, x)
+    return format("{} {}", is_either(last_offer(x), x), seen.value)
+}
+
+test a_reader_of_the_same_rank_finds_either_offer {
+    assert eval beside([1, -1, 3]) == ["true 1", "true 1", "true 3"]
+}
+
+# The host is at rank 2. The first reader is a rank below it.
+fn around(x: i64) -> str {
+    let seen = capture(whole, pass(x))
+    let below = last_offer(x)
+    let one = last_offer(pass(pass(x)))
+    let two = last_offer(pass(pass(pass(x))))
+    let three = last_offer(pass(pass(pass(pass(x)))))
+    return format("{} {} {} {} {}", below, one, two, three, seen.value)
+}
+
+test a_part_runs_after_each_lower_rank {
+    assert eval around([1, -1, -2, 3]) == ["0 1 1 1 1", "1 -1 -1 -1 1", "-1 -2 -2 -2 1", "-2 3 3 3 3"]
+}
+
+fn total(x: i64, y: i64, z: i64) -> i64 => whole(x + y + z)
+
+fn three_arguments(x: i64, y: i64, z: i64) -> str {
+    let seen = capture(total, x, y, z)
+    return format("{} {}", last_offer(pass(x)), seen.value)
+}
+
+test more_arguments_give_no_higher_rank {
+    assert eval three_arguments([1, -1, 3], [1, 0, 1], [1, 0, 1]) == ["3 3", "-1 3", "5 5"]
+}
+
+# FN-16: the part can give its argument back, so it takes its designation too.
+fn given_back(x: i64) -> i64 => if x > 0 { whole(x) } else { x }
+
+fn by_designation(x: i64) -> str {
+    let seen = capture(given_back, x)
+    return format("{} {}", last_offer(pass(x)), seen.value)
+}
+
+test a_designation_gives_no_higher_rank {
+    assert eval by_designation([1, 2, -3, 4]) == ["1 1", "2 2", "2 -3", "4 4"]
+}
+
+fn in_branch(on: bool, x: i64) -> str => if on { above(x) } else { "" }
+fn in_map(xs: list<i64>) -> str => map(above, xs)[0]
+
+test a_part_in_a_branch_runs_before_each_higher_rank {
+    assert eval in_branch([true], [1, -1, 3]) == ["1 1 1 1", "-1 -1 -1 1", "3 3 3 3"]
+    assert eval in_branch([false, _, true], [1, 2, 3, -4, 5]) ==
+        ["", _, "3 3 3 3", "-4 -4 -4 3", "5 5 5 5"]
+}
+
+test a_part_in_a_member_runs_before_each_higher_rank {
+    assert eval in_map([[1], [-1], [3]]) == ["1 1 1 1", "-1 -1 -1 1", "3 3 3 3"]
+}
+
+fn inner(x: i64) -> i64 {
+    let seen = capture(whole, x)
+    return seen.value
+}
+
+fn in_capture(x: i64) -> str {
+    let seen = capture(inner, x)
+    return format("{} {}", last_offer(pass(x)), seen.value)
+}
+
+test a_part_in_a_part_runs_before_each_higher_rank {
+    assert eval in_capture([1, -1, 3]) == ["1 1", "-1 1", "3 3"]
+}
+
+# eval-run: compiler, 8 tests: the rank at which an Hgraph capture runs its part, read from what the store holds #5347

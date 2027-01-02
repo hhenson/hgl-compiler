@@ -74,6 +74,44 @@ fn only_a_function_typed_parameter_conflicts_with_the_type_query() {
     );
 }
 
+/// UNIT-10, TYPE-18: each reserved name against kinds of declaration that
+/// take it and kinds that do not. What one row refuses, another lets be.
+#[test]
+fn each_reserved_name_is_refused_to_its_own_kinds_alone() {
+    let checked = check(&[
+        (
+            "callables.hgl",
+            "module callables\nconst fn Type(x: i64) -> i64 => x\nchannel scheduled(command: str) -> i64\n",
+        ),
+        ("enum.hgl", "module an_enum\nenum Type { first, second }\n"),
+        ("native.hgl", "module a_native\nnative type Type\n"),
+        (
+            "operator.hgl",
+            "module an_operator\noperator type(x: i64) -> i64\n",
+        ),
+        ("struct.hgl", "module a_struct\nstruct Type { x: i64 }\n"),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "callables.hgl:3:9 name/name.reserved UNIT-10",
+            "enum.hgl:2:6 name/name.reserved TYPE-18",
+            "native.hgl:2:13 name/name.reserved TYPE-18",
+            "operator.hgl:2:10 name/name.reserved UNIT-10",
+            "struct.hgl:2:8 name/name.reserved TYPE-18",
+        ],
+        "{}",
+        checked.report
+    );
+    for message in [
+        "the type name `Type` is reserved for the descriptor type",
+        "the name `type` is reserved for the type query `type(x)`",
+        "the function name `scheduled` is reserved for the activation form `scheduled()`",
+    ] {
+        assert!(checked.report.contains(message), "{}", checked.report);
+    }
+}
+
 /// FN-17 and UNIT-5 require distinct names within each signature.
 #[test]
 fn a_function_type_rejects_a_repeated_parameter_name() {
@@ -179,7 +217,8 @@ fn functions_named_for_an_activation_form_report_the_declared_name() {
     assert!(checked.report.contains("the activation form `scheduled()`"));
 }
 
-/// UNIT-10's reservation on other declaration kinds remains proposed.
+/// UNIT-15 is proposed. UNIT-12 rejects a lexical binding, leaving its
+/// use unresolved (UNIT-10), and allows a member of that name.
 #[test]
 fn other_module_declarations_and_member_names_keep_their_names() {
     let checked = check(&[
@@ -216,6 +255,7 @@ fn other_module_declarations_and_member_names_keep_their_names() {
         checked.summary(),
         [
             "binding.hgl:3:15 name/name.duplicate UNIT-12",
+            "binding.hgl:3:41 name/name.unknown UNIT-10",
             "binding.hgl:5:9 name/name.duplicate UNIT-12",
         ],
         "{}",

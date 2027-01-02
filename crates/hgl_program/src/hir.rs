@@ -45,11 +45,12 @@ pub struct Run {
 /// One entry of a run's configuration, `length: 3s`, written in braces
 /// after `eval` or `run` in a test or after `run_config` in an `inject`
 /// (RUN-6): "Each entry names a field of the configuration, and its value
-/// is value code of that field's type".
+/// is value code of that field's type". A comparison of traces has its
+/// options in the same form, `abs` and `rel` (TST-4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigEntry {
     /// The field it names, a property of core's `RunConfig` (core's
-    /// CAP-7): `start`, `end` or `length`.
+    /// CAP-7): `start`, `end` or `length`. Of a comparison, its option.
     pub field: String,
     /// What it gives the field, of the field's type.
     pub value: Expr,
@@ -161,7 +162,10 @@ impl DefaultExpr {
                     &|ty| {
                         matches!(
                             ty,
-                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                            Type::Parameter { .. }
+                                | Type::PackMember { .. }
+                                | Type::Unknown
+                                | Type::Hole
                         )
                     },
                     &|_| false,
@@ -245,7 +249,7 @@ impl DefaultExpr {
             // GEN-13b: a value parameter of no stated type is of the type
             // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
-                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty.is_untold()
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
@@ -409,16 +413,16 @@ pub enum EndpointOperation {
 impl EndpointOperation {
     /// Every operation, with the name it is written by.
     pub const ALL: [(&'static str, EndpointOperation); 10] = [
-        ("valid", EndpointOperation::Valid),
-        ("all_valid", EndpointOperation::AllValid),
-        ("modified", EndpointOperation::Modified),
-        ("delta_value", EndpointOperation::DeltaValue),
-        ("last_modified", EndpointOperation::LastModified),
-        ("invalidate", EndpointOperation::Invalidate),
-        ("scheduled", EndpointOperation::Scheduled),
-        ("activate", EndpointOperation::Activate),
-        ("passivate", EndpointOperation::Passivate),
-        ("is_active", EndpointOperation::IsActive),
+        (Self::Valid.name(), Self::Valid),
+        (Self::AllValid.name(), Self::AllValid),
+        (Self::Modified.name(), Self::Modified),
+        (Self::DeltaValue.name(), Self::DeltaValue),
+        (Self::LastModified.name(), Self::LastModified),
+        (Self::Invalidate.name(), Self::Invalidate),
+        (Self::Scheduled.name(), Self::Scheduled),
+        (Self::Activate.name(), Self::Activate),
+        (Self::Passivate.name(), Self::Passivate),
+        (Self::IsActive.name(), Self::IsActive),
     ];
 
     /// The operation written `name`, when it is one.
@@ -436,11 +440,20 @@ impl EndpointOperation {
     }
 
     /// The name the operation is written by.
-    pub fn name(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, operation)| *operation == self)
-            .map_or("", |(written, _)| written)
+    // `const`, so that `ALL` and the list of reserved names can be made from it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::AllValid => "all_valid",
+            Self::Modified => "modified",
+            Self::DeltaValue => "delta_value",
+            Self::LastModified => "last_modified",
+            Self::Invalidate => "invalidate",
+            Self::Scheduled => "scheduled",
+            Self::Activate => "activate",
+            Self::Passivate => "passivate",
+            Self::IsActive => "is_active",
+        }
     }
 }
 
@@ -477,7 +490,7 @@ pub struct Local {
 
 /// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
 /// that reads an operand of a call again finds it here (GEN-7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// The whole temporal input declared here, `let x = a`. A use of the name
     /// is a use of that input, so no statement declares the local and no
@@ -486,6 +499,22 @@ pub enum Held {
     /// A child of an input, `let x = a[0]`. The local's type is the endpoint
     /// of the child, and an [`ExprKind::BoundChild`] reads it.
     Child,
+    /// A whole entry of a pack of temporal inputs, `let x = d[0]` (FN-19). The
+    /// local's type is the one the entry is declared with, and a use of the
+    /// name reads that entry, as a plain input is read.
+    Entry(HeldEntry),
+}
+
+/// The pack entry that a `let` holds ([`Held::Entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEntry {
+    /// Where the pack is declared.
+    pub pack: Location,
+    /// The entry's key. `None` until an instance fits the pack: no statement
+    /// declares the local from then on.
+    pub key: Option<PackKey>,
+    /// Where the entry is selected, the initializer of the `let`.
+    pub at: Location,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -744,6 +773,55 @@ pub enum Stmt {
     },
 }
 
+impl Stmt {
+    /// Where it is written: a declaration where the name it declares is,
+    /// which `declared` gives from the locals of the body it stands in.
+    /// `None` for a declaration of a local that `declared` does not know.
+    pub fn at(&self, declared: impl Fn(LocalId) -> Option<Location>) -> Option<Location> {
+        Some(match self {
+            Self::Declare { local, .. } => declared(*local)?,
+            Self::Assign { at, .. }
+            | Self::AssignPlace { at, .. }
+            | Self::Inject { at, .. }
+            | Self::Hook { at, .. }
+            | Self::Return { at, .. }
+            | Self::Assert { at, .. }
+            | Self::AssertRaises { at, .. }
+            | Self::Yield { at, .. }
+            | Self::For { at, .. }
+            | Self::While { at, .. }
+            | Self::Switch { at, .. }
+            | Self::Output { at, .. }
+            | Self::ChannelStatus { at, .. }
+            | Self::Unread { at } => *at,
+            Self::Bind(bind) => bind.at,
+            Self::Expr(value) => value.at,
+        })
+    }
+
+    /// SVC-13, FN-17: a synthetic binding for an anonymous function's
+    /// channel member. Unlike a written `let`, `bind_captured` gives the
+    /// local the location of the member expression itself.
+    pub fn channel_capture(&self, locals: &[Local]) -> Option<(LocalId, &Expr)> {
+        if let Self::Declare {
+            local,
+            value: Some(value),
+        } = self
+            && locals[*local].at == value.at
+            && matches!(
+                value.kind,
+                ExprKind::ServiceMember {
+                    member: ServiceMember::Status | ServiceMember::Error,
+                    ..
+                }
+            )
+        {
+            return Some((*local, value));
+        }
+        None
+    }
+}
+
 /// What a `when` header asks of its node (TIME-3, TIME-4), read by the
 /// analyser from the typed condition and given to the stages after it,
 /// which work none of it out again. TIME-3: "A selector sets subscription or
@@ -815,7 +893,7 @@ pub struct Case {
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LabelValue {
     /// An integer.
     Int(i64),
@@ -961,6 +1039,17 @@ pub enum IfInference {
     Otherwise,
 }
 
+impl IfInference {
+    /// CTRL-5: which of an `if`'s branches give it its value: one that returns
+    /// does not. `E` is a shared or a mutable reference to a branch, so a check
+    /// and a change of the branches take the same ones.
+    pub fn value_branches<E>(self, then: E, otherwise: Option<E>) -> impl Iterator<Item = E> {
+        let then = (self != Self::Otherwise).then_some(then);
+        let otherwise = otherwise.filter(|_| self != Self::Then);
+        then.into_iter().chain(otherwise)
+    }
+}
+
 /// The members an adaptor reads through an interface's name (SVC-9,
 /// SVC-17, SVC-32, SVC-33, SVC-52).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1091,6 +1180,8 @@ pub enum ExprKind {
         pack: LocalId,
         /// The entry's original name or position.
         key: PackKey,
+        /// Whether this entry supplies an ordinary callback input (FN-1, MAP-7).
+        ordinary: bool,
     },
     /// An indexed pack read awaiting the concrete entries and key of an
     /// instance. The source expression is read again there (FN-19).
@@ -1286,7 +1377,8 @@ pub enum ExprKind {
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
     /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
-    /// for `any?` (TYPE-14). The source writes nothing for it.
+    /// for `any?` (TYPE-14), or a struct that a generic value parameter of
+    /// its parent's type is given (TYPE-3). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1341,7 +1433,7 @@ pub enum ExprKind {
         /// Which of the struct's generic arguments, by position, the
         /// construction left to the parameters' own defaults (GEN-2d).
         defaulted: Vec<usize>,
-        /// What a type pack that settles with the graph leaves to do.
+        /// What generic arguments that settle with the graph leave to do.
         pending: PendingFields,
     },
     /// A member of an enum: `Side.buy`, or `.buy` where a `Side` is
@@ -1629,12 +1721,14 @@ pub enum ExprKind {
     /// `[0s: 7, 2s: 9]`, timed.
     Trace(Vec<Cell>),
     /// `left == right` or `left != right` of two traces (TST-4):
-    /// "Harness comparison is intrinsic: compare presence, exact
-    /// present data, and shape/length; overload candidates cannot
-    /// change it."
+    /// the harness's own comparison of presence, data and length, which
+    /// no candidate changes.
     TraceCompare {
         /// The left trace.
         left: Box<Expr>,
+        /// Its options, `abs` and `rel`, each an `f64`, in the order
+        /// written. They are evaluated between the two traces (EXPR-13).
+        within: Vec<ConfigEntry>,
         /// The right trace.
         right: Box<Expr>,
         /// True for `!=`.
@@ -1761,13 +1855,26 @@ pub struct DeferredOperator {
 }
 
 /// What a construction leaves to its graph instance where its fields have
-/// yet to decide the struct's type pack (GEN-2b, GEN-7). Empty elsewhere.
+/// yet to decide the struct's generic arguments (GEN-2b, GEN-2e, GEN-7).
+/// Empty elsewhere.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingFields {
     /// The fields to read again once their types are known.
     pub contextual: Vec<ContextualArgument>,
     /// True while the bounds of the pack are still to be judged (GEN-10c).
     pub width: bool,
+    /// True while a field that is a block or an `if` can have tails to read
+    /// again in its settled type (GEN-2e, CTRL-10). `contextual` does not hold
+    /// a block with statements, for those are not read again.
+    pub tails: bool,
+}
+
+impl PendingFields {
+    /// Whether a field, or a tail of one, is still to be read again.
+    #[must_use]
+    pub fn rereads(&self) -> bool {
+        self.tails || !self.contextual.is_empty()
+    }
 }
 
 /// An argument or a field waiting for a type its graph instance can infer.
@@ -1792,7 +1899,8 @@ pub struct ContextualArgument {
     pub last: bool,
     /// True where a block with state is among the arguments of the same call:
     /// each argument is then read in its place alone, in written order, and
-    /// keeps no reading made before that (CTRL-10).
+    /// keeps no reading made before that (CTRL-10). So is one that took its
+    /// type from a struct that a later field can still widen (GEN-2e).
     pub ordered: bool,
 }
 
@@ -2225,6 +2333,7 @@ impl AnonymousFunction {
             let entry = ExprKind::PackEntry {
                 pack: capture,
                 key: key.clone(),
+                ordinary: false,
             };
             let kind = match ty {
                 Type::Endpoint(payload) => ExprKind::ChildEndpointOf(Box::new(Expr {
@@ -2286,10 +2395,24 @@ pub struct TypePackArgument {
     /// A complete key list supplied by the call while tuple types still
     /// contain a splice marker (GEN-32).
     pub keys_from_arguments: bool,
-    /// The types are one pack of the enclosing declaration's, whole, and the
-    /// call passes on its named values or the function that names its entries: this pack has the
-    /// same keys as that one (GEN-17a).
-    pub keys_forwarded: bool,
+    /// GEN-17a: the caller pack supplying keys after any fixed inputs. Its types may
+    /// already be known from a tuple equality even while the keys depend
+    /// on the naming callback. In that case there is no remaining splice.
+    pub key_source: Option<Location>,
+    /// GEN-17a: entries supplied by a type equality have no keys of
+    /// their own. Their positions in `keys` only align passes with types.
+    pub pending_keys: Option<Box<PendingPackKeys>>,
+}
+
+/// What the declaration knows about keys of a reflected tail (GEN-17a).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingPackKeys {
+    /// The fixed inputs before the forwarded tail have their own keys.
+    pub start: usize,
+    /// Keys proved present by the caller, without assuming their order.
+    pub present: Vec<PackKey>,
+    /// Keys the caller proves absent from the tail.
+    pub absent: Vec<PackKey>,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2300,6 +2423,12 @@ pub struct ReflectedInputs {
     /// Each fixed input's original key and type. An unapplied template
     /// can leave a name unknown until the static function is supplied.
     pub prefix: Vec<(Option<PackKey>, Type)>,
+    /// GEN-17a: a position among the keys is an input's place among all the
+    /// inputs reflected, names included, as where a function type does not
+    /// name it: `const fn(scale: f64, i64)` has the keys `scale, 1`. Where
+    /// false, it is an entry's place in the function's own pack:
+    /// `total(scale: f64, values: ...f64)` has the keys `scale, 0`.
+    pub numbered_by_place: bool,
     /// The name of the pack the function given forwards, when it forwards
     /// one: what follows the types of this reflection (GEN-17).
     pub forwarded: Option<String>,
@@ -2319,7 +2448,8 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2336,7 +2466,8 @@ impl TypePackArgument {
             reflected: None,
             keys,
             keys_from_arguments: false,
-            keys_forwarded: false,
+            key_source: None,
+            pending_keys: None,
         }
     }
 
@@ -2423,22 +2554,84 @@ impl TypePackArgument {
         }
     }
 
+    /// GEN-17a: the keys whose positions are known at this call.
+    pub fn known_keys(&self) -> &[PackKey] {
+        if let Some(pending) = &self.pending_keys {
+            &self.keys[..pending.start.min(self.keys.len())]
+        } else if self.key_source.is_some() || self.reflected.is_some() && self.holds_its_source() {
+            // GEN-17a: the reflected prefix ends at the splice even if
+            // a different callback supplies the suffix keys.
+            // A named spread may follow explicit arguments (GEN-32).
+            let prefix = self
+                .types
+                .iter()
+                .position(|ty| self.element_source(ty).0.is_some())
+                .unwrap_or(0);
+            &self.keys[..prefix.min(self.keys.len())]
+        } else {
+            &self.keys
+        }
+    }
+
+    /// GEN-17a: a stated sequence can still be awaiting callback keys.
+    pub fn keys_pending(&self) -> bool {
+        self.key_source.is_some() || self.pending_keys.is_some()
+    }
+
+    /// GEN-17a/b: what the fixed prefix and the caller prove about a
+    /// key while a reflected tail has known types but unresolved names.
+    pub fn pending_membership(&self, key: &PackKey) -> Option<bool> {
+        let pending = self.pending_keys.as_ref()?;
+        if self.known_keys().contains(key) {
+            return Some(true);
+        }
+        if let PackKey::Position(index) = key
+            && !(pending.start..self.types.len()).contains(index)
+        {
+            return Some(false);
+        }
+        if pending.present.contains(key) {
+            return Some(true);
+        }
+        // Distinct proved keys each occupy one entry (GEN-17c).
+        (pending.absent.contains(key)
+            || pending.present.len() >= self.types.len().saturating_sub(pending.start))
+        .then_some(false)
+    }
+
     /// The type named by a compile-time key (GEN-17).
     pub fn member(&self, key: &crate::types::ConstantValue) -> Option<&Type> {
         use crate::types::ConstantValue;
 
-        self.keys
-            .iter()
-            .zip(&self.types)
-            .find_map(|(entry, ty)| match (entry, key) {
-                (PackKey::Name(name), ConstantValue::Str(given)) if name == given => Some(ty),
-                (PackKey::Position(pos), ConstantValue::Int(given))
-                    if usize::try_from(*given) == Ok(*pos) =>
-                {
-                    Some(ty)
-                }
-                _ => None,
-            })
+        let matches = |entry: &PackKey| match (entry, key) {
+            (PackKey::Name(name), ConstantValue::Str(given)) => name == given,
+            (PackKey::Position(pos), ConstantValue::Int(given)) => {
+                usize::try_from(*given) == Ok(*pos)
+            }
+            _ => false,
+        };
+        if let Some(index) = self.known_keys().iter().position(matches) {
+            return self.types.get(index);
+        }
+        // GEN-17a/b: a proved integer key specifies its position. A
+        // name alone selects a type only if all possible entries agree.
+        let pending = self.pending_keys.as_ref()?;
+        let entry = pending.present.iter().find(|entry| matches(entry))?;
+        match entry {
+            PackKey::Position(index) => self.types.get(*index),
+            PackKey::Name(_) => {
+                // GEN-17a: an entry with an integer key cannot have a name.
+                let mut possible = self
+                    .types
+                    .iter()
+                    .enumerate()
+                    .skip(pending.start)
+                    .filter(|(i, _)| !pending.present.contains(&PackKey::Position(*i)))
+                    .map(|(_, ty)| ty);
+                let first = possible.next()?;
+                possible.all(|ty| ty == first).then_some(first)
+            }
+        }
     }
 
     /// GEN-17a, condition 5: in a pack declared by position, a negative
@@ -2555,6 +2748,11 @@ pub enum Form {
     /// `x[a:b:c]`: the call of `slice` that brackets are (GEN-19f). In a
     /// graph they wait for what the call by name does not (GEN-21h).
     Slice,
+    /// `{a, b}` or `{k: v}`: the call of `make_set_` or `make_dict_` that a
+    /// set or a dictionary with a connection is (EXPR-33). Where core's
+    /// candidate is selected, or no entry turns out to be a connection, the
+    /// analyser puts the literal back.
+    Written,
     /// `left + right`: a symbol between two operands.
     Binary(BinaryOperator),
     /// `-value`: a symbol before one operand.
@@ -2636,7 +2834,19 @@ pub enum PackKey {
     Name(String),
 }
 
-/// The type and key of one input of an instantiated pack parameter (FN-19).
+impl PackKey {
+    /// GEN-17a: a key is a name or a nonnegative position.
+    pub fn from_constant(value: &crate::types::ConstantValue) -> Option<Self> {
+        use crate::types::ConstantValue;
+        match value {
+            ConstantValue::Str(name) => Some(Self::Name(name.clone())),
+            ConstantValue::Int(position) => usize::try_from(*position).ok().map(Self::Position),
+            _ => None,
+        }
+    }
+}
+
+/// One input of an instantiated pack parameter (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackInput {
     /// The parameter slot before expansion.
@@ -2645,20 +2855,26 @@ pub struct PackInput {
     pub key: PackKey,
     /// The type of the entry after ordinary argument fitting.
     pub ty: Type,
+    /// Whether this entry supplies an ordinary callback input (FN-1, MAP-7).
+    pub ordinary: bool,
+    /// A normalized MAP-7 const input and its canonical key, when known.
+    pub constant: Option<Box<(String, Expr)>>,
     /// FN-17: the function given whole as the entry, known at the call.
     /// `None` for a runtime value. `Arc` shares one copy of its body.
     pub function: Option<std::sync::Arc<Callee>>,
 }
 
 impl PackInput {
-    /// What a read of this entry of `pack` is: the function given whole,
-    /// which is known at the call (FN-17), or the entry's runtime value.
+    /// Read the entry of `pack` as a known function (FN-17), a known
+    /// constant (MAP-7, FN-1), or an input of the specialized body.
     pub fn read(&self, pack: LocalId) -> ExprKind {
-        match &self.function {
-            Some(function) => ExprKind::StaticCallable(function.clone()),
-            None => ExprKind::PackEntry {
+        match (&self.function, &self.constant) {
+            (Some(function), _) => ExprKind::StaticCallable(function.clone()),
+            (_, Some(constant)) => constant.1.kind.clone(),
+            _ => ExprKind::PackEntry {
                 pack,
                 key: self.key.clone(),
+                ordinary: self.ordinary,
             },
         }
     }
@@ -2922,9 +3138,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_at(child, visit)?;
+                right.walk_nodes_at(child, visit)?;
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_at(child, visit)?;
+                for entry in within {
+                    entry.value.walk_nodes_at(child, visit)?;
+                }
                 right.walk_nodes_at(child, visit)?;
             }
             ExprKind::Call {
@@ -3126,9 +3353,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_mut(visit);
+                right.walk_nodes_mut(visit);
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_mut(visit);
+                for entry in within {
+                    entry.value.walk_nodes_mut(visit);
+                }
                 right.walk_nodes_mut(visit);
             }
             ExprKind::Call {
@@ -3511,6 +3749,17 @@ impl Expr {
             while let Some(value) = root.ordinary_nullable_base() {
                 root = value;
             }
+        }
+        root
+    }
+
+    /// The root of a place that a statement assigns: [`Self::place_root`], also
+    /// through a connection of a `T?`, which an assignment in a graph does not
+    /// read (GEN-21c, condition 7).
+    pub fn assigned_root(&self) -> &Expr {
+        let mut root = self.place_root();
+        while let ExprKind::NullRead { value, .. } = &root.kind {
+            root = value.place_root();
         }
         root
     }

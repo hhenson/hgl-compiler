@@ -22,9 +22,10 @@
 //! | `return items[idx]` of a position of a growing list | the list given to the node again as an input it is active on (`designated_01_elem_`), the index held in node state as it is written (`::hglrt::designate_element`), and the reference of the child it names, one below zero counted from the list's current end, or the empty reference where the list does not reach it, published again as the list grows or is bound again (`::hglrt::refresh_element_designation`) |
 //! | `return items[idx]`, `pair.left`, `book[key]` of a `ref` parameter | as of an input that is no `ref` parameter: the connection given to the node again, the child followed through it. Returning the whole parameter is the sample above |
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
+//! | Handlers that can write or invalidate a `ref` result more than once in one evaluation (TIME-7), or that ask `last_modified` of a part of it (TIME-9) | `::hglrt::ReferenceEvaluation`, which stands for `out_` in them and gives hgraph the last designation, or the clear, once, when they have ended or failed (END-5, ERR-8). The statements in them are the same. The node's state takes the input followed at each write, so a repeat that publishes nothing still moves it |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
 //! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | the library's node `::hglrt::SelectedEntry`, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
-//! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
+//! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_hgraph_plan::references::preserved_inputs`) |
 //!
 //! Not written yet, and reported: a designation of any other child; an input
 //! designated whole and by a position in one node; and a `ref` result of a
@@ -33,9 +34,9 @@
 use hgl_analyser::hir::{Body, EndpointOperation, Expr, ExprKind, Hook, Stmt};
 use hgl_analyser::{Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::SwitchReferences;
+use hgl_hgraph_plan::references::follow::{self, Designation, Path};
 use hgl_lower::nodes::{designates, is_out};
-use hgl_lower::references::SwitchReferences;
-use hgl_lower::references::follow::{self, Designation, Path};
 use hgl_lower::selection::Selection;
 
 use super::Emitter;
@@ -43,6 +44,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Context, Kind, OUT, STATE};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -176,9 +178,10 @@ impl Place {
 
 /// FN-16: hgraph gives each fixed position its own REF input. A sample
 /// needs no extra port. Preserve lowering's order for the state indices.
-fn followed(found: Vec<Designation>) -> Vec<Place> {
+fn followed(found: &[Designation]) -> Vec<Place> {
     let mut ports = Vec::new();
     for Designation { local, path, .. } in found {
+        let local = *local;
         let projection = match path {
             Path::Sample => continue,
             Path::Whole => Projection::Whole,
@@ -191,7 +194,7 @@ fn followed(found: Vec<Designation>) -> Vec<Place> {
             }
             Path::Element(()) => Projection::Element,
             Path::Key(()) => Projection::Key,
-            Path::Field(members) => Projection::Field(members),
+            Path::Field(members) => Projection::Field(members.clone()),
         };
         ports.push(Place { local, projection });
     }
@@ -306,24 +309,21 @@ impl Emitter<'_> {
         })
     }
 
-    /// The follower inputs of a node's reference result (FN-16).
+    /// The follower inputs of a node's reference result, which can
+    /// designate `found` (FN-16, [`hgl_lower::nodes::Node::designates`]).
     /// Report unsupported forms in the order first designated.
     pub(super) fn designated_inputs(
         &mut self,
-        signature: &Signature,
         body: &Body,
+        found: &[Designation],
     ) -> Option<Designations> {
-        let found = follow::candidates(signature, body);
-        for item in &found {
+        for item in found {
             // Report an unsupported container before its projection.
             if !matches!(item.path, Path::Whole | Path::Sample) {
                 self.temporal_schema(&body.locals[item.local].ty, item.at)?;
             }
-            if mixed(item, &found) {
-                self.unsupported(
-                    item.at,
-                    "an input designated whole and by a position in one node",
-                );
+            if mixed(item, found) {
+                self.refuse(item.at, &reasons::MIXED_DESIGNATION);
                 return None;
             }
         }
@@ -349,7 +349,7 @@ impl Emitter<'_> {
                 ),
                 (Projection::Field(path), ty) => {
                     let Some(field) = follow::field_path_type(self.program, ty, path) else {
-                        self.unsupported(declared.at, "a designation of this child");
+                        self.refuse(declared.at, &reasons::CHILD_DESIGNATION);
                         return None;
                     };
                     let suffix: Vec<String> = path.iter().map(usize::to_string).collect();
@@ -407,18 +407,18 @@ impl Emitter<'_> {
         }
         let indent = INDENT.repeat(2);
         let inner = INDENT.repeat(3);
+        let lib = runtime::NAMESPACE;
         let mut text = format!(
             "{indent}// FN-16: the input the `ref` result follows, kept in the node's state.\n\
-             {indent}::hgraph::Int& {DESIGNATES} = {STATE}.modify().{DESIGNATES};\n\
+             {indent}::{lib}::FollowedInput {DESIGNATES}{{{STATE}.modify().{DESIGNATES}}};\n\
              {indent}// FN-16: \"Readers follow a later rebinding of that endpoint without\n\
              {indent}// waking the node for it\". The refresh runs as `eval` ends, so that\n\
              {indent}// a handler's designation of this wake is the one a reader observes,\n\
              {indent}// and the designation the node held is not published first (TIME-10).\n"
         );
-        let lib = runtime::NAMESPACE;
         text.push_str(&format!(
             "{indent}[[maybe_unused]] const auto {REFRESH} = ::{lib}::after_eval([&]\n{indent}{{\n\
-             {inner}if ({OUT}.modified())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+             {inner}if ({DESIGNATES}.written())\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
         ));
         for (place, (followed, _)) in designated.followed.iter().enumerate() {
             let view = followed.follower();
@@ -438,7 +438,7 @@ impl Emitter<'_> {
                 // designation and keep following the selected path.
                 text.push_str(&format!(
                     "{inner}if ({DESIGNATES} == {place} && (::{lib}::ticked({view}) || !{view}.valid()))\n{inner}{{\n\
-                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
+                     {inner}{INDENT}::{lib}::publish_designation({OUT}, ::{lib}::designation({view}));\n{inner}}}\n"
                 ));
             }
         }
@@ -490,19 +490,20 @@ impl Emitter<'_> {
         format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
     }
 
-    /// The ports the wiring function of the node of `signature`, whose
-    /// body is `body`, gives a second time, after its parameters: each
+    /// The ports the wiring function of the node whose body is `body`, and
+    /// whose result can designate `found`, gives a second time, after its
+    /// parameters: each
     /// input it follows, named as the wiring function's parameter is, and
     /// each position it follows, that position's connection (TIME-9: "a
     /// child of one, `parts[1]`"), as its `REF` input takes it
     /// ([`Self::designated_port`]).
     pub(super) fn designated_ports(
         &mut self,
-        signature: &Signature,
         body: &Body,
+        found: &[Designation],
         local_names: &names::LocalNames,
     ) -> Vec<String> {
-        followed(follow::candidates(signature, body))
+        followed(found)
             .into_iter()
             .map(|place| {
                 let port = local_names.local(&body.locals, place.local);
@@ -594,7 +595,7 @@ impl Emitter<'_> {
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
-            self.unsupported(value.at, "a designation of this child");
+            self.refuse(value.at, &reasons::CHILD_DESIGNATION);
             return None;
         };
         match path {
@@ -619,7 +620,7 @@ impl Emitter<'_> {
                     },
                 };
                 let Some(place) = following.get(&endpoint) else {
-                    self.unsupported(value.at, "this designation");
+                    self.refuse(value.at, &reasons::UNFOLLOWED_DESIGNATION);
                     return None;
                 };
                 Some(format!(
@@ -630,7 +631,7 @@ impl Emitter<'_> {
             }
             Path::Position { extent, index } => {
                 let Some(size) = extent else {
-                    self.unsupported(value.at, "a designation of a position of a list");
+                    self.refuse(value.at, &reasons::POSITION_DESIGNATION);
                     return None;
                 };
                 let first = Place {
@@ -638,7 +639,7 @@ impl Emitter<'_> {
                     projection: Projection::Position(0),
                 };
                 let Some(base) = following.get(&first).copied() else {
-                    self.unsupported(value.at, "this designation");
+                    self.refuse(value.at, &reasons::UNFOLLOWED_DESIGNATION);
                     return None;
                 };
                 let views: Vec<String> = (0..size)
@@ -724,7 +725,7 @@ impl Emitter<'_> {
         body: &Body,
         selection: &Selection,
     ) -> SwitchReferences {
-        hgl_lower::references::preserved_inputs(self.program, self.instances, body, selection)
+        hgl_hgraph_plan::references::preserved_inputs(self.program, self.instances, body, selection)
     }
 }
 
@@ -774,6 +775,6 @@ mod tests {
             position,
         ];
         assert!(!mixed(&sampled[1], &sampled));
-        assert_eq!(followed(sampled.into()).len(), 2);
+        assert_eq!(followed(&sampled).len(), 2);
     }
 }

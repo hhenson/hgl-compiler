@@ -7,9 +7,10 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-const API: &str = include_str!("fixtures/doc_html/source/api.hgl");
+const API: &str = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_html/source/api.hgl");
 
-const TYPES: &str = include_str!("fixtures/doc_html/source/types.hgl");
+const TYPES: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_html/source/types.hgl");
 
 fn input(directory: &Path, line_end: &str) {
     fs::create_dir_all(directory).unwrap();
@@ -264,7 +265,11 @@ export const fn home() -> i64 => 1
 fn site_renders_initializer_headers_and_entry_markdown() {
     let root = tempdir().unwrap();
     let source = root.path().join("extraction.hgl");
-    fs::write(&source, include_str!("fixtures/doc_extraction.hgl")).unwrap();
+    fs::write(
+        &source,
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_extraction.hgl"),
+    )
+    .unwrap();
     let site = write_site(root.path(), &source, &["--private"]);
     let page = fs::read_to_string(site.join("modules/mod-extraction_check.html")).unwrap();
     for signature in [
@@ -465,15 +470,22 @@ fn documentation_site_matches_the_golden_pages() {
     for (path, expected) in [
         (
             "index.html",
-            include_bytes!("fixtures/doc_html/golden/index.html").as_slice(),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_html/golden/index.html")
+                .as_bytes(),
         ),
         (
             "modules/mod-guide.api.html",
-            include_bytes!("fixtures/doc_html/golden/mod-guide.api.html").as_slice(),
+            hgl_test_paths::fixture!(
+                "crates/hgl_cli/tests/fixtures/doc_html/golden/mod-guide.api.html"
+            )
+            .as_bytes(),
         ),
         (
             "modules/mod-guide.types.html",
-            include_bytes!("fixtures/doc_html/golden/mod-guide.types.html").as_slice(),
+            hgl_test_paths::fixture!(
+                "crates/hgl_cli/tests/fixtures/doc_html/golden/mod-guide.types.html"
+            )
+            .as_bytes(),
         ),
     ] {
         assert_eq!(fs::read(site.join(path)).unwrap(), expected, "{path}");
@@ -613,7 +625,7 @@ fn the_offline_search_index_matches_the_pages_and_visibility() {
     input(&source, "\n");
     fs::write(
         source.join("test_local_declarations.hgl"),
-        include_str!("fixtures/test_local_declarations.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/test_local_declarations.hgl"),
     )
     .unwrap();
     let public = write_site(root.path(), &source, &[]);
@@ -1049,9 +1061,18 @@ fn documentation_navigation_associates_external_candidates_and_signature_types()
     let source = root.path().join("source");
     fs::create_dir(&source).unwrap();
     for (name, content) in [
-        ("api.hgl", include_str!("fixtures/doc_item8/api.hgl")),
-        ("impls.hgl", include_str!("fixtures/doc_item8/impls.hgl")),
-        ("types.hgl", include_str!("fixtures/doc_item8/types.hgl")),
+        (
+            "api.hgl",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_item8/api.hgl"),
+        ),
+        (
+            "impls.hgl",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_item8/impls.hgl"),
+        ),
+        (
+            "types.hgl",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_item8/types.hgl"),
+        ),
     ] {
         fs::write(source.join(name), content).unwrap();
     }
@@ -1466,7 +1487,11 @@ export const fn pick<A, B>(a: A, b: B) -> A => a
 fn shown_fences_keep_their_markdown_containers() {
     let root = tempdir().unwrap();
     let source = root.path().join("sample.hgl");
-    fs::write(&source, include_str!("fixtures/doc_fences.hgl")).unwrap();
+    fs::write(
+        &source,
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_fences.hgl"),
+    )
+    .unwrap();
     let site = write_site(root.path(), &source, &[]);
     let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
     for name in ["first", "second", "loose", "x"] {
@@ -1618,7 +1643,7 @@ fn signatures_link_outer_names_at_their_written_sites() {
     fs::create_dir(&source).unwrap();
     let types = format!(
         "{}\n{}",
-        include_str!("fixtures/doc_item8/types.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_item8/types.hgl"),
         r#"
 export const initializers: i64 = {
     let before = value
@@ -1724,7 +1749,7 @@ export const fn law<const known: bool = associative(f)>(f: const fn(i64, i64) ->
 
 /// SDOC-3, SDOC-7: an entry that no table row shows keeps its text, its
 /// links and its fence, in a service, whose `path` no declaration writes
-/// (SVC-3), and in an application's comment.
+/// (SVC-3). An application has no parameters, so its example is prose.
 #[test]
 fn an_entry_without_a_table_row_keeps_its_example() {
     let root = tempdir().unwrap();
@@ -1750,10 +1775,24 @@ fn an_entry_without_a_table_row_keeps_its_example() {
     .unwrap();
     fs::write(
         source.join("app.hgl"),
-        format!(
-            "/** Runs.\n\n{args}*/\napplication sample.app\n\nuse sample::{{feed_path}}\n\n\
-             fn idle() {{ when {{}} }}\n\nrun idle()\n"
-        ),
+        r#"/** Runs.
+
+The `feed_path`, see [guide][ref].
+
+~~~hgl no-run
+let x: i64 = 1
+~~~
+
+[Ref]: https://example.com/guide
+*/
+application sample.app
+
+use sample::{feed_path}
+
+fn idle() { when {} }
+
+run idle()
+"#,
     )
     .unwrap();
     let site = write_site(root.path(), &source, &[]);
@@ -1768,12 +1807,14 @@ fn an_entry_without_a_table_row_keeps_its_example() {
             .0
     };
     let application = read("mod-sample.app.html");
-    for text in [article("tick"), article("one"), &application] {
+    for text in [article("tick"), article("one")] {
         assert_eq!(
             text.matches("<dt><code>path</code></dt>").count(),
             1,
             "{text}"
         );
+    }
+    for text in [article("tick"), article("one"), &application] {
         assert!(
             text.contains("decl-feed_path\"><code>feed_path</code></a>"),
             "{text}"

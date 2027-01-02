@@ -15,6 +15,9 @@ use super::*;
 /// in declared parameter order." An argument whose type is not known
 /// all the way down, `null`, `.member` or `[]`, says nothing.
 ///
+/// The arguments keep the places the call wrote. The caller gives them their
+/// entries once it knows the packs that callbacks reflect (FN-8b).
+///
 /// `defaults` gives the constant a generic value parameter's default
 /// comes to, with what is found for the others, and whether it fails for
 /// the call (GEN-2). The typer reads the constants the call supplies
@@ -42,9 +45,11 @@ pub(super) fn instance<'s>(
 ) -> Option<TakenCandidate<'s>> {
     let generics = &signature.generics;
     let mut trial = TakenCandidate {
+        decided_by: Vec::new(),
         signature: Cow::Borrowed(signature),
         generics: Vec::new(),
         type_packs: Vec::new(),
+        bound: bound.to_vec(),
         defaulted: Vec::new(),
         failed_option: false,
         nullable_result_fallback: false,
@@ -56,7 +61,7 @@ pub(super) fn instance<'s>(
     if generics.is_empty() {
         return Some(trial);
     }
-    let (mut found, mut type_packs, nullable_result_fallback) = candidate_bindings(
+    let (mut found, mut type_packs, nullable_result_fallback, decided_by) = candidate_bindings(
         typer,
         signature,
         (module, declaration),
@@ -66,9 +71,10 @@ pub(super) fn instance<'s>(
         choose,
     )?;
     let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+    trial.decided_by = decided_by;
     trial.failed_option = fit_option_values(
         typer,
-        generics,
+        signature,
         (given, bound),
         wanted.callback.as_ref(),
         &own,
@@ -85,6 +91,7 @@ pub(super) fn instance<'s>(
     // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
     let call = (declaration, signature, given, bound, wanted);
     packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
+    typer.give_struct_fields(generics, &mut found, None);
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -172,20 +179,22 @@ pub(super) fn instance<'s>(
 /// Return whether a written option failed (ERR-9).
 fn fit_option_values(
     typer: &Typer<'_>,
-    generics: &[GenericParameter],
+    signature: &Signature,
     (given, bound): (&[Given], &[Place]),
     callback: Option<&CallbackRequest<'_>>,
     own: &[Location],
     found: &mut [Option<Argument>],
 ) -> Option<bool> {
     let mut failed_option = false;
-    for (index, generic) in generics.iter().enumerate() {
-        let GenericKind::Value(ty) = &generic.kind else {
-            continue;
-        };
+    for (index, generic) in signature.generics.iter().enumerate() {
         if found[index].is_none() {
             continue;
         }
+        // GEN-13a: a plain parameter has the type of its place.
+        let Some(ty) = callable_value_pattern(typer.env.program, signature, index) else {
+            continue;
+        };
+        let ty = &ty;
         let expected = || super::super::inference::generic_value_place(ty, own, found);
         let value = if let Some(option) = callback.and_then(|request| {
             request
@@ -212,7 +221,13 @@ fn fit_option_values(
                 // UNIT-13: written calls keep their own diagnostics, including
                 // a failure at the declaration of a named constant. Only a
                 // requirement witness can expose a new ERR-9 here.
-                Err(_) if argument.constant.is_none() => continue,
+                // One of a plain parameter keeps the type it was read in.
+                Err(_)
+                    if argument.constant.is_none()
+                        || generic.kind == GenericKind::Value(Type::Unknown) =>
+                {
+                    continue;
+                }
                 Err(Fault::Failed) => {
                     failed_option = true;
                     continue;
@@ -295,6 +310,30 @@ fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
     }
 }
 
+impl Typer<'_> {
+    /// GEN-5d, FN-12: schema probes and candidate inference see the same
+    /// held value for a lifted argument. Temporal candidates keep the wire.
+    pub(in crate::values) fn held_candidate_input(
+        &self,
+        arg: &Given,
+        value_candidate: bool,
+    ) -> Option<Type> {
+        if !value_candidate || arg.by_place || arg.explicit.is_some() {
+            return None;
+        }
+        let ty = arg.ty();
+        let special = |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
+        // TYPE-14: a struct field can make the outer mark one of omission.
+        let present = self.omission_removed(ty);
+        if (present == ty && !ty.any_part(&special, &|_| false))
+            || !(self.composes(&arg.value) || super::super::fit::is_callback_operand(&arg.value))
+        {
+            return None;
+        }
+        Some(super::super::held::held_type(self.env.program, present))
+    }
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -315,10 +354,15 @@ pub(super) fn candidate_bindings(
         )>,
     ),
     choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
-) -> Option<(Vec<Option<Argument>>, Vec<hir::TypePackArgument>, bool)> {
+) -> Option<(
+    Vec<Option<Argument>>,
+    Vec<hir::TypePackArgument>,
+    bool,
+    Vec<Option<usize>>,
+)> {
     let generics = &signature.generics;
     let value_candidate = declaration.kind.role() == Some(Role::Value);
-    let mut found = binding::written_values(typer, generics, (given, bound), wanted);
+    let mut found = binding::written_values(typer, signature, (given, bound), wanted);
     if Some(module) == typer.env.program.core() && declaration.name == "convert" {
         listed::bind_enum_destination(signature, wanted, &mut found);
     }
@@ -342,9 +386,19 @@ pub(super) fn candidate_bindings(
     let program = typer.env.program;
     let candidate = (signature, declaration);
     let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
+    if let Some(said) = wanted.said
+        && let Some((_, Some(operator))) = declaration.kind.candidate()
+        && let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+    {
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        listed::bind_written_types(program, signature, (declared, public), said, &mut found);
+    }
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
+    let mut decided_by = vec![None; generics.len()];
     // OPS-2 compares lists "whatever the size of each": core's `eq_<T>` and
     // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
     let sizes_compare = Some(module) == typer.env.program.core()
@@ -389,34 +443,19 @@ pub(super) fn candidate_bindings(
     // candidate always sees the original connection.
     let held: Vec<_> = given
         .iter()
-        .map(|arg| {
-            if !value_candidate || arg.by_place || arg.explicit.is_some() {
-                return None;
-            }
-            let ty = arg.ty();
-            let special =
-                |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
-            if !ty.any_part(&special, &|_| false)
-                || !(typer.composes(&arg.value)
-                    || super::super::fit::is_callback_operand(&arg.value))
-            {
-                return None;
-            }
-            let ty = typer.omission_removed(ty);
-            Some(super::super::held::held_type(typer.env.program, ty))
-        })
+        .map(|arg| typer.held_candidate_input(arg, value_candidate))
         .collect();
     for (index, parameter) in signature.parameters.iter().enumerate() {
-        let arguments = given
-            .iter()
-            .zip(&held)
-            .zip(bound)
-            .filter_map(|(arg, place)| (place.parameter() == Some(index)).then_some(arg));
+        let arguments = given.iter().zip(&held).zip(bound).enumerate().filter_map(
+            |(position, (arg, place))| {
+                (place.parameter() == Some(index)).then_some((position, arg))
+            },
+        );
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
-            for (position, (given, read)) in arguments.enumerate() {
+            for (position, (argument, (given, read))) in arguments.enumerate() {
                 if given.by_place && given.explicit.is_none() {
-                    contextual.push((generic, position));
+                    contextual.push((generic, argument));
                 }
                 if !whole(given.ty()) && !given.by_place {
                     return None;
@@ -436,7 +475,7 @@ pub(super) fn candidate_bindings(
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));
             continue;
         }
-        for (given, read) in arguments {
+        for (position, (given, read)) in arguments {
             let actual = read
                 .as_ref()
                 .filter(|_| given.type_evidence)
@@ -491,20 +530,33 @@ pub(super) fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            let counted = counted_input(&parameter.ty, given, actual);
-            let input = counted.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
             let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            // GEN-5g, TYPE-10: count a wired list at its payload type.
+            // Brackets alone cannot turn into a set or dictionary (EXPR-9).
+            let counted = if payload.is_some() && given.by_place {
+                Some(super::super::inference::counted(
+                    pattern,
+                    &given.value,
+                    actual.clone(),
+                ))
+            } else {
+                counted_input(&parameter.ty, given, actual)
+            };
+            let input = counted.as_ref().unwrap_or(actual);
             infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {
                 pack_inputs.push((pattern.clone(), input.clone()));
             }
             for (generic, was) in before.into_iter().enumerate() {
-                by_argument[generic] |= !was && found[generic].is_some();
+                if !was && found[generic].is_some() {
+                    by_argument[generic] = true;
+                    decided_by[generic] = Some(position);
+                }
             }
             if let Some((index, place)) = open_atomic
                 && found[index].is_some()
@@ -631,6 +683,15 @@ pub(super) fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
+    // FN-8b: a callback's names can have put the entries in another order.
+    let places = packs::keyed_places(signature, &type_packs, given, bound);
+    let bound = &places[..];
+    let contextual: Vec<(usize, usize)> = (contextual.into_iter())
+        .filter_map(|(generic, argument)| match places[argument] {
+            Place::Pack(_, entry) => Some((generic, entry)),
+            _ => None,
+        })
+        .collect();
     let own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);
@@ -667,6 +728,7 @@ pub(super) fn candidate_bindings(
         found,
         type_packs,
         provisional_result.is_some() && !solved_result,
+        decided_by,
     ))
 }
 

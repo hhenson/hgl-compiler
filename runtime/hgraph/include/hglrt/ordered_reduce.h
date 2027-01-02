@@ -1,15 +1,20 @@
-// Core's growing-list folds (RED-2, RED-3, RED-5).
+// Core's list and set folds (RED-2 through RED-5).
 #pragma once
 
 #include <hglrt/calls.h>
 
+#include <hglrt/continuation.h>
 #include <hglrt/endpoints.h>
+#include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/made.h>
 
 #include <hgraph/types/generated.h>
 
 #include <array>
+#include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -43,6 +48,9 @@ template <class S>
 hgraph::Port<S> entered(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
     auto inner = wiring.capture_outer_source(port.erased());
     Calls::inherit(port.erased(), inner);
+    if constexpr (detail::holds_abstract<S>) {
+        return detail::given_inside<S>(wiring, inner, [port] { return port.own(); }, port.facts());
+    }
     return {wiring, std::move(inner)};
 }
 
@@ -91,7 +99,8 @@ struct MemberPresent {
         hgraph::In<"member", Member, hgraph::InputValidity::Unchecked> member,
         hgraph::Out<hgraph::TS<hgraph::Bool>> out
     ) {
-        const auto present = fn_valid(accumulator) && fn_valid(member);
+        const auto present = detail::crossing_valid<Accumulator>(accumulator) &&
+                             detail::crossing_valid<Member>(member);
         if (!out.valid() || present != out.value().checked_as<hgraph::Bool>()) {
             out.set(present);
         }
@@ -185,6 +194,69 @@ struct NullablePositions {
     }
 };
 
+/// RED-2, RED-4, RED-6: both readers traverse the same set snapshot in
+/// SDK order. Its first member starts the tree, even without an identity.
+template <class K, class Member, class Zero>
+struct SetHead {
+    static void eval(
+        hgraph::In<"items", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> items,
+        hgraph::In<"zero", Zero, hgraph::InputValidity::Unchecked> zero,
+        hgraph::Out<Member> out
+    ) {
+        const hgraph::TSSInputView& given = items;
+        const auto where = std::source_location::current();
+        if (given.valid()) {
+            for (const auto& raw : given.values()) {
+                if (!out.valid() || given.modified() || given.base().delta_is_sampled_rebind()) {
+                    publisher<Member>::whole(out, keyed_detail::key_of<K>(raw), where);
+                }
+                return;
+            }
+            // RED-6: the omitted identity is a never-publishing Member.
+            // A nullable port adds a second optional for a published null.
+            const auto held = whole<Zero>::read(zero);
+            std::optional<K> identity;
+            if constexpr (std::is_same_v<Zero, Member>) {
+                identity = held;
+            } else {
+                identity = held.value_or(std::nullopt);
+            }
+            if (identity) {
+                publisher<Member>::whole(out, *identity, where);
+                return;
+            }
+        }
+        if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// RED-4: regroup the remaining members on each membership change.
+/// Only value callbacks use this route, so no state follows a position.
+template <class K, class Member>
+struct SetTail {
+    static void eval(
+        hgraph::In<"items", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> items,
+        hgraph::Out<hgraph::TSL<Member>> out
+    ) {
+        const hgraph::TSSInputView& given = items;
+        std::vector<K> members;
+        if (given.valid()) {
+            for (const auto& raw : given.values()) {
+                members.push_back(keyed_detail::key_of<K>(raw));
+            }
+        }
+        const auto size = members.empty() ? 0 : members.size() - 1;
+        if (!out.valid() || out.size() != size) {
+            detail::resized(out, size);
+        }
+        for (std::size_t i = 0; i < size; ++i) {
+            publisher<Member>::whole(out[i], members[i + 1], std::source_location::current());
+        }
+    }
+};
+
 /// RED-3, RED-6: left-group the tree. A singleton has no callback and
 /// changes of the identity cannot wake a nonempty tree.
 template <class Member, class Nullable>
@@ -230,6 +302,146 @@ hgraph::Port<Accumulator> ordered_list_reduce(
         zero.erased(), hgraph::compiled::ReduceOrder::Ordered
     );
     return {wiring, std::move(result)};
+}
+
+namespace ordered_reduce_detail {
+/// RED-2, TIME-9a.1: the SDK compiles one callback for every position.
+/// Its ports carry the common concrete fields, including the seed's.
+template <class S>
+struct StepSlot {
+    using type = S;
+};
+template <detail::crosses_given S>
+struct StepSlot<S> {
+    using type = detail::CrossingSlot<S>;
+};
+template <class S>
+using Slot = typename StepSlot<S>::type;
+
+template <class Combiner, class A, class M, bool CarryMember, class... Captures>
+struct GivenStep {
+    using Member = std::conditional_t<CarryMember, Slot<M>, M>;
+    inline static thread_local GivenStep* current = nullptr;
+    GivenStep* outer = std::exchange(current, this);
+    detail::Crossing<A> accumulator;
+    detail::Crossing<M> member;
+    /// Whether the graph wired last gives another struct than its accumulator was
+    /// taken to have.
+    bool moved = false;
+    ~GivenStep() { current = outer; }
+
+    template <class S>
+    static auto read(hgraph::Wiring& wiring, const detail::Crossing<S>& crossing, const hgraph::Port<Slot<S>>& input) {
+        if constexpr (detail::crosses_given<S>) {
+            return crossing.receive(wiring, input);
+        } else {
+            return input;
+        }
+    }
+
+    static hgraph::Port<Slot<A>> compose(hgraph::Wiring& wiring, hgraph::Port<Slot<A>> total,
+                                         hgraph::Port<Member> part, hgraph::Scalar<"captures", Captures>... captures) {
+        auto& step = *current;
+        auto value = [&] {
+            if constexpr (CarryMember) {
+                return read(wiring, step.member, part);
+            } else {
+                return part;
+            }
+        }();
+        auto result = Combiner::compose(wiring, read(wiring, step.accumulator, total), value, captures...);
+        if constexpr (detail::crosses_given<A>) {
+            if (step.accumulator.take(result.given())) {
+                step.moved = true;
+                return never<Slot<A>>(wiring);
+            }
+            return step.accumulator.give(wiring, result);
+        } else {
+            return result;
+        }
+    }
+
+    /// RED-5, TIME-9a.1: an accumulator is the seed or what a step gives, and has the
+    /// struct that both have. A null seed has none. So the step is wired again where
+    /// it gives another struct than it was taken to, which can happen three times at
+    /// most: from none to a struct, to its name alone, and to the declared type.
+    template <class Item>
+    hgraph::Port<Slot<A>> fold(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<Item>>& items,
+                               const hgraph::Port<A>& zero, const Captures&... captures) {
+        if constexpr (!detail::crosses_given<A>) {
+            return ordered_list_reduce<GivenStep>(wiring, items, zero, captures...);
+        } else {
+            using Guarded = GuardedCombiner<GivenStep, Slot<A>, Item, Captures...>;
+            accumulator.take(zero.given());
+            std::optional<hgraph::CompiledSubGraph> step;
+            {
+                Recomposition composition;
+                do {
+                    if (step) {
+                        composition.again();
+                    }
+                    moved = false;
+                    step.emplace(hgraph::compile_subgraph<Guarded>(wiring, captures...));
+                } while (moved);
+            }
+            const auto seed = accumulator.give(wiring, zero);
+            return {wiring, hgraph::compiled::reduce_(wiring, items.erased(), *std::move(step), seed.erased(),
+                                                      hgraph::compiled::ReduceOrder::Ordered)};
+        }
+    }
+
+    /// The members as they cross, where the graph knows a struct that all have.
+    std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>> positions(hgraph::Wiring& wiring,
+                                                               const hgraph::Port<hgraph::TSL<M>>& items) {
+        if constexpr (detail::crosses_given<M>) {
+            if (!items.parts() || items.facts()->open_parts) {
+                return std::nullopt;
+            }
+            for (const auto& part : *items.parts()) {
+                member.take(part.second);
+            }
+            if (!member.carries()) {
+                return std::nullopt;
+            }
+            return detail::live_positions<Slot<M>>(wiring, items,
+                                                   [&](const auto& value) { return member.give(wiring, value); });
+        } else {
+            return items;
+        }
+    }
+};
+} // namespace ordered_reduce_detail
+
+/// RED-5: run the ordinary guarded fold, crossing each step through the
+/// same schema. Where no common struct exists the declared fields remain.
+template <class Combiner, class A, class M, class... Captures>
+hgraph::Port<A> given_list_reduce(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSL<M>> items, hgraph::Port<A> zero,
+                                   const Captures&... captures) {
+    using Step = ordered_reduce_detail::GivenStep<Combiner, A, M, true, Captures...>;
+    Step step;
+    const auto positions = step.positions(wiring, items);
+    if (!positions) {
+        // RED-5: even an empty or heterogeneous list retains the seed.
+        using Declared = ordered_reduce_detail::GivenStep<Combiner, A, M, false, Captures...>;
+        Declared fallback;
+        const auto result = fallback.fold(wiring, items, zero, captures...);
+        return Declared::read(wiring, fallback.accumulator, result);
+    }
+    const auto result = step.fold(wiring, *positions, zero, captures...);
+    return Step::read(wiring, step.accumulator, result);
+}
+
+/// RED-4: the selected associative, commutative callback may group from the left.
+template <class Combiner, class Member, class K, class Zero, class... Captures>
+hgraph::Port<Member> set_reduce(
+    hgraph::Wiring& wiring, hgraph::Port<hgraph::TSS<K>> items, hgraph::Port<Zero> zero,
+    const Captures&... captures
+) {
+    using Head = ordered_reduce_detail::SetHead<K, Member, Zero>;
+    using Tail = ordered_reduce_detail::SetTail<K, Member>;
+    const auto first = hgraph::wire<Head>(wiring, items, zero);
+    const auto rest = hgraph::wire<Tail>(wiring, items);
+    return ordered_list_reduce<Combiner>(wiring, rest, first, captures...);
 }
 
 /// RED-2: normalize positions before the validity guard. A published

@@ -3,6 +3,9 @@
 //! GEN-17, GEN-30), and how much the result weighs, which is bounded before it
 //! is made (GEN-10, GEN-13d).
 //!
+//! [`same_type`] compares types before and after opening their generic parameters
+//! for the constant reader and the declaration pass (GEN-3, GEN-13).
+//!
 //! [`infer`] goes the other way: it finds what the parameters stand for from
 //! a type that a pattern has to be (GEN-2).
 //!
@@ -22,11 +25,13 @@ use crate::values::InstanceQueries;
 use easy_ext::ext;
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::program::Program;
 use crate::type_facts::{mentions, names_parameter};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, GenericKind, GenericParameter, PackPositions, Type,
+    Argument, Constant, ConstantValue, Detail, EnumOf, GenericKind, GenericParameter, NamedKind,
+    PackPositions, StructType, Type,
 };
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
@@ -61,7 +66,10 @@ pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
                 &|part| {
                     matches!(
                         part,
-                        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                        Type::Parameter { .. }
+                            | Type::PackMember { .. }
+                            | Type::Unknown
+                            | Type::Hole
                     )
                 },
                 &|_| false,
@@ -118,7 +126,9 @@ pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
         // TYPE-16a: a resolved scalar is its own delta.
         Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
-        Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
+        // TYPE-14: an atomic inside can now be a nullable itself, and a
+        // second `?` adds nothing to one.
+        Type::Nullable(inner) => Some(Type::nullable(*part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
             key: part(*key)?,
             value: part(*value)?,
@@ -439,9 +449,10 @@ fn substitute_in(
             // the absence of a result. Another type parameter is a binding.
             function.result_admits_none &= match &function.result {
                 Some(Type::Parameter { at, .. }) => !map.iter().any(|(parameter, argument)| {
-                    parameter == at && !matches!(argument, Argument::Type(Type::Unknown))
+                    parameter == at
+                        && !matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 }),
-                Some(Type::Unknown) => true,
+                Some(Type::Unknown | Type::Hole) => true,
                 _ => false,
             };
             function.result = bind_result(function.result.as_ref(), map)
@@ -481,7 +492,8 @@ fn substitute_in(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => ty.clone(),
+        | Type::Unknown
+        | Type::Hole => ty.clone(),
     }
 }
 
@@ -513,31 +525,78 @@ pub(crate) fn project_pack_member(
     }
 }
 
+/// Where a position of a sequence of types is among its entries.
+pub(crate) enum PackPlace {
+    /// In the entry at `at`, at the position `key` of the types that it stands
+    /// for. That counts from their end, below zero, where the position counts
+    /// from the end of the sequence and the entry has no exact width.
+    Entry { at: usize, key: i64 },
+    /// The sequence has no such position.
+    Missing,
+    /// It can be past the end of an entry with no exact width.
+    Open,
+}
+
+/// GEN-10c, GEN-17, EXPR-7: the place of `index` in `sequence`, counted from the
+/// end where it is below zero. `width` gives the fewest and the most types that
+/// an entry stands for.
+pub(crate) fn pack_place(
+    index: i64,
+    sequence: &[Type],
+    width: &dyn Fn(&Type) -> (u64, Option<u64>),
+) -> PackPlace {
+    let back = index < 0;
+    // Taking one off the magnitude avoids overflowing `i64::MIN`.
+    let mut left = index.unsigned_abs() - u64::from(back);
+    for passed in 0..sequence.len() {
+        let at = if back {
+            sequence.len() - 1 - passed
+        } else {
+            passed
+        };
+        let (fewest, most) = width(&sequence[at]);
+        let exact = most == Some(fewest);
+        if left < fewest {
+            let key = if back && exact {
+                i64::try_from(fewest - 1 - left)
+            } else {
+                i64::try_from(left).map(|left| if back { -1 - left } else { left })
+            };
+            return key.map_or(PackPlace::Open, |key| PackPlace::Entry { at, key });
+        }
+        if !exact {
+            return PackPlace::Open;
+        }
+        left -= fewest;
+    }
+    PackPlace::Missing
+}
+
+/// An expansion stands for any number of types, and any other entry for one.
+fn plain_width(entry: &Type) -> (u64, Option<u64>) {
+    if matches!(entry, Type::Expansion { .. }) {
+        (0, None)
+    } else {
+        (1, Some(1))
+    }
+}
+
 /// GEN-17: a key can settle from the fixed end it counts from.
 pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Option<usize> {
     let ConstantValue::Int(index) = *key else {
         return None;
     };
-    let position = crate::hir::resolve_index(index, sequence.len())?;
-    let crossed = if index < 0 {
-        &sequence[position..]
-    } else {
-        &sequence[..=position]
-    };
-    (!crossed
-        .iter()
-        .any(|ty| matches!(ty, Type::Expansion { .. })))
-    .then_some(position)
+    match pack_place(index, sequence, &plain_width) {
+        PackPlace::Entry { at, .. } => Some(at),
+        PackPlace::Missing | PackPlace::Open => None,
+    }
 }
 
 /// GEN-17a: an integer key is missing once the sequence has a fixed
 /// length and the key lies outside it.
 pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> bool {
     matches!(key, ConstantValue::Int(index)
-        if crate::hir::resolve_index(*index, sequence.len()).is_none())
-        && !sequence
-            .iter()
-            .any(|ty| matches!(ty, Type::Expansion { .. }))
+        if matches!(pack_place(*index, sequence, &plain_width), PackPlace::Missing))
 }
 
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared
@@ -596,7 +655,7 @@ fn expand_pattern_in(pattern: &Type, at: (Location, bool), each: &Type) -> Type 
 /// weighed before it is made (GEN-10).
 pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Option<Type> {
     let pack = |pack: Location| (pack == at).then(|| types.to_vec());
-    (substituted_weight(pattern, &[], &pack, Some((at, 1))) <= WEIGHT)
+    (substituted_weight(pattern, &[], &pack, Some((at, 1)), false) <= WEIGHT)
         .then(|| substitute(pattern, &[], &|_, _, _, _| None, &pack, Some(at), None))
 }
 
@@ -664,7 +723,7 @@ pub(crate) use hgl_program::WEIGHT;
 /// How much a type weighs: one for itself and for each type inside it.
 /// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
-    weight_with(ty, false)
+    weight_with(ty, false, &[])
 }
 
 /// The bytes of a text that take as much space as one constant.
@@ -723,13 +782,23 @@ fn constant_text(value: &ConstantValue) -> usize {
 /// [`weight`], and where `sizes` also what it leaves out: a list's size, a
 /// window's bounds, a pack member's key and the length of each text and name.
 /// That is how much of a type has to be stored.
-fn weight_with(ty: &Type, sizes: bool) -> usize {
+fn weight_with(ty: &Type, sizes: bool, replacements: &[Replacement]) -> usize {
+    if let Some(given) = replacement_of(ty, replacements) {
+        return given.weight;
+    }
+    if let Type::Keyed(inner, _) = ty
+        && let Some(given) = replacement_of(inner, replacements)
+        && let Some(weight) = given.in_key
+    {
+        return weight;
+    }
     let own = if sizes { 1 + type_text(ty) } else { 1 };
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(own, usize::saturating_add);
-    let weight = |ty: &Type| weight_with(ty, sizes);
+    let weight = |ty: &Type| weight_with(ty, sizes, replacements);
     let size = |constant: &Constant| {
         if sizes {
-            constant_weight_with(&constant.value, sizes) + text_weight(&constant.text)
+            projected_constant_weight(&constant.value, sizes, replacements)
+                + text_weight(&constant.text)
         } else {
             0
         }
@@ -737,7 +806,7 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
     match ty {
         Type::Named { arguments, .. } => sum(&mut arguments
             .iter()
-            .map(|argument| argument_weight_with(argument, sizes))),
+            .map(|argument| argument_weight_with(argument, sizes, replacements))),
         Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
         Type::PackMember { key, sequence, .. } => {
             let elements = sequence.iter().flatten().map(weight);
@@ -783,22 +852,64 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => own,
+        | Type::Unknown
+        | Type::Hole => own,
     }
 }
 
 /// How much a generic argument weighs: a type as [`weight`] has it, and
 /// a constant as [`constant_weight`] has it.
 pub(crate) fn argument_weight(argument: &Argument) -> usize {
-    argument_weight_with(argument, false)
+    argument_weight_with(argument, false, &[])
+}
+
+/// What a parameter stands for in a count, by its weight alone.
+pub(crate) struct Replacement {
+    /// Where the parameter is declared.
+    pub(crate) at: Location,
+    /// What it weighs.
+    pub(crate) weight: usize,
+    /// TYPE-25.7: what it weighs together with a key's parts around it, where
+    /// those stand for all the key parts that it loses outside a key.
+    pub(crate) in_key: Option<usize>,
+}
+
+/// The one of `replacements` that `ty` is replaced by.
+fn replacement_of<'r>(ty: &Type, replacements: &'r [Replacement]) -> Option<&'r Replacement> {
+    match ty {
+        Type::Parameter { at, .. } => replacements.iter().find(|given| given.at == *at),
+        _ => None,
+    }
+}
+
+/// GEN-10: count each parameter occurrence before copying. A replacement
+/// is already resolved, so do not apply the same map inside it again.
+fn replacement_weights(map: &[(Location, &Argument)]) -> Vec<Replacement> {
+    map.iter()
+        .map(|(at, value)| Replacement {
+            at: *at,
+            weight: argument_weight_with(value, true, &[]),
+            in_key: None,
+        })
+        .collect()
+}
+
+/// Storage for one equality reading, including texts, sizes and keys.
+pub(crate) fn stored_weight(argument: &Argument, map: &[(Location, &Argument)]) -> usize {
+    argument_weight_with(argument, true, &replacement_weights(map))
+}
+
+/// Storage for a finite choice before placing its arguments (GEN-7d).
+pub(crate) fn stored_type_weight(ty: &Type, map: &[(Location, &Argument)]) -> usize {
+    weight_with(ty, true, &replacement_weights(map))
 }
 
 /// [`argument_weight`], with `sizes` as [`weight_with`] has it.
-fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
+fn argument_weight_with(argument: &Argument, sizes: bool, replacements: &[Replacement]) -> usize {
     match argument {
-        Argument::Type(ty) => weight_with(ty, sizes),
+        Argument::Type(ty) => weight_with(ty, sizes, replacements),
         Argument::Constant(constant) => {
-            let own = constant_weight_with(&constant.value, sizes);
+            let own = projected_constant_weight(&constant.value, sizes, replacements);
             if sizes {
                 own + text_weight(&constant.text)
             } else {
@@ -811,23 +922,102 @@ fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
 
 /// TYPE-18: a constant weighs one, and also each type it holds: a type
 /// value, the types a deferred query captured, and those of its parts.
-fn constant_weight(value: &ConstantValue) -> usize {
+pub(crate) fn constant_weight(value: &ConstantValue) -> usize {
     constant_weight_with(value, false)
 }
 
 /// [`constant_weight`], with `sizes` as [`weight_with`] has it.
 fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
+    projected_constant_weight(value, sizes, &[])
+}
+
+/// [`constant_weight_with`], where a parameter in `replacements` weighs what it
+/// says.
+pub(crate) fn projected_constant_weight(
+    value: &ConstantValue,
+    sizes: bool,
+    replacements: &[Replacement],
+) -> usize {
+    constant_weight_by(
+        value,
+        sizes,
+        &|ty| weight_with(ty, sizes, replacements),
+        &|at| {
+            let given = replacements.iter().find(|given| given.at == at);
+            given.map(|given| given.weight)
+        },
+    )
+}
+
+/// GEN-10, GEN-13d: how much `value` weighs with `map` and `pack` in place,
+/// without making it. Each part counts where it stands, before an operation on
+/// it is worked out, and each type that it holds as [`least_weight`] has it.
+/// The type that a pack's member stands for counts only as
+/// [`substituted_weight`] has it, so the constant made is to be weighed too.
+pub(crate) fn substituted_constant_weight(
+    value: &ConstantValue,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+) -> usize {
+    constant_weight_in_place(value, map, pack, None)
+}
+
+/// TYPE-9, TYPE-14, TYPE-16, TYPE-25.7: the least that `ty` can weigh where it
+/// is put into another type. An outer `?`, `atomic`, `delta` or key can come to
+/// nothing there, as in `T?` with `i64?` for T, and so can one in `ty`. A count
+/// before a type is made uses this, so that it refuses no type that fits.
+fn least_weight(ty: &Type) -> usize {
+    substituted_weight(ty, &[], &|_| None, None, true)
+}
+
+/// [`substituted_constant_weight`], with `single` as [`substituted_weight`]
+/// has it.
+fn constant_weight_in_place(
+    value: &ConstantValue,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    single: Option<(Location, usize)>,
+) -> usize {
+    let of_type = |ty: &Type| substituted_weight(ty, map, pack, single, true);
+    constant_weight_by(value, false, &of_type, &|at| {
+        let given = map.iter().find(|(declared, _)| *declared == at);
+        given.map(|(_, argument)| argument_weight(argument))
+    })
+}
+
+/// A constant's weight, with `sizes` as [`weight_with`] has it. `of_type`
+/// weighs each type that it holds, and `given` a parameter that is replaced.
+fn constant_weight_by(
+    value: &ConstantValue,
+    sizes: bool,
+    of_type: &dyn Fn(&Type) -> usize,
+    given: &dyn Fn(Location) -> Option<usize>,
+) -> usize {
+    if let ConstantValue::Parameter { at, .. } = value
+        && let Some(cost) = given(*at)
+    {
+        return cost;
+    }
     let own = if sizes { 1 + constant_text(value) } else { 1 };
-    let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
+    let constant_weight = |value: &ConstantValue| constant_weight_by(value, sizes, of_type, given);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
-            sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
+            sum(&mut [of_type(ty), constant_weight(value)].into_iter())
         }
-        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
-        ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
-            .iter()
-            .map(|(_, argument)| argument_weight_with(argument, sizes))),
+        ConstantValue::Struct(ty, fields) => sum(&mut std::iter::once(of_type(ty))
+            .chain(fields.iter().map(|(_, value)| constant_weight(value)))),
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(of_type(ty))),
+        ConstantValue::InstanceTypeQuery { bindings, .. } => {
+            sum(&mut bindings.iter().map(|(_, argument)| match argument {
+                Argument::Type(ty) => of_type(ty),
+                Argument::Constant(constant) if sizes => {
+                    constant_weight(&constant.value) + text_weight(&constant.text)
+                }
+                Argument::Constant(constant) => constant_weight(&constant.value),
+                Argument::NoResult => 1,
+            }))
+        }
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
         | ConstantValue::Set(parts, _)
@@ -837,6 +1027,7 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         | ConstantValue::Field(part, _, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::BoxRead(_, part)
+        | ConstantValue::Compared(part, _)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
         | ConstantValue::Entry(first, second, _)
@@ -854,6 +1045,24 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
 /// parameter, `N + 1` or `[N]`, worked out with it.
 pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argument {
     placed_with(argument, map, &|ty| substitute_within(ty, map))
+}
+
+/// GEN-7, OPS-2: `value` with the types that `map` gives in place in each
+/// comparison it holds with the types of its operands: `[A] == [B]` of two `T`
+/// is one of two `list<str>` where `map` has `T = str`. The values stay as they
+/// are, for a reader that gives them itself and asks why one fails (ERR-9).
+pub(crate) fn operand_types_placed(
+    value: ConstantValue,
+    map: &[(Location, &Argument)],
+) -> ConstantValue {
+    if !crate::constant::awaits_instance(&value) {
+        return value;
+    }
+    let types = |descriptor: &ConstantValue| match descriptor {
+        ConstantValue::Type(ty) => ConstantValue::Type(Box::new(substitute_within(ty, map))),
+        other => other.clone(),
+    };
+    value.placed(&|_| None, &types, true)
 }
 
 /// GEN-8, GEN-10: use the caller's type projection for both type
@@ -946,6 +1155,143 @@ fn normalize_named_keys(program: &Program, ty: &mut Type) {
     });
 }
 
+/// True for a struct's type that is not nullable.
+pub(crate) fn plain_struct(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// The constants held by their names, or that hold one, which an application
+/// of `read` gives its value parameters: the place of each among `arguments`,
+/// and the type of its parameter there. GEN-13: that type can name another parameter of `read`,
+/// the `T` of `<T, const s: T>`, which the application gives.
+pub(crate) fn named_arguments(
+    read: &StructType,
+    arguments: &[Argument],
+    widths: Option<&[usize]>,
+) -> Vec<(usize, Type)> {
+    let named = |argument: &Argument| {
+        matches!(argument, Argument::Constant(constant)
+            if crate::constant::holds_name(&constant.value))
+    };
+    if !arguments.iter().any(named) {
+        return Vec::new();
+    }
+    let given = read.single_arguments_in(arguments, widths);
+    (read.generics.iter().enumerate())
+        .filter_map(|(slot, generic)| {
+            let GenericKind::Value(declared) = &generic.kind else {
+                return None;
+            };
+            let place = match widths {
+                Some(widths) => widths.get(..slot)?.iter().sum::<usize>(),
+                None => read.taken(slot, arguments.len()).next()?,
+            };
+            (arguments.get(place).is_some_and(named))
+                .then(|| (place, substitute_within(declared, &given)))
+        })
+        .collect()
+}
+
+/// UNIT-13, GEN-13, EXPR-9: folds each struct constant in one struct
+/// application's `arguments` whose slot takes a struct. When `repeats` is
+/// `Some`, any EXPR-9 repeats revealed by folding are recorded there and the
+/// offending constant becomes [`ConstantValue::Unknown`]. When `repeats` is
+/// `None`, a constant with repeats is left untouched so its entry origins
+/// survive until a reporting check inspects the specialized type.
+fn fold_application_fields(
+    program: &Program,
+    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
+    read: &StructType,
+    arguments: &mut [Argument],
+    widths: Option<&[usize]>,
+    repeats: &mut Option<&mut Vec<crate::constant::Repeated>>,
+) {
+    for (place, slot) in named_arguments(read, arguments, widths) {
+        if let Argument::Constant(constant) = &mut arguments[place]
+            && crate::constant::holds_name(&constant.value)
+        {
+            let folded =
+                crate::constant::known_struct_argument(&constant.value, &slot, program, known);
+            if !folded.repeats.is_empty() {
+                if let Some(out) = repeats.as_mut() {
+                    out.extend(folded.repeats);
+                    constant.value = ConstantValue::Unknown;
+                }
+            } else if let Some(fields) = folded.value {
+                constant.value = fields;
+            }
+        }
+    }
+}
+
+/// UNIT-13, GEN-13, EXPR-9: puts the fields of each struct constant in the
+/// place of its name where an application in `ty` gives it to a parameter that
+/// takes a struct, at any depth of the value. `known` is
+/// [`Program::struct_constants`]. One that only an instance selects, by
+/// `XS[N]`, is not in it and is read here.
+fn give_struct_fields(
+    program: &Program,
+    known: &HashMap<(usize, usize), (ConstantValue, usize)>,
+    ty: &mut Type,
+    repeats: &mut Option<&mut Vec<crate::constant::Repeated>>,
+) {
+    if let Type::Named {
+        module,
+        declaration,
+        arguments,
+        widths,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+        && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
+    {
+        fold_application_fields(program, known, read, arguments, widths.as_deref(), repeats);
+    }
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, known, ty, repeats),
+        TypePart::Constant(constant) => {
+            if let ConstantValue::Type(ty) = &mut constant.value {
+                give_struct_fields(program, known, ty, repeats);
+            }
+        }
+    });
+}
+
+/// Shared implementation of [`Specialization::normalize_keys`] and
+/// [`Specialization::normalize_keys_with_repeats`].
+fn normalize_keys_in(
+    program: &Program,
+    mut ty: Type,
+    mut repeats: Option<&mut Vec<crate::constant::Repeated>>,
+) -> Type {
+    if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
+        normalize_named_keys(program, &mut ty);
+    }
+    if let Some(known) = &program.struct_constants {
+        give_struct_fields(program, known, &mut ty, &mut repeats);
+    }
+    ty
+}
+
+/// Puts what `rewrite` gives in the place of each constant in `ty`, at any
+/// depth. `None` leaves a constant as it is.
+fn rewrite_constants(ty: &mut Type, rewrite: &dyn Fn(&ConstantValue) -> Option<ConstantValue>) {
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => rewrite_constants(ty, rewrite),
+        TypePart::Constant(constant) => {
+            if let Some(value) = rewrite(&constant.value) {
+                constant.value = value;
+            }
+        }
+    });
+}
+
 /// A type or constant with arguments in the place of parameters.
 #[ext(Specialization)]
 impl Program {
@@ -964,31 +1310,72 @@ impl Program {
         }) {
             self.fold_entries(&mut ty);
         }
+        if ty.any_part(&|_| false, &|constant| {
+            crate::constant::awaits_instance(&constant.value)
+        }) {
+            self.settle_comparisons(&mut ty);
+        }
         self.normalize_keys(ty)
     }
 
     /// TYPE-25.8: a struct whose parameter stands in no key is one with the
     /// key's parts and without them. Each application in `ty` keeps only the
     /// parts that its declaration uses.
-    pub(crate) fn normalize_keys(&self, mut ty: Type) -> Type {
-        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            normalize_named_keys(self, &mut ty);
+    ///
+    /// UNIT-13: so is one that takes a struct constant by its name and by its
+    /// fields, once the slot is known to be a struct's.
+    pub(crate) fn normalize_keys(&self, ty: Type) -> Type {
+        normalize_keys_in(self, ty, None)
+    }
+
+    /// [`Self::normalize_keys`], also collecting in `repeats` any EXPR-9
+    /// duplicate members or keys revealed when specialization resolves a
+    /// dependent struct slot.
+    pub(crate) fn normalize_keys_with_repeats(
+        &self,
+        ty: Type,
+        repeats: &mut Vec<crate::constant::Repeated>,
+    ) -> Type {
+        normalize_keys_in(self, ty, Some(repeats))
+    }
+
+    /// EXPR-9: collects any duplicate set members or dictionary keys revealed
+    /// by folding struct constants in one struct application's `arguments`.
+    pub(crate) fn application_struct_repeats(
+        &self,
+        struct_: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+        repeats: &mut Vec<crate::constant::Repeated>,
+    ) {
+        let Some(known) = &self.struct_constants else {
+            return;
+        };
+        if !arguments.iter().any(|argument| {
+            matches!(argument, Argument::Constant(constant)
+                if crate::constant::holds_name(&constant.value))
+        }) {
+            return;
         }
-        ty
+        let Some(Detail::Struct(read)) = self.modules[struct_.0].details.get(struct_.1) else {
+            return;
+        };
+        let mut scratch = arguments.to_vec();
+        fold_application_fields(self, known, read, &mut scratch, widths, &mut Some(repeats));
     }
 
     /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean
     /// key a pack has supplied.
     pub(crate) fn fold_entries(&self, ty: &mut Type) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(ty) | TypePart::Key(ty) => self.fold_entries(ty),
-            TypePart::Constant(constant) => {
-                if let Some(value) = crate::constant::fold_projected_entries(&constant.value, self)
-                {
-                    constant.value = value;
-                }
-            }
+        rewrite_constants(ty, &|value| {
+            crate::constant::fold_projected_entries(value, self)
         });
+    }
+
+    /// GEN-5, OPS-12: compare the scalars and collections in each constant of
+    /// `ty` whose parameters an instance has supplied, by the candidate selected.
+    pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
+        rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
@@ -1005,13 +1392,15 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
+        select: Option<crate::constant::CompareConstants>,
+        constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
         let placed = self.project_constant(value, map, &|descriptor| {
             self.specialize_query(descriptor, map)
         });
-        crate::constant::fold_instance_operation(placed, self)
+        crate::constant::fold_instance_operation(placed, self, constants, select)
     }
 
     /// GEN-5k, TYPE-18: put the arguments in both the value and its
@@ -1120,7 +1509,7 @@ pub(crate) fn substitute_with_packs(
 ) -> Type {
     let heaviest = heaviest_substituted(ty, map);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT
-        || substituted_weight(ty, map, pack, None) > WEIGHT
+        || substituted_weight(ty, map, pack, None, false) > WEIGHT
     {
         note_size_failure();
         return Type::Unknown;
@@ -1166,7 +1555,7 @@ pub(crate) fn substitute_storage_members(
 ) -> Option<Type> {
     let heaviest = heaviest_substituted(ty, map);
     let within = weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT
-        && substituted_weight(ty, map, pack, None) <= WEIGHT;
+        && substituted_weight(ty, map, pack, None, false) <= WEIGHT;
     if !within {
         note_size_failure();
     }
@@ -1181,7 +1570,7 @@ thread_local! {
 
 /// Counts a substitution refused for weight: it gives an unknown type,
 /// and what is told with it is not told (GEN-13d).
-fn note_size_failure() {
+pub(crate) fn note_size_failure() {
     SIZE_FAILURES.with(|count| count.set(count.get().wrapping_add(1)));
 }
 
@@ -1198,14 +1587,20 @@ pub(crate) fn size_failures() -> u64 {
 /// `tuple<...tuple<As, ...Bs>>` counts every `Bs` once for each `As`.
 /// `single` is a pack written for one of its types, with that type's
 /// weight. The count stops a little past [`WEIGHT`], so that a type far
-/// past the bound costs no more to weigh than one at it.
+/// past the bound costs no more to weigh than one at it. With `least` it
+/// is no more than what is made weighs: a wrapper that can come to nothing when
+/// the type is formed again counts nothing ([`least_weight`]). The arguments
+/// then count in the constants of `ty` too, which a caller without it bounds by
+/// the heaviest argument.
 fn substituted_weight(
     ty: &Type,
     map: &[(Location, &Argument)],
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     single: Option<(Location, usize)>,
+    least: bool,
 ) -> usize {
-    let own = |ty: &Type| substituted_weight(ty, map, pack, single);
+    let own = |ty: &Type| substituted_weight(ty, map, pack, single, least);
+    let weight = |ty: &Type| if least { least_weight(ty) } else { weight(ty) };
     // Each sum stops once it is past the bound.
     let sum = |parts: &mut dyn Iterator<Item = usize>| {
         let mut total = 1usize;
@@ -1228,7 +1623,7 @@ fn substituted_weight(
                 spread_of(*at, &weight)
             }
             Type::Expansion { pack: at, pattern } => spread_of(*at, &|each: &Type| {
-                substituted_weight(pattern, map, pack, Some((*at, weight(each))))
+                substituted_weight(pattern, map, pack, Some((*at, weight(each))), least)
             }),
             _ => None,
         };
@@ -1240,11 +1635,19 @@ fn substituted_weight(
             _ => map
                 .iter()
                 .find(|(declared, _)| declared == at)
-                .map_or(1, |(_, argument)| argument_weight(argument)),
+                .map_or(1, |(_, argument)| match argument {
+                    Argument::Type(ty) => weight(ty),
+                    // GEN-1: a function type then has no result.
+                    Argument::NoResult if least => 0,
+                    other => argument_weight(other),
+                }),
         },
         Type::Named { arguments, .. } => {
             sum(&mut arguments.iter().map(|argument| match argument {
                 Argument::Type(ty) => spread(ty),
+                Argument::Constant(constant) if least => {
+                    constant_weight_in_place(&constant.value, map, pack, single)
+                }
                 other => argument_weight(other),
             }))
         }
@@ -1253,6 +1656,18 @@ fn substituted_weight(
             sequence: Some(elements),
             ..
         } => sum(&mut elements.iter().map(spread)),
+        // TYPE-9, TYPE-14, TYPE-16, TYPE-25.7: each of these can come to what
+        // it holds, or to less of it.
+        Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
+        | Type::StripNull(inner)
+        | Type::RollingWindow { value: inner, .. }
+            if least =>
+        {
+            own(inner)
+        }
         Type::List { element, .. } => sum(&mut std::iter::once(own(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)
@@ -1299,6 +1714,8 @@ fn substituted_weight(
                 });
                 match position {
                     Some(position) => types.get(position).map_or(1, weight),
+                    // It stays as written, or the caller finds its key.
+                    None if least => 1,
                     None => types.iter().map(weight).max().unwrap_or(1),
                 }
             })
@@ -1309,7 +1726,8 @@ fn substituted_weight(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 1,
+        | Type::Unknown
+        | Type::Hole => 1,
     }
 }
 
@@ -1317,6 +1735,11 @@ fn substituted_weight(
 /// `a == "x" && b == a + a && c == b + b && ...` doubles the next, so a
 /// longer one stays the expression it is.
 const WORKED_OUT_TEXT: usize = 1024;
+
+/// GEN-7: whether a computed text should stay an expression in a reading.
+pub(crate) fn long_text(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Str(text) if text.len() > WORKED_OUT_TEXT)
+}
 
 /// The equalities of a `requires` while they are read, for
 /// [`EqualConstants`]. Each name of a module constant reads a copy of its
@@ -1385,6 +1808,12 @@ impl Equalities {
         }
     }
 
+    /// GEN-7d: the bounded pairs before simplification, so that type
+    /// equality classes can also join parameters with their written values.
+    pub(crate) fn into_pairs(self) -> Vec<(ConstantValue, ConstantValue)> {
+        self.pairs
+    }
+
     /// What follows from all that were added.
     pub(crate) fn follow(self) -> EqualConstants {
         EqualConstants::new(self.pairs)
@@ -1435,8 +1864,8 @@ impl EqualConstants {
         // holds the whole of `xs` once that is known.
         let mut room = WEIGHT;
         while let Some((one, other)) = pending.pop() {
-            let (one, _) = simplest_side(one, &rules, &mut room);
-            let (other, _) = simplest_side(other, &rules, &mut room);
+            let (one, _) = simplest_side(one, Rules::written(&rules), &mut room);
+            let (other, _) = simplest_side(other, Rules::written(&rules), &mut room);
             if known_same(&one, &other) {
                 continue;
             }
@@ -1452,8 +1881,8 @@ impl EqualConstants {
             // reading makes a side simpler, so this ends.
             let rule = [(from, to)];
             for (from, to) in std::mem::take(&mut rules) {
-                let (from, one) = simplest_side(from, &rule, &mut room);
-                let (to, other) = simplest_side(to, &rule, &mut room);
+                let (from, one) = simplest_side(from, Rules::written(&rule), &mut room);
+                let (to, other) = simplest_side(to, Rules::written(&rule), &mut room);
                 if one || other {
                     pending.push((from, to));
                 } else {
@@ -1474,7 +1903,72 @@ impl EqualConstants {
             return None;
         }
         let mut room = WEIGHT;
-        placed_type(ty, &self.rules, &mut room).ok().flatten()
+        placed_type(ty, Rules::written(&self.rules), &mut room)
+            .ok()
+            .flatten()
+    }
+
+    /// `ty` once no rule applies to it any more: what a rule places can be
+    /// one side of another. It is an error where the result would weigh more
+    /// than a type may (GEN-10), which [`EqualConstants::placed_in`] does not
+    /// tell from no rule. UNIT-13: unlike there, the fields of a struct
+    /// constant are read too.
+    pub(crate) fn settled(&self, ty: Type) -> Result<Type, TooHeavy> {
+        self.settled_by(ty, placed_type)
+    }
+
+    /// [`EqualConstants::settled`] of a constant by itself, all of which
+    /// counts for its weight (GEN-13d).
+    pub(crate) fn settled_constant(&self, value: ConstantValue) -> Result<ConstantValue, TooHeavy> {
+        self.settled_by(value, simplest_within)
+    }
+
+    /// `whole` after as many readings by `place` as change it.
+    fn settled_by<T>(
+        &self,
+        mut whole: T,
+        place: impl Fn(&T, Rules<'_>, &mut usize) -> Result<Option<T>, TooHeavy>,
+    ) -> Result<T, TooHeavy> {
+        /// The readings that are given beside one for each rule.
+        const READINGS: usize = 16;
+        if self.rules.is_empty() {
+            return Ok(whole);
+        }
+        let rules = Rules {
+            pairs: &self.rules,
+            in_structs: true,
+        };
+        // Each placing makes a constant simpler, but for one in a struct: no
+        // rule is read there when they are made, so one can bring its own
+        // other side again, and would grow the whole without end.
+        for _ in 0..READINGS + self.rules.len() {
+            let mut room = WEIGHT;
+            match place(&whole, rules, &mut room)? {
+                Some(placed) => whole = placed,
+                None => return Ok(whole),
+            }
+        }
+        Err(TooHeavy)
+    }
+}
+
+/// The rules of [`EqualConstants`] as one reading applies them.
+#[derive(Clone, Copy)]
+struct Rules<'r> {
+    /// Each constant with the simpler one that takes its place.
+    pairs: &'r [(ConstantValue, ConstantValue)],
+    /// Whether the fields of a struct constant are read too (UNIT-13). The
+    /// callers of [`EqualConstants::placed_in`] have them as they are written.
+    in_structs: bool,
+}
+
+impl<'r> Rules<'r> {
+    /// `pairs`, with a struct constant left as it is written.
+    fn written(pairs: &'r [(ConstantValue, ConstantValue)]) -> Self {
+        Self {
+            pairs,
+            in_structs: false,
+        }
     }
 }
 
@@ -1489,10 +1983,12 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         }
         match value {
             ConstantValue::BoxRead(_, part)
+            | ConstantValue::Compared(part, _)
             | ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
+            ConstantValue::Choice(parts) => 2 + parts.iter().map(length).sum::<usize>(),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second, _)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
@@ -1527,16 +2023,14 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
 }
 
 /// The simpler constant that one of `rules` puts in the place of `value`.
-fn equal_to<'r>(
-    value: &ConstantValue,
-    rules: &'r [(ConstantValue, ConstantValue)],
-) -> Option<&'r ConstantValue> {
-    let rule = rules.iter().find(|(from, _)| known_same(from, value));
+fn equal_to<'r>(value: &ConstantValue, rules: Rules<'r>) -> Option<&'r ConstantValue> {
+    let rule = rules.pairs.iter().find(|(from, _)| known_same(from, value));
     rule.map(|(_, to)| to)
 }
 
 /// What equal constants would make weighs more than a type may (GEN-10).
-struct TooHeavy;
+#[derive(Debug)]
+pub(crate) struct TooHeavy;
 
 /// Takes `weight` from `room`, the weight that may still be made.
 fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
@@ -1546,17 +2040,13 @@ fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
 
 /// What the sizes, keys and texts in `ty` weigh, which [`weight`] leaves out.
 fn size_weight(ty: &Type) -> usize {
-    weight_with(ty, true).saturating_sub(weight(ty))
+    weight_with(ty, true, &[]).saturating_sub(weight(ty))
 }
 
 /// A side of an equality as its [`simplest`], and whether that is another
 /// constant than `side`. It stays as it is where it would grow by more than
 /// is left in `room`, which all the equalities share.
-fn simplest_side(
-    side: ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
-    room: &mut usize,
-) -> (ConstantValue, bool) {
+fn simplest_side(side: ConstantValue, rules: Rules<'_>, room: &mut usize) -> (ConstantValue, bool) {
     let stored = |value: &ConstantValue| constant_weight_with(value, true);
     let Some(placed) = simplest(&side, rules) else {
         return (side, false);
@@ -1582,10 +2072,7 @@ fn placed_cost(placed: &ConstantValue, written: &ConstantValue) -> usize {
 /// say, and what an operation then comes to worked out. `None` where no rule
 /// applies, or where the result would weigh too much: `value` then stays as
 /// it is written.
-fn simplest(
-    value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
-) -> Option<ConstantValue> {
+fn simplest(value: &ConstantValue, rules: Rules<'_>) -> Option<ConstantValue> {
     let mut room = WEIGHT;
     simplest_within(value, rules, &mut room).ok().flatten()
 }
@@ -1597,7 +2084,7 @@ fn simplest(
 /// entry alone, whatever stands beside it.
 fn simplest_within(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     let mut placed = None;
@@ -1620,7 +2107,7 @@ fn simplest_within(
 /// of a long list.
 fn simplest_operand<'v>(
     value: &'v ConstantValue,
-    rules: &'v [(ConstantValue, ConstantValue)],
+    rules: Rules<'v>,
     room: &mut usize,
 ) -> Result<(Cow<'v, ConstantValue>, bool), TooHeavy> {
     if let Some(to) = equal_to(value, rules) {
@@ -1637,7 +2124,7 @@ fn simplest_operand<'v>(
 fn simplest_pair<'v>(
     first: &'v ConstantValue,
     second: &'v ConstantValue,
-    rules: &'v [(ConstantValue, ConstantValue)],
+    rules: Rules<'v>,
     room: &mut usize,
 ) -> Result<Option<[Cow<'v, ConstantValue>; 2]>, TooHeavy> {
     let (first, one) = simplest_operand(first, rules, room)?;
@@ -1648,7 +2135,7 @@ fn simplest_pair<'v>(
 /// `values`, each the [`simplest`]. `None` where no rule applies to any.
 fn simplest_each(
     values: &[ConstantValue],
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<Vec<ConstantValue>>, TooHeavy> {
     let mut placed: Option<Vec<ConstantValue>> = None;
@@ -1668,7 +2155,7 @@ fn simplest_each(
 /// other value too.
 fn simplest_binary(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     let ConstantValue::Binary(operator, left, right) = value else {
@@ -1695,12 +2182,37 @@ fn simplest_binary(
     }))
 }
 
+/// GEN-3, CTRL-10: an equality can decide the guard. Only the
+/// chosen arm then contributes to the constant.
+fn simplest_choice(
+    parts: &[ConstantValue; 3],
+    rules: Rules<'_>,
+    room: &mut usize,
+) -> Result<Option<ConstantValue>, TooHeavy> {
+    let [guard, yes, no] = parts;
+    let (guard, changed) = simplest_operand(guard, rules, room)?;
+    Ok(if let ConstantValue::Bool(taken) = *guard {
+        let arm = if taken { yes } else { no };
+        Some(simplest_operand(arm, rules, room)?.0.into_owned())
+    } else {
+        let (yes, y) = simplest_operand(yes, rules, room)?;
+        let (no, n) = simplest_operand(no, rules, room)?;
+        (changed || y || n).then(|| {
+            ConstantValue::Choice(Box::new([
+                guard.into_owned(),
+                yes.into_owned(),
+                no.into_owned(),
+            ]))
+        })
+    })
+}
+
 /// `value` with each of its parts the [`simplest`], and worked out where it
 /// can be. An operation whose evaluation fails stays as it is written. `None`
 /// where no rule applies to a part. The parts are charged to `room`.
 fn with_simplest_parts(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     fn failed(folded: &ConstantValue) -> bool {
@@ -1710,6 +2222,9 @@ fn with_simplest_parts(
     Ok(match value {
         ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
             .map(|value| crate::constant::box_read(*required, value)),
+        ConstantValue::Compared(operand, tests) => {
+            simplest_within(operand, rules, room)?.map(|operand| operand.compared_operand(*tests))
+        }
         ConstantValue::Unary(operator, operand) => {
             let (operand, true) = simplest_operand(operand, rules, room)? else {
                 return Ok(None);
@@ -1722,6 +2237,7 @@ fn with_simplest_parts(
             })
         }
         ConstantValue::Binary(..) => simplest_binary(value, rules, room)?,
+        ConstantValue::Choice(parts) => simplest_choice(parts, rules, room)?,
         ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
@@ -1796,6 +2312,19 @@ fn with_simplest_parts(
                 )
             })
         }
+        ConstantValue::Struct(ty, fields) if rules.in_structs => {
+            let placed = placed_type(ty, rules, room)?;
+            let mut changed = placed.is_some();
+            let mut fields = fields.clone();
+            for (_, field) in &mut fields {
+                if let Some(placed) = simplest_within(field, rules, room)? {
+                    *field = placed;
+                    changed = true;
+                }
+            }
+            let ty = placed.map_or_else(|| ty.clone(), Box::new);
+            changed.then_some(ConstantValue::Struct(ty, fields))
+        }
         // EXPR-9: one that would repeat a member or a key stays as written.
         ConstantValue::Set(values, written) => simplest_each(values, rules, room)?
             .map(|values| distinct(Keyed::Member, values, written))
@@ -1858,11 +2387,7 @@ fn folded_within_bound(
 
 /// `ty` with each constant in it the [`simplest`]. `None` where no rule
 /// applies. The whole result is charged to `room`, as [`weight`] counts it.
-fn placed_type(
-    ty: &Type,
-    rules: &[(ConstantValue, ConstantValue)],
-    room: &mut usize,
-) -> Result<Option<Type>, TooHeavy> {
+fn placed_type(ty: &Type, rules: Rules<'_>, room: &mut usize) -> Result<Option<Type>, TooHeavy> {
     // A type that holds no constant has none to replace.
     if !ty.any_part(&|_| false, &|_| true) {
         charge(room, weight(ty))?;
@@ -1878,7 +2403,7 @@ fn placed_type(
 fn place_within(
     ty: &mut Type,
     in_key: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     // GEN-17: a pack member costs the type that its key selects, so the types
@@ -1905,7 +2430,7 @@ fn place_within(
 fn place_parts(
     ty: &mut Type,
     in_key: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     // `weight` counts the constants among a declared type's arguments, and
@@ -1954,7 +2479,7 @@ fn place_parts(
 fn place_constant(
     constant: &mut Constant,
     counted: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     let before = *room;
@@ -2174,7 +2699,151 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => {}
+        | Type::Unknown
+        | Type::Hole => {}
+    }
+}
+
+/// Calls `change` with `ty` and then with each type at any depth in it, also
+/// those that its constants hold. A type is changed before its parts are met.
+pub(crate) fn change_types(ty: &mut Type, change: &mut dyn FnMut(&mut Type)) {
+    change(ty);
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(part) | TypePart::Key(part) => change_types(part, change),
+        TypePart::Constant(constant) => change_held_types(&mut constant.value, change),
+    });
+}
+
+/// [`change_types`] of each type that `value` holds. Nothing is evaluated:
+/// `value` keeps its form.
+pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMut(&mut Type)) {
+    use ConstantValue as V;
+    match value {
+        V::Type(ty) => change_types(ty, change),
+        V::Boxed(ty, value, _) => {
+            change_types(ty, change);
+            change_held_types(value, change);
+        }
+        V::Struct(ty, fields) => {
+            change_types(ty, change);
+            for (_, value) in fields {
+                change_held_types(value, change);
+            }
+        }
+        V::InstanceTypeQuery { bindings, .. } => {
+            for (_, argument) in bindings {
+                match argument {
+                    Argument::Type(ty) => change_types(ty, change),
+                    Argument::Constant(constant) => change_held_types(&mut constant.value, change),
+                    Argument::NoResult => {}
+                }
+            }
+        }
+        V::BoxRead(_, operand)
+        | V::Compared(operand, _)
+        | V::Unary(_, operand)
+        | V::Field(operand, _, _)
+        | V::PackKeyMembership { key: operand, .. }
+        | V::Octets { read: operand, .. }
+        | V::Constructed { from: operand, .. } => change_held_types(operand, change),
+        V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+            change_held_types(left, change);
+            change_held_types(right, change);
+        }
+        V::Choice(parts) => {
+            for value in parts.iter_mut() {
+                change_held_types(value, change);
+            }
+        }
+        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+            for value in values {
+                change_held_types(value, change);
+            }
+        }
+        // These hold no type.
+        V::Int(_)
+        | V::Float(_)
+        | V::Bool(_)
+        | V::Str(_)
+        | V::Null
+        | V::Duration(_)
+        | V::Tenor(_)
+        | V::Temporal(_)
+        | V::Member(_)
+        | V::StringSet(_)
+        | V::Unbounded
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::DeferredTypeQuery(_)
+        | V::DeferredDefaultQuery { .. }
+        | V::Unevaluated
+        | V::Unknown => {}
+    }
+}
+
+/// What a match may bind of the generic parameters it meets (GEN-2b). The
+/// default lets it bind each.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MayBind<'a> {
+    /// The parameters that this match may not bind: an earlier argument has
+    /// the first word on each, once its type settles (GEN-2, GEN-12).
+    pub(crate) withheld: &'a [Location],
+    /// The parameters whose names say nothing. A constant that names one is
+    /// an echo of the place it was read in, and binds nothing (GEN-2, GEN-7).
+    pub(crate) unsaid: &'a [Location],
+}
+
+/// The bindings of one match, while it is made.
+pub(crate) struct Finding<'f> {
+    /// What is known of each generic parameter.
+    entries: &'f mut [Option<Argument>],
+    /// What this match may add to it.
+    may: MayBind<'f>,
+    /// The width of each pack that was captured and may not be bound, by its
+    /// position. It still says where the other types of a tuple stand (GEN-10).
+    widths: Vec<(usize, usize)>,
+}
+
+impl<'f> Finding<'f> {
+    /// Starts from `entries`. Of those, the match changes only the open ones.
+    pub(crate) fn new(entries: &'f mut [Option<Argument>], may: MayBind<'f>) -> Self {
+        Finding {
+            entries,
+            may,
+            widths: Vec::new(),
+        }
+    }
+
+    /// How many types the pack at `index` has, where that is known.
+    fn width(&self, index: usize) -> Option<usize> {
+        if let Some(Argument::Type(Type::Tuple(types))) = &self.entries[index] {
+            return Some(types.len());
+        }
+        let mut captured = self.widths.iter();
+        captured
+            .find(|(pack, _)| *pack == index)
+            .map(|(_, width)| *width)
+    }
+
+    /// Binds the parameter at `index`, where it is open and this match may.
+    fn bind(&mut self, index: usize, argument: Argument, generics: &[GenericParameter]) {
+        if self.entries[index].is_some() {
+            return;
+        }
+        if self.may.withheld.contains(&generics[index].at) {
+            if let Argument::Type(Type::Tuple(types)) = &argument
+                && matches!(generics[index].kind, GenericKind::Pack { .. })
+                && self.width(index).is_none()
+            {
+                self.widths.push((index, types.len()));
+            }
+            return;
+        }
+        let echo = matches!(&argument, Argument::Constant(constant)
+            if constant.value.names_one_of(self.may.unsaid));
+        if !echo {
+            self.entries[index] = Some(argument);
+        }
     }
 }
 
@@ -2184,7 +2853,7 @@ pub(crate) fn collect_key_bindings(
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     in_key: bool,
 ) {
     match (pattern, actual) {
@@ -2254,7 +2923,9 @@ pub(crate) fn collect_key_bindings(
             collect_key_bindings(item, value, generics, found, false)
         }
         (Type::Parameter { .. }, _) if in_key => {
-            infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
+            let mut ignored = |_: Location, _: &Type| {};
+            let notes = &mut InferenceNotes::Partial(&mut ignored);
+            infer_noting(pattern, actual, generics, found, notes);
         }
         _ => {}
     }
@@ -2309,10 +2980,35 @@ pub(crate) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    infer_allowed(pattern, actual, generics, MayBind::default(), found);
+}
+
+/// [`infer`], where the match binds only what `may` lets it. What it may
+/// not bind stays open in `found`.
+pub(crate) fn infer_allowed(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    may: MayBind<'_>,
+    found: &mut [Option<Argument>],
+) {
+    infer_keys_first(pattern, actual, generics, &mut Finding::new(found, may));
+}
+
+/// Matches the keys of collections, whose parts a plain occurrence lacks,
+/// before the whole type (GEN-2b.8).
+fn infer_keys_first(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut Finding<'_>,
+) {
     if actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
         collect_key_bindings(pattern, actual, generics, found, false);
     }
-    infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+    let mut ignored = |_: Location, _: &Type| {};
+    let notes = &mut InferenceNotes::Partial(&mut ignored);
+    infer_noting(pattern, actual, generics, found, notes);
 }
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback
@@ -2330,7 +3026,7 @@ pub(crate) fn infer_with_parts(
         pattern,
         actual,
         generics,
-        found,
+        &mut Finding::new(found, MayBind::default()),
         &mut InferenceNotes::Partial(partial),
     );
 }
@@ -2349,7 +3045,7 @@ pub(crate) fn infer_type_occurrences(
         pattern,
         actual,
         generics,
-        found,
+        &mut Finding::new(found, MayBind::default()),
         &mut InferenceNotes::Complete(visit),
     );
 }
@@ -2365,11 +3061,11 @@ fn infer_noting(
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) {
     match (pattern, actual) {
-        (_, Type::Unknown) => {}
+        (_, Type::Unknown | Type::Hole) => {}
         (Type::Parameter { at, .. }, actual) => {
             // GEN-2: a pack is a sequence. Its tuple capture is bound by
             // infer_tuple; one ordinary type is never its whole binding.
@@ -2578,10 +3274,10 @@ pub(crate) enum TupleSplit {
 }
 
 /// Solve the tuple's width equation without binding any types (GEN-31).
-pub(crate) fn tuple_split(
-    patterns: &[Type],
+pub(crate) fn tuple_split<T>(
+    patterns: &[T],
     count: usize,
-    pack: impl Fn(&Type) -> Option<usize>,
+    pack: impl Fn(&T) -> Option<usize>,
     width: impl Fn(usize) -> Option<usize>,
 ) -> TupleSplit {
     let mut unknown = Vec::new();
@@ -2626,14 +3322,11 @@ fn infer_tuple(
     patterns: &[Type],
     actuals: &[Type],
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
-    let width = |index| match &found[index] {
-        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
-        _ => None,
-    };
+    let width = |index| found.width(index);
     let count = match tuple_split(patterns, actuals.len(), pack, width) {
         TupleSplit::Known => 0,
         TupleSplit::Inferred { width, .. } => width,
@@ -2642,10 +3335,7 @@ fn infer_tuple(
     let mut position = 0;
     for pattern in patterns {
         if let Some(index) = pack(pattern) {
-            let length = match &found[index] {
-                Some(Argument::Type(Type::Tuple(types))) => types.len(),
-                _ => count,
-            };
+            let length = found.width(index).unwrap_or(count);
             let Some(types) = actuals.get(position..position + length) else {
                 return;
             };
@@ -2686,9 +3376,7 @@ fn infer_tuple(
                 if let InferenceNotes::Partial(note) = notes {
                     note(generics[index].at, &tuple);
                 }
-                if found[index].is_none() {
-                    found[index] = Some(Argument::Type(tuple));
-                }
+                found.bind(index, Argument::Type(tuple), generics);
             }
             position += length;
         } else {
@@ -2711,7 +3399,7 @@ fn infer_each(
     actual: &Type,
     (pack, length): (usize, usize),
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) -> Option<Type> {
     // GEN-30, condition 2: an expansion of the pack written inside its
@@ -2722,19 +3410,32 @@ fn infer_each(
     let pattern = with_inner_expansions(pattern, generics[pack].at, &vec![Type::Unknown; length])?;
     let mut each = generics.to_vec();
     each[pack].kind = GenericKind::Type;
-    let mut local = found.to_vec();
-    local[pack] = None;
+    let mut entries = found.entries.to_vec();
+    entries[pack] = None;
+    // In the pattern the pack is one type, which this match is made to find.
+    let withheld: Vec<Location> = (found.may.withheld.iter().copied())
+        .filter(|at| *at != generics[pack].at)
+        .collect();
+    let mut local = Finding {
+        entries: &mut entries,
+        may: MayBind {
+            withheld: &withheld,
+            ..found.may
+        },
+        widths: found.widths.clone(),
+    };
     // GEN-31: the expansion's local bindings stay local, but each
     // occurrence of another type parameter can still supply a parent.
     match notes {
         InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
-        InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
+        InferenceNotes::Partial(_) => infer_keys_first(&pattern, actual, &each, &mut local),
     }
-    let element = match local[pack].take() {
+    found.widths = local.widths;
+    let element = match entries[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,
     };
-    for (slot, value) in found.iter_mut().zip(local) {
+    for (slot, value) in found.entries.iter_mut().zip(entries) {
         if slot.is_none() {
             *slot = value;
         }
@@ -2758,7 +3459,7 @@ fn infer_value(
     pattern: &ConstantValue,
     actual: &Constant,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
 ) {
     if matches!(pattern, ConstantValue::BoxRead(true, _))
         && matches!(actual.value, ConstantValue::Null)
@@ -2803,24 +3504,18 @@ fn infer_constant(
     pattern: &Constant,
     actual: &Constant,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
 ) {
     infer_value(&pattern.value, actual, generics, found);
 }
 
 /// Record the first complete binding at this parameter (GEN-2).
-fn find(
-    at: Location,
-    argument: Argument,
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
+fn find(at: Location, argument: Argument, generics: &[GenericParameter], found: &mut Finding<'_>) {
     let position = generics.iter().position(|generic| generic.at == at);
     if let Some(position) = position
-        && found[position].is_none()
         && (!matches!(argument, Argument::NoResult) || generics[position].result_only)
     {
-        found[position] = Some(argument);
+        found.bind(position, argument, generics);
     }
 }
 
@@ -2854,7 +3549,10 @@ pub(crate) fn is_unsaid(constant: &Constant) -> bool {
 /// GEN-2: a type with an open type or value anywhere in it. It cannot
 /// decide a parameter on its own.
 pub(crate) fn incomplete(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &is_unsaid)
+    ty.any_part(
+        &|part| matches!(part, Type::Unknown | Type::Hole),
+        &is_unsaid,
+    )
 }
 
 /// The types of a struct's generic arguments, where each is a type.
@@ -2866,6 +3564,262 @@ fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether two types are one: `Some(true)` where they are known to be,
+/// `Some(false)` where they are known to differ, and `None` where a
+/// constant in either is not known, `FBox<X>` beside `FBox<2.0>` with `X`
+/// still to be given. GEN-3: "under negation/disjunction it only tests
+/// already-resolved data", so a type equality has the three answers a
+/// constant's has ([`ConstantValue::same`]). A generic type parameter
+/// not yet given is such data too: `U` may be any type, so `U` beside
+/// `i64` is not known to be it or to differ from it, while `list<U>`
+/// beside `set<i64>` is known to differ whatever `U` is.
+pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
+    if agree_as(left, right, Agreement::Known) {
+        Some(true)
+    } else if !agree_as(&opened(left, &[]), &opened(right, &[]), Agreement::Possible) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// GEN-6d, NATIVE-2: whether one constant is a fixed parameter and the other
+/// is another of them or a known value, two that no call makes one.
+pub(crate) fn known_apart(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    fixed: impl Fn(&Location) -> bool,
+) -> bool {
+    let own =
+        |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed(at));
+    let known = |value: &ConstantValue| own(value) || value.key().is_some();
+    (own(left) && known(right)) || (known(left) && own(right))
+}
+
+/// `ty` with each generic type parameter it names, but one in `fixed`,
+/// replaced by a type that is not known, which agrees with any
+/// ([`agree_as`]).
+pub(crate) fn opened(ty: &Type, fixed: &[Location]) -> Type {
+    // `any_part` takes a closure that cannot change what it captures,
+    // so the parameters found are kept in a `RefCell`, whose contents
+    // may change behind a shared reference.
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } = part
+                && !fixed.contains(at)
+            {
+                found.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    let unknown = Argument::Type(Type::Unknown);
+    let map: Vec<(Location, &Argument)> = found
+        .into_inner()
+        .into_iter()
+        .map(|at| (at, &unknown))
+        .collect();
+    if map.is_empty() {
+        return ty.clone();
+    }
+    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
+}
+
+/// How to compare unresolved parts of two types during analysis.
+#[derive(Clone, Copy)]
+pub(crate) enum Agreement<'a> {
+    /// Require equal known values.
+    Known,
+    /// TYPE-10 permits a fixed list at an unsized input.
+    InputPattern,
+    /// TYPE-5 permits a public brace schema to leave a part open.
+    BraceInput,
+    /// An instance may resolve unknown arguments to the same value.
+    Possible,
+    /// NATIVE-2, GEN-8: positional renaming fixes every parameter.
+    FixedParameters,
+    /// GEN-6d fixes some parameters. The declaration pass supplies the
+    /// check for result forms that can change under substitution.
+    CandidateResult(&'a [Location], fn(&Type, &Type) -> bool),
+    /// Ignore values the reader could not determine.
+    AsRead,
+}
+
+/// True for a constant that is not valued: it is not even known to be
+/// the same as itself.
+fn unread(constant: &Constant) -> bool {
+    constant.value.same(&constant.value) != Some(true)
+}
+
+/// Compare constants under the same rules as their enclosing types.
+/// Unknown constants agree with any for error recovery (ERR-9).
+pub(crate) fn constants_agree_as(
+    left: &Constant,
+    right: &Constant,
+    agreement: Agreement<'_>,
+) -> bool {
+    matches!(left.value, ConstantValue::Unknown)
+        || matches!(right.value, ConstantValue::Unknown)
+        || left
+            .value
+            .same(&right.value)
+            .unwrap_or_else(|| match agreement {
+                Agreement::Possible => true,
+                Agreement::FixedParameters => !known_apart(&left.value, &right.value, |_| true),
+                Agreement::CandidateResult(fixed, _) => {
+                    !known_apart(&left.value, &right.value, |at| fixed.contains(at))
+                }
+                Agreement::AsRead => unread(left) || unread(right),
+                _ => false,
+            })
+}
+
+/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
+/// once its unknown payload is resolved.
+fn unread_form(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| part.is_untold(), &|_| false)
+}
+
+/// Compare the known parts, deciding whether an unresolved constant
+/// can agree according to the kind of comparison.
+pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
+    let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
+    let constants_agree =
+        |left: &Constant, right: &Constant| constants_agree_as(left, right, agreement);
+    // Two lists of types agree when they are as long as each other and
+    // agree place by place.
+    let all = |left: &[Type], right: &[Type]| {
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(left, right)| agree(left, right))
+    };
+    match (left, right) {
+        (Type::Unknown | Type::Hole, _) | (_, Type::Unknown | Type::Hole) => true,
+        (Type::PackMember { sequence: Some(_), .. }, _)
+        | (_, Type::PackMember { sequence: Some(_), .. })
+            if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,
+        (_, Type::Scalar(crate::types::Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: other_module,
+                declaration: other_declaration,
+                arguments: other_arguments,
+                widths: other_widths,
+                ..
+            },
+        ) => {
+            module == other_module
+                && declaration == other_declaration
+                && widths == other_widths
+                && arguments.len() == other_arguments.len()
+                && arguments
+                    .iter()
+                    .zip(other_arguments)
+                    .all(|pair| match pair {
+                        (Argument::Type(left), Argument::Type(right)) => {
+                            // A known nominal schema has invariant generic arguments.
+                            if matches!(agreement, Agreement::BraceInput) {
+                                agree_as(left, right, Agreement::InputPattern)
+                            } else {
+                                agree(left, right)
+                            }
+                        }
+                        (Argument::Constant(left), Argument::Constant(right)) => {
+                            constants_agree(left, right)
+                        }
+                        (left, right) => left == right,
+                    })
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => all(left, right),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other_element,
+                size: other_size,
+            },
+        ) => {
+            let sizes = match (size, other_size) {
+                (Some(size), Some(other_size)) => {
+                    constants_agree(size, other_size)
+                        || size.value.same_extent(&other_size.value)
+                        || other_size.value.same_extent(&size.value)
+                }
+                (Some(size), None) if matches!(agreement, Agreement::CandidateResult(..)) => {
+                    size.value.key().is_none() && !matches!((&size.value, agreement),
+                        (ConstantValue::Parameter { at, .. }, Agreement::CandidateResult(fixed, _)) if fixed.contains(at))
+                }
+                (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
+                    !matches!(size.value, ConstantValue::Unbounded)
+                }
+                (size, other_size) => size == other_size,
+            };
+            sizes && agree(element, other_element)
+        }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
+        (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Delta(left), Type::Delta(right))
+        | (Type::Nullable(left), Type::Nullable(right))
+        // A trace's style is judged where two traces meet (TST-7), and
+        // is no part of what the trace is of.
+        | (Type::Trace { cell: left, .. }, Type::Trace { cell: right, .. }) => agree(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => agree(key, other_key) && agree(value, other_value),
+        (
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            },
+            Type::RollingWindow {
+                value: other_value,
+                maximum: other_maximum,
+                minimum: other_minimum,
+            },
+        ) => {
+            // TYPE-11: "Omitted minimum equals maximum." A window with
+            // none written has its maximum for one.
+            let minimum = minimum.as_ref().unwrap_or(maximum);
+            let other_minimum = other_minimum.as_ref().unwrap_or(other_maximum);
+            constants_agree(maximum, other_maximum)
+                && constants_agree(minimum, other_minimum)
+                && agree(value, other_value)
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other_value,
+                error: other_error,
+            },
+        ) => agree(value, other_value) && agree(error, other_error),
+        (left, right) => {
+            left == right
+                || matches!(agreement, Agreement::CandidateResult(_, open)
+                    if open(left, right) || open(right, left))
+                || (matches!(agreement, Agreement::AsRead)
+                    && (unread_form(left) || unread_form(right)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2951,6 +3905,113 @@ mod tests {
             element: Box::new(Type::Scalar(Scalar::I64)),
             size: Some(constant(size)),
         }
+    }
+
+    /// The generic parameter that `value` names, declared as `kind`.
+    fn declared(value: &ConstantValue, kind: GenericKind) -> GenericParameter {
+        let ConstantValue::Parameter { at, name } = value else {
+            panic!("{value:?} names no parameter");
+        };
+        GenericParameter {
+            name: name.clone(),
+            at: *at,
+            kind,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }
+    }
+
+    /// The type that names `generic`.
+    fn named(generic: &GenericParameter) -> Type {
+        Type::Parameter {
+            at: generic.at,
+            name: generic.name.clone(),
+        }
+    }
+
+    /// GEN-2, GEN-12: a match leaves open what an earlier argument is still to
+    /// decide, and binds what stands beside it.
+    #[test]
+    fn a_match_binds_only_the_parameters_it_may() {
+        let generics = [
+            declared(&parameter("t", 0), GenericKind::Type),
+            declared(&parameter("u", 2), GenericKind::Type),
+        ];
+        let pattern = Type::Tuple(generics.iter().map(named).collect());
+        let (whole, flag) = (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Bool));
+        let actual = Type::Tuple(vec![whole.clone(), flag.clone()]);
+        let withheld = [generics[0].at];
+        let may = MayBind {
+            withheld: &withheld,
+            unsaid: &[],
+        };
+        let mut found = vec![None; 2];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        assert_eq!(found, [None, Some(Argument::Type(flag.clone()))]);
+
+        // What is bound already stays as it is.
+        let mut found = vec![Some(Argument::Type(flag.clone())), None];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        let flag = Some(Argument::Type(flag));
+        assert_eq!(found, [flag.clone(), flag]);
+    }
+
+    /// GEN-2, GEN-10: the width of a pack that a match may not bind still says
+    /// where the types of another pack start.
+    #[test]
+    fn a_withheld_pack_still_divides_a_tuple() {
+        let pack = || GenericKind::Pack {
+            minimum: 0,
+            maximum: None,
+        };
+        let generics = [
+            declared(&parameter("ts", 0), pack()),
+            declared(&parameter("us", 2), pack()),
+        ];
+        let [first, second] = generics.each_ref().map(named);
+        let pattern = Type::Tuple(vec![
+            Type::Tuple(vec![first.clone()]),
+            Type::Tuple(vec![first, second]),
+        ]);
+        let (whole, flag) = (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Bool));
+        let actual = Type::Tuple(vec![
+            Type::Tuple(vec![whole.clone()]),
+            Type::Tuple(vec![whole, flag.clone()]),
+        ]);
+        let withheld = [generics[0].at];
+        let may = MayBind {
+            withheld: &withheld,
+            unsaid: &[],
+        };
+        let mut found = vec![None; 2];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        let rest = Argument::Type(Type::Tuple(vec![flag]));
+        assert_eq!(found, [None, Some(rest)]);
+    }
+
+    /// GEN-2, GEN-7: a size that names the callee's own parameter is an echo
+    /// of a provisional place. One of the caller's is evidence.
+    #[test]
+    fn a_size_that_echoes_the_callee_binds_nothing() {
+        let (n, m) = (parameter("n", 0), parameter("m", 2));
+        let generics = [declared(&n, GenericKind::Value(Type::Scalar(Scalar::I64)))];
+        let unsaid = [generics[0].at];
+        let may = MayBind {
+            withheld: &[],
+            unsaid: &unsaid,
+        };
+        let pattern = sized(n.clone());
+        let mut found = vec![None];
+        infer_allowed(&pattern, &sized(n.clone()), &generics, may, &mut found);
+        assert_eq!(found, [None]);
+
+        // The echo does not use up the match: what follows it still binds.
+        let pattern = Type::Tuple(vec![pattern.clone(), pattern]);
+        let actual = Type::Tuple(vec![sized(n), sized(m.clone())]);
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        assert_eq!(found, [Some(Argument::Constant(constant(m)))]);
     }
 
     /// GEN-7, D1 and TYPE-18: a rule reaches the constants of a type held as

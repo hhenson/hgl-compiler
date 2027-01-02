@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
-/// value function takes and gives, how two values are compared, and a constant that is
-/// computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
-/// file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn ordinary_values_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/ordinary.hgl"),
-        include_str!("../../../tests/goldens/ordinary.txt"),
-    );
-}
-
 /// UNIT-2, UNIT-7, UNIT-13, GEN-2, OPS-2: a struct and a constant of another module, a
 /// computed constant that is a default, a generic struct, a dictionary of sets, and a list
 /// in a tuple in a list.
@@ -38,6 +25,7 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
 const fn opened(b: Box<i64>) -> i64 => b.value
 const fn house(x: f64) -> f64 => x * t::HOUSE.factor
 const fn groups(a: str, b: str) -> dict<str, set<str>> => {\"g\": {a, b}}
+const fn named(x: i64) -> tuple<i64, str> => (x, \"n\")
 const fn rows(x: i64) -> list<tuple<i64, list<i64>>> => [(x, [x, x + 1]), (0, [])]
 const fn last_of(xs: list<tuple<i64, list<i64>>>) -> i64 => xs[0][1][-1]
 const fn alike(a: delta<dict<i64, i64>>, b: delta<dict<i64, i64>>) -> bool => a == b
@@ -67,6 +55,7 @@ test values {
     assert t::rate(2.0) == t::HOUSE
     assert groups(\"a\", \"b\") == groups(\"b\", \"a\")
     assert !(groups(\"a\", \"b\") == groups(\"a\", \"a\"))
+    assert named(1) == (1, \"n\") && named(1) != named(2)
     assert rows(2) == rows(2)
     assert last_of(rows(2)) == 3
 }
@@ -80,11 +69,10 @@ test rows_of_a_node { assert eval climbed([1]) == [6] }
         made,
         "target hgl-rust\n\
          test m::values\npassed\n\
-         test m::wired\neval 42\ncell 0 3\ncell 1 4\nended\npassed\n\
-         test m::changes\neval 43\ncell 0 true\ncell 1 false\nended\npassed\n\
-         test m::rows_of_a_node\neval 44\ncell 0 6\nended\npassed\n"
+         test m::wired\neval 44\ncell 0 3\ncell 1 4\nended\npassed\n\
+         test m::changes\neval 45\ncell 0 true\ncell 1 false\nended\npassed\n\
+         test m::rows_of_a_node\neval 46\ncell 0 6\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// OPS-2, GEN-2, GEN-16: the instance of a generic function of one module calls the `==`
@@ -96,15 +84,15 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
     let files = [
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/client.hgl"),
         ),
     ];
     assert_eq!(
@@ -177,3 +165,444 @@ fn main() {
 "#,
     );
 }
+
+/// OPS-14, COLL-11. Set insertion order inside a dictionary value is immaterial.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn sets_inside_dictionary_values_compare_by_membership() {
+    let source = r#"module m
+struct Group { members: set<i64> }
+struct Book { entries: dict<str, Group> }
+test nested_sets {
+    let a = Book(entries: {"x": Group(members: {1, 2})})
+    let b = Book(entries: {"x": Group(members: {2, 1})})
+    let c = Book(entries: {"x": Group(members: {2, 3})})
+    assert a == b
+    assert !(a == c)
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
+}
+
+/// CTRL-5, CTRL-10, CTRL-16, CTRL-17, FN-7: blocks that stand as statements of a value
+/// function, and loops over a pack and over the fields of a struct.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn blocks_and_unrolled_loops_of_value_functions_run() {
+    let source = r#"module m
+struct Point {
+    x: i64
+    y: i64
+}
+struct Nothing {}
+const fn count<...Ts>(items: ...Ts) -> i64 {
+    var n = 0
+    for k in arg_keys(Ts) { n += 1 }
+    return n
+}
+const fn first_key<...Ts>(items: ...Ts) -> i64 {
+    for k in arg_keys(Ts) { return 5 }
+    return -1
+}
+const fn total(p: Point) -> i64 {
+    var n = 0
+    for name, v in p { n = n * 10 + v }
+    return n
+}
+const fn until_y(p: Point) -> i64 {
+    for name, v in p {
+        if name == "y" { return v }
+    }
+    return 0
+}
+const fn held(x: i64) -> i64 {
+    var p = Point(x: x, y: 2)
+    var n = 0
+    for name, v in p {
+        p = Point(x: 50, y: 60)
+        n += v
+    }
+    return n
+}
+const fn none(e: Nothing) -> i64 {
+    var n = 3
+    for name in e { n = 0 }
+    return n
+}
+const fn inner_names(x: i64) -> i64 {
+    var n = x
+    {
+        n += 1
+        {
+            let y = 40
+            n += y
+        }
+    }
+    {
+        let y = 3
+        n = n * 10 + y
+    }
+    return n
+}
+fn hooked(p: Point) -> i64 {
+    when all_valid(p) {
+        var n = 0
+        for name, v in p {
+            if name == "y" { n += v * 10 } else { n += v }
+        }
+        return n
+    }
+}
+const fn leaves(x: i64) -> i64 {
+    {
+        { if x > 0 { return 1 } }
+    }
+    { return 2 }
+}
+const fn built(x: str) -> str {
+    var text = x
+    { text += "b" }
+    return text
+}
+test blocks {
+    assert count() == 0
+    assert count(1, true, "a") == 3
+    assert first_key() == -1
+    assert first_key(true) == 5
+    assert total(Point(x: 1, y: 2)) == 12
+    assert until_y(Point(x: 1, y: 2)) == 2
+    assert held(1) == 3
+    assert none(Nothing()) == 3
+    assert inner_names(1) == 423
+    assert eval hooked([Point(x: 1, y: 2)]) == [21]
+    assert leaves(1) == 1
+    assert leaves(0) == 2
+    assert built("a") == "ab"
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    // The test's one `eval` is on line 86 of its source (docs/architecture/runner.md).
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::blocks\neval 86\ncell 0 21\nended\npassed\n"
+    );
+}
+
+/// CTRL-15, CTRL-16: the part of the audit records example that loops over the fields of a
+/// trade and the names of a row.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_audit_records_example_writes_its_fields() {
+    let source = include_str!("../../../../../examples/audit-records/audit_fields.hgl");
+    record(scratch().path(), &[("audit_fields.hgl", source)]);
+}
+
+/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9, TST-4: core's natives for slices, dictionary reads,
+/// the numbers of an enum and tenors, with their failures. A node keeps a tenor, and the
+/// record has each date as its literal.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn natives_of_core_compile_and_run() {
+    let expected = r#"target hgl-rust
+test m::enums
+passed
+test m::dictionaries
+passed
+test m::tenors
+passed
+test m::slices
+passed
+test m::cells
+eval 62
+cell 0 @2026-03-01
+cell 2 @2026-03-02
+ended
+passed
+test m::numbers
+eval 63
+cell 0 -4
+cell 1 7
+ended
+passed
+test m::names
+eval 64
+cell 0 "sell"
+ended
+passed
+test m::members
+eval 65
+cell 0 Side.last
+ended
+passed
+test m::heads
+eval 66
+cell 0 "n"
+cell 1 "x"
+cell 2 ""
+ended
+passed
+"#;
+    let directory = scratch();
+    assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
+}
+
+/// TST-14, UNIT-8, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before
+/// this one checks, and the target writes it. `step` of `cut` follows parameters that may be
+/// omitted, so it has a default.
+#[test]
+fn natives_of_core_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, NATIVES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `natives_of_core_compile_and_run` runs.
+const NATIVES: &str = r#"module m
+enum Side { buy = -4, sell, last = 7 }
+const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
+const fn code_of(n: i64) -> str? {
+    let side = read(n)
+    if is_err(side) { return side.error.code }
+    return null
+}
+const fn whole(x: f64, rounding: Rounding) -> i64 =>
+    convert<i64>(x, rounding: rounding, invalid: .fail)
+const fn octets(n: i64, size: i64) -> bytes =>
+    convert<bytes>{size: size, invalid: .fail}(n)
+const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
+const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
+const fn above(a: set<i64>, b: set<i64>) -> bool => a > b
+const fn sum(a: tenor, b: tenor) -> tenor => a + b
+const fn cut(text: str, begin: i64?, end: i64?, step: i64 = 1) -> str => text[begin:end:step]
+fn kept(x: date) -> date {
+    state by: tenor = 1M
+    when {
+        by = by + 1D
+        return x + by
+    }
+}
+fn number(side: Side) -> i64 => convert<i64>(side)
+fn name(side: Side) -> str => convert<str>(side)
+fn forced(n: i64) -> Side => convert<Side>(n, invalid: .fail)
+fn head(text: str) -> str => slice(text, 0, 1)
+test enums {
+    assert convert<i64>(Side.sell) == -3
+    assert convert<Side>(7, invalid: .fail) == Side.last
+    assert is_ok(read(-3)) && code_of(-4) == null
+    assert code_of(0) == "convert.invalid"
+    assert raises("convert.invalid") { convert<Side>(1, invalid: .fail) }
+    assert convert<i64>(CmpResult.unordered) == 3
+    assert whole(2.5, .half_even) == 2 && whole(2.5, .half_up) == 3
+    assert convert<i64>(octets(258, 2)) == 258
+    assert raises("convert.invalid") { octets(258, 1) }
+}
+test dictionaries {
+    assert rows({"a": [1, 2]}, "a") == [1, 2]
+    assert raises("value.missing_key") { rows({"a": [1, 2]}, "b") }
+    assert held({"a": null}, "a") && !held({"a": null}, "b")
+    let gone = get({"a": 1}, "b")
+    if is_err(gone) { assert gone.error.message == "the dictionary has no value for the key" }
+    assert is_ok(get(key: "a", store: {"a": 1}))
+    assert above({1, 2}, {3,}) && !above({1, 2}, {2, 1})
+    assert ("a", 1) in {"a": 1} && !(("a", 2) in {"a": 1})
+}
+test tenors {
+    assert sum(6M, 6M) == 1Y && convert<str>(sum(1M, 13D)) == "1M1W6D"
+    assert raises("tenor.mixed_units") { sum(1M, 1B) }
+    assert @2026-01-31 + 1M == @2026-02-28
+    assert @2026-01-02 + 1B == @2026-01-05
+}
+test slices {
+    assert cut("née", null, 2, 1) == "né" && cut("née", null, null, -1) == "eén"
+    assert cut("née", -1, null, 1) == "e"
+    assert slice{closed: .both}(convert<bytes>("PING"), 1, 2) == convert<bytes>("IN")
+    assert raises("numeric.out_of_range") { cut("", null, null, 0) }
+}
+test cells { assert eval kept([@2026-01-31, _, @2026-01-31]) == [@2026-03-01, _, @2026-03-02] }
+test numbers { assert eval number([Side.buy, Side.last]) == [-4, 7] }
+test names { assert eval name([Side.sell]) == ["sell"] }
+test members { assert eval forced([7]) == [Side.last] }
+test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
+"#;
+
+/// TYPE-2, NATIVE-7 (#5738): `time_after_midnight`, which the pinned core does not declare
+/// yet, in value code and for a connection. A duration of a day or more, or below zero, fails.
+/// Its declaration stands beside the pinned core: see [`Checked::prepare_beside_core`].
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_time_after_midnight_compiles_and_runs() {
+    let expected = "target hgl-rust
+test m::times
+passed
+test m::clocks
+eval 8
+cell 0 @00:00
+cell 1 @09:30
+ended
+passed
+";
+    let directory = scratch();
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let args = arguments(&root, &directory.path().join("w"));
+    let checked = Checked::prepare_beside_core(&args);
+    let (outcomes, record) = recorded_of(&args, checked, directory.path());
+    let said: Vec<_> = outcomes.iter().map(said).collect();
+    assert_eq!(said, ["passed"; 2]);
+    assert_eq!(record, expected);
+}
+
+/// TYPE-2, NATIVE-7, UNIT-11 (#5920). The program of the test before this one checks beside
+/// the pinned core, and the target writes both of its tests.
+#[test]
+fn a_time_after_midnight_is_written() {
+    let directory = scratch();
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let checked = Checked::prepare_beside_core(&arguments(&root, &root));
+    let cases = ["m::clocks", "m::times"].map(|name| (name.to_owned(), None));
+    assert_eq!(executable_cases_of(checked), Ok(cases.into()));
+}
+
+/// What `a_time_after_midnight_compiles_and_runs` runs, with its part of core.
+const TIMES: [(&str, &str); 2] = [
+    (
+        "m.hgl",
+        r#"module m
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
+"#,
+    ),
+    (
+        "times.hgl",
+        "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
+",
+    ),
+];
+
+/// TYPE-5, TYPE-7, TYPE-24, EXPR-2, EXPR-17, IDX-8 (#5306): fields left out, lists made by a
+/// loop, properties of scalars and members made from a value, in value functions, hooks, a
+/// source and assertions, with the order of their failures.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn defaults_loops_and_properties_compile_and_run() {
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", FORMS)]);
+    assert_eq!(made.matches("\npassed\n").count(), 6, "{made}");
+}
+
+/// TST-14, TYPE-5, TYPE-7, EXPR-17, IDX-8. The program of the test before this one checks,
+/// and the target writes all of it.
+#[test]
+fn defaults_loops_and_properties_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, FORMS).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `defaults_loops_and_properties_compile_and_run` runs.
+const FORMS: &str = r#"module m
+enum Side { buy = 4, sell = 7 }
+const fn zero() -> i64 => 0
+const fn past(xs: list<i64>) -> i64 => xs[9]
+struct Quote {
+    bid: f64 = 1.5
+    note: str?
+    tags: list<i64> = [for i in 0..<3: i * i]
+}
+abstract struct Slow { speed: i64 = 1 }
+struct Steady: Slow {}
+struct Fast: Slow { speed = 3 }
+struct Box<T> {
+    value: T
+    more: list<T> = []
+}
+struct Checked {
+    first: i64
+    second: i64 = 1 // zero()
+}
+struct Pair {
+    a: i64
+    b: i64 = {
+        let one = 1
+        one + 1
+    }
+}
+const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
+const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
+const fn of_set(s: set<i64>) -> list<i64> => [for x in s: x + 1]
+const fn of_dict(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
+const fn nested(n: i64) -> list<list<i64>> => [for row in [for i in 0..<n: [i, i + 1]]: [for x in row: x * 2]]
+const fn shares(xs: list<i64>) -> list<i64> => [for x in xs: 6 // x]
+const fn cut(xs: list<i64>) -> list<i64> => xs[0:2]
+const fn year(d: datetime) -> i64 => d.year
+const fn micros(t: time) -> i64 => t.hour * 100 + t.minute + t.second + t.microsecond
+const fn side(n: i64) -> Side => Side(n)
+const fn named(n: str) -> Side => Side(n)
+fn quoted(x: f64) -> f64 {
+    when {
+        let q = Quote(note: "a")
+        return q.bid + x
+    }
+}
+fn made(x: i64) -> Pair { when { return Pair(a: x) } }
+fn total(p: Pair) -> i64 { when all_valid(p) { return p.a + p.b } }
+fn both(x: i64) -> i64 => total(made(x))
+fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
+fn second(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[1] } }
+fn walked(x: i64) -> i64 => second(row(x))
+fn day(d: date) -> i64 { when { return d.day } }
+fn rows(const n: i64) -> list<i64, 2> {
+    let first: list<i64, 2> = [for i in 0..<2: i + n]
+    yield 1us: [for i in 0..<2: i * n]
+    yield 1us: first
+}
+test defaults {
+    let q = Quote()
+    assert q.bid == 1.5 && q.note == null && q.tags == [0, 1, 4]
+    assert Steady().speed == 1 && Fast().speed == 3
+    assert Box<i64>(value: 1).more == [] && Box<str>(value: "a").value == "a"
+    assert Checked(second: 5, first: 1).second == 5
+    assert raises("value.index_out_of_range") { Checked(first: past([1])) }
+    assert raises("numeric.division_by_zero") { Checked(first: 1) }
+}
+test loops {
+    assert squares(4) == [0, 1, 4, 9] && squares(0) == [] && squares(-1) == []
+    assert fixed(2) == [0, 2, 4]
+    assert of_set({4,}) == [5] && of_dict({"a": 2}) == [2]
+    assert nested(2) == [[0, 2], [2, 4]]
+    assert shares([1, 2]) == [6, 3] && cut([5, 6, 7]) == [5, 6]
+    assert raises("numeric.division_by_zero") { shares([1, 0]) }
+}
+test properties {
+    assert year(@2024-12-31T23:30Z) == 2024 && (@2024-02-29).month == 2
+    assert micros(@09:30:05.000012) == 947
+    assert convert<bytes>("ab").is_contiguous
+}
+test members {
+    assert side(7) == Side.sell && named("buy") == Side.buy
+    assert raises("enum.no_member") { side(5) }
+    assert raises("enum.no_member") { named("BUY") }
+}
+test hooks {
+    assert eval quoted([1.0]) == [2.5]
+    assert eval both([1, 2]) == [3, 4]
+    assert eval walked([1, 5]) == [2, 6]
+    assert eval day([@2024-02-29]) == [29]
+}
+test sources { assert eval rows(n: 3) == [_, [0, 3], [3, 4]] }
+"#;

@@ -16,7 +16,7 @@ use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
 use hgl_engine::{
     Alarm, Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Join, Next, NodeDesc,
-    Out, Piece, Place, Plan, Run, Sched, Scheduler, Wiring, stored,
+    Out, Piece, Place, Plan, Run, Sched, Scheduler, Settings, Wiring, stored,
 };
 
 #[forbid(unsafe_code)]
@@ -38,6 +38,10 @@ mod branches;
 #[forbid(unsafe_code)]
 #[path = "counts/given.rs"]
 mod given;
+
+#[forbid(unsafe_code)]
+#[path = "counts/mesh.rs"]
+mod mesh;
 
 #[forbid(unsafe_code)]
 #[path = "counts/reduce.rs"]
@@ -166,16 +170,16 @@ fn a_cycle_allocates_nothing() {
     }
 }
 
-/// TYPE-5. A struct and a list that are written whole and read by their parts.
+/// TYPE-5, TIME-7. A struct written by part and a list written whole.
 /// The parts lie in the output of the one node that gives them.
 #[test]
 fn parts_in_place_allocate_nothing() {
-    use common::composites::{Ladder, Split, Spread, Total};
+    use common::composites::{Ladder, PartialQuote, Spread, Total};
 
     let cycles = if cfg!(miri) { 3 } else { 1000 };
     let mut wiring = Wiring::new();
     let source = wiring.node::<Ticks>(cycles, ());
-    let quote = wiring.node::<Split>((), (source,));
+    let quote = wiring.node::<PartialQuote>((), (source,));
     let quote = wiring.parts(quote);
     let spread = wiring.node::<Spread>((), (quote.rest.first, quote.first));
     let ladder = wiring.node::<Ladder>((), (spread,));
@@ -452,6 +456,48 @@ fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
     }
 }
 
+/// G4, MAP-2, MAP-5. A set that is split, and one of explicit keys: a member that comes as
+/// another leaves. The trace itself copies each change, so that is taken off.
+#[test]
+fn a_turn_of_a_map_over_a_set_allocates_nothing_once_it_has_grown() {
+    use hgl_engine::collections::{SetDelta, SetEdit};
+    use hgl_engine::{Dict, Set};
+
+    let cycles = if cfg!(miri) { 10 } else { 500 };
+    let made = [0, 1, 2].map(|splits| {
+        let mut wiring = Wiring::new();
+        let change = |at: i64| {
+            SetEdit::Delta(SetDelta {
+                added: vec![at % 3],
+                removed: vec![(at + 2) % 3],
+            })
+        };
+        let set =
+            wiring.replay_edits::<Set<i64>>((0..2 * cycles).map(|at| (at, change(at))).collect());
+        let values = wiring.replay_edits::<Dict<i64, i64>>(vec![]);
+        if splits == 0 {
+            wiring.result(set);
+        } else {
+            let members = wiring.members(set);
+            let result = if splits == 1 {
+                wiring.map(MAP, Join::Inner, (members,), |inner, (x,)| inner.owned(x))
+            } else {
+                wiring.map(MAP, Join::Left, (members, values), |inner, (_, x)| {
+                    inner.owned(x)
+                })
+            };
+            wiring.result(result);
+        }
+        let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+        walk(&mut run, cycles);
+        let made = counted(|| walk(&mut run, cycles)).1;
+        run.end().unwrap();
+        made
+    });
+    assert_eq!(made[1], made[0]);
+    assert_eq!(made[2], made[0]);
+}
+
 /// G2, END-10. Stopping several members without a return needs no index
 /// of cycle positions. A single prior stop gives the host room in its list
 /// of stopped frames without warming the table for a batch of removals.
@@ -609,6 +655,7 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
     };
     // Tiny maps already exceeded G2. Bound both first-fill
     // allocations and total retained bytes by the host before split history.
+    let mut over = Vec::new();
     for (sizes, allocations, retained) in [
         (1..=3, 13, 1716),
         (4..=4, 14, 1784),
@@ -619,10 +666,12 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
     ] {
         for keys in sizes {
             let (made, bytes, _) = measure(keys, 1, 1);
-            assert!(made <= allocations, "{made} allocations for {keys} keys");
-            assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
+            if made > allocations || bytes > retained {
+                over.push(format!("{keys} keys: {made} allocations, {bytes} bytes"));
+            }
         }
     }
+    assert!(over.is_empty(), "over the budget: {over:#?}");
     for &(keys, splits, children) in cases {
         let (made, bytes, host) = measure(keys, splits, children);
         assert!(host <= 96.0, "{host} bytes for a member of {keys}");
@@ -633,6 +682,46 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
         }
     }
+}
+
+/// The blocks of a slab are as long as the settings say. 100 members lie in blocks of
+/// 4, 4, 8, 16, 32 and 64 slots, in one of 128, or in 100 of one. The result is the same.
+#[test]
+fn the_settings_give_the_blocks_of_a_slab() {
+    use common::keyed::child;
+    use common::members::{Act::Set, dict};
+    use hgl_engine::Dict;
+
+    let fill = |slab_first_slots, slab_block_slots| {
+        let mut wiring = Wiring::with(Settings {
+            slab_first_slots,
+            slab_block_slots,
+            ..Settings::default()
+        });
+        let all = (0..100).map(|key| Set(key, key)).collect();
+        let source = dict(&mut wiring, vec![(1, all)]);
+        let result = wiring.map(MAP, Join::Inner, (source,), |inner, (x,)| child(inner, x));
+        wiring.result(result);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, 8, FOREVER).unwrap();
+        let ((), made) = counted(|| run.cycle(9).unwrap());
+        let result = run.root().result::<Dict<i64, i64>>().unwrap();
+        let mut entries: Vec<_> = result
+            .updated()
+            .map(|(key, value)| (key, value.value().copied()))
+            .collect();
+        entries.sort_unstable();
+        assert_eq!(entries.len(), 100);
+        run.end().unwrap();
+        (entries, made.allocations)
+    };
+    let (entries, six) = fill(4, 64);
+    let (of_one, one) = fill(128, 128);
+    let (of_many, many) = fill(1, 1);
+    assert_eq!((&of_one, &of_many), (&entries, &entries));
+    // The lists of the blocks and slots grow less often with fewer blocks.
+    assert!(one + 5 <= six, "{one} and {six} allocations");
+    assert!(six + 94 <= many, "{six} and {many} allocations");
 }
 
 /// The plan is made before there is a member, and no start adds to it: what a

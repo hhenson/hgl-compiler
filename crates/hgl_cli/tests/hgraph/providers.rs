@@ -15,9 +15,11 @@ use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+use hgl_driver::case_results::CaseResult;
 #[cfg(unix)]
 use walkdir::WalkDir;
 
+use super::checked::{cheat_sheet, unexpected_results};
 use super::{scratch, sdk_named, text, write};
 
 #[cfg(unix)]
@@ -319,6 +321,39 @@ fn a_failed_build_runs_no_older_executable() {
     assert!(executable.is_file());
     assert!(!kept.join(".hgl-built.json").exists());
     assert!(!result.exists());
+}
+
+/// #5722: a source of the cheat sheet with a name like `not_yet_twice.hgl` holds
+/// what the target refuses for a form. One whose provider does not compile is
+/// not run either, and is no such refusal.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_provider_that_does_not_compile_is_no_refusal_of_a_document() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/no_refusal");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    let source = TWICE.replace("demo.twice", "demo.not_yet_twice");
+    write(&root, "src/not_yet_twice.hgl", &source);
+    prepared(&root);
+    write(
+        &root,
+        "native/hgraph/demo/not_yet_twice.cpp",
+        "#error controlled provider failure\n",
+    );
+    let arguments = ["test", "--target", "hgraph", "--results-json", "cases.json"];
+    let (status, stdout, stderr) = hgl(&root, &arguments);
+    assert_eq!(status, Some(2), "{stdout}{stderr}");
+    assert!(stdout.contains("controlled provider failure"), "{stdout}");
+    let rows = fs::read(root.join("cases.json")).unwrap();
+    let rows: Vec<CaseResult> = serde_json::from_slice(&rows).unwrap();
+    let problems = unexpected_results(&cheat_sheet(), &rows);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with("`demo.not_yet_twice::probe`: the target is to refuse"),
+        "{problems:?}"
+    );
 }
 
 /// Checks a successful build's reuse decision and names the test phase on failure.

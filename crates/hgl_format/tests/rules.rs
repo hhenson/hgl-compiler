@@ -163,6 +163,16 @@ fn a_line_break_keeps_its_form() {
 }
 
 #[test]
+fn a_padded_trace_keeps_the_break_before_its_opening_bracket() {
+    // LEX-15: the CRLF before the unlabelled row stays in an LF file.
+    let source = "module m\n\ntest rows {\n    assert eval echo(\r\n[1,2,3],) == [10,20,30]\n}\n";
+    assert_eq!(
+        formatted(source),
+        "module m\n\ntest rows {\n    assert eval echo(\r\n          [ 1,  2,  3],\n    ) ==  [10, 20, 30]\n}\n"
+    );
+}
+
+#[test]
 fn an_added_line_feed_joins_no_carriage_return() {
     let source = "module m\n\nconst A: i64 = 1\r/** B. */\rconst B: i64 = 1\r";
     assert_eq!(
@@ -238,6 +248,21 @@ fn a_blank_line_that_ends_a_statement_of_an_application_stays() {
 }
 
 #[test]
+fn a_blank_line_that_ends_an_inject_list_stays() {
+    // LEX-6: after a comma the list takes a name on the next line, and `bind`,
+    // `run` and a call begin with one.
+    for next in ["bind b::c at \"venue.b\"", "run b::c()", "put(b::c, 1)"] {
+        for end in ["", "  # one", "\n# one"] {
+            let source = format!("application a.b\n\ninject run_config,{end}\n\n{next}\n");
+            assert_eq!(formatted(&source), source);
+        }
+    }
+    // Without the comma nothing goes on, and the statements stand together.
+    let source = "application a.b\n\ninject run_config\n\nbind b::c at \"venue.b\"\n";
+    assert_eq!(formatted(source), source.replace("config\n\n", "config\n"));
+}
+
+#[test]
 fn two_breaks_below_an_annotation_at_the_end_stay_two() {
     // LEX-15: the space keeps the carriage return and the line feed apart.
     let source = "module m\n# expect-error(name, \"a.b\")\r \n";
@@ -281,4 +306,38 @@ fn a_blank_line_beside_a_function_with_a_block_stays() {
         formatted(source),
         source.replace("        c\n", "        c,\n")
     );
+}
+
+/// SDOC-5, SVC-2, SVC-51: breaking an interface signature must keep it parseable.
+#[test]
+fn wrapped_interface_inputs_end_without_a_comma() {
+    let name = "audit".repeat(30);
+    let text = formatted(&format!("module m\npublish {name}(price: i64)\n"));
+    assert!(text.contains("(\n"), "{text}");
+    assert!(!text.contains("i64,"), "{text}");
+}
+
+/// EXPR-21, LEX-5, LEX-26, CTRL-9: preserve the operand and statement boundaries.
+#[test]
+fn membership_round_trips_across_lines_and_braces() {
+    let source = r#"module m
+const fn known(x: str) -> bool => x in
+{"key": 1}
+const fn named(x: str) -> bool => (x
+in ({key: 1}))
+const fn check(x: i64) -> bool {
+    let in = x
+    in = x
+    if in in ({1, 2}) { return true }
+    return !(x \
+in{strict: true} values)
+}
+"#;
+    let result = formatted(source);
+    assert!(result.contains("let in = x\n    in = x"), "{result}");
+    let name = "collection".repeat(14);
+    let long = formatted(&format!(
+        "module m\nconst fn f() -> bool => item in {name}\n"
+    ));
+    assert!(long.contains("item in\n"), "{long}");
 }

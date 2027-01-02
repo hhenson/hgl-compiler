@@ -5,6 +5,10 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+mod alternatives;
+mod doubts;
+pub(super) use alternatives::unresolved_choices;
+
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::RequirementSource;
@@ -17,13 +21,17 @@ use hgl_diagnostics::Location;
 
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
-use super::unification::infer;
-use crate::declared::{names_parameter, same_type};
+use super::unification::{bare_parameter, infer};
+use crate::declared::{
+    MemberTypes, names_parameter, same_type, substitute_with_members, types_may_meet,
+};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
-use crate::program::{Binding, Declaration, Program, WitnessAllowance};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, GenericParameter, Type};
+use crate::program::{Binding, Declaration, Program, WitnessAllowance, WitnessPaths};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type,
+};
 
 /// Keep the written alternative index so ranking and inference use exactly
 /// the same matching rules (GEN-10b). An equality has index zero.
@@ -52,6 +60,18 @@ pub(super) struct Offers {
     tied_identity: bool,
     pub(super) complete: bool,
     refuted: bool,
+}
+
+/// One reading of a quantifier, for the trials of its elements (GEN-10b).
+struct Visited<'a> {
+    /// Where the quantifier declares its name.
+    at: Location,
+    body: SourceUse,
+    /// The packs, with those that the state supplies.
+    sequences: Cow<'a, [TypePackArgument]>,
+    /// What the name stands for, in order, and whether that is all.
+    elements: Vec<Argument>,
+    complete: bool,
 }
 
 /// GEN-3c.3: what is solved together, open slots and the conjuncts that read them.
@@ -98,7 +118,7 @@ pub(super) fn bind(
         return;
     };
     let close = |state: &mut [Option<Argument>]| {
-        bind_type_equalities(program, declaration, generics, packs, &[], state)
+        bind_type_equalities((program, None), declaration, generics, packs, &[], state)
     };
     close(found);
     let search = Witnesses {
@@ -138,6 +158,26 @@ pub(super) fn binding_any(term: &SourceUse) -> bool {
             .is_some_and(|(_, set)| set.constraint_set()),
         _ => false,
     }
+}
+
+/// GEN-6f.3, GEN-10b.1: whether `generic` is an option of the candidate
+/// `declaration`, which its operator does not declare, and has a default. No
+/// `any` binds one: where the call leaves it out, the `any` tests the default.
+pub(super) fn tests_default(
+    program: &Program,
+    declaration: &Declaration,
+    generic: &GenericParameter,
+) -> bool {
+    let Some((_, Some(operator))) = declaration.kind.candidate() else {
+        return false;
+    };
+    let details = &program.modules[operator.module].details;
+    let Some(Detail::Callable(public)) = details.get(operator.declaration) else {
+        return false;
+    };
+    matches!(generic.kind, GenericKind::Value(_))
+        && public.generics.iter().all(|own| own.name != generic.name)
+        && super::operands::generic_default(program, declaration, generic).is_some()
 }
 
 /// Whether a positive `any` of the `requires` of `declaration` may bind one
@@ -181,7 +221,7 @@ pub(super) fn trial_packs<'a>(
 /// Solves deterministic positive type equalities to a fixed point without
 /// choosing existential `any` witnesses (GEN-3c).
 pub(super) fn bind_type_equalities(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     declaration: &Declaration,
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
@@ -200,7 +240,7 @@ pub(super) fn bind_type_equalities(
         let known = (&types, held);
         for condition in &conjuncts {
             if condition.relation() {
-                equality(program, condition, generics, known, &[], found);
+                equality((program, caller), condition, generics, known, &[], found);
             }
         }
         if found.iter().filter(|argument| argument.is_some()).count() == before {
@@ -257,7 +297,7 @@ pub(super) fn pending_pack_generics(
         let already_matched = pack.types[..first_unwhole].iter().any(|ty| {
             let elem = Argument::Type(ty.clone());
             !body_offers(
-                program,
+                (program, None),
                 &body,
                 generics,
                 (&types, &[]),
@@ -273,6 +313,7 @@ pub(super) fn pending_pack_generics(
         for (generic, current) in generics.iter().zip(found) {
             if current.is_none()
                 && !matches!(generic.kind, GenericKind::Pack { .. })
+                && !tests_default(program, declaration, generic)
                 && body_mentions_generic(program, &body, generic.at)
                 && !pending.contains(&generic.at)
             {
@@ -357,6 +398,8 @@ enum Trial {
     },
 }
 
+/// GEN-3c, GEN-13c: with equalities alone every rank vector is empty,
+/// so only identical slots survive across the satisfying offers.
 /// GEN-10b.5: retain the minima and the slots common to tied winners
 /// as trials arrive. A new minimum disqualifies every previous winner.
 #[derive(Default)]
@@ -477,9 +520,39 @@ impl Witnesses<'_, '_> {
         close: &dyn Fn(&mut [Option<Argument>]),
         refutes: &Refutes<'_>,
     ) -> bool {
-        if !may_bind(self.program, self.declaration) {
-            return false;
+        let rejected = self.settle_anys(condition, found, close, refutes);
+        if !rejected {
+            self.settle_alternatives(condition, found, close, refutes);
         }
+        rejected
+    }
+
+    fn settle_anys(
+        &self,
+        condition: &SourceUse,
+        found: &mut [Option<Argument>],
+        close: &dyn Fn(&mut [Option<Argument>]),
+        refutes: &Refutes<'_>,
+    ) -> bool {
+        let quantified = may_bind(self.program, self.declaration);
+        let groups = if quantified {
+            self.groups(condition, found)
+        } else if self.typer.is_none() {
+            return false;
+        } else {
+            // GEN-3c.2–4: keep filters such as !(Z<k> == Z<-0.0>)
+            // with the offers even when k occurs only in a type argument.
+            let mut terms = Vec::new();
+            super::requirements::conjoined_terms(
+                condition,
+                &|part| part.predicate() != Some(Predicate::And),
+                &mut terms,
+            );
+            if !self.has_deferred_zero(&terms, found) {
+                return false;
+            }
+            vec![terms]
+        };
         // Evidence collected outside a call still has a bounded search.
         // During a call, retries and type-only probes share its counter.
         let _standalone = self
@@ -488,16 +561,16 @@ impl Witnesses<'_, '_> {
             .get()
             .is_none()
             .then(|| WitnessAllowance::enter(self.program));
-        if self.program.witness_paths.get() == Some(0) {
+        if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
             return false;
         }
         let mut chosen = found.to_vec();
         let mut offered = false;
         let mut exhaustive = true;
         let mut failed = false;
-        for terms in self.groups(condition, found) {
+        for terms in groups {
             let anys: Vec<_> = terms.iter().filter(|t| binding_any(t)).collect();
-            if anys.is_empty() {
+            if quantified && anys.is_empty() && !self.has_deferred_zero(&terms, found) {
                 failed |= terms.iter().any(|term| refutes(term, found));
                 continue;
             }
@@ -533,12 +606,12 @@ impl Witnesses<'_, '_> {
             );
             // Never publish a prefix winner or turn exhaustion into
             // proof that the requirement is false.
-            if self.program.witness_paths.get() == Some(0) {
+            if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
                 return false;
             }
             offered |= progress;
             exhaustive &= complete;
-            let Some(best) = winners.first.or(winners.common) else {
+            let Some(mut best) = winners.first.or(winners.common) else {
                 // GEN-3c.3: an exhaustive refutation of this group
                 // stands even when an independent view is incomplete.
                 if progress && complete {
@@ -547,6 +620,23 @@ impl Witnesses<'_, '_> {
                 failed = true;
                 continue;
             };
+            // GEN-10b.1–2, GEN-7a: an element of the caller's own type may
+            // come first in an instance. Nothing that the group would take
+            // from a later one is known here, nor what follows from it.
+            let refuted = |state: &mut [Option<Argument>]| {
+                close(state);
+                terms.iter().any(|term| refutes(term, state))
+            };
+            let siblings = doubts::Siblings {
+                terms: &terms,
+                refuted: &refuted,
+            };
+            if !self
+                .doubted(&anys, (&*found, &best[..]), siblings)
+                .is_empty()
+            {
+                best.clone_from_slice(found);
+            }
             for (slot, value) in chosen.iter_mut().zip(best) {
                 if slot.is_none() {
                     *slot = value;
@@ -581,6 +671,18 @@ impl Witnesses<'_, '_> {
             })
     }
 
+    /// The slots that no `any` binds: those reserved for a later argument,
+    /// and the options whose default it tests (GEN-6f.3).
+    fn held_from_any(&self) -> Cow<'_, [Location]> {
+        let mut held = Cow::Borrowed(self.held);
+        for generic in self.generics {
+            if tests_default(self.program, self.declaration, generic) {
+                held.to_mut().push(generic.at);
+            }
+        }
+        held
+    }
+
     /// GEN-10b.1–2: keep the first element and alternative of each
     /// distinct offer, including an exact match with the current state.
     pub(super) fn offers(
@@ -588,20 +690,15 @@ impl Witnesses<'_, '_> {
         condition: &SourceUse,
         state: &[Option<Argument>],
     ) -> Option<Offers> {
-        let view = condition.iteration_domain()?;
-        let body = condition.iteration_body()?.condition_term();
-        let name = condition.quantifier_name()?;
-        let sequences = trial_packs(self.generics, self.packs, state);
-        let (elements, mut complete) = view_elements_with_completeness(
-            self.program,
-            view,
-            &name.text,
-            self.generics,
-            &sequences,
-            state,
-        )?;
-        let at = Location::new(self.declaration.at.file, name.span);
+        let Visited {
+            at,
+            body,
+            sequences,
+            elements,
+            mut complete,
+        } = self.visited(condition, state)?;
         let types = PackTypes::new(self.generics, &sequences);
+        let held = self.held_from_any();
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
         let mut first_possible = None;
@@ -638,9 +735,8 @@ impl Witnesses<'_, '_> {
                 if let Argument::Constant(constant) = &value {
                     tied_identity |= contains_float_zero(&constant.value);
                 }
-                let binding = (state[index].is_none()
-                    && !self.held.contains(&self.generics[index].at))
-                .then_some((index, value));
+                let binding = (state[index].is_none() && !held.contains(&self.generics[index].at))
+                    .then_some((index, value));
                 (
                     vec![AnyOffer {
                         element,
@@ -651,10 +747,10 @@ impl Witnesses<'_, '_> {
                 )
             } else {
                 body_offers(
-                    self.program,
+                    (self.program, self.typer),
                     &body,
                     self.generics,
-                    (&types, self.held),
+                    (&types, &held),
                     &keys,
                     state,
                 )
@@ -690,6 +786,29 @@ impl Witnesses<'_, '_> {
             tied_identity,
             complete,
             refuted,
+        })
+    }
+
+    /// What `condition`, a quantifier, visits with `state` in place.
+    fn visited(&self, condition: &SourceUse, state: &[Option<Argument>]) -> Option<Visited<'_>> {
+        let view = condition.iteration_domain()?;
+        let body = condition.iteration_body()?.condition_term();
+        let name = condition.quantifier_name()?;
+        let sequences = trial_packs(self.generics, self.packs, state);
+        let (elements, complete) = view_elements_with_completeness(
+            self.program,
+            view,
+            &name.text,
+            self.generics,
+            &sequences,
+            state,
+        )?;
+        Some(Visited {
+            at: Location::new(self.declaration.at.file, name.span),
+            body,
+            sequences,
+            elements,
+            complete,
         })
     }
 
@@ -733,6 +852,14 @@ impl Witnesses<'_, '_> {
             .collect()
     }
 
+    /// GEN-3c.3, GEN-15a.1: even without an `any`, competing
+    /// zero identities need the same conjunct filters and path limit.
+    fn has_deferred_zero(&self, terms: &[SourceUse], state: &[Option<Argument>]) -> bool {
+        let mut offers = Vec::new();
+        self.offer_deferred_zeros(terms, state, &mut offers);
+        !offers.is_empty()
+    }
+
     /// GEN-2d.2, GEN-3c.3–4, UNIT-13: a plain zero equality waits
     /// for a type witness to choose the sign. If the pattern still has
     /// two unknowns, that same equality can supply one before defaults.
@@ -759,6 +886,9 @@ impl Witnesses<'_, '_> {
     }
 
     pub(super) fn can_supply_slot(&self, any: &SourceUse, body: &SourceUse, i: usize) -> bool {
+        if tests_default(self.program, self.declaration, &self.generics[i]) {
+            return false;
+        }
         // GEN-3c.2–3: reading an input to a value expression
         // does not let this quantifier supply that input.
         if let Some(typer) = self.typer
@@ -916,6 +1046,110 @@ impl Witnesses<'_, '_> {
         }
     }
 
+    /// GEN-3c.3, GEN-15a.1: settle mutually dependent zero offers
+    /// together before exploring permutations of their downstream uses.
+    fn select_zero_sources(
+        &self,
+        terms: &[SourceUse],
+        state: &[Option<Argument>],
+        offers: &mut Vec<(usize, Argument)>,
+    ) {
+        let (Some(typer), Some(&(first, _))) = (self.typer, offers.first()) else {
+            return;
+        };
+        if offers.iter().all(|(slot, _)| *slot == first) {
+            return;
+        }
+        // Bare equalities pass either sign both ways. Computed offers
+        // pass information from their inputs to their target only.
+        let mut graph = petgraph::graph::DiGraph::new();
+        let nodes: Vec<_> = (0..state.len()).map(|_| graph.add_node(())).collect();
+        for term in terms {
+            if let Some((i, j)) = typer.open_value_pair(self.generics, term, state) {
+                graph.add_edge(nodes[i], nodes[j], false);
+                graph.add_edge(nodes[j], nodes[i], false);
+            } else if let Some((slot, None, source)) =
+                typer.value_equality(self.declaration, self.generics, term, state, &[])
+            {
+                for input in self.open_slots(&source, state) {
+                    graph.add_edge(nodes[input], nodes[slot], true);
+                }
+            }
+        }
+        let mut group = vec![0; state.len()];
+        for (id, members) in petgraph::algo::kosaraju_scc(&graph).into_iter().enumerate() {
+            for member in members {
+                group[member.index()] = id;
+            }
+        }
+        let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
+        let mut waits = vec![false; state.len()];
+        let mut computed = vec![false; state.len()];
+        let mut needed = vec![false; state.len()];
+        for edge in graph.raw_edges() {
+            let from = group[edge.source().index()];
+            let to = group[edge.target().index()];
+            links.union(from, to);
+            waits[to] |= from != to;
+            if edge.weight && from == to {
+                computed[to] = true;
+                needed[edge.source().index()] = true;
+                needed[edge.target().index()] = true;
+            }
+        }
+        // Independent components need no permutations. Start in one
+        // component that has no incoming offers.
+        offers.retain(|(slot, _)| links.find(group[*slot]) == links.find(group[first]));
+        let Some(&(source, _)) = offers.iter().find(|(slot, _)| !waits[group[*slot]]) else {
+            return;
+        };
+        offers.retain(|(slot, _)| group[*slot] == group[source]);
+        if offers.iter().all(|(slot, _)| *slot == source) {
+            return;
+        }
+        if computed[group[source]] {
+            // GEN-3c.3: preserve both ends of every computation. A
+            // bare leaf can only copy its offer to its one neighbour.
+            // If that neighbour already offers the same identity, the
+            // leaf can wait until after the cycle makes its choice.
+            for (slot, value) in offers.iter() {
+                if needed[*slot] {
+                    continue;
+                }
+                let mut peers = graph
+                    .neighbors(nodes[*slot])
+                    .filter(|peer| group[peer.index()] == group[source]);
+                let redundant = peers.next().is_some_and(|peer| {
+                    peers.all(|other| other == peer)
+                        && offers
+                            .iter()
+                            .any(|(i, offered)| *i == peer.index() && offered == value)
+                });
+                needed[*slot] = !redundant;
+            }
+            offers.retain(|(slot, _)| needed[*slot]);
+            return;
+        }
+        // GEN-3c.3: bare links only copy identities. If a
+        // slot already offers every identity in the group,
+        // settle it first, keeping every one of its choices.
+        let mut identities = Vec::new();
+        let mut counts = vec![0; state.len()];
+        for (slot, value) in offers.iter() {
+            if !identities.contains(&value) {
+                identities.push(value);
+            }
+            // offer_deferred_zeros deduplicates per slot.
+            counts[*slot] += 1;
+        }
+        if let Some(&(source, _)) = offers
+            .iter()
+            .find(|(slot, _)| counts[*slot] == identities.len())
+        {
+            offers.retain(|(slot, _)| *slot == source);
+        }
+    }
+
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
@@ -941,6 +1175,7 @@ impl Witnesses<'_, '_> {
         let mut work = vec![(Rc::new(base.to_vec()), None, false, false)];
         let mut exhaustive = true;
         let mut progress = false;
+        let mut unranked_offers = false;
         let mut bounds = RankBounds {
             sole: self.sole_sources(terms, base),
             first_ranks: vec![(0, 0); anys.len()],
@@ -996,9 +1231,16 @@ impl Witnesses<'_, '_> {
             // GEN-10b.1,5: a partial sibling list can omit the first
             // fitting element until a plain equality unlocks it. Search
             // these offers on the same charged paths as the siblings.
-            if strict.is_none() && slots.iter().any(|&i| state[i].is_none()) {
+            if strict.is_none() && (anys.is_empty() || slots.iter().any(|&i| state[i].is_none())) {
                 let before = other.len();
                 self.offer_deferred_zeros(terms, &state, &mut other);
+                if anys.is_empty() {
+                    self.select_zero_sources(terms, &state, &mut other);
+                }
+                // GEN-3c.3, GEN-13c: a rank vector cannot distinguish
+                // offers from plain equalities. Even an optimal rank
+                // needs the remaining trials to establish uniqueness.
+                unranked_offers |= other.len() > before;
                 unchanged &= other.len() == before;
             }
             let visited = strict.is_none() && unchanged;
@@ -1014,11 +1256,11 @@ impl Witnesses<'_, '_> {
                             .iter()
                             .zip(&bounds.fixed)
                             .all(|(need, set)| !need || *set));
-                if visit(&state, ranks) && best {
+                if visit(&state, ranks) && best && !unranked_offers {
                     break;
                 }
             }
-            let filter = last && progress && strict.is_some();
+            let filter = anys.is_empty() || (last && progress && strict.is_some());
             let next = match strict {
                 Some((_, offers)) => offers.into_iter().filter_map(|o| o.binding).collect(),
                 None => other,
@@ -1090,7 +1332,7 @@ pub(super) fn view_elements_with_completeness(
         ));
     }
     let keys: Vec<_> = pack
-        .keys
+        .known_keys()
         .iter()
         .filter_map(|key| {
             let value = match key {
@@ -1103,8 +1345,10 @@ pub(super) fn view_elements_with_completeness(
             }))
         })
         .collect();
-    let complete =
-        keys.len() == pack.keys.len() && !pack.infer_from_arguments && pack.types.iter().all(whole);
+    let complete = !pack.keys_pending()
+        && keys.len() == pack.keys.len()
+        && !pack.infer_from_arguments
+        && pack.types.iter().all(whole);
     Some((keys, complete))
 }
 
@@ -1134,8 +1378,88 @@ pub(super) fn field_subject<'a>(
     }
 }
 
+/// GEN-2b, GEN-3c.1: caller parameters are data. A missing part,
+/// including a size lost while folding an open expression, is not.
+pub(super) fn known_type(ty: &Type) -> bool {
+    !ty.any_part(
+        &|part| matches!(part, Type::Unknown | Type::Hole),
+        &|constant| crate::constant::contains_unknown(&constant.value),
+    )
+}
+
+/// GEN-3c, GEN-34: read written types with non-pack arguments and
+/// iteration keys in place. An unresolved strip_null supplies no type.
+fn type_reader<'a>(
+    program: &'a Program,
+    generics: &'a [GenericParameter],
+    packs: &'a PackTypes<'_>,
+    keys: &[(Location, &'a Argument)],
+    values: &'a [Option<Argument>],
+) -> impl Fn(&SourceUse) -> Option<Type> + 'a {
+    let mut map: Vec<_> = generics
+        .iter()
+        .zip(values)
+        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+        .collect();
+    map.extend_from_slice(keys);
+    move |node| {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
+        // GEN-3c, GEN-13: a bare value name can be recorded as Type::Parameter.
+        // Leave it to value_equality even after its constant is known. A size
+        // inside a type pattern such as list<T, N> still participates in inference.
+        if let Some(slot) = bare_parameter(ty, generics)
+            && matches!(generics[slot].kind, GenericKind::Value(_))
+        {
+            return None;
+        }
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    }
+}
+
+/// GEN-7a: preserve caller parameters wherever the written shape fits.
+/// Only a failed match needs projections of the caller's exact equalities,
+/// and the types of the parameters that its `requires` leaves one type each.
+fn match_shape<T>(
+    caller: Option<&super::Typer<'_>>,
+    actual: &Type,
+    mut try_shape: impl FnMut(&Type) -> Option<T>,
+) -> Option<T> {
+    try_shape(actual).or_else(|| {
+        if !names_parameter(actual) {
+            return None;
+        }
+        let flow = &caller?.flow;
+        let mut with_only_types = |shape: &Type| {
+            let only: Vec<_> = (flow.trial_parameters())
+                .filter(|at| crate::type_facts::mentions(shape, &[*at]))
+                .filter_map(|at| Some((at, Argument::Type(flow.only_type_left(at)?))))
+                .collect();
+            let map: Vec<_> = only.iter().map(|(at, ty)| (*at, ty)).collect();
+            let placed = (!map.is_empty()).then(|| crate::declared::substitute_within(shape, &map));
+            [Some(shape), placed.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|shape| *shape != actual && known_type(shape))
+                .find_map(&mut try_shape)
+        };
+        with_only_types(actual).or_else(|| {
+            (flow.equal_types()?.projections([actual])).find_map(|[shape]| with_only_types(&shape))
+        })
+    })
+}
+
+/// GEN-7a: whether two types are known to be one, as they are written or
+/// by an equality that the caller states of either.
+fn same_as_stated(caller: Option<&super::Typer<'_>>, left: &Type, right: &Type) -> bool {
+    let same = |one: &Type, other: &Type| (same_type(one, other) == Some(true)).then_some(());
+    match_shape(caller, left, |left| same(left, right))
+        .or_else(|| match_shape(caller, right, |right| same(left, right)))
+        .is_some()
+}
+
 fn equality(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     relation: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1149,26 +1473,14 @@ fn equality(
     let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
-    let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
-        let ty = &program.written_of(node.owner, node.used)?.ty;
-        let mut map: Vec<_> = generics
-            .iter()
-            .zip(values)
-            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-            .collect();
-        map.extend_from_slice(keys);
-        // GEN-3: `strip_null(T)` reads the resolved T; an unresolved T
-        // supplies no type, as it does in a membership.
-        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    let (left, right) = {
+        let read = type_reader(program, generics, packs, keys, found);
+        let (Some(left), Some(right)) = (read(left), read(right)) else {
+            return false;
+        };
+        (left, right)
     };
-    let (Some(left), Some(right)) = (written(left, found), written(right, found)) else {
-        return false;
-    };
-    if same_type(&left, &right) == Some(true) && !names_parameter(&left) && !names_parameter(&right)
-    {
-        return true;
-    }
+
     // GEN-3 permits one unresolved generic, with one side known. It
     // does not solve two simultaneous unknowns or bind a foreign generic.
     let unresolved: Vec<_> = generics
@@ -1180,42 +1492,51 @@ fn equality(
             super::inference::mentions(&left, &[*at]) || super::inference::mentions(&right, &[*at])
         })
         .collect();
+    if unresolved.is_empty() {
+        return known_type(&left) && known_type(&right) && same_as_stated(caller, &left, &right);
+    }
     if unresolved.len() != 1 {
         return false;
     }
-    let mut trial = found.to_vec();
-    // GEN-3: an unresolved const generic inside a type is not known
-    // data either, even though names_parameter only finds type parameters.
-    let known = |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
-    if known(&left) {
-        infer(&right, &left, generics, &mut trial);
+    // GEN-3c.1, GEN-7a: a caller parameter is known. Keep its
+    // identity unless the pattern needs the structure the caller states.
+    let known = |ty: &Type| known_type(ty) && !super::inference::mentions(ty, &unresolved);
+    let (actual, pattern) = if known(&left) {
+        (left, right)
     } else if known(&right) {
-        infer(&left, &right, generics, &mut trial);
+        (right, left)
     } else {
         return false;
-    }
-    let sequences = trial_packs(generics, &[], &trial);
-    if sequences.iter().any(|pack| {
-        !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
-    }) {
-        return false;
-    }
-    let map: Vec<_> = generics
-        .iter()
-        .zip(&trial)
-        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-        .collect();
-    let projected = PackTypes::new(generics, &sequences);
-    let (Ok(left), Ok(right)) = (
-        projected.project(&left, &map),
-        projected.project(&right, &map),
-    ) else {
+    };
+    let Some(trial) = match_shape(caller, &actual, |left| {
+        let mut trial = found.to_vec();
+        infer(&pattern, left, generics, &mut trial);
+        let sequences = trial_packs(generics, &[], &trial);
+        if sequences.iter().any(|pack| {
+            !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
+        }) {
+            return None;
+        }
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&trial)
+            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let projected = PackTypes::new(generics, &sequences);
+        let (Ok(left), Ok(right)) = (
+            projected.project(left, &map),
+            projected.project(&pattern, &map),
+        ) else {
+            return None;
+        };
+        if !known(&left) || !known(&right) || same_type(&left, &right) != Some(true) {
+            return None;
+        }
+        Some(trial)
+    }) else {
         return false;
     };
-    if names_parameter(&left) || names_parameter(&right) || same_type(&left, &right) != Some(true) {
-        return false;
-    }
     // One that is held is decided here by no element, a later one included.
     if !held.contains(&unresolved[0]) {
         found.clone_from_slice(&trial);
@@ -1226,7 +1547,7 @@ fn equality(
 /// Offers in written order and whether every alternative could be
 /// checked. A skipped alternative cannot prove rejection (GEN-3c).
 fn body_offers(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     body: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1240,7 +1561,7 @@ fn body_offers(
     if relation.predicate() == Some(Predicate::Equal) {
         let mut trial = found.to_vec();
         if equality(
-            program,
+            (program, caller),
             &relation,
             generics,
             (packs, held),
@@ -1258,7 +1579,14 @@ fn body_offers(
         }
         return (Vec::new(), true);
     }
-    membership_offers(program, &relation, generics, (packs, held), keys, found)
+    membership_offers(
+        (program, caller),
+        &relation,
+        generics,
+        (packs, held),
+        keys,
+        found,
+    )
 }
 
 /// GEN-3c, GEN-10b.5: return the first written alternative that
@@ -1281,7 +1609,7 @@ fn first_possible_alternative(
         .zip(found)
         .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
         .collect();
-    let written = |node: &SourceUse| -> Option<Type> {
+    let projected = |node: &SourceUse| -> Option<Type> {
         let ty = &program.written_of(node.owner, node.used)?.ty;
         let mut map: Vec<_> = generics
             .iter()
@@ -1289,7 +1617,10 @@ fn first_possible_alternative(
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
         map.extend_from_slice(keys);
-        let projected = super::requirements::strip_null(packs.project(ty, &map).ok()?)?;
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    };
+    let written = |node: &SourceUse| {
+        let projected = projected(node)?;
         (!names_parameter(&projected)
             && !super::inference::mentions(&projected, &own)
             && whole(&projected))
@@ -1310,11 +1641,61 @@ fn first_possible_alternative(
                 return Some(0);
             };
             right.parts().position(|part| {
-                written(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+                // GEN-10b.5: same_type opens type parameters, so a
+                // list<K> can still be ruled out for an integer. It opens
+                // no member of a pack, and one of a pack that is still to be
+                // found may be any type: the `Ps[a]` of a callback not read.
+                projected(&part).is_none_or(|alt| {
+                    let alt = substitute_with_members(
+                        &alt,
+                        &[],
+                        &|pack, _, _| own.contains(&pack).then_some(Type::Unknown),
+                        1,
+                    );
+                    same_type(&l, &alt) != Some(false)
+                })
             })
         }
         _ => Some(0),
     }
+}
+
+/// GEN-3, GEN-8d: the alternatives of the membership `relation` that admit
+/// its subject, or still may, with the arguments in `found` of the operator's
+/// or function's `generics` in place. `None` where the subject is open. With
+/// `T in {i64, U}` and a `T` that is `i64`, both are left while `U` is open.
+pub(super) fn admitting_alternatives(
+    program: &Program,
+    relation: &SourceUse,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Option<Vec<SourceUse>> {
+    let (subject, set) = relation.predicate_pair()?;
+    if relation.predicate() != Some(Predicate::Membership) || !set.constraint_set() {
+        return None;
+    }
+    let sequences = trial_packs(generics, &[], found);
+    let packs = PackTypes::new(generics, &sequences);
+    let read = type_reader(program, generics, &packs, &[], found);
+    let subject = read(&subject)?;
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    if !known_type(&subject) || super::inference::mentions(&subject, &own) {
+        return None;
+    }
+    let mut admitting = Vec::new();
+    for part in set.parts() {
+        let ty = read(&part)?;
+        // TYPE-9, TYPE-16: a type that is still open can take another form.
+        let apart = if names_parameter(&subject) || names_parameter(&ty) {
+            !types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
+        } else {
+            same_type(&subject, &ty) == Some(false)
+        };
+        if !apart {
+            admitting.push(part);
+        }
+    }
+    Some(admitting)
 }
 
 /// GEN-10b.2: a set of types can offer a binding only for a
@@ -1334,7 +1715,7 @@ pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Lo
 /// included, and the unresolved generic stands inside no `strip_null`
 /// (GEN-3).
 fn membership_offers(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     relation: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1387,11 +1768,8 @@ fn membership_offers(
                     || super::inference::mentions(&left, &[*at])
             })
             .collect();
-        // GEN-3: an unresolved const generic inside a type is not known
-        // data either, even though names_parameter only finds type
-        // parameters.
-        let known =
-            |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
+        // GEN-3c: only the callee's open slots are missing, including sizes.
+        let known = |ty: &Type| known_type(ty) && !super::inference::mentions(ty, &unresolved);
         if !known(&left) {
             return (offers, false);
         }
@@ -1399,7 +1777,7 @@ fn membership_offers(
             // The alternative is fully resolved: it tests, and binds
             // nothing.
             0 => {
-                if same_type(&left, &alternative) == Some(true) {
+                if known(&alternative) && same_as_stated(caller, &left, &alternative) {
                     offers.push(AnyOffer {
                         element: 0,
                         alternative: index,
@@ -1411,21 +1789,23 @@ fn membership_offers(
                 if !every_alternative_names(program, right, unresolved[0]) {
                     continue;
                 }
-                let mut trial = found.to_vec();
-                infer(&alternative, &left, generics, &mut trial);
-                let map: Vec<_> = generics
-                    .iter()
-                    .zip(&trial)
-                    .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-                    .collect();
-                let checked_left = crate::declared::substitute_within(&left, &map);
-                let checked = crate::declared::substitute_within(&alternative, &map);
-                if names_parameter(&checked_left)
-                    || names_parameter(&checked)
-                    || same_type(&checked_left, &checked) != Some(true)
-                {
+                let Some(trial) = match_shape(caller, &left, |left| {
+                    let mut trial = found.to_vec();
+                    infer(&alternative, left, generics, &mut trial);
+                    let map: Vec<_> = generics
+                        .iter()
+                        .zip(&trial)
+                        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+                        .collect();
+                    let checked_left = crate::declared::substitute_within(left, &map);
+                    let checked = crate::declared::substitute_within(&alternative, &map);
+                    (known(&checked_left)
+                        && known(&checked)
+                        && same_type(&checked_left, &checked) == Some(true))
+                    .then_some(trial)
+                }) else {
                     continue;
-                }
+                };
                 let binding = if held.contains(&unresolved[0]) {
                     None
                 } else {
@@ -1561,7 +1941,7 @@ fn only_one_complete_joint_witness_is_tested() {
             );
             assert!(!rejected);
             assert_eq!(built.get(), 2);
-            assert_eq!(program.witness_paths.get(), Some(0));
+            assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
             assert!(limited.iter().all(Option::is_none));
             drop(call);
             continue;
@@ -1979,7 +2359,7 @@ fn last_slot_filters_spend_the_witness_allowance() {
     assert_eq!(inputs.into_inner(), [Scalar::I64, Scalar::Str]);
     assert!(!rejected);
     assert!(found.iter().all(Option::is_none));
-    assert_eq!(program.witness_paths.get(), Some(0));
+    assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
 }
 
 /// GEN-10b, ERR-9: even a valid third offer is beyond the limit.

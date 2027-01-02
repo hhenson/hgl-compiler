@@ -36,6 +36,7 @@ use super::owner::{
 use super::sites::{Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
 use crate::ParsedFile;
+use crate::limits::{Tuning, grow_stack};
 
 /// Builds the store for `files`, in their order, each
 /// file's examples after its own owners.
@@ -480,6 +481,7 @@ impl Builder {
             primary: 0,
             comparisons: Vec::new(),
             limited_choices: Vec::new(),
+            label_returns: Vec::new(),
             order: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),
@@ -694,11 +696,6 @@ pub(super) struct Lower<'a> {
     uses: Vec<Option<Use>>,
 }
 
-/// How deep the builder may call itself before it asks for more stack.
-const RED_ZONE: usize = 128 * 1024;
-/// How much more stack it asks for at a time.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;
-
 impl Lower<'_> {
     /// The written origin of `node`, one of this owner's.
     pub(super) fn origin(&self, node: &SyntaxNode) -> OriginId {
@@ -841,7 +838,7 @@ impl Lower<'_> {
         if let Some(used) = self.uses[self.origin(node).index()] {
             return used;
         }
-        let used = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.reading(node));
+        let used = grow_stack(&Tuning::DEFAULT, || self.reading(node));
         self.record(node, used);
         used
     }

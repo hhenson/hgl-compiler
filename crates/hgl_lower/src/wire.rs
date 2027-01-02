@@ -25,7 +25,10 @@ pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{
+    Binding, FixedFold, FixedInput, FixedMap, FixedSource, Join, KeyedMap, MapInput, MapOperand,
+    MapSource, Membership, Parent, Reduction,
+};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -87,6 +90,8 @@ pub enum Operand {
         parameter: usize,
         /// The checked default with this call's generic arguments in place (GEN-2).
         value: Box<DefaultExpr>,
+        /// EXPR-2: as [`Ordinary::after`].
+        after: usize,
     },
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
@@ -152,6 +157,8 @@ pub enum Wired {
     Struct {
         /// The input connection.
         of: Result<Operand, Unwritten>,
+        /// The type of the input connection, before the operation.
+        input: Type,
         /// The requested type.
         ty: Type,
         /// Whether this asks the connection or its payload.
@@ -251,6 +258,19 @@ pub enum Wired {
         /// The type through which it is observed.
         ty: Type,
     },
+    /// A fixed-size list given to a temporal parameter of an unsized one
+    /// (TYPE-10, GEN-5d): a growing list whose positions are its own, each
+    /// with its own validity and ticks (TIME-9).
+    #[non_exhaustive]
+    Unsized {
+        /// The fixed-size list's connection, or its refusal.
+        of: Result<Operand, Unwritten>,
+        /// What is given: `list<T, N>`, or a `?` of it.
+        from: Type,
+        /// What the parameter takes: `list<T>`, or a `?` of it, to which a
+        /// list that is no null is widened in this step too (TYPE-14).
+        ty: Type,
+    },
 }
 
 /// A temporal call with its runtime inputs settled.
@@ -286,6 +306,12 @@ pub struct Call {
     /// GEN-39e: what the call chooses, where its callee is a dispatch. That
     /// has no code of its own: a target runs one of the arms.
     pub dispatch: Option<Box<Dispatched>>,
+    /// RED-3, RED-5: what the callee combines, where that is core's own fold over a list
+    /// of a fixed size. A target that runs the callee's body does not need it.
+    pub fold: Option<Box<FixedFold>>,
+    /// MAP-7: what the callee does at each position, where that is core's own map over
+    /// lists of a fixed size. A target that runs the callee's body does not need it.
+    pub positions: Option<Box<FixedMap>>,
 }
 
 impl Call {
@@ -495,6 +521,7 @@ pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
         at: value.at,
         what: Wired::Struct {
             of,
+            input: asked.ty.clone(),
             ty: ty.clone(),
             operation,
         },
@@ -549,7 +576,7 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let root = place.place_root();
+            let root = place.assigned_root();
             let Some(local) = root.local_read() else {
                 return Ok(None);
             };
@@ -689,7 +716,10 @@ impl<'a, 'p> Builder<'a, 'p> {
     /// The operand that is the ordinary value `value`.
     fn ordinary(&self, value: &Expr) -> Operand {
         Operand::Value {
-            value: Box::new(statement::ordinary(&self.here(), value)),
+            value: Box::new(Ordinary {
+                after: self.steps.len(),
+                ..statement::ordinary(&self.here(), value)
+            }),
         }
     }
 
@@ -747,12 +777,17 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     /// True where `from` is a connection of `atomic<Child>` given where
-    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3, TYPE-9).
+    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3,
+    /// TYPE-9), or of `atomic<Child?>` where `atomic<Parent?>` is (TYPE-14).
     pub(super) fn widens_atomic_struct(from: &Type, expected: &Type) -> bool {
         let (Type::Atomic(child), Type::Atomic(parent)) =
             (from.omission_removed(), expected.omission_removed())
         else {
             return false;
+        };
+        let (child, parent) = match (&**child, &**parent) {
+            (Type::Nullable(child), Type::Nullable(parent)) => (child, parent),
+            _ => (child, parent),
         };
         matches!(
             (&**child, &**parent),
@@ -778,9 +813,12 @@ impl<'a, 'p> Builder<'a, 'p> {
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
-        // it as it is.
-        if expr.widened
-            && let Type::Nullable(payload) = ty
+        // it as it is. TYPE-3: a connection of a struct that inherits from the T is
+        // one of it, and is taken so too.
+        if let Type::Nullable(payload) = ty
+            && (expr.widened
+                || self.is_connection_expr(expr)
+                    && crate::types::inherits(self.site.program, &expr.ty, payload))
         {
             // FN-3, TYPE-9: an ordinary value given to an `atomic<V>?` is the
             // constant of an `atomic<V>`, not of a structural V.
@@ -896,11 +934,12 @@ impl<'a, 'p> Builder<'a, 'p> {
                 } else {
                     StructOp::Cast
                 };
-                let input = self.port(value);
+                let of_value = self.port(value);
                 Ok(self.push(
                     expr.at,
                     Wired::Struct {
-                        of: input,
+                        of: of_value,
+                        input: value.ty.clone(),
                         ty: of.clone(),
                         operation,
                     },
@@ -914,6 +953,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                     expr.at,
                     Wired::Struct {
                         of,
+                        input: value.ty.clone(),
                         ty: expr.ty.clone(),
                         operation: StructOp::Proved,
                     },

@@ -8,7 +8,8 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-# Let emitter tests count follower walks across the lowering boundary.
+# Let emitter tests count follower walks across the lowering boundary, and a target's tests
+# work on the stack that `hgl` has (`sized_stack`).
 test_hooks = []
 
 [dependencies]
@@ -20,7 +21,6 @@ petgraph.workspace = true
 [dev-dependencies]
 hgl_analyser = { workspace = true, features = ["test_hooks"] }
 hgl_test_paths.workspace = true
-hgl_lexer.workspace = true
 hgl_parser.workspace = true
 hgl_source.workspace = true
 

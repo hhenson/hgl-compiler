@@ -268,6 +268,50 @@ fn instances_and_struct_keys() {
     host.end().unwrap();
 }
 
+// MESH-2.2, TYPE-25.4: only id belongs to the key. The first price
+// stays visible to a reader that joins later with another price.
+#[test]
+fn a_live_member_keeps_the_first_payload() {
+    #[derive(Clone, Default, Eq)]
+    struct Item {
+        id: i64,
+        price: i64,
+    }
+    crate::stored::registered! { [] Item { Self { id, price } } }
+    crate::value_struct! { impl Item, 1, keys::Item { id: i64, price: i64 } }
+
+    impl PartialEq for Item {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+
+    impl std::hash::Hash for Item {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    let mut names = Instances::new(2);
+    let (quote, _) = names.intern("quote", "", (), "quote").unwrap();
+    let (reader, _) = names.intern("read", "", (), "read").unwrap();
+    let mut host = Graphs::new(move |instance, _: &Item| usize::from(instance == reader));
+    host.implementation(Wiring::mesh_plan::<Item, _>(|_, key| key), |k| k.clone());
+    host.implementation(
+        Wiring::mesh_plan::<Item, _>(|w, key| w.ask(quote, key, |v: &Item| v.price)),
+        |_| -1_i64,
+    );
+    let first = Item { id: 1, price: 7 };
+    let later = Item { id: 1, price: 9 };
+    host.request(quote, first);
+    assert_eq!(host.cycle(1).unwrap().starts, 1);
+    host.cycle(2).unwrap();
+    host.request(reader, later.clone());
+    assert_eq!(host.cycle(3).unwrap().starts, 1);
+    assert_eq!(host.read::<i64>(reader, &later), Some((3, Some(&7))));
+    host.end().unwrap();
+}
+
 // MESH-4, MESH-5. Member 1 switches to asking its reader at the
 // same time as that reader moves away. The earlier edge must be
 // questioned first. A new reader can still resume the paused member.
@@ -581,6 +625,126 @@ fn requested_chain_has_linear_rank_work() {
     host.end().unwrap();
 }
 
+// MESH-5. All entries of a map ask one member, and then another. Its tick finds the
+// slots of them all in one pass over the map's blocks, once for each selection.
+#[test]
+fn a_shared_member_finds_the_entries_of_a_map_in_linear_work() {
+    use crate::{common::keys::play, trial};
+    for n in if cfg!(miri) { [4, 80] } else { [10, 4000] } {
+        let all = |target| (1..=n).map(|k| (k, Some(target))).collect();
+        let (first, second) = (all(1), all(2));
+        let mut host = Graphs::new(number);
+        host.wire(
+            |w, key| {
+                let entries = play(w, vec![(0, first), (2, second)]);
+                let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+                w.node::<Size>((), (key, legs))
+            },
+            error,
+        );
+        for _ in 0..2 {
+            host.wire(|w, _| w.replay(vec![(0, 1_i64), (1, 2)]), error);
+        }
+        host.request(id(), 0);
+        host.cycle(1).unwrap();
+        let n = n as usize;
+        trial::counts();
+        assert!(host.cycle(2).unwrap().edge_visits >= n);
+        let probes = trial::counts().probes;
+        assert!((n..=n + n / 64 + 16).contains(&probes), "{probes} for {n}");
+        // The selections move in 3, and keep what was found as the new one ticks.
+        assert_eq!(host.cycle(3).unwrap().starts, 1);
+        assert!(host.cycle(4).unwrap().edge_visits >= n);
+        let counts = trial::counts();
+        assert!(counts.mesh > n);
+        assert_eq!(counts.probes, 0);
+        host.end().unwrap();
+    }
+}
+
+// MESH-5. Each entry of a map asks a member of its own, and one of these ticks in a
+// turn. Only the first of these turns goes through the map's blocks.
+#[test]
+fn members_that_tick_one_at_a_time_find_their_entries_at_once() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (80, 4) } else { (4_000, 40) };
+    let step = n / turns;
+    let mut host = Graphs::new(move |_, key: &i64| match *key {
+        0 => 0,
+        key if key % step == 0 => (key / step) as usize,
+        _ => turns as usize + 1,
+    });
+    host.wire(
+        |w, key| {
+            let all = (1..=n).map(|k| (k, Some(k))).collect();
+            let entries = play(w, vec![(0, all)]);
+            let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+            w.node::<Size>((), (key, legs))
+        },
+        error,
+    );
+    for turn in 1..=turns {
+        host.wire(|w, _| w.replay(vec![(0, 1_i64), (turn, 2)]), error);
+    }
+    host.wire(|_, key| key, error);
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    trial::counts();
+    for turn in 1..=turns {
+        assert_eq!(host.cycle(1 + turn).unwrap().completed, 2);
+        let probes = trial::counts().probes;
+        let most = if turn == 1 { n as usize / 64 + 16 } else { 1 };
+        assert!((1..=most).contains(&probes), "{probes} in turn {turn}");
+    }
+    host.end().unwrap();
+}
+
+// MESH-5. A `map` in a `map` starts in each turn, and the one of two turns before ends.
+// All their entries ask one member, which ticks each time. What the host knows of the
+// blocks of a `map` goes with that `map`.
+#[test]
+fn maps_that_come_and_go_leave_no_blocks_listed() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (12, 12) } else { (200, 60) };
+    let before = trial::listed();
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, key| {
+            let edits = |turn: i64| {
+                let mut edits = vec![(turn, Some(turn))];
+                edits.extend((turn > 1).then_some((turn - 2, None)));
+                (turn, edits)
+            };
+            let outer = play(w, (0..=turns).map(edits).collect());
+            let maps = w.map(MAP, Join::Inner, (outer,), |inner, (k,)| {
+                let all = (1..=n).map(|k| (k, Some(1))).collect();
+                let entries = play(inner, vec![(0, all)]);
+                let legs = inner.map(MAP, Join::Inner, (entries,), |leg, (k,)| ask(leg, k));
+                inner.node::<Size>((), (k, legs))
+            });
+            w.node::<Size>((), (key, maps))
+        },
+        error,
+    );
+    host.wire(
+        |w, _| w.replay((0..=turns).map(|turn| (turn, turn)).collect()),
+        error,
+    );
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    let mut listed = Vec::new();
+    for turn in 1..=turns {
+        assert!(host.cycle(1 + turn).unwrap().edge_visits >= n as usize);
+        listed.push(trial::listed() - before);
+    }
+    let (first, later) = listed.split_at(6);
+    assert!(first[0] > 0);
+    assert!(later.iter().max() <= first.iter().max(), "{listed:?}");
+    host.end().unwrap();
+    drop(host);
+    assert_eq!(trial::listed(), before);
+}
+
 // MESH-5. One ticking leg, then remove it and tick the leg that
 // swapped into its position. The other edges stay in their lists.
 #[test]
@@ -733,10 +897,39 @@ pub(crate) fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64
     host
 }
 
+// CTRL-13. A whole fixed output transfers ownership on replacement.
+// Wiring a moving reader must not require Clone on its leaves.
+#[test]
+fn moving_reader_accepts_opaque_fixed_outputs() {
+    use crate::composite::{InPlace, Leaf, Row};
+
+    let _host = moving_reader::<InPlace<Row<Leaf<Opaque>, 2>>>(|_, _| 0);
+}
+
+/// CTRL-13. `member` gives `old` and then `left`, a stamp and a value, in the turn in
+/// which the reader moves to a member that holds 5. It is not kept after that.
+fn moves_from(
+    old: i64,
+    member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+    left: (i64, Option<i64>),
+) {
+    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
+    host.wire(member, error);
+    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
+    host.cycle(1).unwrap();
+    let work = host.cycle(2).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&(5 - old)))));
+    assert_eq!(work.retained, 1);
+    let (stamp, value) = host.read::<i64>(id(), &1).unwrap();
+    assert_eq!((stamp, value.copied()), left);
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    host.end().unwrap();
+}
+
 #[test]
 fn moving_from_a_resolver_uses_the_old_entry() {
-    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
-    host.wire(
+    moves_from(
+        3,
         |w, key| {
             let d = crate::common::keys::play(
                 w,
@@ -748,14 +941,153 @@ fn moving_from_a_resolver_uses_the_old_entry() {
             );
             w.select(d, key)
         },
-        error,
+        (2, Some(30)),
     );
-    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
+}
+
+// CTRL-13, RED-2. The result of a `reduce` by a graph: that of its one member, and
+// that of a step.
+#[test]
+fn moving_from_a_reduction_by_a_graph_uses_its_old_result() {
+    use crate::common::keys::play;
+
+    let reduce = |w: &mut Wiring, script| {
+        let items = play::<i64>(w, script);
+        w.reduce_graph(MAP, items, None, |w, left, right| {
+            w.node::<Pair>((), (left, right))
+        })
+    };
+    let one = |time, value| (time, vec![(1, Some(value))]);
+    moves_from(
+        3,
+        |w, _| reduce(w, vec![one(0, 3), one(1, 30), one(2, 31)]),
+        (2, Some(30)),
+    );
+    let two = (0, vec![(1, Some(3)), (2, Some(4))]);
+    moves_from(
+        304,
+        |w, _| reduce(w, vec![two, one(1, 5), one(2, 6)]),
+        (2, Some(504)),
+    );
+}
+
+// CTRL-13, TYPE-5. The result is one part of a node's output, which the node edits
+// by part, writes whole or takes away.
+#[test]
+fn moving_from_a_part_of_an_output_uses_its_old_value() {
+    use crate::common::composites::{Losing, Nested, PartialQuote, Split};
+
+    let play = |w: &mut Wiring, [a, b, c]: [i64; 3]| w.replay(vec![(0, a), (1, b), (2, c)]);
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [3, 30, 31]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 30, 32]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (2, Some(31)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [4, 31, 32]);
+            let quote = w.node::<Split>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 29, 30]);
+            let deep = w.node::<Nested>((), (x,));
+            w.parts(deep).first[1]
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, -1, -1]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (-2, None),
+    );
+    moves_from(
+        2,
+        |w, _| {
+            let x = play(w, [2, 3, 4]);
+            let quote = w.node::<Losing>((), (x,));
+            w.parts(quote).first
+        },
+        (-2, None),
+    );
+}
+
+// CTRL-13, ERR-7. The result is one part of a captured value, which the host
+// writes in place.
+#[test]
+fn moving_from_a_part_of_a_capture_uses_the_old_part() {
+    moves_from(
+        3,
+        |w, _| {
+            let x = w.replay(vec![(0, 1_i64), (1, 10)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
+}
+
+// CTRL-13, ERR-8.5. The same as the captured part has ended, and the host goes on
+// with what its result observed outside.
+#[test]
+fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
+    moves_from(
+        3,
+        |w, _| {
+            let zero = w.replay(vec![(0, 0_i64)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture_with_restart(MAP, false, |part| {
+                let zero = part.outer(zero);
+                [part.node::<Div>((), (zero,)), part.outer(y)]
+            });
+            c.value[1]
+        },
+        (2, Some(30)),
+    );
+    said();
+}
+
+// CTRL-13, TYPE-12. A signal has no value to compare, but that it was valid is kept.
+#[test]
+fn moving_from_a_signal_keeps_that_it_was_there() {
+    use crate::Signal;
+    let mut host = moving_reader(|_: &Signal, old| i64::from(old.is_some()));
+    for _ in 0..2 {
+        host.wire(
+            |w, _| {
+                let x = w.replay(vec![(0, 3_i64), (1, 30)]);
+                w.signal(&x)
+            },
+            |_| Signal,
+        );
+    }
     host.cycle(1).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&0))));
     assert_eq!(host.cycle(2).unwrap().retained, 1);
-    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
-    assert_eq!(host.read::<i64>(id(), &1), Some((2, Some(&30))));
-    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&1))));
     host.end().unwrap();
 }
 

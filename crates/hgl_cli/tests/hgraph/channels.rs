@@ -5,42 +5,41 @@
 //! (CSVC-6, #2832), and the offers of deltas that join (CSVC-20, #2483). In the
 //! integration tier.
 
-use std::process::Command;
-
-use super::{scratch, sdk_named, text, write};
+use super::common::hgl_at;
+use super::{scratch, sdk_named, write};
 
 const FIXTURE: [(&str, &str); 8] = [
     (
         "src/channels.hgl",
-        include_str!("../fixtures/demo.channels/channels.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/channels.hgl"),
     ),
     (
         "src/chosen.hgl",
-        include_str!("../fixtures/demo.channels/chosen.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/chosen.hgl"),
     ),
     (
         "src/kinds.hgl",
-        include_str!("../fixtures/demo.channels/kinds.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/kinds.hgl"),
     ),
     (
         "src/failing.hgl",
-        include_str!("../fixtures/demo.channels/failing.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/failing.hgl"),
     ),
     (
         "src/live.hgl",
-        include_str!("../fixtures/demo.channels/live.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/live.hgl"),
     ),
     (
         "src/shapes.hgl",
-        include_str!("../fixtures/demo.channels/shapes.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/shapes.hgl"),
     ),
     (
         "src/keys.hgl",
-        include_str!("../fixtures/demo.channels/keys.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/keys.hgl"),
     ),
     (
         "src/streams.hgl",
-        include_str!("../fixtures/demo.channels/streams.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/streams.hgl"),
     ),
 ];
 
@@ -48,19 +47,19 @@ const FIXTURE: [(&str, &str); 8] = [
 const PROVIDERS: [(&str, &str); 4] = [
     (
         "native/hgraph/demo/channels.cpp",
-        include_str!("../fixtures/demo.channels/channels.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/channels.cpp"),
     ),
     (
         "native/hgraph/demo/channels/shapes.cpp",
-        include_str!("../fixtures/demo.channels/shapes.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/shapes.cpp"),
     ),
     (
         "native/hgraph/demo/channels/keys.cpp",
-        include_str!("../fixtures/demo.channels/keys.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/keys.cpp"),
     ),
     (
         "native/hgraph/demo/channels/streams.cpp",
-        include_str!("../fixtures/demo.channels/streams.cpp"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.channels/streams.cpp"),
     ),
 ];
 
@@ -77,16 +76,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     for (file, written) in FIXTURE {
         write(&root, file, written);
     }
-    let hgl = |arguments: &[&str]| {
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&root)
-            .env(super::common::PROGRESS, "off")
-            .args(arguments)
-            .output()
-            .unwrap();
-        let said = text(&output.stdout) + &text(&output.stderr);
-        (output.status.code(), said)
-    };
+    let hgl = |arguments: &[&str]| hgl_at(&root, arguments);
     let (status, said) = hgl(&["prepare"]);
     assert_eq!(status, Some(0), "{said}");
     for (file, written) in PROVIDERS {
@@ -96,7 +86,7 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
     let (status, said) = hgl(&["test", "--integration", "--target", "hgraph"]);
     assert_eq!(status, Some(1), "{said}");
     for wanted in [
-        "executable cases: 57 passed, 5 failed, 0 not run",
+        "executable cases: 57 passed, 8 failed, 0 not run",
         // SVC-13 item 2, RUN-4.
         "failing.hgl:14:9: a graph has a second call of the channel demo.channels::wire",
         // SVC-20 item 1.
@@ -107,6 +97,9 @@ fn native_adaptors_run_in_real_time_on_the_sdk() {
         "failing.hgl:29:9: its `make` gives no adaptor (in socket serving wire, start",
         // SVC-13 item 2: the two calls name two instances.
         "failing.hgl:41:9: a graph has a second call of the channel demo.channels::link",
+        "failing.hgl:48:9: a channel member is read without a composed call",
+        "failing.hgl:57:9: a channel member is read without a composed call",
+        "failing.hgl:69:9: a channel member is read without a composed call",
     ] {
         assert!(said.contains(wanted), "{wanted:?} in {said}");
     }

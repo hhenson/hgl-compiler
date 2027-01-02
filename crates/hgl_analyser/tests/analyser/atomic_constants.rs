@@ -180,6 +180,10 @@ fn both<T>(a: atomic<T>, b: atomic<T>) -> i64 => 1
 operator tag<T>(a: atomic<T>, b: atomic<T>) -> i64
 impl fn tag<T>(a: atomic<T>, b: atomic<T>) -> i64 { when { return 1 } }
 
+fn annotated(s: atomic<Shape>) -> i64 {
+    let r: atomic<Round> = R
+    return both(r, s) + both(s, r)
+}
 fn child_constant(s: atomic<Shape>) -> i64 => both(R, s) + both(s, R)
 fn parent_constant(r: atomic<Round>) -> i64 => both(r, S) + both(S, r)
 fn constants() -> i64 => both(R, S) + both(S, R)
@@ -188,4 +192,67 @@ fn parent_candidate(r: atomic<Round>) -> i64 => tag(r, S) + tag(S, r)
 ",
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-3, FN-6, GEN-5c, ERR-12: wire a value call's result and read
+/// a nullable constant before supplying a temporal candidate.
+#[test]
+fn a_value_call_can_supply_an_atomic_constant() {
+    let checked = module(&format!(
+        "{QUOTE}\
+operator make<T>(x: T) -> Quote
+impl const fn make(x: i64) -> Quote => Q
+fn made() -> atomic<Quote> => make(1)
+operator maybe_make<T>(x: T) -> Quote?
+impl const fn maybe_make(x: i64) -> Quote? => Q
+fn read_result() -> atomic<Quote> => maybe_make(1)
+operator take<T>(x: T) -> i64
+impl fn take(x: atomic<Quote>) -> i64 {{ when {{ return 1 }} }}
+fn read_it(const x: Quote?) -> i64 => take(x)
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "made"), ["make(i64)"]);
+    assert_eq!(selected(&checked, "read_result"), ["maybe_make(i64)"]);
+    assert_eq!(selected(&checked, "read_it"), ["take(atomic<Quote>)"]);
+}
+
+/// FN-3, GEN-5c: neither a temporal nor a lifted call gives a constant.
+#[test]
+fn a_structural_connection_cannot_supply_an_atomic_result() {
+    for role in [
+        "impl fn make(x: i64) -> Quote { when { return Q } }",
+        "impl const fn make(x: i64) -> Quote => Q",
+    ] {
+        let checked = module(&format!(
+            "{QUOTE}\
+operator make<T>(x: T) -> Quote
+{role}
+fn made(x: i64) -> atomic<Quote> => make(x)
+"
+        ));
+        assert!(checked.rejected, "{}", checked.report);
+    }
+}
+
+/// GEN-5g, EXPR-9, FN-3: the payload supplies the bracket reading.
+#[test]
+fn brackets_at_atomic_candidates_prefer_a_list() {
+    let checked = module(
+        "operator pick<T>(x: T) -> i64
+impl fn pick(x: atomic<set<i64>>) -> i64 { when { return 2 } }
+impl fn pick(x: atomic<list<i64>>) -> i64 { when { return 1 } }
+fn brackets() -> i64 => pick([1, 2])
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|line| line.contains("operator.sequence_reading")),
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "brackets"), ["pick(atomic<list<i64>>)"]);
 }

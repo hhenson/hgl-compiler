@@ -1,6 +1,6 @@
 module demo.recursive_atomics
 
-# eval-run: compiler, 8 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
+# eval-run: compiler, 10 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
 
 struct Node {
     value: i64
@@ -179,4 +179,40 @@ test held_by_another_struct {
     assert eval unwired([1]) == [-1]
     assert eval kept_nexts([4]) == [5]
     assert eval holder([0, 4]) == [Holder(tag: 0), Holder(tag: 4, head: Node(value: 4, next: Node(value: 5)), last: Node(value: 6))]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a missing link has no tick. A supplied link is one whole chain.
+fn echo(c: Chain) -> Chain => c
+fn linked(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+fn has_link(c: Chain) -> bool => linked(echo(c))
+fn link(c: Chain) -> atomic<Chain> { when modified(c.next) { return delta_value(c.next) } }
+fn next_link(c: Chain) -> atomic<Chain> => link(echo(c))
+test chain_connections {
+    let end = Chain(value: 3)
+    let middle = Chain(value: 2, next: end)
+    let head = Chain(value: 1, next: middle)
+    assert eval echo([end, head, end]) == [end, head, end]
+    assert eval has_link([end, head, end]) == [false, true, false]
+    assert eval next_link([end, head]) == [_, middle]
+}
+
+# TYPE-6, TYPE-9, TYPE-16: an external dictionary holds each chain whole.
+# Its updates and whole reads both carry Chain, including all supplied links.
+fn by_instrument(instrument: str, chain: atomic<Chain>) -> dict<str, atomic<Chain>> {
+    when { return delta<dict<str, atomic<Chain>>>(updated: {instrument: chain}) }
+}
+fn copy_book(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+test chains_by_instrument {
+    let last = Chain(value: 3)
+    let first = Chain(value: 1, next: Chain(value: 2, next: last))
+    assert eval by_instrument(instrument: ["a", "b"], chain: [first, last]) == [
+        delta<dict<str, atomic<Chain>>>(updated: {"a": first}),
+        {"a": first, "b": last},
+    ]
+    assert eval copy_book(book: [
+        {"a": first},
+        delta<dict<str, atomic<Chain>>>(updated: {"b": last}, removed: {"a",}),
+    ]) == [{"a": first}, {"b": last}]
 }

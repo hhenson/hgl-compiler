@@ -36,14 +36,22 @@ use crate::{Diagnostic, Diagnostics, Severity};
 /// Renders every diagnostic as plain text, without colour. Used by tests and
 /// when output is captured.
 pub fn to_string(sources: &SourceMap, diagnostics: &Diagnostics) -> String {
-    let files = RendererFiles(sources);
-    let config = Config::default();
     let mut out = String::new();
     for diagnostic in diagnostics.as_slice() {
-        term::emit_to_string(&mut out, &config, &files, &translate(diagnostic))
-            .expect("diagnostic locations refer to files in the source map");
+        append(sources, diagnostic, &mut out);
     }
     out
+}
+
+/// Appends one diagnostic in the same plain-text format as [`to_string`].
+pub fn append(sources: &SourceMap, diagnostic: &Diagnostic, out: &mut String) {
+    term::emit_to_string(
+        out,
+        &Config::default(),
+        &RendererFiles(sources),
+        &translate(diagnostic),
+    )
+    .expect("diagnostic locations refer to files in the source map");
 }
 
 /// Renders every diagnostic to standard error, in colour when standard error

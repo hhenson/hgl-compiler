@@ -143,6 +143,31 @@ fn keyed(book: dict<str, list<Shape>>) -> list<i64> {
     }
 }
 
+/// TIME-1, TIME-9a.3, ERR-14 (#5189): a position of a row that a loop binds is a
+/// child, checked as it is read. An element of the row's structure alone would
+/// be an empty list, whatever the child holds.
+#[test]
+fn a_loop_selects_a_child_of_the_row_it_binds() {
+    let unit = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn first_size(grids: list<list<list<Shape>>>, at: i64) -> i64 {
+    when valid(grids) && valid(at) {
+        for grid in grids { return len(grid[at]) }
+        return 0
+    }
+}
+fn sizes(grids: list<list<list<Shape>>>, at: i64) -> list<i64> {
+    when valid(grids) && valid(at) { return [for grid in grids: len(grid[at])] }
+}
+"#,
+    );
+    let read = "::hglrt::structure(::hglrt::checked_structure_view(::hglrt::child(grid_hgl, ";
+    assert_eq!(unit.matches(read).count(), 2, "{unit}");
+    assert!(!unit.contains("::hglrt::structure(::hglrt::checked_structure_view(grid_hgl, "));
+}
+
 /// TYPE-16b: delta values have one endpoint. Their own delta is the
 /// entire held value, including for a delta embedded in a struct.
 #[test]
@@ -194,7 +219,7 @@ fn an_atomic_of_a_nullable_is_no_nullable_struct() {
     ));
     for form in [
         "::hgraph::TS<::std::optional<::hgl::m_hgl::m_::Quote_hgl>>",
-        "::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Quote_hgl>>",
+        "::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>",
         "::hgraph::TS<::hgraph::Optional<::hglrt::result<::hgraph::Int>>>",
     ] {
         assert!(unit.contains(form), "{form} in\n{unit}");
@@ -219,10 +244,10 @@ fn a_mapped_key_with_parts_is_taken_whole() {
     );
 }
 
-/// ERR-12, TYPE-14, hgl-compiler#2309: a nullable struct refined in a graph is
-/// projected to a port of the struct, whose fields a child then reads.
+/// ERR-12, TYPE-9, #1605: a nullable struct refined in a graph is a selection of
+/// the struct in it, whose fields a child then names.
 #[test]
-fn a_nullable_struct_refined_in_a_graph_is_projected() {
+fn a_nullable_struct_refined_in_a_graph_is_selected() {
     let unit = written(concat!(
         "module m\n",
         "struct Quote { bid: i64 }\n",
@@ -230,19 +255,17 @@ fn a_nullable_struct_refined_in_a_graph_is_projected() {
         "fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }\n",
     ));
     assert!(
-        unit.contains("::hglrt::CompareNull<::hgraph::TS<::hgraph::Optional<"),
+        unit.contains("::hglrt::CompareNull<::hglrt::null_or<"),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::ProjectNullablePayload<::hgraph::TS<::hgraph::Optional<"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::held_port(q_hgl)"), "{unit}");
+    assert!(!unit.contains("ProjectNullablePayload"), "{unit}");
 }
 
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a
 /// dictionary, as `atomic<Shape?>`, and inside `atomic<Box>` (where `Box` has a
 /// `Shape` field), emits cleanly, converts `atomic<Round>` connections via
-/// `atomic_parent`. TIME-9a: a plain `Shape`, and a `Box` that has one, have
+/// `atomic_parent`, and `atomic<Round?>` ones to `atomic<Shape?>` (TYPE-14). TIME-9a: a plain `Shape`, and a `Box` that has one, have
 /// the declared fields alone (#3967).
 #[test]
 fn atomic_and_plain_abstract_structs_emit() {
@@ -258,6 +281,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         "fn keyed(book: dict<str, atomic<Shape>>) -> bool { when { return true } }\n",
         "fn boxed(box: atomic<Box>) -> str { when { return box.shape.name } }\n",
         "fn opt(shape: atomic<Shape?>) -> bool { when { return shape == null } }\n",
+        "fn round_opt(round: atomic<Round?>) -> bool => opt(round)\n",
     ));
     let shape = "::hgl::m_hgl::m_::Shape_hgl";
     let low = "::hgl::m_hgl::m_::Low_hgl";
@@ -274,6 +298,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         format!("static constexpr auto members = ::std::tuple{{&{shape}::name_hgl}};"),
         format!("::hgraph::TS<{shape}>"),
         format!("::hglrt::atomic_parent<::hgraph::TS<{shape}>>(wiring_,"),
+        format!("::hglrt::atomic_parent<::hgraph::TS<::std::optional<{shape}>>>(wiring_,"),
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{shape}>>"),
         format!("::hgraph::TS<{boxed}>"),
         format!("::hgraph::TS<::std::optional<{shape}>>"),
@@ -394,7 +419,7 @@ fn a_returning_selection_over_an_abstract_struct_is_rehearsed() {
 
 /// CTRL-14, TIME-9a.1: each copy of what follows a returning selection takes a
 /// binding of its branches as the one connection that it is there. One of a type
-/// that only holds an abstract struct is not written yet, as an `if` that gives one.
+/// that only holds an abstract struct is not settled yet.
 #[test]
 fn a_binding_after_a_returning_selection_is_settled() {
     let types = concat!(
@@ -628,7 +653,7 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
         "struct Round : Shape { radius: f64 }\n",
         "struct Tagged<T> : Shape { tag: T? }\n",
         "const fn chosen<T>(sample: T, value: Shape = Tagged<T>(name: \"x\")) -> Shape => value\n",
-        "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+        "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
         "fn wired(const shape: Shape) -> str => name_of(shape)\n",
     );
     let omitted = written(&format!(
@@ -650,74 +675,172 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
 /// name. The application, or the test, that declares the struct registers it.
 #[test]
 fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
-    let emitted = emit(&[
-        (
-            "lib.hgl",
-            concat!(
-                "module lib\n",
-                "export abstract struct Shape { name: str }\n",
-                "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
-                "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
-                "test own {\n",
-                "    struct Local : Shape { size: i64 }\n",
-                "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
-                "}\n",
+    let emitted = super::emit_with(
+        &[
+            (
+                "lib.hgl",
+                concat!(
+                    "module lib\n",
+                    "export abstract struct Shape { name: str }\n",
+                    "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
+                    "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
+                    "test own {\n",
+                    "    struct Local : Shape { size: i64 }\n",
+                    "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
+                    "}\n",
+                ),
             ),
-        ),
-        (
-            "app.hgl",
-            concat!(
-                "application app\n",
-                "use lib::{Shape, wired}\n",
-                "struct Trade : Shape { size: i64 }\n",
-                "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
-                "eval sent()\n",
+            (
+                "app.hgl",
+                concat!(
+                    "application app\n",
+                    "use lib::{Shape, wired}\n",
+                    "struct Trade : Shape { size: i64 }\n",
+                    "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
+                    "eval sent()\n",
+                ),
             ),
-        ),
-    ]);
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
     let library = unit_of(&emitted, "mod-lib");
     assert!(library.contains("::hglrt::given_constant<"), "{library}");
     assert_eq!(registers(library, "Trade_hgl"), 0, "{library}");
     let application = unit_of(&emitted, "mod-app");
     assert_eq!(registers(application, "Trade_hgl"), 1, "{application}");
+    // TST-1: a struct of a test has a C++ name of its own, by its number.
     let tests: usize = emitted
         .output
         .files
         .iter()
-        .map(|file| registers(&file.text, "Local"))
+        .map(|file| registers(&file.text, "test_type_"))
         .sum();
     assert_eq!(tests, 1);
 }
 
-/// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
-/// connection is reported where it is, and blocks its callers alone.
+/// TIME-9a.1–2, EXPR-34.9, CTRL-14, ERR-7, RED-2: each boundary
+/// has to retain the concrete fields before a later cast or whole read.
 #[test]
-fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
-    let emitted = emit(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "abstract struct Shape { name: str }\n",
-            "struct Round : Shape { radius: f64 }\n",
-            "fn radius(shape: Shape) -> f64 {\n",
-            "    let round = shape as Round\n",
-            "    if round == null { return 0.0 }\n",
-            "    return round.radius\n",
-            "}\n",
-            "fn step(total: f64, shape: Shape) -> f64 => radius(shape)\n",
-            "fn summed(shapes: list<Shape>) -> f64 => reduce(step, shapes, 0.0)\n",
-            "test independent { assert true }\n",
-        ),
-    )]);
-    let form = "this use of a connection that has a plain abstract struct in it yet";
-    assert_eq!(
-        emitted.reported,
-        [format!(
-            "m.hgl:10:42 the hgraph target does not write {form}"
-        )]
+fn plain_abstract_connections_cross_graph_boundaries() {
+    let shapes =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.shapes.hgl");
+    let cases = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.boundaries.hgl"
     );
-    assert_eq!(emitted.blocked("independent"), None);
+    let emitted = super::emit_with(
+        &[
+            ("given.shapes.hgl", shapes),
+            ("given.boundaries.hgl", cases),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for helper in [
+        "GivenBranches<outputs_, true>",
+        "::hglrt::given_capture<",
+        "::hglrt::given_list_reduce<",
+        "::hglrt::composite_port(",
+        "::hglrt::structure_held_back_port(",
+        "::hglrt::check_structure_read(",
+        "::hglrt::detail::unreadable",
+        "::hglrt::composite_constant<",
+        "::hglrt::branch_cast(",
+    ] {
+        assert!(
+            emitted
+                .output
+                .files
+                .iter()
+                .any(|file| file.text.contains(helper)),
+            "missing {helper}"
+        );
+    }
+}
+
+/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct by the fields
+/// it declares, as it asks one of a concrete struct.
+#[test]
+fn a_nullable_of_an_abstract_struct_is_held_by_its_fields() {
+    for declared in ["Shape", "Round"] {
+        let unit = written(&format!(
+            "module m\n\
+             abstract struct Shape {{ name: str }}\n\
+             struct Round : Shape {{ radius: f64 }}\n\
+             fn named(s: {declared}?) -> str {{\n\
+             \x20   when all_valid(s) {{\n\
+             \x20       if s == null {{ return \"none\" }}\n\
+             \x20       return s.name\n\
+             \x20   }}\n\
+             }}\n"
+        ));
+        for expected in [
+            "::hglrt::null_or<",
+            "::hglrt::fn_all_valid(",
+            "::hglrt::fn_is_null",
+        ] {
+            assert!(unit.contains(expected), "no `{expected}`\n{unit}");
+        }
+        assert!(!unit.contains("::hglrt::nullable_payload("), "{unit}");
+    }
+}
+
+/// TIME-9a.1-2: a graph keeps the struct given for a `Shape?`. A lifted call, a
+/// lifted test and a comparison read its whole value, and a null is wired with no
+/// struct.
+#[test]
+fn a_graph_gives_the_whole_value_of_an_abstract_nullable() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn title(s: Shape?) -> str => if s == null { \"\" } else { s.name }\n",
+        "fn titled(s: Shape?) -> str => title(s)\n",
+        "fn tested(s: Shape?) -> bool => s is Round\n",
+        "fn same(a: Shape?, b: Shape?) -> bool => a == b\n",
+        "fn named(s: Shape?) -> str => if s != null { s.name } else { \"\" }\n",
+        "fn told(s: Shape?) -> bool { when { return s == null } }\n",
+        "fn fixed(const s: Shape?) -> bool => told(s)\n",
+    ));
+    for expected in [
+        "::hglrt::composite_port(wiring_, whole_0",
+        "::hglrt::held_back_port(wiring_, ::hglrt::held_port(whole_0",
+        "(wiring_, ::hglrt::composite_port(wiring_, s_hgl, ",
+        "::hglrt::compare_given<::hgraph::TS<::std::optional<",
+        "::hglrt::GivenBranches<",
+        "::hglrt::held_port(s_hgl)",
+        "::hglrt::composite_constant<::hglrt::null_or<",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
+}
+
+/// ERR-7, FN-16: a saved reference must designate the original endpoint.
+/// Decline a captured abstract reference until its slot carries that route.
+#[test]
+fn capture_does_not_replace_an_abstract_reference_with_a_copy() {
+    let source = r#"module m
+abstract struct Shape { name: str }
+fn pick(side: bool, ref a: Shape, ref b: Shape) -> ref Shape {
+    when {
+        if side { return a }
+        return b
+    }
+}
+fn caught(side: bool, a: Shape, b: Shape) -> str {
+    let seen = capture(pick, side, a, b)
+    return seen.value.name
+}
+"#;
+    let emitted = super::emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("plain abstract struct")),
+        "{:?}",
+        emitted.reported
+    );
 }
 
 /// TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18, hgl-compiler#3061: `abstract_atomic`
@@ -1079,6 +1202,88 @@ fn inferred_packs_respect_cardinality_and_repeated_bindings() {
     );
 }
 
+/// TYPE-3, TYPE-9, TYPE-14: a null field can hide an applied parent two
+/// modules away, and neither module has a unit of its own. What a program
+/// links must still register the parent's leaf. No default makes a
+/// `GenericBox`, as one would name the parent where `Outer` is made.
+#[test]
+fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
+    let emitted = super::emit_with(
+        &[
+            (
+                "shapes.hgl",
+                "module shapes\n\
+             export abstract struct GenericParent<T> { id: T }\n\
+             export struct Absent<T> : GenericParent<T> {}\n\
+             export struct GenericBox { shape: GenericParent<i64>? = null }\n",
+            ),
+            (
+                "outer.hgl",
+                "module outer\nuse shapes::{GenericBox}\n\
+             export struct Mid { box: GenericBox }\n\
+             export struct Outer { mid: Mid? = null }\n",
+            ),
+            (
+                "nodes.hgl",
+                "module nodes\nuse outer::{Outer}\n\
+             export fn empty_outer(x: i64) -> atomic<Outer> {\n    when { return Outer() }\n}\n\
+             test null_parent {\n    assert eval empty_outer(x: [1]) == [Outer()]\n}\n",
+            ),
+            (
+                "live.hgl",
+                "application live\nuse outer::{Outer}\nuse nodes::{empty_outer}\n\
+             fn once(const n: i64) -> i64 { yield 1s: n }\n\
+             fn held(box: atomic<Outer>) -> i64 { when { return 1 } }\n\
+             fn entry(const n: i64) -> i64 => held(empty_outer(once(n)))\n\
+             eval entry(n: 1)\n",
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let output = &emitted.output;
+    // The text of `path` and of each generated header it includes.
+    let reached = |roots: Vec<&str>| {
+        let mut paths: Vec<String> = roots.into_iter().map(String::from).collect();
+        let mut text = String::new();
+        let mut next = 0;
+        while let Some(path) = paths.get(next).cloned() {
+            next += 1;
+            let Some(file) = output.files.iter().find(|file| file.path == path) else {
+                continue;
+            };
+            text.push_str(&file.text);
+            for line in file.text.lines() {
+                if let Some(name) = line.strip_prefix("#include \"") {
+                    let name = name.trim_end_matches('"').rsplit('/').next().unwrap();
+                    let path = format!("modules/{name}");
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        text
+    };
+    let linked = |source: &str, units: &[usize]| {
+        let units = units.iter().map(|&unit| output.units[unit].source.as_str());
+        reached(units.chain([source]).collect())
+    };
+    let [tests] = output.executables.as_slice() else {
+        panic!("one module has tests");
+    };
+    let [live] = output.applications.as_slice() else {
+        panic!("one application");
+    };
+    assert!(live.blocked.is_none(), "{:?}", live.blocked);
+    let leaf = "Absent_hgl<::hgraph::Int>>::value_meta()";
+    let registered = [
+        linked(&tests.source, &tests.units).contains(leaf),
+        linked(live.source.as_ref().unwrap(), &live.units).contains(leaf),
+    ];
+    assert_eq!(registered, [true, true], "the tests, the application");
+}
+
 /// The C++ of `program`, all of whose forms are written.
 fn written(program: &str) -> String {
     let emitted = emit(&[("m.hgl", program)]);
@@ -1127,9 +1332,9 @@ test t { assert !hit<i64?>(7) }
 
 /// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole
 /// tuple, struct or fixed list to a value function's `T?` as the connection it
-/// is, as a call written out does, so the helper waits for its parts. A node
-/// would see which parts are valid, which hgraph's one endpoint of a `T?` does
-/// not keep (TYPE-9, #1605), so one given there is reported.
+/// is, as a call written out does, so the helper waits for its parts. A node or a
+/// graph is given it beside a null mark, and sees which parts are valid (TYPE-9,
+/// #2501).
 #[test]
 fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
     let program = |callback: &str| {
@@ -1156,15 +1361,11 @@ fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
          fn quote_or(a: i64, quote: Quote?) -> i64 { when { return a } }\n\
          const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
     );
-    let refused = emit(&[("m.hgl", &node)]);
-    for expected in [
-        "a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected",
-        "a connection of `Quote` where `Quote?` is expected",
-    ] {
-        assert!(
-            refused.reported.iter().any(|line| line.contains(expected)),
-            "no `{expected}` in {:?}",
-            refused.reported
-        );
-    }
+    let widened = emit(&[("m.hgl", &node)]);
+    assert!(widened.reported.is_empty(), "{:?}", widened.reported);
+    // Core's `at_position` widens each, in the unit that holds its instance.
+    widened.writes(&[
+        "::hglrt::as_nullable<::hgraph::UnNamedTSB<",
+        "::hglrt::as_nullable<::hgraph::NativeTSB<",
+    ]);
 }

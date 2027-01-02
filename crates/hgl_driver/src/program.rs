@@ -6,7 +6,7 @@ use crate::outln;
 use std::process::ExitCode;
 
 use hgl_analyser::denied::{self, Denied};
-use hgl_analyser::{ParsedFile, Program};
+use hgl_analyser::{Kept, ParsedFile, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_parser::Limits;
 use hgl_runner::{Analysis, surviving_program};
@@ -59,6 +59,8 @@ pub struct PreparedProgram {
     pub sources: SourceMap,
     /// The parsed files of that program.
     pub parsed: Vec<ParsedFile>,
+    /// The resolved core its analyses shared (UNIT-11).
+    pub kept: Kept,
     /// Lexer and parser diagnostics for the parsed files.
     pub front_end: Diagnostics,
     /// Diagnostics from the final successful check.
@@ -91,6 +93,7 @@ pub fn prepare_program(
     let Parsed {
         mut sources,
         files: mut parsed,
+        kept,
         diagnostics: mut front_end,
         example_diagnostics,
         ..
@@ -114,6 +117,7 @@ pub fn prepare_program(
     } = checked::check(
         &sources,
         &parsed,
+        &kept,
         &front_end,
         &example_diagnostics,
         analysis,
@@ -155,22 +159,23 @@ pub fn prepare_program(
     if (!replacements.arguments.is_empty() || !replacements.configuration.is_empty())
         && let Some(chosen) = chosen.as_deref()
     {
-        let written = replace::EntryCall::of(&program, chosen);
+        let original = &program;
+        let written = replace::EntryCall::of(original, chosen);
         let written_as = written
             .as_ref()
-            .map_or("no entry".to_string(), |entry| entry.shown(&program));
+            .map_or("no entry".to_string(), |entry| entry.shown(original));
         // The entry's generic arguments, where the application left
         // them to be inferred from the arguments now replaced. They are
         // written out for the second read, so that a replacement is
         // read as the argument was expected: but only where the
         // application, with them written and nothing replaced, still
         // reads as it did. Its file may have no name for one of them.
-        let inferred = replace::inferred_generics(&parsed, &program, chosen);
-        let explicit = inferred.as_ref().filter(|generics| {
+        let inferred = replace::inferred_generics(&parsed, original, chosen);
+        let explicit = inferred.as_deref().filter(|generics| {
             let Ok((file, text, _)) = replace::replaced(
                 &sources,
                 &parsed,
-                &program,
+                original,
                 chosen,
                 &[],
                 &[],
@@ -190,14 +195,20 @@ pub fn prepare_program(
                 return false;
             };
             let mut found = Diagnostics::new();
-            let read =
-                surviving_program(&read_sources, &files, &read_front_end, analysis, &mut found);
+            let read = surviving_program(
+                &read_sources,
+                &files,
+                &kept,
+                &read_front_end,
+                analysis,
+                &mut found,
+            );
             !found.has_errors() && replace::EntryCall::of(&read, chosen) == written
         });
         let (file, text, edits) = match replace::replaced(
             &sources,
             &parsed,
-            &program,
+            original,
             chosen,
             replacements.arguments,
             replacements.configuration,
@@ -228,6 +239,7 @@ pub fn prepare_program(
         program = surviving_program(
             &read_again,
             &read_files,
+            &kept,
             &read_diagnostics,
             analysis,
             &mut found,
@@ -253,7 +265,8 @@ pub fn prepare_program(
         // application calls, with the generic arguments its call comes
         // to. A replacement that makes the call another entry, or the
         // same one with other generic arguments, is of another type.
-        let replaced = replace::EntryCall::of(&program, chosen);
+        let updated = &program;
+        let replaced = replace::EntryCall::of(updated, chosen);
         if replaced != written {
             if running && !debug {
                 crate::progress::end();
@@ -261,7 +274,7 @@ pub fn prepare_program(
             }
             let replaced_as = replaced
                 .as_ref()
-                .map_or("no entry".to_string(), |entry| entry.shown(&program));
+                .map_or("no entry".to_string(), |entry| entry.shown(updated));
             // Two types of one name, each of its own module, are
             // written alike.
             let alike = if replaced_as == written_as {
@@ -280,6 +293,7 @@ pub fn prepare_program(
     Ok(PreparedProgram {
         sources,
         parsed,
+        kept,
         front_end,
         diagnostics,
         program,

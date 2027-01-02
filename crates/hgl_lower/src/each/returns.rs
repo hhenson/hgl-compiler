@@ -280,7 +280,7 @@ impl Written<'_> {
             let mut sum = Affine { fixed: 0, per: 0 };
             let mut continuing = 0usize;
             for arm in &arms {
-                let returns = always_returns(self.program, arm);
+                let returns = always_returns(arm);
                 let mut arm_written = self.run(arm, followed && !returns);
                 if returns {
                     arm_written.per = 0;
@@ -327,7 +327,7 @@ impl Written<'_> {
             } => {
                 let other = match default {
                     Some(body) if *covered && selector.is_connection() => {
-                        wired = crate::selection::wired_default(self.program, body, false, *at);
+                        wired = crate::selection::wired_default(body, false, *at);
                         Some(wired.as_slice())
                     }
                     _ => default.as_deref().filter(|_| !covered),

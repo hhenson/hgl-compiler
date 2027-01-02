@@ -14,8 +14,7 @@
 //!   `tests/conformance_warnings.toml`.
 //!
 //! What the analyser does not do yet is listed with its reason:
-//! `pending_modules` and two declarations of `examples.function_parameters`
-//! for the examples, and the `[rejections]` of
+//! `pending_modules` for the examples, and the `[rejections]` of
 //! `crates/hgl_hgraph/ci/unsupported_cases.toml` for core's cases.
 
 use crate::common;
@@ -124,6 +123,19 @@ impl ExampleLists {
             stated_in_prose,
             pending_modules,
         })
+    }
+
+    /// The pending entry of the program whose first sample, from `origin`
+    /// (`document:line`), has the text `text`: its place in the list and its
+    /// reason. An entry is of one document and one module.
+    fn pending(&self, (origin, text): (&str, &str)) -> Option<(usize, &str)> {
+        let (document, _) = origin.rsplit_once(':').expect("example origin");
+        let (module, _) = header(text);
+        self.pending_modules
+            .iter()
+            .enumerate()
+            .find(|(_, [file, name, _])| *file == document && *name == module)
+            .map(|(index, [_, _, reason])| (index, reason.as_str()))
     }
 }
 
@@ -297,11 +309,51 @@ fn whole_abstract_keys_match_the_pinned_example() {
     assert_eq!(found, expected, "{}", checked.report);
 }
 
+/// UNIT-14, UNIT-16: the text has the candidate that `examples.charges.retail`
+/// declares rejected, with no annotation. The list states that at the candidate,
+/// and has the module as pending for as long as the compiler does not report it.
+#[test]
+fn a_candidate_in_the_pinned_application_is_rejected_or_pending() {
+    let applications: Vec<common::Sample> = spec_hgl()
+        .into_iter()
+        .filter(|sample| sample.text.trim_start().starts_with("application "))
+        .collect();
+    let samples = example_modules();
+    let groups = programs(&samples, &applications);
+    let (_, files) = groups
+        .iter()
+        .find(|(_, files)| header(files[0].1).0 == "examples.charges")
+        .expect("the example of charges");
+    let [_, (application, text)] = files.as_slice() else {
+        panic!("the module and its application: {files:?}");
+    };
+    let line = split_lines(text)
+        .iter()
+        .position(|line| line.starts_with("impl const fn charge("))
+        .expect("the candidate")
+        + 1;
+    let lists = ExampleLists::read();
+    let checked = check_broken(files);
+    let (expected, found) = stated_and_found(files, &checked, &lists);
+    assert_eq!(
+        expected,
+        [format!(
+            "{application}:{line} operator/application.implementation"
+        )]
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    if lists.pending(files[0]).is_some() {
+        assert!(found.is_empty(), "{}", checked.report);
+    } else {
+        assert_eq!(found, expected, "{}", checked.report);
+    }
+}
+
 /// The rejection cases of core the compiler does not yet reject, each as
 /// `(file, declaration)`, the file under `tests/conformance/language/rejected/`: the
 /// `[rejections]` of `crates/hgl_hgraph/ci/unsupported_cases.toml`, which
 /// `hgl_build_tool check-core` reads too, so that the two agree. Each is
-/// listed under a reason that names the rule not yet built.
+/// listed under a missing rule or the Core issue correcting the expectation.
 fn unrejected() -> Vec<(String, String)> {
     let path =
         hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_hgraph/ci/unsupported_cases.toml");
@@ -407,19 +459,6 @@ fn declaration_lines(text: &str, name: &str) -> std::ops::Range<usize> {
         .into_iter()
         .next()
         .expect("the declaration exists")
-}
-
-/// Whether `entry`, a `file:line category/code` of one of `files`, stands
-/// in one of the declarations `names` of its file.
-fn in_declarations(files: &[(&str, &str)], names: &[&str], entry: &str) -> bool {
-    let Some((file, rest)) = entry.rsplit_once(':') else {
-        return false;
-    };
-    let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
-    let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
-    names
-        .iter()
-        .any(|name| declaration_lines(text, name).contains(&line))
 }
 
 /// Runs `work` on a thread with [`hgl_analyser::stack_size`].
@@ -534,23 +573,6 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                 *entry = at(call);
             }
         }
-        // FN-7, FN-17: `examples.function_parameters` is checked except for
-        // one rejection not built yet, the only one its declaration states:
-        // the connection a direct call gives a `const` parameter (#2448).
-        if module == "examples.function_parameters" {
-            let (name, code, issue) = ("graph_arg", "phase/connection.as_constant", "#2448");
-            let in_gap = |entry: &String| in_declarations(files, &[name], entry);
-            let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
-            assert!(
-                omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
-                "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
-            );
-            let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
-            assert!(
-                reported.is_empty(),
-                "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
-            );
-        }
         // UNIT-12: this example's local `keys` hides the prelude's, and the
         // specification has no annotation for a warning (hgl_spec#369).
         if module == "examples.type_text" {
@@ -566,11 +588,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
-        if let Some((index, [_, _, reason])) = pending
-            .iter()
-            .enumerate()
-            .find(|(_, [file, name, _])| *file == path && *name == module)
-        {
+        if let Some((index, reason)) = lists.pending(files[0]) {
             met[index] += 1;
             if accepted {
                 failures.push(format!(

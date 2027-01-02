@@ -44,44 +44,52 @@
 //! one of them (GEN-39c.7, GEN-39e).
 //!
 //! It ends: an instance is made once for its key; no more instances of
-//! one declaration are made from one call than [`crate::INSTANCES`]; and
-//! the target's limits ([`CallableLimits`]) bound the copies per request and
-//! across the pass, the depth and the growth of function arguments
-//! (FN-17), so a request past them is declined with its reason
-//! ([`Monomorphised::callable_limit`]). Whether the program checks does
-//! not depend on these limits: an instance the pass makes that the
+//! one declaration are made from one call than the program's limit,
+//! [`Program::most_instances`], nor one whose generic arguments are past its
+//! limits, and a call that reaches more through those made for others is
+//! rejected (GEN-13); and the caller's limits ([`CallableLimits`]) bound the
+//! copies per request and across the pass, the depth and the growth of function
+//! arguments (FN-17), so a request past them is declined with its reason
+//! ([`Monomorphised::callable_limit`]). A limit can decide whether the
+//! program checks: a run that reaches a graph with no instance, which may
+//! call a service, is refused (SVC-11). An instance the pass makes that the
 //! checks did not reports what reading it found, once at each call that
 //! makes it ([`Faults`](crate::instance_set::Faults)).
 
 use crate::const_inputs::ConstInputs;
 use crate::instance::InstanceDefaults;
 use crate::layout_applications::LayoutPreparation;
+use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::native_collection_callback;
 use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::call_inputs::{
-    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
-    native_collection_callback, ordered_list_reduction, runtime_arguments,
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, ordered_list_reduction,
+    runtime_arguments,
 };
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
-use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
+use crate::instance_set::{
+    ConstKey, FunctionKey, GenericArg, InstanceId, InstanceKey, InstanceState, bounded_instance_key,
+};
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
 use crate::{
-    Argument as GenericArgument, DeclarationKind, Detail, LayoutApplications, Program, Role,
-    Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, LayoutApplications,
+    Program, Role, Signature, Type,
 };
 
 /// One instance the pass made for a target, in the form lowering writes:
@@ -167,6 +175,39 @@ struct ComparedParent {
     at: Location,
 }
 
+/// OPS-2, OPS-14: propagate declared candidates back through structural
+/// equalities in the same view. Only a parent with a declared candidate
+/// starts propagation, so a cycle of core defaults alone stays empty.
+fn resolve_parent_equalities(parents: &[ComparedParent], orders: &mut [PartOrders]) {
+    if orders.iter().all(|order| order.indirect.is_empty()) {
+        return;
+    }
+    let mut waiting: Vec<_> = parents
+        .iter()
+        .zip(orders.iter())
+        .filter_map(|(parent, order)| (!order.declared.is_empty()).then_some(parent))
+        .collect();
+    while let Some(active) = waiting.pop() {
+        for (parent, order) in parents.iter().zip(orders.iter_mut()) {
+            if parent.scope != active.scope || order.indirect.is_empty() {
+                continue;
+            }
+            let was_empty = order.declared.is_empty();
+            order.indirect.retain(|(part, dependencies)| {
+                if dependencies.contains(&active.parent) {
+                    order.declared.push(part.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if was_empty && !order.declared.is_empty() {
+                waiting.push(parent);
+            }
+        }
+    }
+}
+
 /// A call that a use of a generic binding makes of its adaptor, which no
 /// source writes: "each use instantiates it for its generic arguments"
 /// (SVC-3b item 5).
@@ -232,6 +273,9 @@ pub fn monomorphise_with(
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
+    // GEN-13, FN-17: each request past a limit, as the root, the instance
+    // whose body asks, the place and the key.
+    let mut refused: Vec<(usize, Option<usize>, Location, InstanceKey)> = Vec::new();
     // OPS-14: where each comparison of two values of an abstract struct is
     // made, as its request is: the root, the chain and the instance.
     let mut comparing = Vec::new();
@@ -291,8 +335,21 @@ pub fn monomorphise_with(
             if next.materialized {
                 set.made[existing].materialized = true;
             }
-            reached[existing].insert(root);
+            // GEN-13: one that another root made counts for this root too.
+            if reached[existing].insert(root) {
+                *made
+                    .entry((root, next.module, next.declaration))
+                    .or_insert(0) += 1;
+            }
             set.edge(from, next.at, existing);
+            continue;
+        }
+        // GEN-13: the table may hold it from an earlier reading, so the
+        // arguments are held to the program's limits here too.
+        let (generics, packs) = (&next.generics, &next.type_packs);
+        let answers = &next.requirements;
+        if bounded_instance_key(&program.limits, declaration, generics, packs, answers).is_none() {
+            set.unfollowed.insert(key);
             continue;
         }
         // FN-17: only a new instance spends the shared budget. Check it
@@ -305,6 +362,7 @@ pub fn monomorphise_with(
             None
         };
         if let Some(limit) = limit {
+            refused.push((root, from, next.at, key.clone()));
             set.limited.insert(key, limit);
             set.declined.borrow_mut().push((next.at, limit));
             continue;
@@ -315,7 +373,8 @@ pub fn monomorphise_with(
         let count = made
             .entry((root, next.module, next.declaration))
             .or_insert(0);
-        if *count >= crate::INSTANCES {
+        if *count >= program.most_instances() {
+            refused.push((root, from, next.at, key.clone()));
             set.unfollowed.insert(key);
             continue;
         }
@@ -420,6 +479,16 @@ pub fn monomorphise_with(
             faults.push((from, fault));
         }
     }
+    // GEN-13: another request can make an instance after one was refused. The
+    // refused call then resolves to it, for each root that reaches the call, so
+    // it is recorded as any other before they are counted.
+    for (root, from, at, key) in refused {
+        if let Some(&index) = set.by_key.get(&key) {
+            reached[index].insert(root);
+            set.edge(from, at, index);
+        }
+    }
+    set.report_limits(program, (&roots, &reached), diagnostics);
     set.report_faults(program, (&roots, &reached), faults, diagnostics);
     set
 }
@@ -454,13 +523,14 @@ impl Monomorphised {
         if !grown && self.orders.len() == parents.len() {
             return false;
         }
-        let orders: Vec<_> = parents
+        let mut orders: Vec<_> = parents
             .iter()
             .map(|compared| {
                 let view = (compared.scope, compared.at);
                 part_orders(program, &compared.parent, view, &structs.found)
             })
             .collect();
+        resolve_parent_equalities(&parents, &mut orders);
         drop(parents);
         let changed = orders != self.orders;
         self.orders = orders;
@@ -491,7 +561,10 @@ impl Monomorphised {
         let (plan, at) = self.comparisons.borrow()[index];
         let scope = self.parents.borrow()[plan].scope;
         let mut found = Vec::new();
-        for part in &self.orders[plan].declared {
+        let orders = &self.orders[plan];
+        // An indirect equality can itself register a previously unseen parent.
+        let indirect = orders.indirect.iter().map(|(part, _)| part);
+        for part in orders.declared.iter().chain(indirect) {
             let calls = match &part.by {
                 PartOrdering::Compared(call) => {
                     let mut call = (**call).clone();
@@ -602,6 +675,54 @@ impl Monomorphised {
         roots
     }
 
+    /// The instances whose calls make each instance, by its position.
+    fn callers(&self) -> Vec<Vec<usize>> {
+        let mut callers = vec![Vec::new(); self.made.len()];
+        for (caller, made) in self.made.iter().enumerate() {
+            for &(_, next) in &made.makes {
+                callers[next].push(caller);
+            }
+        }
+        callers
+    }
+
+    /// GEN-13: rejects each root that reaches more instances of one
+    /// declaration than the program's limit, whichever root made them. The
+    /// search itself counts only what a root asks for directly, as it follows
+    /// an instance made already no further.
+    fn report_limits(
+        &self,
+        program: &Program,
+        (roots, reached): (&[Root], &[BTreeSet<usize>]),
+        diagnostics: &mut Diagnostics,
+    ) {
+        let most = program.most_instances();
+        let mut past: BTreeSet<(usize, (usize, usize))> = BTreeSet::new();
+        let mut declared: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        for (index, made) in self.made.iter().enumerate() {
+            let of = declared.entry(made.key.declaration).or_default();
+            of.push(index);
+        }
+        // No root reaches more than were made, so most programs end here.
+        declared.retain(|_, instances| instances.len() > most);
+        if !declared.is_empty() {
+            let callers = self.callers();
+            for (declaration, instances) in declared {
+                let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+                for index in instances {
+                    for root in Self::reaching(index, reached, &callers) {
+                        *counts.entry(root).or_default() += 1;
+                    }
+                }
+                let over = counts.into_iter().filter(|&(_, count)| count > most);
+                past.extend(over.map(|(root, _)| (root, declaration)));
+            }
+        }
+        for (root, declaration) in past {
+            crate::values::past_the_limit(&[roots[root].at], declaration, program, diagnostics);
+        }
+    }
+
     /// Takes the instances made out, in the order first asked for, for
     /// lowering to write. The lookups below still give their positions.
     pub fn take_instances(&mut self) -> Vec<Made> {
@@ -638,20 +759,15 @@ impl Monomorphised {
         for (from, report) in comparisons {
             match from {
                 Some(index) => rejected.push((index, vec![report])),
-                None if diagnostics.as_slice().contains(&report) => {}
-                None => diagnostics.emit(report),
+                None => {
+                    diagnostics.emit(report);
+                }
             }
         }
         if rejected.is_empty() {
             return;
         }
-        // The instances whose calls make each instance.
-        let mut callers = vec![Vec::new(); self.made.len()];
-        for (caller, made) in self.made.iter().enumerate() {
-            for &(_, next) in &made.makes {
-                callers[next].push(caller);
-            }
-        }
+        let callers = self.callers();
         for (index, reports) in rejected {
             for root in Self::reaching(index, reached, &callers) {
                 let Root { at: root, used } = roots[root];
@@ -673,9 +789,7 @@ impl Monomorphised {
                             here.with_related(at, message)
                         };
                     }
-                    if !diagnostics.as_slice().contains(&here) {
-                        diagnostics.emit(here);
-                    }
+                    diagnostics.emit(here);
                 }
             }
         }
@@ -891,16 +1005,9 @@ impl Monomorphised {
             return found;
         }
         if let ExprKind::Eval { call, .. } = &value.kind {
-            let made = |request: &crate::instance_set::Request<'_>| {
-                let id = program.make_instance(
-                    request.declaration,
-                    request.generics,
-                    request.requirements,
-                    request.inputs,
-                )?;
-                Some(program.instance(id))
-            };
-            let Some(wiring) = wiring(program, call, &value.ty, &made) else {
+            // FN-17: the walk meets the call of the target next, and asks for
+            // its instance there, under the limits that every call has.
+            let Some(wiring) = run_wiring(program, call, &value.ty) else {
                 return Vec::new();
             };
             let of = |function: Option<(usize, usize)>, ty: &Type| {
@@ -1126,13 +1233,15 @@ impl Monomorphised {
                 .map_err(|limit| self.declined.borrow_mut().push((at, limit)))
                 .ok()?;
         let constants = program.call_const_inputs(callee, arguments).ok()?;
+        let generics = instance_generics(program, callee);
+        let captures = Captures::with_generics(program, callee, &generics, signature, arguments);
         Some(Asked {
             module: *module,
             declaration: *declaration,
-            generics: callee.generics().to_vec(),
+            generics: generics.into_owned(),
             type_packs: callee.type_packs().to_vec(),
             constants,
-            captures: Captures::of(program, callee, signature, arguments),
+            captures,
             requirements: requirements.clone(),
             test_candidates: callee.test_candidates(),
             functions: functions_of(arguments),
@@ -1359,12 +1468,252 @@ pub enum Missing {
     Followed,
 }
 
+/// GEN-2d, UNIT-13: a cold reading can leave a call or constructor unknown.
+/// Once bodies are available, use its computed value for both the request
+/// and the lookup, and for the types of what a pack captures
+/// ([`Captures::of`]). Borrow unchanged arguments on the ordinary path.
+pub(crate) fn instance_generics<'a>(
+    program: &Program,
+    callee: &'a Callee,
+) -> Cow<'a, [GenericArgument]> {
+    resolve_defaults(program, callee, &[], &DefaultReads::default())
+}
+
+/// GEN-6g: inherited defaults can also read public-only arguments that
+/// are absent from the implementation's function key.
+#[derive(PartialEq, Eq, Hash)]
+struct DefaultKey {
+    function: FunctionKey,
+    operator: Vec<GenericArg>,
+    slots: Vec<usize>,
+}
+
+/// GEN-2d: share completed bindings across sibling calls in one request.
+/// The evaluator can re-enter this table, so borrow it only at lookup
+/// and insertion, never while computing a default.
+#[derive(Default)]
+struct DefaultReads {
+    completed: std::cell::RefCell<HashMap<DefaultKey, Vec<GenericArgument>>>,
+    // Bound unsuccessful branches too, which have no bindings to reuse.
+    attempts: std::cell::Cell<usize>,
+}
+
+/// GEN-2d.3: stop a recursive chain at a repeated default slot. A call
+/// supplying that slot explicitly can still be evaluated.
+fn resolve_defaults<'a>(
+    program: &Program,
+    callee: &'a Callee,
+    active: &[(usize, usize, usize)],
+    reads: &DefaultReads,
+) -> Cow<'a, [GenericArgument]> {
+    let mut arguments = Cow::Borrowed(callee.generics());
+    let (Callee::Function {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }
+    | Callee::Candidate {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }) = callee
+    else {
+        return arguments;
+    };
+    if defaulted.is_empty() || active.len() >= crate::known_constants::INPUT_DEPTH {
+        return arguments;
+    }
+    let key = DefaultKey {
+        function: FunctionKey::of(program, callee),
+        operator: match callee {
+            Callee::Candidate {
+                operator_generics, ..
+            } => operator_generics
+                .iter()
+                .map(|argument| GenericArg::of(program, argument))
+                .collect(),
+            _ => Vec::new(),
+        },
+        slots: defaulted.clone(),
+    };
+    if let Some(done) = reads.completed.borrow().get(&key) {
+        return Cow::Owned(done.clone());
+    }
+    // A list, box or other composite may contain an unknown sibling.
+    // Only a whole replacement counts as progress, in either slot order.
+    loop {
+        let mut changed = false;
+        for &index in defaulted {
+            let slot = (*module, *declaration, index);
+            let Some(argument @ GenericArgument::Constant(constant)) = arguments.get(index) else {
+                continue;
+            };
+            if active.contains(&slot)
+                || !matches!(
+                    GenericArg::of(program, argument),
+                    GenericArg::Value(ConstKey::Open(_))
+                )
+            {
+                continue;
+            }
+            if reads.attempts.get() >= crate::known_constants::INPUT_BUDGET {
+                return arguments;
+            }
+            reads.attempts.set(reads.attempts.get() + 1);
+            let _apart = program.read_apart();
+            let Some((expression, expected)) =
+                crate::values::instance_default(program, callee, &arguments, index)
+            else {
+                continue;
+            };
+            let mut path = active.to_vec();
+            path.push(slot);
+            let resolve = |nested: &Callee| match resolve_defaults(program, nested, &path, reads) {
+                Cow::Owned(arguments) => Some(arguments),
+                Cow::Borrowed(_) => None,
+            };
+            let crate::known_constants::Outcome::Value(value) =
+                crate::expected_calls::evaluated_default(program, &expression, &resolve)
+            else {
+                continue;
+            };
+            let Some(value) = default_value(program, &value, &expected) else {
+                continue;
+            };
+            let text = constant.text.clone();
+            let replacement = GenericArgument::Constant(crate::Constant { text, value });
+            if matches!(
+                GenericArg::of(program, &replacement),
+                GenericArg::Value(ConstKey::Whole(_))
+            ) {
+                arguments.to_mut()[index] = replacement;
+                changed = true;
+            }
+        }
+        if !changed {
+            if let Cow::Owned(done) = &arguments
+                && defaulted.iter().all(|&slot| {
+                    done.get(slot).is_some_and(|argument| {
+                        matches!(
+                            GenericArg::of(program, argument),
+                            GenericArg::Value(ConstKey::Whole(_))
+                        )
+                    })
+                })
+            {
+                reads.completed.borrow_mut().insert(key, done.clone());
+            }
+            return arguments;
+        }
+    }
+}
+
+/// GEN-13: the evaluated constructor has all fields in declaration order.
+/// The parameter's specialized type supplies the struct identity when the
+/// instance reads this tuple of field values.
+fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<ConstantValue> {
+    use crate::constant::{Typed, fit, non_null};
+
+    // TYPE-8, TYPE-14: a non-null argument can enter any without a Widen
+    // node. Apply the same boxing and optional lift as a written argument.
+    if expected.is_any_box() {
+        let (payload, destination) = match &value.kind {
+            // GEN-5k: Widen already boxed the whole payload. At any?
+            // the box stays present even when its nullable payload is null.
+            ExprKind::Widen(inner) => (inner.as_ref(), non_null(expected)),
+            ExprKind::Literal(crate::hir::Value::Null) if matches!(expected, Type::Nullable(_)) => {
+                return Some(ConstantValue::Null);
+            }
+            _ => (value, expected),
+        };
+        let ty = if payload.ty.is_any_box() {
+            // A scalar read through a box may retain only its literal.
+            let ExprKind::Literal(literal) = &payload.kind else {
+                return None;
+            };
+            crate::constant::given_type(program, &literal.clone().into())?
+        } else {
+            payload.ty.clone()
+        };
+        let held = default_value(program, payload, &ty)?;
+        return fit(Typed::of(held, Some(ty)), Some(destination), program).ok();
+    }
+    let part = |value: &Expr, ty: &Type| default_value(program, value, ty);
+    let expected = non_null(expected);
+    Some(match &value.kind {
+        ExprKind::Literal(value) => value.clone().into(),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => crate::constant::enum_values(program, (*module, *declaration))?
+            .get(*member)?
+            .clone(),
+        ExprKind::Construct { arguments, .. } => {
+            let fields = program.field_types(non_null(&value.ty))?;
+            ConstantValue::Tuple(
+                arguments
+                    .iter()
+                    .map(|arg| part(&arg.value, fields.get(arg.parameter?)?))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        ExprKind::Tuple(values) => {
+            let Type::Tuple(types) = expected else {
+                return None;
+            };
+            if values.len() != types.len() {
+                return None;
+            }
+            ConstantValue::Tuple(
+                values
+                    .iter()
+                    .zip(types)
+                    .map(|(value, ty)| part(value, ty))
+                    .collect::<Option<_>>()?,
+            )
+        }
+        ExprKind::Sequence(values) => {
+            let (Type::Set(element) | Type::List { element, .. }) = expected else {
+                return None;
+            };
+            let items = values
+                .iter()
+                .map(|value| part(value, element))
+                .collect::<Option<_>>()?;
+            if matches!(expected, Type::Set(_)) {
+                ConstantValue::set(items, values.iter().map(|item| item.at).collect())
+            } else {
+                ConstantValue::List(items)
+            }
+        }
+        // EXPR-9: preserve the key sites alongside the canonical entries.
+        ExprKind::Pairs(entries) => {
+            let Type::Dict { key, value } = expected else {
+                return None;
+            };
+            ConstantValue::dictionary(
+                entries
+                    .iter()
+                    .map(|(k, v)| Some(ConstantValue::Tuple(vec![part(k, key)?, part(v, value)?])))
+                    .collect::<Option<_>>()?,
+                entries.iter().map(|(key, _)| key.at).collect(),
+            )
+        }
+        ExprKind::NullableValue(inner) => return part(inner, expected),
+        _ => return None,
+    })
+}
+
 fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Option<InstanceKey> {
     let (module, declaration) = callee.declaration()?;
     let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
         return None;
     };
-    let captures = Captures::of(program, callee, signature, arguments);
+    let generics = instance_generics(program, callee);
+    let captures = Captures::with_generics(program, callee, &generics, signature, arguments);
     let constants = program.call_const_inputs(callee, arguments).ok()?;
     let requirements = match callee {
         Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
@@ -1375,7 +1724,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     key(
         program,
         (module, declaration),
-        callee.generics(),
+        &generics,
         callee.type_packs(),
         &captures,
         &functions_of(arguments),
@@ -1383,7 +1732,7 @@ fn call_key(program: &Program, callee: &Callee, arguments: &[Argument]) -> Optio
     )
 }
 
-/// The target's resource limits for instancing static function arguments.
+/// The caller's resource limits for instancing static function arguments.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CallableLimits {
     /// Copied targets, statements, expressions and locals allowed in one request.
@@ -1475,44 +1824,24 @@ pub fn trace_payload(trace: &Type) -> Option<Type> {
 /// where `call` is no call of a function.
 ///
 /// A target with no generic parameter says the type of each input and
-/// of its result: they are its own. A generic one's are read back from
-/// its traces, since a trace's cell is the delta of what is published
-/// (the language's TST-5): a scalar is its own delta, and a set's and a
+/// of its result: they are its own. A generic one with a body has those
+/// its instance is read with: its signature with the generic arguments
+/// of the call in place, each default complete as in the request for the
+/// instance (GEN-2d). No instance is made or looked up for them, and
+/// they are the same where the limits of the target decline it (FN-17).
+///
+/// The types of any other generic target are read back from its traces,
+/// since a trace's cell is the delta of what is published (the
+/// language's TST-5): a scalar is its own delta, and a set's and a
 /// nullable's delta name the type they are of. A delta does not say
 /// that a part of it was an `atomic<V>`, whose delta is V.
-///
-/// The target's instance is the one the monomorphisation pass made
-/// ([`monomorphise`]).
 pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring> {
-    wiring(program, call, eval, &|request| {
-        let key = program.instance_key(
-            request.declaration,
-            request.generics,
-            request.requirements,
-            request.inputs,
-        );
-        let id = program.instances().find(&key)?;
-        Some(program.instance(id))
-    })
-}
-
-/// The target's instance a wiring reads: made by the pass, or found.
-type TargetInstance<'a> = dyn Fn(&crate::instance_set::Request<'_>) -> Option<Arc<Instance>> + 'a;
-
-/// [`run_wiring`], with `instance` giving the target's instance.
-fn wiring(
-    program: &Program,
-    call: &Expr,
-    eval: &Type,
-    instance: &TargetInstance<'_>,
-) -> Option<Wiring> {
     let ExprKind::Call {
         callee:
             callee @ Callee::Function {
                 module,
                 declaration,
                 generics,
-                requirements,
                 ..
             },
         arguments,
@@ -1526,32 +1855,26 @@ fn wiring(
         return None;
     };
     // A generic target's parameters as this call takes them (GEN-2).
-    let captures = Captures::of(program, callee, signature, arguments);
-    let instance = if generics.is_empty() {
-        None
-    } else {
-        let functions = owned_functions(&functions_of(arguments));
-        let pack_inputs = captures.inputs();
-        let request = crate::instance_set::Request {
-            declaration: (*module, *declaration),
-            generics,
-            requirements,
-            inputs: crate::InstanceInputs {
-                functions: &functions,
-                type_packs: callee.type_packs(),
-                pack_inputs: Some(&pack_inputs),
-                test_candidates: callee.test_candidates(),
-                ..crate::InstanceInputs::default()
-            },
-        };
-        instance(&request)
-    };
+    let completed = instance_generics(program, callee);
+    let captures = Captures::with_generics(program, callee, &completed, signature, arguments);
+    let has_body = matches!(
+        program.modules[*module].bodies.get(*declaration),
+        Some(Some(_))
+    );
+    let taken = (has_body && !generics.is_empty()).then(|| {
+        let map: Vec<(Location, &GenericArgument)> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(completed.iter())
+            .collect();
+        crate::pack_types::PackTypes::new(&signature.generics, callee.type_packs())
+            .signature_in_instance(program, signature, &completed, &map)
+    });
     // Where the target's own types are known, its inputs and result are
     // of them; otherwise they are read back from the traces.
-    let known = signature.generics.is_empty() || instance.is_some();
-    let parameters = instance
-        .as_ref()
-        .map_or(&signature.parameters, |taken| &taken.signature().parameters);
+    let known = signature.generics.is_empty() || taken.is_some();
+    let parameters = &taken.as_ref().unwrap_or(signature).parameters;
     let inputs = runtime_arguments(arguments)
         .filter_map(|(position, argument)| {
             let replayed = |ty: Type| (position, if is_signal(&ty) { TICK } else { ty });
@@ -1575,10 +1898,12 @@ fn wiring(
             }))
         })
         .collect();
-    // The call's own type is the result as this call has it.
+    // The call's own type is the result as this call has it, but where a
+    // default was completed since: that type can still name it.
     let windowed = matches!(call.ty, Type::RollingWindow { .. });
     let result = match signature.result_at_call(generics) {
         None => None,
+        Some(_) if let (Cow::Owned(_), Some(taken)) = (&completed, &taken) => taken.result.clone(),
         Some(_) if known || windowed => Some(call.ty.clone()),
         Some(_) => trace_payload(eval),
     };
@@ -1924,6 +2249,219 @@ fn key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call_positions(program: &Program, pass: &Monomorphised) -> Vec<usize> {
+        let mut positions = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call {
+                    callee, arguments, ..
+                } = &value.kind
+                {
+                    positions.push(pass.find_call(program, callee, arguments).unwrap());
+                }
+            });
+        }
+        positions
+    }
+
+    /// GEN-3c, GEN-2d, GEN-8d: a sibling default or a later conjunct
+    /// supplies a value. Each call must have a complete instance key.
+    #[test]
+    fn value_equalities_supply_concrete_instance_arguments() {
+        let program = crate::tests::analyse_callback(
+            "module m
+const fn linked<const N: i64, const M: i64 = 3>() -> i64 requires N == M => N
+const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64
+    requires N == K && K == 3 => M
+const fn by_default() -> i64 => linked()
+const fn by_chain() -> i64 => chained([1, 2, 3])
+",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let pass = monomorphise(&program, CallableLimits::default(), &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let mut widths = Vec::new();
+        for index in call_positions(&program, &pass) {
+            let generics = &pass.instances()[index].key.generics;
+            widths.push(generics.len());
+            for argument in generics {
+                assert_eq!(argument.text().as_deref(), Some("3"));
+            }
+        }
+        assert_eq!(widths, [2, 3]);
+    }
+
+    /// GEN-2d, GEN-13: an omitted call and a written call with the same
+    /// value request and find the same concrete instance.
+    #[test]
+    fn a_call_in_a_generic_default_keys_the_instance_by_value() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn three() -> i64 => 3\n\
+             const fn called<const x: i64 = three()>() -> i64 => x\n\
+             const fn omitted() -> i64 => called()\n\
+             const fn written() -> i64 => called<three()>()\n\
+             const fn outer<const y: i64 = omitted()>() -> i64 => y\n\
+             const fn nested() -> i64 => outer()\n",
+        );
+        let mut diagnostics = Diagnostics::new();
+        let limits = CallableLimits {
+            size: 100,
+            total: 100,
+            depth: 100,
+            growth: 10,
+        };
+        let pass = monomorphise(&program, limits, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let positions = call_positions(&program, &pass);
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0], positions[1]);
+        // GEN-2d: the nested call supplies the value of outer's own y.
+        let outer = &pass.instances()[positions[2]];
+        assert_eq!(outer.key.generics[0].text().as_deref(), Some("3"));
+        assert!(matches!(
+            outer.body.statements.as_slice(),
+            [Stmt::Return {
+                value: Some(Expr {
+                    kind: ExprKind::Literal(crate::hir::Value::Int(3)),
+                    ..
+                }),
+                ..
+            }]
+        ));
+    }
+
+    /// GEN-2d, UNIT-13: the two branches request the same bindings at
+    /// each level, including through calls inside the helper's body.
+    #[test]
+    fn branching_defaults_share_bindings() {
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             const fn first(a: i64, b: i64) -> i64 => a\n\
+             const fn zero() -> i64 => 0\n\
+             const fn leaf<const x: i64 = zero()>() -> i64 => x\n\
+             const fn pair<const x: i64 = first(leaf(), leaf())>() -> i64 => x\n\
+             const fn both() -> i64 => first(pair(), pair())\n\
+             const fn root<const x: i64 = both()>() -> i64 => x\n\
+             const fn run_root() -> i64 => root()\n",
+        );
+        let reads = DefaultReads::default();
+        let body = program.modules[0].bodies.last().unwrap().as_ref().unwrap();
+        let mut results = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            if let ExprKind::Call { callee, .. } = &value.kind {
+                let arguments = resolve_defaults(&program, callee, &[], &reads);
+                results.push(GenericArg::of(&program, &arguments[0]));
+            }
+        });
+        assert_eq!(results, [GenericArg::Value(ConstKey::Whole("0".into()))]);
+        assert_eq!(reads.attempts.get(), 3);
+    }
+
+    /// GEN-2d, TYPE-8: implicit boxes use the same key as written
+    /// arguments, and a boxed struct retains its concrete field layout.
+    #[test]
+    fn defaults_preserve_box_payloads() {
+        use crate::values::ConstantExpressions;
+
+        let program = crate::tests::analyse_callback(
+            "module m\n\
+             struct Boxed<T> { value: T }\n\
+             const fn three() -> i64 => 3\n\
+             const fn make_box() -> Boxed<i64> => Boxed(value: 3)\n\
+             const fn tag<const x: any = three()>() -> any => x\n\
+             const fn record_tag<const x: any = make_box()>() -> any => x\n\
+             const fn omitted() -> any => tag()\n\
+             const fn written() -> any => tag<3>()\n\
+             const fn boxed_record() -> any => record_tag()\n",
+        );
+        let mut keys = Vec::new();
+        for body in program.modules[0].bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if let ExprKind::Call { callee, .. } = &value.kind {
+                    let arguments = instance_generics(&program, callee);
+                    let GenericArgument::Constant(given) = &arguments[0] else {
+                        panic!()
+                    };
+                    let any = Type::Scalar(crate::Scalar::Any);
+                    let Some(ExprKind::Widen(payload)) =
+                        program.constant(&given.value, &any, value.at)
+                    else {
+                        panic!()
+                    };
+                    if keys.len() == 2 {
+                        assert!(matches!(payload.kind, ExprKind::Construct { .. }));
+                    }
+                    keys.push(GenericArg::of(&program, &arguments[0]));
+                }
+            });
+        }
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], keys[1]);
+    }
+
+    /// GEN-2d, GEN-5k, TYPE-8, TYPE-14: lifting an existing box to any?
+    /// preserves both its presence and the nullable type inside it.
+    #[test]
+    fn optional_defaults_keep_whole_nullable_boxes() {
+        for initial in ["null", "7"] {
+            let program = crate::tests::analyse_callback(&format!(
+                "module m\n\
+                 const NUMBER: i64? = {initial}\n\
+                 const BOX: any = NUMBER\n\
+                 const fn maybe_number() -> i64? => {initial}\n\
+                 const fn whole_number() -> any => maybe_number()\n\
+                 const fn tag<const x: any? = whole_number()>() -> any? => x\n\
+                 const fn omitted() -> any? => tag()\n\
+                 const fn written() -> any? => tag<BOX>()\n",
+            ));
+            let module = &program.modules[0];
+            let key = |name: &str| {
+                let body = module.bodies[module.scope[name][0]].as_ref().unwrap();
+                let mut key = None;
+                walk_statements(&body.statements, &mut |value| {
+                    if let ExprKind::Call { callee, .. } = &value.kind {
+                        let arguments = instance_generics(&program, callee);
+                        let GenericArgument::Constant(given) = &arguments[0] else {
+                            panic!()
+                        };
+                        assert!(
+                            matches!(&given.value, ConstantValue::Boxed(ty, _, false)
+                            if matches!(ty.as_ref(), Type::Nullable(_))),
+                            "{initial}: {given:?}"
+                        );
+                        key = Some(GenericArg::of(&program, &arguments[0]));
+                    }
+                });
+                key.unwrap()
+            };
+            assert_eq!(key("omitted"), key("written"), "{initial}");
+        }
+    }
+
+    /// GEN-2d, TYPE-14, EXPR-9: evaluation keeps the nullable type on
+    /// the sequence of a present set. It must still reconstruct as a set.
+    #[test]
+    fn present_optional_set_default_round_trips() {
+        use crate::values::ConstantExpressions;
+
+        let program = crate::tests::analyse_callback("module m\nconst fn one() -> i64 => 1\n");
+        let at = program.modules[0].declarations[0].at;
+        let ty = Type::Nullable(Box::new(Type::Set(Box::new(Type::Scalar(
+            crate::Scalar::I64,
+        )))));
+        let set = ConstantValue::set(vec![ConstantValue::Int(1)], vec![at]);
+        let expression = Expr::unsettled(program.constant(&set, &ty, at).unwrap(), ty.clone(), at);
+        let crate::known_constants::Outcome::Value(read) =
+            crate::expected_calls::evaluated_argument(&program, &expression)
+        else {
+            panic!()
+        };
+        let result = default_value(&program, &read, &ty).unwrap();
+        assert_eq!(result.key(), set.key());
+        assert!(program.constant(&result, &ty, at).is_some());
+    }
 
     /// FN-17: gathering a batch of requests must not copy their bodies,
     /// even when the pass has no budget for any of them.

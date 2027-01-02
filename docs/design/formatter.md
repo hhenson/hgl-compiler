@@ -82,7 +82,7 @@ It keeps the style most of the code already has. Where the code is mixed, the ru
 | First try the contents together on one indented line | followed for items without a label |
 | A comma after the last item keeps the list broken | followed |
 | An operator starts its line | followed |
-| Two spaces before a comment at the end of a line | followed; comments on consecutive lines are also aligned |
+| Two spaces before a comment at the end of a line | followed; comments on consecutive lines are also aligned where they fit |
 | A long chain breaks at the loosest operator | followed |
 | No aligned columns | not followed: tables of `eval` are aligned |
 | A body always starts a new line | not followed: a one-statement body may stay on its line |
@@ -269,7 +269,7 @@ Nothing else is aligned, except comments.
 
 ### Blank lines
 
-One blank line between definitions; none between imports, and none between the statements of an application (SDOC-5). **Between two definitions that each take one line and have no documentation comment, the author's choice stays: none or one.** A group of short definitions is then read as a list:
+One blank line between definitions; none between imports, and none between the statements of an application (SDOC-5). A blank line after an `inject` that ends in a comma stays: it ends the list (LEX-6). **Between two definitions that each take one line and have no documentation comment, the author's choice stays: none or one.** A group of short definitions is then read as a list:
 
 ```hgl
 fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
@@ -282,7 +282,7 @@ In core, std and the examples 828 such neighbours stand together and 332 are spa
 
 ### Comments
 
-A comment on its own line stays before the token it precedes, at that token's indentation. A comment at the end of a line follows after two spaces; comments on consecutive lines of the same indentation are aligned. It never makes its line break, and it is never wrapped.
+A comment on its own line stays before the token it precedes, at that token's indentation. A comment at the end of a line follows after two spaces. Comments on consecutive lines of the same indentation are aligned where the whole group fits. If alignment would take any line past the width, each comment in the group follows after two spaces. A comment never makes its line break, and it is never wrapped.
 
 ```hgl
 state sum: i64 = 0   # over the day
@@ -318,7 +318,7 @@ hgl format [PATH...] [--check] [--width COLUMNS]
 hgl format --stdin [--name PATH]
 ```
 
-With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
+With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. The width is that of the nearest `hgl.toml` at or above each file. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
 
 | | Exit 0 | Exit 1 | Exit 2 |
 | --- | --- | --- | --- |
@@ -393,3 +393,5 @@ The four crates are enough: the prototype uses no other. These are the gaps it h
 6. **Command.** Exit codes, `--check` writes nothing, `--stdin` with a syntax error, the width from `hgl.toml`.
 
 Some fixtures test the layout itself (line breaks, the byte order mark), and many Rust tests name a line of a fixture. The fixtures are therefore not formatted in the repository. Core, std and the examples are, and CI runs `hgl format --check` on them.
+
+A change that formats a whole folder is a pull request of its own. Its commit goes into `.git-blame-ignore-revs`, which `git config blame.ignoreRevsFile .git-blame-ignore-revs` makes `git blame` look past. A commit that also changes code never goes in.

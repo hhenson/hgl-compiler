@@ -6,7 +6,6 @@ use crate::constant::ConstantSubstitution;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
-use std::collections::{HashMap, HashSet};
 
 use super::SourceUse;
 use crate::body::{
@@ -22,23 +21,28 @@ use super::expressions::{ExpressionFit, ListEntry};
 use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
+use super::label_values::{
+    CaseLabels, Knows, configured_label, observed_labels, settled_by_instance, switch_coverage,
+};
 use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
     while_connection,
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
-use super::operands::{branch_is_null, branch_needs_context};
+use super::operands::{branch_is_null, branch_is_tagged, branch_needs_context};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
 use super::operands::ungrouped;
+use super::switch_judge::{
+    Coverage, Domain, Judgement, Named, Observed, enum_members, judge_switch,
+};
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
 use crate::hir::{self, Expr, ExprKind, IfInference, LocalId, Stmt, ValueCategory};
 use crate::program::{LocalKind, Program};
 use crate::program_tables::Entry;
-use crate::type_facts::{mentions_any, type_has_instance_query};
-use crate::types::{Argument, Constant, ConstantValue, Detail, MemberOf, NamedKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 pub(super) const RANGE_LOWER: &str = "the lower bound of this range";
@@ -186,7 +190,9 @@ impl<'a> Typer<'a> {
 
     /// ERR-12, TYPE-14. An intrinsic null test can accept a compound
     /// operand that yields null or returns without inferring a payload.
-    /// No outcome is left to check when that reading suffices.
+    /// No outcome is left to check when that reading suffices. In
+    /// composition a temporal condition makes the operand a connection,
+    /// and a connection has a type (CTRL-13).
     pub(super) fn flow_for_expression(
         &mut self,
         node: &SourceUse,
@@ -199,6 +205,18 @@ impl<'a> Typer<'a> {
             let (value, outcome, source) =
                 self.flow_with_fit(node, Some(&Type::Unknown), value_use, fit);
             if matches!(outcome, Outcome::Null | Outcome::Returns) {
+                if matches!(outcome, Outcome::Null) && self.selected_at_runtime(&value) {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::NULL_CONTEXT,
+                        node.at(),
+                        "a temporal condition makes this a connection, and no branch gives \
+                         it a type: give a branch a value of a type, or write the type of \
+                         a `let` that holds it"
+                            .to_string(),
+                        "TYPE-14",
+                    ));
+                }
                 return (value, None, source);
             }
             self.take_back(mark, false);
@@ -208,6 +226,25 @@ impl<'a> Typer<'a> {
         };
         let (value, outcome, source) = self.flow_with_fit(node, expected, value_use, fit);
         (value, Some(outcome), source)
+    }
+
+    /// CTRL-13: whether a connection is the condition of an `if` that
+    /// `value` comes from, in a graph's composition. [`Typer::category`]
+    /// does not say so of an `if` with no branch that gives a value.
+    fn selected_at_runtime(&self, value: &Expr) -> bool {
+        // CTRL-5: a block that has returned on every path gives no value.
+        if !self.in_composition() || matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return false;
+        }
+        let selects = matches!(&value.kind, ExprKind::If { condition, .. }
+            if self.category(condition) == ValueCategory::Connection);
+        selects
+            || value
+                .kind
+                .branch_values()
+                .into_iter()
+                .flatten()
+                .any(|branch| self.selected_at_runtime(branch))
     }
 
     /// CTRL-16: carry the selected occurrence through nested conditionals.
@@ -247,13 +284,14 @@ impl<'a> Typer<'a> {
                     });
                 let outcome = if fit == ExpressionFit::NullTest
                     && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-                    && value.ty == Type::Unknown
+                    && value.ty.is_untold()
                 {
                     Outcome::Null
                 } else if value_use == ValueUse::Inferred
-                    && value.ty == Type::Unknown
+                    && value.ty.is_untold()
                     && let ExprKind::Call { callee, .. } = &value.kind
-                    && typer.call_has_no_result(callee)
+                    && (typer.call_has_no_result(callee)
+                        || typer.deferred_without_result(callee, value.at))
                 {
                     Outcome::Nothing
                 } else {
@@ -302,15 +340,6 @@ impl<'a> Typer<'a> {
         (expression, outcome)
     }
 
-    /// FN-12: the call reads this connection after the block selects it.
-    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
-        use super::slots::Takes;
-        self.composes(value)
-            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
-                || self.lifted_window(expected, true, value, Takes::Parameters)
-                || self.lifted_fixed_list(expected, value))
-    }
-
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
@@ -325,10 +354,13 @@ impl<'a> Typer<'a> {
             // CTRL-5: what follows a `return` is not reached. It is read
             // for what it reports itself, and is not the block's value.
             Some(last) if self.flow.returned() => {
-                let (value, _) = self.flow(&last, Some(&Type::Unknown), ValueUse::Discarded);
+                let (value, _) = self.with_position(Modes::INFERRED_LIST_HOLES, None, |typer| {
+                    typer.flow(&last, Some(&Type::Unknown), ValueUse::Discarded)
+                });
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {
+                self.note_tail_facts(&last);
                 let (value, outcome, _) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {
@@ -337,13 +369,14 @@ impl<'a> Typer<'a> {
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
                         // FN-12: keep the physical type for admission at the call.
-                        let pattern_type = if fit == ExpressionFit::LiftedParameter
-                            && self.lifted_tail(&value, expected)
-                        {
+                        let pattern_type = if fit.lifts() && self.lifted_tail(&value, expected) {
                             Some(value.ty.clone())
                         } else {
                             fit.input_type(&value, expected)
                         };
+                        // EXPR-9: `{a}` is a block, and `{a,}` the set of one member.
+                        let meant = crate::brackets::one_member(node.view(), expected)
+                            .filter(|(_, member)| self.admits(member, &value.ty));
                         let value = self.with_input_fit_report(fit, |typer| {
                             typer.fit_input(
                                 value,
@@ -351,6 +384,21 @@ impl<'a> Typer<'a> {
                                 "the value of this block",
                             )
                         });
+                        // GEN-8: a constant's place takes a set of constants. That is
+                        // evaluated only for a report: it can follow calls.
+                        if let Some((sole, member)) = meant
+                            && self.results.diagnostics.len() == reported + 1
+                            && (!self.modes.compile_time() || self.constant_member(sole, member))
+                        {
+                            let sole = sole.text();
+                            let report = self.results.diagnostics.as_slice()[reported].clone();
+                            self.results.drop_diagnostics(reported);
+                            self.results.diagnostics.emit(
+                                report.with_note(format!(
+                                    "write `{{{sole},}}` for a set of one member"
+                                )),
+                            );
+                        }
                         let ty = if self.results.diagnostics.len() == reported {
                             value.ty.clone()
                         } else {
@@ -410,7 +458,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if value.ty != Type::Unknown && value.ty != BOOL {
+        if !value.ty.is_untold() && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -484,11 +532,12 @@ impl<'a> Typer<'a> {
     ) -> bool {
         match fit {
             ExpressionFit::ListParameter => true,
-            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
-                super::slots::takes_any_size(ty)
-                    || self.lifted_tail(&then.value, ty)
-                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
-            }),
+            ExpressionFit::LiftedParameter | ExpressionFit::LiftedPattern(_) => expected
+                .is_some_and(|ty| {
+                    super::slots::takes_any_size(ty)
+                        || self.lifted_tail(&then.value, ty)
+                        || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+                }),
             _ => false,
         }
     }
@@ -649,7 +698,7 @@ impl<'a> Typer<'a> {
             // operand is typed, not evaluated.
             if checked_condition.is_none()
                 && (!self.flow.field_passes().is_empty() || !self.flow.pack_passes().is_empty())
-                && holds_type_query(&condition)
+                && super::type_queries::holds_type_query(&condition)
             {
                 checked_condition = Some(self.condition(&condition));
             }
@@ -750,7 +799,19 @@ impl<'a> Typer<'a> {
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
-        self.runtime_conditional(node, condition, branches, place)
+        let reported = self.results.diagnostics.len();
+        let result = self.runtime_conditional(node, condition, branches, place);
+        // CTRL-16: a mixed guard is recognized in the field pass. Tie
+        // the limit report to its arms, not the rest of the range body.
+        if self.results.diagnostics.len() > reported
+            && let Some(at) = self.limited_field_range(&guard)
+            && !self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == at && report.code.as_str() == codes::local::RANGE_PASSES
+            })
+        {
+            self.tell_pass_limit(&RangePasses::TooMany, reported, at);
+        }
+        result
     }
 
     /// The `if` whose condition selects no arm here: both are read.
@@ -794,12 +855,13 @@ impl<'a> Typer<'a> {
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !no_context(expected));
         // A place of `any` says nothing of the other branch, but a `null`
-        // is no value of it (TYPE-8, TYPE-14), whatever that branch is.
+        // is no value of it (TYPE-8, TYPE-14), whatever that branch is. It is
+        // no complete result type for an `ok(...)` or `err(...)` (ERR-2).
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let from_other = |first: &Outcome, second: &SourceUse| match first {
-            _ if any && branch_is_null(second) => None,
+            _ if any && (branch_is_null(second) || branch_is_tagged(second)) => None,
             // TYPE-14: a null beside an `any` is an `any?`'s.
-            Outcome::Value(ty) if *ty != Type::Unknown && branch_is_null(second) => {
+            Outcome::Value(ty) if !ty.is_untold() && branch_is_null(second) => {
                 Some(nullable(ty.clone()))
             }
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
@@ -1395,18 +1457,6 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
-    /// CTRL-15, TYPE-14: the layout and whether its fields project
-    /// atomically. Input omission does not change the published fields.
-    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
-        if !self.modes.graph() {
-            return (&sequence.ty, false);
-        }
-        match self.omission_removed(&sequence.ty) {
-            Type::Atomic(payload) => (payload, true),
-            ty => (ty, false),
-        }
-    }
-
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
@@ -1689,7 +1739,7 @@ impl<'a> Typer<'a> {
         {
             return Some(selected);
         }
-        match self.source_constant(condition, Some(&BOOL)) {
+        match self.guard_constant(condition) {
             Ok(ConstantValue::Bool(value)) => Some(value),
             _ => None,
         }
@@ -1850,10 +1900,12 @@ impl<'a> Typer<'a> {
                     element = Some(Type::Unknown);
                 }
                 let ty = element.get_or_insert_with(|| value.ty.clone());
-                let pattern = fit.input_type(&value, ty);
-                let value = typer.with_input_fit_report(fit, |typer| {
-                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry")
-                });
+                let value = typer.fit_list_entry(value, ty, fit);
+                let carried = if fit.lifts() && typer.lifted_entry(&value, ty) {
+                    value.ty.clone()
+                } else {
+                    ty.clone()
+                };
                 typer.flow.cut_facts(present);
                 typer.flow.resume(&before, returned, true);
                 entries.push(Expr::unsettled(
@@ -1862,7 +1914,7 @@ impl<'a> Typer<'a> {
                         value: Some(Box::new(value)),
                         returns: false,
                     },
-                    ty.clone(),
+                    carried,
                     entry.at(),
                 ));
                 None
@@ -1883,8 +1935,10 @@ impl<'a> Typer<'a> {
                 && entries
                     .iter()
                     .any(|entry| self.category(entry) == ValueCategory::Connection);
+        let element = element.unwrap_or(Type::Unknown);
+        let wired = self.wired_element(entries.iter(), &element, fit);
         let ty = Type::List {
-            element: Box::new(element.unwrap_or(Type::Unknown)),
+            element: Box::new(wired.unwrap_or(element)),
             size: if fixed || connected {
                 Self::pass_count(entries.len())
             } else {
@@ -2016,7 +2070,12 @@ impl<'a> Typer<'a> {
             Type::Unknown
         } else {
             Type::List {
-                element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
+                element: Box::new(
+                    element
+                        .filter(|ty| !(fit.lifts() && self.lifted_entry(&value, ty)))
+                        .cloned()
+                        .unwrap_or_else(|| value.ty.clone()),
+                ),
                 // EXPR-17, GEN-5d: retain the count for inference without
                 // giving an ordinary list a fixed type outside a sized place.
                 size: if fixed.is_none() && category.is_none_or(|c| c == ValueCategory::Value) {
@@ -2144,6 +2203,9 @@ impl<'a> Typer<'a> {
                 });
             }
             None
+        } else if !self.modes.graph() && matches!(sequence.kind, ExprKind::Call { .. }) {
+            self.constant_call_extent(node, &sequence.ty)
+                .map(|size| size.value)
         } else if !self.modes.graph()
             && let ExprKind::Sequence(entries) = &sequence.kind
             && matches!(sequence.ty, Type::List { .. })
@@ -2254,18 +2316,9 @@ impl<'a> Typer<'a> {
             {
                 self.literal_key_extent(node, ty, items.len())
             }
+            (ExprKind::Call { .. }, ty) => self.constant_call_extent(node, ty),
             (ExprKind::Sequence(_), ty) => {
-                let constant = self.given_constant(node, Some(ty)).ok()?;
-                if !crate::constant::worked_out(&constant) {
-                    return None;
-                }
-                match constant {
-                    ConstantValue::List(items) | ConstantValue::Set(items, _) => {
-                        Self::pass_count(items.len())
-                    }
-                    ConstantValue::StringSet(items) => Self::pass_count(items.len()),
-                    _ => None,
-                }
+                Self::collection_count(self.given_constant(node, Some(ty)).ok()?)
             }
             // A substituted dictionary has the parameter's spelling too.
             (ExprKind::Pairs(items), Type::Dict { .. })
@@ -2347,6 +2400,25 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8c.3, EXPR-17: count the evaluated result in both graph and
+    /// value code, including a call written in a constant's initializer.
+    fn constant_call_extent(&self, node: &SourceUse, ty: &Type) -> Option<Constant> {
+        Self::collection_count(self.checked_value(node.view(), Some(ty)).ok()?)
+    }
+
+    fn collection_count(value: ConstantValue) -> Option<Constant> {
+        if !crate::constant::worked_out(&value) {
+            return None;
+        }
+        match value {
+            ConstantValue::List(items)
+            | ConstantValue::Set(items, _)
+            | ConstantValue::Dict(items, _) => Self::pass_count(items.len()),
+            ConstantValue::StringSet(items) => Self::pass_count(items.len()),
+            _ => None,
+        }
+    }
+
     /// UNIT-13, EXPR-9: a list keeps every position. Set members and
     /// dictionary keys can coalesce unless their identities are known.
     /// Only then does the duplicate check guarantee one pass per entry.
@@ -2371,6 +2443,9 @@ impl<'a> Typer<'a> {
                     (module, declaration) = (next, index);
                     continue;
                 }
+                if written.callee().is_some() {
+                    return self.constant_call_extent(&written, ty);
+                }
                 written.view().aggregate()?;
                 let entries = written.view().entries().count();
                 return match ty {
@@ -2391,6 +2466,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             return match (&value.kind, &value.ty) {
+                (ExprKind::Call { .. }, ty) => self.constant_call_extent(&source()?, ty),
                 (ExprKind::Sequence(entries), Type::List { .. }) => Self::pass_count(entries.len()),
                 (ExprKind::Sequence(entries), Type::Set(_)) => {
                     self.literal_key_extent(&source()?, &value.ty, entries.len())
@@ -2532,9 +2608,8 @@ impl<'a> Typer<'a> {
         // ERR-3: hold the default exit apart until label coverage is known.
         let mut end_facts = Vec::new();
         let mut default_exit = None;
-        let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
-        // The labels that reject for repeating one of `seen`.
-        let mut repeats = 0;
+        let declared = self.env.instance().is_empty();
+        let mut judged = Judgement::<ConstantValue>::new();
         // Whether each case's label is an implied member, `.buy`, whose
         // type is the selector's (TYPE-7).
         let mut implied = Vec::new();
@@ -2563,7 +2638,14 @@ impl<'a> Typer<'a> {
                             widened: false,
                         }
                     } else {
-                        self.expression(&written, Some(&of))
+                        // FN-7: a direct call in a label is no composition.
+                        // TST-1: a label of a module has its value without
+                        // the candidates of tests.
+                        self.as_written(|typer| {
+                            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                                typer.expression(&written, Some(&of))
+                            })
+                        })
                     };
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,
@@ -2605,7 +2687,7 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && (self.constants)
+                        && (self.constants_at(written.view()))
                             .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime
@@ -2642,26 +2724,18 @@ impl<'a> Typer<'a> {
                         }
                         other => other,
                     };
-                    let case_type = if of == Type::Unknown { &label.ty } else { &of };
+                    let case_type = if of.is_untold() { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
                     });
-                    if let Some(constant) = constant {
-                        match seen
-                            .iter()
-                            // CTRL-6: "compared by resolved value", as the
-                            // selector's `==` compares them when the
-                            // program runs (`ConstantValue::equals`).
-                            .find(|(other, _)| other.equals(&constant) == Some(true))
-                        {
-                            Some((_, first)) => {
-                                repeats += 1;
-                                self.results
-                                    .diagnostics
-                                    .emit(duplicate_switch_label(label.at, *first));
-                            }
-                            None => seen.push((constant, label.at)),
-                        }
+                    let observed = Observed {
+                        at: label.at,
+                        named: constant.as_ref().and_then(Named::of),
+                        value: constant,
+                        waits: declared && settled_by_instance(&label, value.as_ref()),
+                    };
+                    if let Some(first) = judged.observe(observed) {
+                        (self.results.diagnostics).emit(duplicate_switch_label(label.at, first));
                     }
                     // ERR-3: the case the selector selects proves what
                     // its side of the selector proves in it (CTRL-6).
@@ -2691,7 +2765,7 @@ impl<'a> Typer<'a> {
                     // leave both sides it proves none; where they
                     // cover both it is unreachable and survives
                     // nothing.
-                    let (true_taken, false_taken) = bool_sides(&seen);
+                    let (true_taken, false_taken) = judged.sides();
                     let default_facts: &[Fact] = match (true_taken, false_taken) {
                         (false, true) => &when_true,
                         (true, false) => &when_false,
@@ -2711,42 +2785,37 @@ impl<'a> Typer<'a> {
                 _ => {}
             }
         }
-        // CTRL-6: without a named case the sole default stays in the
-        // flow even for an enum with no members.
-        let left_out = self
-            .values_left_out(&of, &seen)
-            .filter(|_| !cases.is_empty());
-        let covers = default.is_some() || left_out == Some(0);
+        let domain = Domain::of(self.env.program, &of);
+        let coverage = judged.coverage(domain);
+        let covers = default.is_some() || coverage == Coverage::Covered;
         // GEN-7: or they do in each instance that keeps its labels
         // distinct, which every instance judges for itself (I8). One that
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
-        let declared = self.env.instance().is_empty();
-        let (true_taken, false_taken) = bool_sides(&seen);
+        let distinct =
+            !covers && (coverage == Coverage::Waits || !declared && judged.repeats_excuse(domain));
+        let (true_taken, false_taken) = judged.sides();
         // An enum or Boolean covered by the named cases never takes the
         // default, even though its body is checked (CTRL-6, ERR-3).
         // GEN-7 I8: pending labels must also be distinct in every valid
         // instance. A default already made the switch exhaustive above.
-        let covered = left_out == Some(0)
+        let covered = coverage == Coverage::Covered
             || true_taken && false_taken
             || default.is_some()
                 && declared
-                && covers_every_value(self.env.program, &selector, &cases, declared);
-        let distinct = !covers
-            && left_out.is_some_and(|left| {
-                if declared {
-                    covers_remaining(&cases, left)
-                } else {
-                    repeats >= left
-                }
-            });
+                && switch_coverage(self.env.program, &selector, &cases, Knows::Declaration)
+                    .may_cover();
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
         // GEN-7, I3: a candidate each instance selects gives the selector
         // a type of its own, whose values may be more or fewer.
         let provisional = declared && self.provisional_type(&selector, 0).is_some();
-        let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
+        let deferred = provisional
+            || matches!(
+                selector.ty,
+                Type::Unknown | Type::Hole | Type::Parameter { .. }
+            );
         let explicit = if deferred {
             self.explicit_label_type(&cases, &implied)
         } else {
@@ -2761,7 +2830,7 @@ impl<'a> Typer<'a> {
         let default_may_exit = default.is_some() && !covered && !cases.is_empty();
         let pending_coverage = deferred
             && (!exhaustive || default_may_exit)
-            && self.switch_waits_for_instance(&cases, explicit, &seen);
+            && self.switch_waits_for_instance(&cases, explicit, &judged);
         let defer_default = default_may_exit && pending_coverage;
         if covers && provisional || defer_default {
             self.defer_use(node, Entry::ResultUse, at);
@@ -2838,20 +2907,6 @@ impl<'a> Typer<'a> {
         self.returning_statement(body.last()).map(<[_]>::to_vec)
     }
 
-    /// CTRL-6: how many values of `ty`, a `bool` or an enum, the labels in
-    /// `seen` do not name. `None` for a type labels cannot cover.
-    fn values_left_out(&self, ty: &Type, seen: &[(ConstantValue, Location)]) -> Option<usize> {
-        if *ty == Type::Scalar(Scalar::Bool) {
-            let (taken_true, taken_false) = bool_sides(seen);
-            return Some(usize::from(!taken_true) + usize::from(!taken_false));
-        }
-        let covered = seen
-            .iter()
-            .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
-            .count();
-        (self.enum_members(ty)).map(|members| members.saturating_sub(covered))
-    }
-
     /// CTRL-12, CTRL-15, GEN-7a D1: even with a default, explicit labels
     /// must agree on one selector type. A label whose type an instance
     /// selects cannot decide it here. On a conflict, no single type is
@@ -2895,7 +2950,7 @@ impl<'a> Typer<'a> {
         &self,
         cases: &[hir::Case],
         explicit: Option<&Type>,
-        seen: &[(ConstantValue, Location)],
+        judged: &Judgement<ConstantValue>,
     ) -> bool {
         let coverable = |case: &hir::Case| {
             !matches!(
@@ -2903,23 +2958,20 @@ impl<'a> Typer<'a> {
                 Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
             ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
         };
-        // An implied member is counted once: among those `seen` names.
-        let named = |case: &hir::Case| {
-            (seen.iter()).any(|(label, at)| {
-                *at == case.label.at && matches!(label, ConstantValue::Member(_))
-            })
-        };
+        // An implied member is counted once: among those `judged` names.
+        let named = |case: &hir::Case| judged.names_member(case.label.at);
         let settled = (cases.iter())
             .filter(|case| {
-                case.label.ty == Type::Unknown && !named(case) || settled_by_instance(case)
+                case.label.ty.is_untold() && !named(case)
+                    || settled_by_instance(&case.label, case.value.as_ref())
             })
             .count();
         !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && cases.iter().all(coverable)
             && explicit
-                .and_then(|ty| self.values_left_out(ty, seen))
-                .is_none_or(|left_out| settled >= left_out)
+                .and_then(|ty| Domain::of(self.env.program, ty))
+                .is_none_or(|domain| (judged.coverage_beside(Some(domain), settled)).may_cover())
     }
 
     /// The switches the return of a body that ends in `tail` waits for:
@@ -2990,73 +3042,6 @@ pub(super) fn duplicate_switch_label(label: Location, first: Location) -> Diagno
     .with_related(first, "first here")
 }
 
-fn enum_members(program: &Program, ty: &Type) -> Option<usize> {
-    let Type::Named {
-        module,
-        declaration,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    match program.modules[*module].details.get(*declaration) {
-        Some(Detail::Enum(read)) => Some(read.members.len()),
-        _ => None,
-    }
-}
-
-/// GEN-7 I8: in a declaration, each label settled by an instance must
-/// take a distinct remaining value for that instance to be valid.
-fn covers_remaining(cases: &[hir::Case], left: usize) -> bool {
-    cases
-        .iter()
-        .filter(|case| settled_by_instance(case))
-        .count()
-        >= left
-}
-
-/// CTRL-6: do the labels alone cover the selector? A placed graph must
-/// prove coverage from its resolved values. A declaration may also use
-/// the distinctness required of every valid instance (GEN-7 I8).
-pub(crate) fn covers_every_value(
-    program: &Program,
-    selector: &Expr,
-    cases: &[hir::Case],
-    declared: bool,
-) -> bool {
-    // CTRL-6: a default-only switch has no covering labels.
-    if cases.is_empty() {
-        return false;
-    }
-    let boolean = selector.ty == Type::Scalar(Scalar::Bool);
-    let size = if boolean {
-        2
-    } else if let Some(members) = enum_members(program, &selector.ty) {
-        members
-    } else {
-        return false;
-    };
-    let mut covered = HashSet::new();
-    let mut pending = 0;
-    for case in cases {
-        // A configured label can already have a value even if a skipped
-        // operand names a parameter. Only unresolved cases can add to it.
-        match case.resolved_label(program, declared) {
-            Some(Label::Bool(side)) if boolean => {
-                covered.insert(usize::from(side));
-            }
-            Some(Label::Member(member))
-                if !boolean && case.label.ty == selector.ty && member < size =>
-            {
-                covered.insert(member);
-            }
-            None if declared && settled_by_instance(case) => pending += 1,
-            _ => {}
-        }
-    }
-    covered.len() + pending >= size
-}
-
 /// CTRL-6: the label roots in an owner's switches.
 pub(super) fn switch_labels(owner: &crate::body::OwnerBody) -> impl Iterator<Item = Use> + '_ {
     owner
@@ -3102,34 +3087,6 @@ pub(super) fn configured_symbols(
         })
 }
 
-/// EXPR-13, CTRL-6: convert the selected implementation's result just
-/// like a literal or enum member supplied by placement.
-fn configured_label(
-    program: &Program,
-    label: &Expr,
-    instance: &[(Location, Argument)],
-) -> Option<ConstantValue> {
-    let result = crate::known_constants::configured_label(program, label, instance)?;
-    placed_label_constant(program, &result, 0, &mut HashMap::new())
-}
-
-/// The label of a case.
-#[ext(CaseLabels)]
-impl hir::Case {
-    /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
-    /// value. Only a placed label needs its module constants followed again.
-    pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
-        if let Some(value) = &self.value {
-            return Some(value.clone());
-        }
-        if !declared && let Some(value) = placed_label_value(program, &self.label) {
-            return Some(value);
-        }
-        configured_label(program, &self.label, &[])
-            .and_then(|constant| children::label(program, &constant, &self.label.ty))
-    }
-}
-
 /// CTRL-6 in an instance: every `switch` of the placed body is judged
 /// by its labels' resolved values. The generic pass could not judge a
 /// label that names a generic value parameter (CTRL-12), itself or in
@@ -3142,27 +3099,15 @@ pub(crate) fn check_instance_switch_labels(
     diagnostics: &mut Diagnostics,
 ) {
     hir::walk_statement_nodes(&body.statements, &mut |node| {
-        let hir::Node::Statement(Stmt::Switch { cases, .. }) = node else {
+        let hir::Node::Statement(Stmt::Switch {
+            selector, cases, ..
+        }) = node
+        else {
             return;
         };
-        let mut seen: Vec<(hir::LabelValue, Location)> = Vec::new();
-        for case in cases {
-            // The value the generic pass resolved the label to, or, for
-            // one it could not, the value the placed label expression
-            // comes to in this instance, read as the constant reader
-            // reads one.
-            let Some(value) = case.resolved_label(program, false) else {
-                continue;
-            };
-            match seen.iter().find(|(other, _)| *other == value) {
-                Some((_, first)) => {
-                    let report = duplicate_switch_label(case.label.at, *first);
-                    if !diagnostics.as_slice().contains(&report) {
-                        diagnostics.emit(report);
-                    }
-                }
-                None => seen.push((value, case.label.at)),
-            }
+        let judged = judge_switch(observed_labels(program, selector, cases, Knows::Instance));
+        for (label, first) in judged.repeats() {
+            diagnostics.emit(duplicate_switch_label(*label, *first));
         }
     });
 }
@@ -3183,151 +3128,11 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
         };
         for case in cases.iter_mut() {
             if case.value.is_none() {
-                case.value = case.resolved_label(program, false);
+                case.value = case.resolved_label(program, Knows::Instance);
             }
         }
-        *covered = covers_every_value(program, selector, cases, false);
+        *covered = switch_coverage(program, selector, cases, Knows::Instance) == Coverage::Covered;
     });
-}
-
-/// The value of a label expression the instance's placement gave its
-/// value (GEN-13): the constant the placed expression comes to, read
-/// as the constant reader reads one (GEN-8): a literal, an enum
-/// member, a module constant by its value (UNIT-13), or a constant
-/// expression of those, which the reader's combiners fold. `None` for
-/// one the instance still does not resolve, which stays unjudged
-/// (CTRL-6, "compared by resolved value").
-fn placed_label_value(program: &Program, label: &Expr) -> Option<hir::LabelValue> {
-    placed_label_constant(program, label, 0, &mut HashMap::new())
-        .and_then(|constant| children::label(program, &constant, &label.ty))
-}
-
-/// How many module constants one placed label's value is followed
-/// through before it is left unjudged. The reader follows a chain of
-/// constants however long, each read once, and reports a cycle as
-/// `constant.cycle`; one past this many links in one label is not
-/// read again here.
-const LABEL_CONSTANT_LINKS: usize = 256;
-
-/// The constant a placed label expression comes to (GEN-8): a literal,
-/// an enum member, a module constant by its value (UNIT-13), or a
-/// constant expression of those, an operation among them the reader's
-/// combiners fold. `links` is how many module constants the value has
-/// been followed through. `None` for one that is still not valued, a
-/// constant a `const fn` computes among them (#240).
-fn placed_label_constant(
-    program: &Program,
-    label: &Expr,
-    links: usize,
-    known: &mut HashMap<(usize, usize), Option<ConstantValue>>,
-) -> Option<ConstantValue> {
-    if links > LABEL_CONSTANT_LINKS {
-        return None;
-    }
-    match &label.kind {
-        ExprKind::Literal(hir::Value::Int(value)) => Some(ConstantValue::Int(*value)),
-        ExprKind::Literal(hir::Value::Bool(value)) => Some(ConstantValue::Bool(*value)),
-        ExprKind::Literal(hir::Value::Str(value)) => Some(ConstantValue::Str(value.clone())),
-        ExprKind::Literal(hir::Value::Float(value)) => Some(ConstantValue::Float(*value)),
-        ExprKind::EnumMember {
-            module,
-            declaration,
-            member,
-        } => {
-            let Detail::Enum(read) = program.modules.get(*module)?.details.get(*declaration)?
-            else {
-                return None;
-            };
-            Some(ConstantValue::Member(MemberOf {
-                of: None,
-                name: read.members.get(*member)?.name.clone(),
-            }))
-        }
-        // UNIT-13: a constant of a module has its one value wherever
-        // it is read, here the one the module records for it.
-        ExprKind::Constant {
-            module,
-            declaration,
-        } => {
-            let id = (*module, *declaration);
-            if let Some(value) = known.get(&id) {
-                return value.clone();
-            }
-            let value = &program
-                .modules
-                .get(*module)?
-                .constants
-                .get(*declaration)?
-                .as_ref()?
-                .value;
-            // UNIT-13: mark an active read to break cycles, then reuse
-            // its answer on every path through this label's constants.
-            known.insert(id, None);
-            let read = placed_label_constant(program, value, links + 1, known);
-            known.insert(id, read.clone());
-            read
-        }
-        // A symbol the instance placed among the constants; the
-        // reader's own combiners fold it where the operands are valued
-        // (NUM-1, NUM-3, OPS-1).
-        _ if crate::known_constants::builtin_operation(program, label) => {
-            if let Some((operator, left, right)) = label.kind.binary() {
-                let left = placed_label_constant(program, left, links, known)?;
-                let right = placed_label_constant(program, right, links, known)?;
-                Some(crate::constant::combined(operator, &left, &right))
-            } else {
-                let (operator, operand) = label.kind.unary()?;
-                let operand = placed_label_constant(program, operand, links, known)?;
-                Some(crate::constant::negated_or_not(operator, &operand))
-            }
-        }
-        _ => None,
-    }
-}
-
-/// CTRL-6: which sides of a `bool` selector the cases of a `switch`
-/// name, from the constants its labels read to. Both true of a `bool`
-/// selector only: a label of any other type's selector is no `bool`
-/// constant.
-fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
-    seen.iter().fold(
-        (false, false),
-        |(taken_true, taken_false), (constant, _)| {
-            (
-                taken_true || matches!(constant, ConstantValue::Bool(true)),
-                taken_false || matches!(constant, ConstantValue::Bool(false)),
-            )
-        },
-    )
-}
-
-/// CTRL-12, GEN-8: whether an instance gives the label of `case` its value:
-/// it names a generic value parameter, itself or in a constant expression,
-/// or asks for a type that names a generic parameter or that each instance
-/// selects, `type(input) == type(0)` (TYPE-18). A constant whose value is
-/// not worked out names none (UNIT-13), and is no better known in an
-/// instance (GEN-7a).
-fn settled_by_instance(case: &hir::Case) -> bool {
-    let mut names = false;
-    case.label.walk(&mut |part| {
-        names |= match &part.kind {
-            ExprKind::GenericValue { .. } => true,
-            ExprKind::Literal(hir::Value::Type(ty)) => {
-                mentions_any(ty)
-                    || type_has_instance_query(ty)
-                    || ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
-            }
-            _ => false,
-        };
-    });
-    names && case.value.is_none()
-}
-
-/// True where `node` holds a `type(...)` query (TYPE-18).
-fn holds_type_query(node: &SourceUse) -> bool {
-    let mut queries = Vec::new();
-    super::type_queries::outermost_type_queries(node, &mut queries);
-    !queries.is_empty()
 }
 
 /// CTRL-12, CTRL-15: the switch cannot select on this type.

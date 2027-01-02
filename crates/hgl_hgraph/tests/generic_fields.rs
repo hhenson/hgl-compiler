@@ -5,9 +5,8 @@
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_hgraph::transpile_for;
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 /// Lexes, parses, analyses, lowers, and emits `source` (plus core), failing
@@ -17,12 +16,9 @@ fn emit_module(name: &str, source: &str, module_file: &str) -> String {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let file = sources.add(name, source).unwrap();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
@@ -38,12 +34,7 @@ fn emit_module(name: &str, source: &str, module_file: &str) -> String {
         "program rejected:\n{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let output = transpile_for(
         &lowered,
         &hgl_hgraph::runtime::provides,

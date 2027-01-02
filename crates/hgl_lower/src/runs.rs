@@ -36,7 +36,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 
-use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::calls::{LeftOut, changes_in_scope, left_out, may_fail, runtime_arguments};
 use crate::code::{
     Block, Calls, Lower, Pending, Reads, Returns, Statement as Action, StatementKind, Value, Values,
 };
@@ -72,6 +72,8 @@ pub struct TestPlan {
     // CTRL-10: a nullable recording is an ordinary binding in the plan,
     // but its storage still needs the run's original result (TST-16).
     optional_sources: HashMap<LocalId, Expr>,
+    // CTRL-10: a trace binding can keep the result of a value choice.
+    trace_choices: HashMap<LocalId, Expr>,
     evals: Vec<Planned>,
 }
 
@@ -227,26 +229,88 @@ impl TestPlan {
         })
     }
 
-    /// CTRL-10, TST-16: the runs supplying a possibly absent recording.
-    /// Leave storage compatibility to the target. A window and its
-    /// arrival type can share a representation (TYPE-11).
+    /// CTRL-10, TST-4: collect the possible trace sources of a typed
+    /// operand, following value tails and immutable trace bindings.
+    pub fn expression_origins(&self, expr: &Expr, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        let mut visited = HashSet::new();
+        if self.collect_origins(expr, locals, &mut origins, &mut visited) {
+            origins
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn collect_origins<'a>(
+        &'a self,
+        expr: &Expr,
+        locals: &[Local],
+        origins: &mut Vec<TraceOrigin<'a>>,
+        visited: &mut HashSet<LocalId>,
+    ) -> bool {
+        if let Some(branches) = expr.kind.branch_values() {
+            return branches
+                .into_iter()
+                .all(|branch| self.collect_origins(branch, locals, origins, visited));
+        }
+        if let Some(local) = expr.local_read() {
+            return self.collect_local_origins(local, locals, origins, visited);
+        }
+        self.recording(expr.at, Node::Expression(expr))
+            .is_some_and(|source| {
+                origins.push(source);
+                true
+            })
+    }
+
+    /// CTRL-10, TST-4, TST-16: the sources supplying a trace choice.
     /// An unresolved non-null arm leaves the choice without a plan.
     pub fn recording_origins(&self, value: &Value, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
         let mut origins = Vec::new();
+        let mut visited = HashSet::new();
         let unresolved = value.any_result(&mut |arm| {
-            let next = if let Some(local) = arm.local() {
-                self.trace_origin(local, locals)
+            if arm.null_only {
+                false
+            } else if let Some(local) = arm.local() {
+                !self.collect_local_origins(local, locals, &mut origins, &mut visited)
+            } else if let Some(expr) = arm.expression() {
+                !self.collect_origins(expr, locals, &mut origins, &mut visited)
             } else {
-                arm.expression()
-                    .and_then(|expr| self.recording(expr.at, Node::Expression(expr)))
-            };
-            let Some(next) = next else {
-                return !arm.null_only;
-            };
-            origins.push(next);
-            false
+                true
+            }
         });
         if unresolved { Vec::new() } else { origins }
+    }
+
+    /// TST-16: the possible sources of a test-local trace.
+    pub fn local_origins(&self, local: LocalId, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
+        let mut origins = Vec::new();
+        let mut visited = HashSet::new();
+        if self.collect_local_origins(local, locals, &mut origins, &mut visited) {
+            origins
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn collect_local_origins<'a>(
+        &'a self,
+        local: LocalId,
+        locals: &[Local],
+        origins: &mut Vec<TraceOrigin<'a>>,
+        visited: &mut HashSet<LocalId>,
+    ) -> bool {
+        // Shared bindings only contribute their origins on the first visit.
+        if !visited.insert(local) {
+            return true;
+        }
+        if let Some(choice) = self.trace_choices.get(&local) {
+            return self.collect_origins(choice, locals, origins, visited);
+        }
+        self.trace_origin(local, locals).is_some_and(|source| {
+            origins.push(source);
+            true
+        })
     }
 
     /// The run here, or its first copy for an unrolled loop (CTRL-12).
@@ -320,6 +384,15 @@ impl TestPlan {
         {
             self.optional_sources.insert(*local, source.clone());
         }
+        if let Stmt::Declare {
+            local,
+            value: Some(value),
+        } = statement
+            && matches!(values.locals[*local].ty, Type::Trace { .. })
+            && (value.kind.branch_values().is_some() || value.local_read().is_some())
+        {
+            self.trace_choices.insert(*local, value.clone());
+        }
         let at = statement_at(statement, values.locals);
         let mut action = TestStatement::of(statement, values);
         if let (TestStatement::Other(Other::Value(_)), Some(lower)) = (&action, code) {
@@ -391,6 +464,9 @@ pub enum TestStatement {
     Compare {
         /// The trace evaluated first.
         left: Side,
+        /// `abs` and `rel`, each an `f64` evaluated once, in the order
+        /// written, between the two traces (EXPR-13). One left out is zero.
+        within: Vec<(Tolerance, Value)>,
         /// The trace evaluated second.
         right: Side,
         /// True for `!=`.
@@ -408,6 +484,14 @@ pub enum TestStatement {
         /// The block's statements in order, as in [`TestPlan::statements`].
         body: Vec<Location>,
     },
+    /// RUN-6, TST-17: an integration test's `inject run_config{...}`.
+    Configure {
+        /// The local that the configuration is read from, by the test and by each run
+        /// that leaves a bound out ([`Bounds::inherited`]).
+        local: LocalId,
+        /// Its entries, in the order written. Any other field is null.
+        given: Vec<(Field, Operand)>,
+    },
     /// TST-3: an ordinary statement of the test's own block or of a `raises` one,
     /// in the form of a value function's. A statement inside it that is an action
     /// of the test stays [typed](StatementKind::Typed): [`TestPlan::step_for`]
@@ -415,6 +499,34 @@ pub enum TestStatement {
     Code(Block),
     /// What the run plan leaves to another part of lowering.
     Other(Other),
+}
+
+/// An option of a comparison of traces (TST-4, NUM-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tolerance {
+    /// `abs`: how far apart two numbers may be.
+    Absolute,
+    /// `rel`: the same, as a part of the greater magnitude.
+    Relative,
+}
+
+impl Tolerance {
+    /// The option of the name `name`. The analyser refuses any other.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "abs" => Some(Self::Absolute),
+            "rel" => Some(Self::Relative),
+            _ => None,
+        }
+    }
+
+    /// As it is written.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Absolute => "abs",
+            Self::Relative => "rel",
+        }
+    }
 }
 
 /// Why a statement has no action in the run plan.
@@ -427,8 +539,48 @@ pub enum Other {
     Value(&'static str),
 }
 
+/// A comparison of two traces that is a value, and no assertion of its own (TST-4): bound by
+/// a `let`, or a part of a condition. [`TestStatement::Compare`] has the same parts.
+#[derive(Debug, Clone)]
+pub struct Compared {
+    /// The trace evaluated first.
+    pub left: Side,
+    /// The options, as [`TestStatement::Compare`] has them (EXPR-13).
+    pub within: Vec<(Tolerance, Value)>,
+    /// The trace evaluated second.
+    pub right: Side,
+    /// True for `!=`.
+    pub negated: bool,
+}
+
+impl Compared {
+    /// What `value` compares, where it is such a comparison and each side is a trace that
+    /// [`Side::of`] has.
+    pub(crate) fn of(value: &Expr, values: &Values) -> Option<Self> {
+        let ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            negated,
+        } = &value.kind
+        else {
+            return None;
+        };
+        let (left, right) = (Side::of(left)?, Side::of(right)?);
+        let within = within.iter().filter_map(|entry| {
+            Some((Tolerance::named(&entry.field)?, values.value(&entry.value)))
+        });
+        Some(Self {
+            left,
+            within: within.collect(),
+            right,
+            negated: *negated,
+        })
+    }
+}
+
 /// One side of a trace comparison or the value of a trace binding (TST-4, TST-16).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Side {
     /// A recording, by its place in [`Runs::eval`].
     Eval(Location),
@@ -490,6 +642,15 @@ impl TestStatement {
         let locals = values.locals;
         match statement {
             Stmt::Expr(value) => Self::expression(value),
+            Stmt::Inject { local, config, .. }
+                if locals[*local].kind == LocalKind::Inject(Injectable::RunConfig)
+                    && let Ok(given) = entries(config) =>
+            {
+                Self::Configure {
+                    local: *local,
+                    given,
+                }
+            }
             Stmt::Declare {
                 local,
                 value: Some(value),
@@ -498,17 +659,19 @@ impl TestStatement {
                 value: Side::of(value),
             },
             Stmt::Assert { condition, .. }
-                if let ExprKind::TraceCompare {
+                if let Some(compared) = Compared::of(condition, values) =>
+            {
+                let Compared {
                     left,
+                    within,
                     right,
                     negated,
-                } = &condition.kind
-                    && let (Some(left), Some(right)) = (Side::of(left), Side::of(right)) =>
-            {
+                } = compared;
                 Self::Compare {
                     left,
+                    within,
                     right,
-                    negated: *negated,
+                    negated,
                 }
             }
             Stmt::Assert { condition, .. } => Self::Assert {
@@ -563,9 +726,8 @@ impl Reads for Asserted<'_> {
             let source = std::slice::from_ref(statement);
             let made = self.0.block(source).statements.into_iter();
             made.map(|action| Action {
-                at: action.at,
-                kind: StatementKind::Typed(Box::new(statement.clone())),
                 plan: action.plan.or(Some(Box::new(action.kind))),
+                ..Action::new(action.at, StatementKind::Typed(Box::new(statement.clone())))
             })
         });
         Block {
@@ -653,7 +815,7 @@ impl Runs {
                     ..Values::settled(program, body, instances, operations, &copies, &pending)
                 };
                 let mut plan = TestPlan {
-                    locals: crate::code::locals(body),
+                    locals: crate::code::locals(program, body),
                     ..TestPlan::default()
                 };
                 // SVC-11: the analyser keeps bindings outside the body.
@@ -1148,8 +1310,8 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 .collect()
         })
         .unwrap_or_default();
-    // EXPR-2, EXPR-13: where more than one part may fail, or one runs
-    // statements, each is held first, in order. An input that evaluates
+    // EXPR-2, EXPR-13, FN-15: hold each part in order if two may fail
+    // or one can change a later read. An input that evaluates
     // to a recording and may fail is held too.
     let entries = || config.iter().map(|entry| &entry.value);
     let failing = arguments
@@ -1159,16 +1321,16 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         .chain(entries())
         .filter(|part| may_fail(part))
         .count();
+    let bounds = bounds(site, config, inherited)?;
     let sequenced = failing > 1
+        || bounds.sequenced
         || arguments.iter().any(|argument| {
             let value = &argument.value;
-            changes(value)
+            changes_in_scope(program, site.locals, value)
                 || (matches!(value.ty, Type::Trace { .. })
                     && !matches!(value.kind, ExprKind::Trace(_))
                     && may_fail(value))
-        })
-        || entries().any(changes);
-    let bounds = bounds(config, inherited)?;
+        });
     // CEVAL-1: "core's `replay` wired to each temporal input of the
     // target", each given its literal or recorded trace (CEVAL-2); with a
     // `const` argument held where the run is sequenced.
@@ -1245,7 +1407,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             }
             let ty = default.ty.clone();
             given.push(Given::Held {
-                value: wire::default_operand(index, default),
+                value: wire::default_operand(index, default, 0),
                 ty,
                 constant,
             });
@@ -1301,32 +1463,38 @@ fn held(value: &Expr) -> Box<Ordinary> {
     Box::new(Ordinary {
         value: value.clone(),
         inside: Vec::new(),
+        after: 0,
     })
 }
 
 /// The bounds `config`, an eval's entries, give its run, with each
 /// field none names read from `inherited` (RUN-6).
-fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, Unwritten> {
-    let entries = || config.iter().map(|entry| &entry.value);
-    let sequenced = entries().filter(|value| may_fail(value)).count() > 1 || entries().any(changes);
-    let mut given = Vec::new();
-    for entry in config {
+fn bounds(
+    site: &Site,
+    config: &[ConfigEntry],
+    inherited: Option<LocalId>,
+) -> Result<Bounds, Unwritten> {
+    let values = || config.iter().map(|entry| &entry.value);
+    let sequenced = values().filter(|value| may_fail(value)).count() > 1
+        || values().any(|value| changes_in_scope(site.program, site.locals, value));
+    Ok(Bounds {
+        given: entries(config)?,
+        inherited,
+        sequenced,
+    })
+}
+
+/// The entries of a configuration in braces, each as an ordinary value (RUN-6).
+fn entries(config: &[ConfigEntry]) -> Result<Vec<(Field, Operand)>, Unwritten> {
+    let entry = |entry: &ConfigEntry| {
         // The analyser reports a field `RunConfig` does not have.
         let Some(field) = Field::named(&entry.field) else {
             return Err(Unwritten::ruled_out(entry.value.at, "RUN-6"));
         };
-        given.push((
-            field,
-            Operand::Value {
-                value: held(&entry.value),
-            },
-        ));
-    }
-    Ok(Bounds {
-        given,
-        inherited,
-        sequenced,
-    })
+        let value = held(&entry.value);
+        Ok((field, Operand::Value { value }))
+    };
+    config.iter().map(entry).collect()
 }
 
 /// The instance of core's temporal function `name` for `ty` (CEVAL-1).

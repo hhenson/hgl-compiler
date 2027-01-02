@@ -31,6 +31,10 @@ impl Link {
 /// True for `==`, `<` and the like. One compares two operands, and a chain
 /// has none.
 fn compares(operator: SyntaxKind) -> bool {
+    // EXPR-21: the only identifier between binary operands is `in`.
+    if operator == Ident {
+        return true;
+    }
     let tier = binary_tier(operator);
     [EqEq, Lt].into_iter().any(|one| binary_tier(one) == tier)
 }
@@ -55,12 +59,12 @@ impl Layout {
             left = further;
         }
         links.reverse();
+        if let [link] = &links[..] {
+            return self.pair(node.kind(), &left, link);
+        }
         let mut first = self.element(&left);
         if left.kind() == node.kind() {
             first = first.indented();
-        }
-        if let [link] = &links[..] {
-            return self.pair(&left, first, link);
         }
         let ends_in_block = links
             .last()
@@ -99,9 +103,21 @@ impl Layout {
         ]
     }
 
-    /// `left`, whose document is `first`, and one operator with its operand.
-    fn pair(&mut self, left: &SyntaxElement, first: Document, link: &Link) -> Document {
+    /// Two operands with one operator between them.
+    fn pair(&mut self, kind: SyntaxKind, left: &SyntaxElement, link: &Link) -> Document {
         let [_, operator, _, second] = self.link(link);
+        let table = if matches!(link.kind(), EqEq | BangEq) && link.operator.len() == 1 {
+            self.table(left, &link.operand, &operator, &second)
+        } else {
+            None
+        };
+        let (mut first, table) = match table {
+            Some((ordinary, aligned)) => (ordinary, Some(aligned)),
+            None => (self.element(left), None),
+        };
+        if left.kind() == kind {
+            first = first.indented();
+        }
         let beside = |first: Document, second: Document| {
             let operator = operator.clone();
             Document::all([
@@ -113,6 +129,16 @@ impl Layout {
             ])
         };
         let below = |first: Document, second: Document| {
+            // LEX-5, EXPR-21: a line-leading `in` could start a statement.
+            // Keep it and its configuration with the left operand.
+            if link.kind() == Ident {
+                return Document::all([
+                    first,
+                    Document::space(),
+                    operator.clone(),
+                    Document::all([Document::line_break(false), second]).indented(),
+                ]);
+            }
             let line = [
                 Document::line_break(false),
                 operator.clone(),
@@ -126,6 +152,9 @@ impl Layout {
         let mut forms = Vec::new();
         if !plain.breaks() {
             forms.push(plain.flat());
+        }
+        forms.extend(table);
+        if !plain.breaks() {
             forms.push(below(first.flat(), second.flat()));
         }
         if second_opens && !first.breaks() {

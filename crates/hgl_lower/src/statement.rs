@@ -14,11 +14,13 @@
 use std::borrow::Cow;
 
 use hgl_analyser::hir::{
-    BinaryOperator, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_block_nodes_if,
+    BinaryOperator, Body, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_block_nodes_if,
+    walk_statement_nodes,
 };
 use hgl_diagnostics::Location;
 
 use crate::choice;
+use crate::code;
 use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
 use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
@@ -75,7 +77,7 @@ impl Statement {
             && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
         {
             match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
+                Wired::View { of: Ok(of), .. } | Wired::Unsized { of: Ok(of), .. } => from = of,
                 what => return test(what),
             }
         }
@@ -95,6 +97,43 @@ pub struct Evaluate {
     pub inside: Vec<Inside>,
 }
 
+impl Evaluate {
+    /// FN-3, EXPR-3. What the statement does, for a target that reads no typed tree, in a
+    /// graph whose locals are `locals`: a `let` or a `var`, an assignment to a `var` or to
+    /// a part of one, or a call for its effect. The locals beside it keep their places.
+    /// An `inject` of the run's store does nothing by itself (FN-9).
+    ///
+    /// `None` where something in it wires or returns from the graph, and for a form
+    /// that has no plan.
+    pub fn plan(
+        &self,
+        lowered: &crate::Lowered,
+        locals: &[Local],
+    ) -> Option<(Vec<crate::nodes::Local>, code::Block)> {
+        let statements = std::slice::from_ref(&self.statement);
+        let mut returns = false;
+        walk_statement_nodes(statements, &mut |node| {
+            returns |= matches!(node, Node::Statement(Stmt::Return { .. }));
+        });
+        if returns || !self.inside.is_empty() {
+            return None;
+        }
+        if matches!(self.statement, Stmt::Inject { .. }) {
+            return Some((Vec::new(), code::Block::default()));
+        }
+        let body = Body {
+            locals: locals.to_vec(),
+            statements: statements.to_vec(),
+        };
+        let (locals, block) = code::isolated_statements(lowered, &body);
+        let planned = |statement: &code::Statement| {
+            statement.plan.is_some() || !matches!(statement.kind, code::StatementKind::Typed(_))
+        };
+        let whole = block.statements.iter().all(planned);
+        whole.then_some((locals, block))
+    }
+}
+
 /// Value code at a place of a graph, evaluated where it stands (EXPR-2).
 #[derive(Debug, Clone)]
 pub struct Ordinary {
@@ -102,6 +141,10 @@ pub struct Ordinary {
     pub value: Expr,
     /// What of it wires.
     pub inside: Vec<Inside>,
+    /// EXPR-2: how many steps of its run come before it in the order written. An argument
+    /// written after it can have producers of its own, which stand between it and the step
+    /// that takes it.
+    pub after: usize,
 }
 
 /// An `if` or a block of value code whose statements wire. A target that
@@ -283,7 +326,7 @@ fn run_lists<'s>(
                 if let Cow::Borrowed(before) = &bound {
                     note_all(Work::CopiedBound, before.len());
                 }
-                bind_statement(site.program, bound.to_mut(), statement);
+                bind_statement(bound.to_mut(), statement);
             }
         }
     }
@@ -297,6 +340,7 @@ pub(crate) fn ordinary(site: &Site, value: &Expr) -> Ordinary {
     Ordinary {
         value: value.clone(),
         inside: finder.found,
+        after: 0,
     }
 }
 
@@ -480,11 +524,11 @@ fn unwired(
         | Stmt::Return {
             value: Some(value), ..
         } if value.is_connection() => refused(value.at, &reasons::CONNECTION_HERE),
-        // GEN-21c: a place in a connection of a `T?`, which `wire` rebinds no
-        // part of.
-        Stmt::AssignPlace { place, at, .. } if place.is_connection() => {
-            refused(*at, &reasons::PLACE_ASSIGNMENT)
-        }
+        // EXPR-15: `wire` rebinds the `var` that each such place is in.
+        Stmt::AssignPlace { place, at, .. } if place.is_connection() => Step::Refused {
+            error: Unwritten::ruled_out(*at, "EXPR-15"),
+            first: Vec::new(),
+        },
         Stmt::Declare { .. }
         | Stmt::Assign { .. }
         | Stmt::AssignPlace { .. }
@@ -521,23 +565,7 @@ fn refused(at: Location, reason: &'static Reason) -> Step {
 /// Where `statement` is written: a declaration where the name it
 /// declares is, `locals` being the body's.
 pub fn statement_at(statement: &Stmt, locals: &[Local]) -> Location {
-    match statement {
-        Stmt::Declare { local, .. } => locals[*local].at,
-        Stmt::Assign { at, .. }
-        | Stmt::AssignPlace { at, .. }
-        | Stmt::Inject { at, .. }
-        | Stmt::Hook { at, .. }
-        | Stmt::Return { at, .. }
-        | Stmt::Assert { at, .. }
-        | Stmt::AssertRaises { at, .. }
-        | Stmt::Yield { at, .. }
-        | Stmt::For { at, .. }
-        | Stmt::While { at, .. }
-        | Stmt::Switch { at, .. }
-        | Stmt::Output { at, .. }
-        | Stmt::ChannelStatus { at, .. }
-        | Stmt::Unread { at } => *at,
-        Stmt::Bind(bind) => bind.at,
-        Stmt::Expr(value) => value.at,
-    }
+    statement
+        .at(|local| locals.get(local).map(|local| local.at))
+        .expect("a body holds each local that it declares")
 }

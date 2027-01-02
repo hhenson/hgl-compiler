@@ -1,5 +1,5 @@
 module demo.left_out_inputs
-# eval-run: compiler, 20 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
+# eval-run: compiler, 21 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
 
 # UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
 # input may be left out, and a `null` written for one leaves it out.
@@ -195,4 +195,14 @@ test captured_parts {
     assert eval position_in(t: [1]) == [-1]
     assert eval nested_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 2]
     assert eval null_in(a: [_, null, [1, 2]], t: [1, 2, 3]) == [-1, 0, 2]
+}
+
+# TYPE-14, UNIT-8. The window in Live makes null select the empty default.
+struct Live { w: rolling_window<i64, 2> }
+fn seen<T>(p: i64, a: list<T>? = []) -> bool { when valid(p) { return valid(a) } }
+fn pass<U>(p: i64) -> bool => seen<U>(p, null)
+fn root(p: i64) -> bool => pass<Live>(p)
+
+test an_empty_default_is_valid {
+    assert eval root([1]) == [true]
 }

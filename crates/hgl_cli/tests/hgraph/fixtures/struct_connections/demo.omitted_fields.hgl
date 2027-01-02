@@ -1,6 +1,6 @@
 module demo.omitted_fields
 
-# eval-run: compiler, 11 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (TYPE-5, TYPE-14, #2871)
+# eval-run: compiler, 13 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (TYPE-5, TYPE-14, #2871)
 # TYPE-5, TYPE-14: null leaves such a field out, and a connected null is a value.
 
 struct Depth {
@@ -185,12 +185,12 @@ fn held_count(book: dict<str, Row>) -> i64 {
 fn in_list(book: list<Row>) -> bool { when all_valid(book[0]) { return book[0].xs == null } }
 fn listed(n: i64) -> list<Row> { when { return [Row(tag: n)] } }
 fn entry_lacks(n: i64) -> bool => lacks(rows(n))
-fn entry_count(n: i64) -> i64 => held_count(rows(n))
+fn held_entry_count(n: i64) -> i64 => held_count(rows(n))
 fn element_lacks(n: i64) -> bool => in_list(listed(n))
 test below_a_dictionary {
     assert eval entry_lacks([0]) == [true]
     assert eval entry_lacks([4]) == [false]
-    assert eval entry_count([0, 4]) == [-1, 2]
+    assert eval held_entry_count([0, 4]) == [-1, 2]
     assert eval element_lacks([0]) == [true]
 }
 
@@ -277,4 +277,45 @@ test admitted_windows {
     assert eval given_bound(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 2]
     assert eval warmed(bid: [1.0], price: [_]) == [-1]
     assert raises("value.unset_read") { eval warmed(bid: [1.0], price: [5.0]) }
+}
+
+# TYPE-5, TYPE-9, TYPE-14: the template keeps the omission mark on both fields.
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>?
+    prices: rolling_window<f64, 3, 1>?
+}
+fn supplied(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn sampled(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.prices) } }
+fn empty_depth(bid: f64) -> MarketDepth<f64> => MarketDepth<f64>(bid: bid)
+fn null_depth(bid: f64) -> MarketDepth<f64> => MarketDepth<f64>(bid: bid, levels: null, prices: null)
+fn empty_levels(bid: f64) -> bool => supplied(empty_depth(bid))
+fn null_levels(bid: f64) -> bool => supplied(null_depth(bid))
+fn empty_samples(bid: f64) -> bool => sampled(empty_depth(bid))
+fn null_samples(bid: f64) -> bool => sampled(null_depth(bid))
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool => supplied(MarketDepth<f64>(bid: bid, levels: levels))
+fn live_samples(bid: f64, price: f64) -> bool => sampled(MarketDepth<f64>(bid: bid, prices: kept(price)))
+test generic_fields {
+    assert eval empty_levels([1.0]) == [false]
+    assert eval null_levels([1.0]) == [false]
+    assert eval empty_samples([1.0]) == [false]
+    assert eval null_samples([1.0]) == [false]
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+    assert eval live_samples(bid: [1.0, 2.0], price: [_, 5.0]) == [false, true]
+}
+
+# TYPE-3, TYPE-5: the parent and its specialization agree on the field schema.
+abstract struct Quoted<T> {
+    bid: T
+    levels: atomic<list<i64>?>?
+}
+struct VenueDepth : Quoted<f64> {}
+fn has_depth(d: VenueDepth) -> bool { when modified(d) { return valid(d.levels) } }
+fn inherited_empty(bid: f64) -> bool => has_depth(VenueDepth(bid: bid))
+fn inherited_null(bid: f64) -> bool => has_depth(VenueDepth(bid: bid, levels: null))
+fn inherited_given(bid: f64, levels: atomic<list<i64>?>) -> bool => has_depth(VenueDepth(bid: bid, levels: levels))
+test inherited_fields {
+    assert eval inherited_empty([1.0]) == [false]
+    assert eval inherited_null([1.0]) == [false]
+    assert eval inherited_given(bid: [1.0, 2.0], levels: [_, null]) == [false, true]
 }

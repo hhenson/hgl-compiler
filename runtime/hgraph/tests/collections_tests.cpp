@@ -194,6 +194,21 @@ struct hglrt::parents<Square> {
     using type = std::tuple<Shape>;
 };
 
+TEST_CASE("GEN-13, TYPE-10, TYPE-14: a named list keeps absent rows and fixes present ones") {
+    using Row = hglrt::list<Point>;
+    using Fixed = std::array<Point, 1>;
+    using Rows = hglrt::list<std::optional<Fixed>>;
+    const Point point{4.0, 5.0};
+    const hglrt::list<std::optional<Row>> source{std::nullopt, Row{point}};
+    const auto rows = hglrt::sized_constant<Rows>(source);
+    REQUIRE(rows.size() == 2);
+    CHECK_FALSE(rows[0].has_value());
+    REQUIRE(rows[1].has_value());
+    CHECK((*rows[1])[0] == point);
+    using Empty = std::array<Point, 0>;
+    CHECK(hglrt::sized_constant<Empty>(Row{}).empty());
+}
+
 TEST_CASE("FN-3, NUM-2: configuration identity follows fields and keys through a box") {
     using hglrt::detail::identical;
     using hglrt::detail::identity_hash;

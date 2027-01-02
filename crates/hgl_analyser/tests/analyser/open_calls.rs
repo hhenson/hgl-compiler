@@ -7,11 +7,11 @@
 use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
 use hgl_analyser::open_calls::{Finding, OpenCall};
 use hgl_analyser::selections::{Basis, Call, Origin, Outcome};
-use hgl_analyser::{analyse, analyse_every_call, analyse_open_calls};
+use hgl_analyser::{analyse_every_call, analyse_open_calls, analyse_with};
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_source::SourceMap;
 
-use crate::common::{beside_ordinary, files_with_core};
+use crate::common::{KEPT, beside_ordinary, files_with_core};
 
 /// What the call selects once the program declares its rival.
 #[derive(Debug, PartialEq)]
@@ -49,7 +49,7 @@ fn case(call: impl Into<String>, open: bool, beside: Beside, of: &str) -> Case<'
 fn every_call(files: &[(&str, &str)]) -> (Vec<Call>, Vec<String>) {
     let parsed = files_with_core(&mut SourceMap::new(), files, &mut Diagnostics::new());
     let mut diagnostics = Diagnostics::new();
-    let (_, mut calls) = analyse_every_call(&parsed, &mut diagnostics);
+    let (_, mut calls) = analyse_every_call(&parsed, &KEPT, &mut diagnostics);
     calls.retain(|call| call.call.file == parsed[0].file);
     let errors = diagnostics
         .as_slice()
@@ -67,8 +67,8 @@ fn listed(files: &[(&str, &str)]) -> (Vec<OpenCall>, Diagnostics) {
     let files = files_with_core(&mut SourceMap::new(), files, &mut diagnostics);
     let (_, calls) = beside_ordinary(
         &mut diagnostics,
-        |diagnostics| analyse(&files, diagnostics),
-        |diagnostics| analyse_open_calls(&files, diagnostics),
+        |diagnostics| analyse_with(&files, &KEPT, diagnostics),
+        |diagnostics| analyse_open_calls(&files, &KEPT, diagnostics),
     );
     (calls, diagnostics)
 }
@@ -558,15 +558,15 @@ fn an_operand_taken_as_another_type_is_open() {
     let mut programs = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
     for (index, (public, parameter, given, rival, beside)) in [
         (
+            "T",
             "list<tuple<str, i64>>",
-            "",
             "[k: x]",
             "list<tuple<str, i64>, 1>",
             Beside::Rival,
         ),
         (
+            "T",
             "dict<str, tuple<list<i64>, i64>>",
-            "",
             "[\"k\": ([x], 1)]",
             "dict<str, tuple<list<i64, 1>, i64>>",
             Beside::Rival,
@@ -575,7 +575,8 @@ fn an_operand_taken_as_another_type_is_open() {
             "dict<str, i64>",
             "",
             "[k: x]",
-            "list<tuple<str, i64>, 1>",
+            // GEN-6b: no other type is allowed here.
+            "any",
             Beside::Same,
         ),
         (
@@ -1136,7 +1137,7 @@ fn every_call_of_core_has_a_record() {
     for file in &mut files {
         file.compiler_supplied = false;
     }
-    let (program, calls) = analyse_every_call(&files, &mut diagnostics);
+    let (program, calls) = analyse_every_call(&files, &KEPT, &mut diagnostics);
     let known: std::collections::HashSet<_> = calls
         .iter()
         .map(|call| (call.call.file, call.call.span.start, call.call.span.end))

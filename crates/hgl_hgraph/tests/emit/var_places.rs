@@ -144,6 +144,58 @@ fn shared(x: i64) -> i64 {
     }
 }
 
+/// FN-15, EXPR-2: a shared place receives both copies before the call
+/// gives its result to the enclosing expression.
+#[test]
+fn a_call_writes_back_before_yielding_its_result() {
+    let unit = module(
+        "module m
+const fn both(var a: i64, var b: i64) -> i64 {
+    a = 11
+    b = 22
+    return a + b
+}
+const fn changed() -> i64 {
+    var n = 0
+    return both(n, n) + n
+}",
+    );
+    super::in_order(
+        &unit,
+        &[
+            "n_hgl = ::std::move(argument_00_); n_hgl = ::std::move(argument_01_);",
+            "try { return ::hgl::m_hgl::m_::both_hgl(",
+            "catch (...) { writeback_02_(); throw; }",
+            "writeback_02_(); return result_04_; }()",
+            " = n_hgl;",
+        ],
+    );
+}
+
+/// FN-15, EXPR-7: the read and write share the resolved index.
+#[test]
+fn a_shared_list_place_keeps_its_position() {
+    let unit = module(
+        r#"module m
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+const fn changed() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    return xs
+}
+"#,
+    );
+    assert!(unit.contains("::hglrt::PlaceIndex index_"), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::item(xs_hgl, index_").count(),
+        2,
+        "{unit}"
+    );
+}
+
 /// EXPR-2, EXPR-13: of two named arguments that can fail, the one written
 /// first is evaluated first, the index before the division, and each is given
 /// to its own parameter. FN-14: a call of a function written in place assigns

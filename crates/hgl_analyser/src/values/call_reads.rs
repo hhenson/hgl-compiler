@@ -16,7 +16,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::calls::{function_pair, unread_call_kind};
 use super::expressions::ExpressionFit;
-use super::fit::{no_context, not_null, removes, whole};
+use super::fit::{named_place, no_context, removes, whole};
 use super::lifting::{join_categories, preferred_call_role};
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
@@ -112,6 +112,7 @@ impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
             graph: typer.modes.graph(),
+            compile_time: typer.modes.compile_time(),
             testing: typer.env.testing(),
             value_code: typer.modes.value_code(),
             evaluating: typer.modes.evaluating(),
@@ -124,7 +125,8 @@ impl PairEvaluation {
 
     fn matches(&self, other: &Self, ignore_value_mode: bool) -> bool {
         if ignore_value_mode {
-            self.testing == other.testing
+            self.compile_time == other.compile_time
+                && self.testing == other.testing
                 && self.evaluating == other.evaluating
                 && self.integration == other.integration
                 && self.generating == other.generating
@@ -484,7 +486,7 @@ impl<'a> Typer<'a> {
             // FN-7: "inference does not create a general callable value
             // type". A known value type, including `any`, cannot be called.
             // An unknown type can come from a failed or deferred read.
-            if called.ty != Type::Unknown {
+            if !called.ty.is_untold() {
                 let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -661,7 +663,7 @@ impl<'a> Typer<'a> {
         if let Some(declaration) = structure {
             // GEN-2: a generic struct "infers them from constructor
             // fields and expected type".
-            let given = match not_null(expected) {
+            let given = match expected.map(named_place) {
                 Some(Type::Named {
                     module: expected_module,
                     declaration: expected_declaration,
@@ -802,7 +804,7 @@ impl<'a> Typer<'a> {
         let (value, source) =
             self.expression_with_fit(&argument, None, ValueUse::Required, ExpressionFit::Value);
         let kind = if self.modes.graph()
-            && matches!(value.ty, Type::Unknown)
+            && matches!(value.ty, Type::Unknown | Type::Hole)
             && !matches!(value.kind, ExprKind::Unread)
         {
             self.retain_read(Read::EnumInput, value.at, argument.view().to(source));

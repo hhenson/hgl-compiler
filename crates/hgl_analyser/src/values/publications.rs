@@ -4,10 +4,15 @@
 use super::expressions::ExpressionFit;
 use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open};
 use super::held::ordinary_place;
+use super::lifting::fixed_list_extent;
 use super::modes::Modes;
 use super::operands::{SourceOperands, ungrouped};
 use super::symbols::symbol_span;
 use super::{SourceUse, Typer};
+use crate::body::{
+    Term,
+    terms::{CoreName, Head},
+};
 use crate::codes;
 use crate::hir::{Expr, ExprKind, Publication};
 use crate::program::Program;
@@ -23,8 +28,8 @@ impl Typer<'_> {
     /// relay a set with `return delta_value(input)`. A result of
     /// `atomic<V>` is published whole, as a V (TYPE-9: "`atomic<V>`
     /// stops expansion at a complete ordinary V"). TIME-7: "A result of
-    /// `rolling_window<V, Max, Min>` takes a V, which arrives, and nothing
-    /// else (TYPE-11)", and a nullable V's delta.
+    /// `rolling_window<V, Max, Min>` takes a V, which arrives, or an input
+    /// passed on (above), and nothing else (TYPE-11)", and a nullable V's delta.
     ///
     /// A value written out takes its type from its place (EXPR-5), and
     /// the place here is one or the other: `(1.0, null)` is no
@@ -46,6 +51,16 @@ impl Typer<'_> {
         } = result
         {
             let value = self.expression(node, Some(arriving));
+            // TIME-7: an input of the window's type, or a child of one, is
+            // passed on as what arrived in it. No list is read.
+            if self.names_window(&value, result) {
+                let ty = result.clone();
+                return (Expr { ty, ..value }, Publication::Whole);
+            }
+            // TIME-9a.3: an arrival is a whole value.
+            if self.reject_abstract_read(&value) {
+                return (value, Publication::Whole);
+            }
             // TIME-7: "One of a nullable V takes its delta as well,
             // `delta<f64?>(value: 1.0)` or `delta<f64?>()`, as the arrival
             // it holds"; a generic `rolling_window<T, ...>` takes its
@@ -63,23 +78,7 @@ impl Typer<'_> {
         let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
-        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
-        // the declared children. It does not read a whole abstract value.
-        let source = node.ungrouped();
-        let value = if self.reads_children()
-            && let Some(local) = self.source_local(&source)
-            && self.is_temporal_input(local)
-            && !self.is_reference(local)
-            && self.flow.locals()[local].ty == *result
-            && super::held::has_abstract_child(self.env.program, result)
-        {
-            self.input_read(local, source.at(), false);
-            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
-                typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
-            })
-        } else {
-            self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
-        };
+        let value = self.read_publication(node, result, &whole);
         // TIME-9a.3, TYPE-12: atomic publication requires the whole value.
         if self.results.diagnostics.len() == mark.results.diagnostics
             && (self.reject_window_publication(&value, result)
@@ -133,11 +132,61 @@ impl Typer<'_> {
                 return (as_delta, form);
             }
             self.take_back(mark, false);
-            let value = self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication);
+            let value = self.read_publication(node, result, &whole);
             let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }
         (self.fit(value, &whole, what), Publication::Whole)
+    }
+
+    /// TIME-7: the initial read and any retry use the same admission.
+    /// The declared output type decides forwarding, while its ordinary
+    /// value type supplies the expression context (TYPE-9).
+    pub(super) fn read_publication(
+        &mut self,
+        node: &SourceUse,
+        result: &Type,
+        whole: &Type,
+    ) -> Expr {
+        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
+        // the declared children. It does not read a whole abstract value.
+        let source = node.ungrouped();
+        // TIME-7 applies to the endpoint named by the publication itself.
+        // A list inside an atomic result or a larger expression is a value.
+        let fit = if whole == result
+            && fixed_list_extent(result).is_some()
+            && matches!(
+                source.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            ) {
+            ExpressionFit::FixedListPublication
+        } else {
+            ExpressionFit::Publication
+        };
+        if self.reads_children()
+            && let Some(local) = self.source_local(&source)
+            && self.is_temporal_input(local)
+            && !self.is_reference(local)
+            && self.flow.locals()[local].ty == *result
+            && super::held::has_abstract_child(self.env.program, result)
+        {
+            self.input_read(local, source.at(), false);
+            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
+                typer.read_source_with_fit(node, Some(whole), fit)
+            })
+        } else if self.reads_children() && self.requires_whole_admission(result) {
+            // TIME-1, TIME-7: a matching endpoint supplies its delta. A
+            // conversion or a nested operand still reads the whole value.
+            let relay = Some(std::rc::Rc::new((source.at(), result.clone())));
+            self.with_position(Modes::RELAY, relay, |typer| {
+                typer.read_source_with_fit(node, Some(whole), fit)
+            })
+        } else {
+            self.read_source_with_fit(node, Some(whole), fit)
+        }
     }
 
     /// GEN-2 and TIME-7: keep a nullable publication's unresolved bare
@@ -175,7 +224,7 @@ impl Typer<'_> {
             Type::Result { value, error } if **error == Type::Error => value.as_ref(),
             other => other,
         };
-        if *bare != Type::Unknown {
+        if !bare.is_untold() {
             return false;
         }
         let Some(span) = node

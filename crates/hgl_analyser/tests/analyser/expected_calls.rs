@@ -34,6 +34,11 @@ fn floored(price: f64, floor: f64?) -> f64
 {
     when modified(price) && valid(price) { return price }
 }
+fn braced{floor: f64?}(price: f64) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
 const fn stepped(step: i64) -> result<i64, error>
     expect step > 0 raises "numeric.out_of_range"
 {
@@ -139,6 +144,17 @@ fn each_row_that_compiles() {
     ] {
         assert_eq!(found(&format!("{call}\n")), NONE, "{call}");
     }
+}
+
+/// FN-18, FN-20, UNIT-8. A missing braced input never publishes. A written
+/// null supplies an ordinary value that the condition can reject.
+#[test]
+fn braced_inputs_distinguish_omission_from_null() {
+    assert_eq!(found("fn f(x: f64) -> f64 => braced(x)\n"), NONE);
+    assert_eq!(
+        found("fn f(x: f64) -> f64 => braced{floor: null}(x)\n"),
+        ["1 constraint/order.floor braced{floor: null}(x)"]
+    );
 }
 
 /// FN-20: the "report gives the condition as written and names the line of
@@ -772,6 +788,39 @@ fn a_provider_passes_a_line_whose_argument_is_not_worked_out() {
     );
 }
 
+/// FN-20, UNIT-13: exhausting the first line's steps stops the search.
+/// With enough steps the same second line rejects at the making call.
+#[test]
+fn an_exhausted_condition_stops_before_the_next_code() {
+    let source = r#"const fn counted(n: i64) -> bool {
+    var count = 0
+    for i in 0..<n { count += i }
+    return count >= 0
+}
+const fn bounded(n: i64) -> i64
+    expect counted(n) raises "order.lot"
+    expect false raises "order.price"
+=> n
+const fn f() -> i64 => bounded(70000) + bounded(1)
+"#;
+    assert_eq!(found(source), ["10 constraint/order.price bounded(1)"]);
+}
+
+/// FN-20, UNIT-13: a line that copies more text than a root may stops the
+/// search as one that spends its steps does, though the argument alone fits.
+#[test]
+fn a_condition_that_copies_too_much_text_stops_before_the_next_code() {
+    let long = "a".repeat(40_000);
+    let source = format!(
+        "const fn bounded(text: str) -> i64\n    \
+             expect text == text raises \"order.lot\"\n    \
+             expect false raises \"order.price\"\n\
+         => 1\n\
+         const fn f() -> i64 => bounded(\"{long}\") + bounded(\"a\")\n"
+    );
+    assert_eq!(found(&source), ["5 constraint/order.price bounded(\"a\")"]);
+}
+
 /// UNIT-13, FN-20: functions that call each other run until they end, a
 /// generic one as its instance has it (GEN-7), with their own lines: one that
 /// is false on the way fails the condition (ERR-9). One that never ends
@@ -822,13 +871,11 @@ fn a_condition_whose_instances_never_end_is_left_to_the_run() {
         "=> n\n",
         "const fn f() -> i64 => lot(0)\n",
     );
-    let started = std::time::Instant::now();
     let found = found(source);
     assert!(
         !found.iter().any(|told| told.contains("order.lot")),
         "{found:?}"
     );
-    eprintln!("{found:?} in {:?}", started.elapsed());
 }
 
 /// TYPE-8, FN-20 compare the type in each box before comparing values.
@@ -1146,4 +1193,218 @@ fn length_callback() {
 const fn calls() -> i64 => measured(len, 3) + measured(len, 3.0)
 "#;
     assert_eq!(found(source), ["4 constraint/order.lot measured(len, 3.0)"]);
+}
+
+/// FN-20, UNIT-13, CTRL-12: bind both names and stop at the first false line.
+/// CTRL-17, FN-15: rebind a local copy. The caller gives a read-only parameter.
+#[test]
+fn a_condition_loops_over_dictionary_entries() {
+    let source = r#"const fn total(input: dict<str, i64>) -> i64 {
+    var book = input
+    var sum = 0
+    for name, size in book {
+        book = {"other": 99}
+        if name == "a" { sum += size }
+        sum += size
+    }
+    return sum
+}
+const fn first(n: i64, book: dict<str, i64>) -> i64
+    expect total(book) >= n raises "order.lot"
+    expect n < 0 raises "order.price"
+=> n
+const fn a() -> i64 => first(1, {"a": 0})
+const fn b() -> i64 => first(5, {"a": 2, "b": 1})
+const fn c() -> i64 => first(1, {:})
+const fn d(book: dict<str, i64>) -> i64 => first(1, book)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            r#"15 constraint/order.lot first(1, {"a": 0})"#,
+            r#"16 constraint/order.price first(5, {"a": 2, "b": 1})"#,
+            "17 constraint/order.lot first(1, {:})",
+            "18 constraint/order.price first(1, book)",
+        ]
+    );
+}
+
+/// FN-20, EXPR-9, CTRL-12, COLL-1: keys that coincide only at the call
+/// give one pass and count once. The last dictionary value wins.
+#[test]
+fn a_condition_counts_distinct_members_and_keys() {
+    let source = r#"const fn sum(items: set<i64>) -> i64 {
+    var value = 0
+    for item in items { value += item }
+    return value
+}
+const fn last(book: dict<i64, i64>) -> i64 {
+    for key, value in book { return key + value }
+    return 0
+}
+const fn sized_book(n: i64) -> i64
+    expect len({n, 2}) == 1 raises "order.floor"
+    expect sum({n, 2}) == 2 raises "order.floor"
+    expect len({n: 3, 2: 4}) == 1 raises "order.floor"
+    expect last({n: 3, 2: 4}) != 6 raises "order.lot"
+=> n
+const fn positive(items: set<i64>) -> i64
+    expect sum(items) > 0 raises "order.price"
+=> 0
+const fn a() -> i64 => sized_book(2) + sized_book(3)
+const fn b() -> i64 => positive({-2, 1}) + positive({,}) + positive({1,})
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "19 constraint/order.lot sized_book(2)",
+            "19 constraint/order.floor sized_book(3)",
+            "20 constraint/order.price positive({-2, 1})",
+            "20 constraint/order.price positive({,})",
+        ]
+    );
+}
+
+/// FN-20, TYPE-8: equal contents in different boxes are distinct keys,
+/// including when a box is a field of a key.
+#[test]
+fn boxed_keys_keep_their_payload_types() {
+    let source = r#"const NUMBERS: list<i64> = []
+const WORDS: list<str> = []
+struct Wrapped { item: any }
+const fn members(a: any, b: any) -> set<any> => {a, b}
+const fn entries(a: any, b: any) -> dict<Wrapped, i64> =>
+    {Wrapped(item: a): 1, Wrapped(item: b): 2}
+const fn distinct(a: any, b: any) -> i64
+    expect len(members(a, b)) == 2 raises "order.lot"
+    expect len(entries(a, b)) == 2 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const fn check_boxes() -> i64 => distinct(NUMBERS, WORDS) + distinct(NUMBERS, NUMBERS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "12 constraint/order.price distinct(NUMBERS, WORDS)",
+            "12 constraint/order.lot distinct(NUMBERS, NUMBERS)",
+        ]
+    );
+}
+
+/// TYPE-1, FN-20, ERR-9: inserting an unstable box fails the evaluation
+/// of that line. It cannot hide a later false line.
+#[test]
+fn unstable_boxed_keys_fail_at_insertion() {
+    let source = r#"const fn bad_set(x: any) -> i64
+    expect len({x,}) == 0 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn bad_dict(x: any) -> i64
+    expect len({x: 1}) == 0 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const FLOATS: list<f64> = []
+const fn check_set() -> i64 => bad_set(1.0) + bad_set(1)
+const fn check_dict() -> i64 => bad_dict(1.0) + bad_dict(FLOATS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.price bad_set(1.0)",
+            "10 constraint/order.lot bad_set(1)",
+            "11 constraint/order.price bad_dict(1.0)",
+            "11 constraint/order.price bad_dict(FLOATS)",
+        ]
+    );
+}
+
+/// TYPE-25, FN-20: the id alone distinguishes items. Until the reader
+/// projects nested keys it must leave this comparison to the run.
+#[test]
+fn a_projected_collection_inside_a_key_is_not_compared_by_all_fields() {
+    let source = r#"struct Item {
+    id: i64
+    quantity: i64
+}
+struct Bucket { items: set<Item with key {.id}> }
+const fn same(a: Bucket, b: Bucket) -> i64
+    expect len({a, b}) == 1 raises "order.lot"
+=> 1
+const fn trial() -> i64 => same(
+    Bucket(items: {Item(id: 1, quantity: 2),}),
+    Bucket(items: {Item(id: 1, quantity: 3),})
+)
+"#;
+    assert_eq!(found_deep(source), NONE);
+}
+
+/// FN-20, EXPR-7, TYPE-8: the index and the stored key box the same
+/// values. Only a missing key or a true condition reaches the second line.
+#[test]
+fn dictionary_lookup_boxes_the_index_like_the_key() {
+    let source = r#"struct Wrapped { item: any }
+const fn nested(book: dict<Wrapped, i64>) -> i64
+    expect book[Wrapped(item: 1)] > 0 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn direct(book: dict<any, i64>, key: any) -> i64
+    expect book[key] > 0 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const fn a() -> i64 => nested({Wrapped(item: 1): 0})
+const fn b() -> i64 => direct({1: 0}, 1)
+const fn c() -> i64 => direct({1: 0}, "1")
+const fn d() -> i64 => nested({Wrapped(item: 1): 2})
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.lot nested({Wrapped(item: 1): 0})",
+            "11 constraint/order.floor direct({1: 0}, 1)",
+            r#"12 constraint/order.price direct({1: 0}, "1")"#,
+            "13 constraint/order.price nested({Wrapped(item: 1): 2})",
+        ]
+    );
+}
+
+/// TYPE-1, GEN-2, FN-20: the two batches have the same fields and
+/// declaration. Their concrete type arguments distinguish the keys.
+#[test]
+fn abstract_keys_keep_the_concrete_struct_arguments() {
+    let source = r#"abstract struct Base {}
+struct Batch<T> : Base { items: list<T> }
+const fn batches(a: Base, b: Base) -> set<Base> => {a, b}
+const fn distinct(a: Base, b: Base) -> i64
+    expect len(batches(a, b)) == 2 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const NUMBERS: Batch<i64> = Batch<i64>(items: [])
+const WORDS: Batch<str> = Batch<str>(items: [])
+const fn trial() -> i64 => distinct(NUMBERS, WORDS) + distinct(NUMBERS, NUMBERS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.price distinct(NUMBERS, WORDS)",
+            "10 constraint/order.lot distinct(NUMBERS, NUMBERS)",
+        ]
+    );
+}
+
+/// TYPE-3, GEN-13, FN-20: a line reads the field of a child given for its
+/// parent by the field's name. `Solid` has `area` second, `Shape` first (#5750).
+#[test]
+fn a_line_reads_the_field_of_a_child_given_for_its_parent() {
+    let source = r#"abstract struct Priced { price: f64 }
+abstract struct Shape { area: f64 }
+struct Solid : Priced, Shape { depth: f64 }
+const FLAT: Solid = Solid(price: 1.0, area: 0.0, depth: 1.0)
+const FULL: Solid = Solid(price: 0.0, area: 1.0, depth: 1.0)
+const fn area<const s: Shape>() -> f64
+    expect s.area > 0.0 raises "order.lot"
+=> s.area
+const fn flat() -> f64 => area<FLAT>()
+const fn full() -> f64 => area<FULL>()
+"#;
+    assert_eq!(found(source), ["9 constraint/order.lot area<FLAT>()"]);
 }

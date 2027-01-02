@@ -1,6 +1,7 @@
 //! Tuple constraints and argument keys for operator candidates (GEN-32).
 
 use super::*;
+use crate::values::shared_packs::entries_at_slot;
 
 /// GEN-32. Only a whole spread checked by bind_tuple_pack carries its
 /// keys through the candidate's corresponding named parameter.
@@ -15,8 +16,37 @@ pub(super) fn forwarded<'a>(
     }
     let generic = type_pack(parameter, &signature.generics)?;
     packs.iter().find(|pack| {
-        pack.parameter == generic && pack.keys_forwarded && pack.forwarded_from.is_some()
+        pack.parameter == generic && pack.key_source.is_some() && pack.forwarded_from.is_some()
     })
+}
+
+/// FN-8b, EXPR-2: gives each of the arguments `given` that a pack takes the
+/// entry of `packs` that is its own. `bound` counts them as they are
+/// written, and a callback that names the pack orders it as the callback's
+/// parameters are. An argument given by its name is found by that name.
+pub(super) fn keyed_places(
+    signature: &Signature,
+    packs: &[hir::TypePackArgument],
+    given: &[Given],
+    bound: &[Place],
+) -> Vec<Place> {
+    let mut places = bound.to_vec();
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
+        let Some(pack) = type_pack(parameter, &signature.generics)
+            .and_then(|generic| packs.iter().find(|pack| pack.parameter == generic))
+        else {
+            continue;
+        };
+        let slots = bound.iter().map(|place| match place {
+            Place::Pack(index, _) => Some(*index),
+            _ => None,
+        });
+        let name = |argument: usize| given[argument].key.name();
+        for (argument, entry) in entries_at_slot(&pack.keys, slot, slots, name) {
+            places[argument] = Place::Pack(slot, entry);
+        }
+    }
+    places
 }
 
 /// A candidate with what a call gives it, where, and the result it asks for.
@@ -82,7 +112,7 @@ pub(super) fn bind_tuple_pack(
             {
                 return None;
             }
-            pack.keys_forwarded = true;
+            pack.key_source = Some(source);
         } else {
             if low != count || high != Some(count) {
                 return None;

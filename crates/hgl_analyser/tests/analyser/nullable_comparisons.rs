@@ -361,7 +361,9 @@ fn a_generic_part_is_judged_where_its_types_are_known() {
         "struct Grade {\n",
         "    rank: i64\n",
         "}\n",
-        "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+        // OPS-14: keep the tuple on the structural equality path even
+        // when T has an order. A nullable part has no compare_.
+        "const fn both<T>(x: T, y: T, n: i64? = null) -> bool requires eq_(T, T) -> bool => (x, n) == (y, n)\n",
         "const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => x == y\n",
         "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
         "const fn used(a: Grade, b: Grade) -> bool => both(a, b) && held(a, b)\n",
@@ -3474,5 +3476,48 @@ fn a_constructor_beside_a_nullable_takes_its_payload() {
             "{operand}: {}",
             checked.report
         );
+    }
+}
+
+/// CTRL-10, TYPE-14, ERR-12: in value code, and under a condition known
+/// while the graph is built, a test against null needs no payload type.
+#[test]
+fn an_ordinary_null_only_operand_needs_no_type_beside_null() {
+    let checked = module(concat!(
+        "const fn code(gate: bool) -> bool => (if gate { null } else { null }) == null\n",
+        "const fn left(gate: bool) -> bool => (if gate { return false }) == null\n",
+        "fn hook(gate: bool) -> bool { when { return (if gate { null } else { null }) == null } }\n",
+        "fn wired(const gate: bool) -> bool => (if gate { null } else { null }) == null\n",
+        "fn block() -> bool => ({ null }) == null\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// CTRL-3, CTRL-13, TYPE-14: under a temporal condition the `if` is a
+/// connection, and a connection has a type. With only nulls and returns in
+/// its branches nothing gives it one. One that returns with no `else` never
+/// ticks while the condition is false, so it is no null either (#4159).
+#[test]
+fn a_connection_of_nulls_alone_has_no_type_beside_null() {
+    for operand in [
+        "if gate { null } else { null }",
+        "if gate { null }",
+        "if gate { return false }",
+        "if gate { return false } else { null }",
+        "{ if gate { null } else { null } }",
+    ] {
+        for comparison in [
+            format!("({operand}) == null"),
+            format!("null != ({operand})"),
+        ] {
+            let checked = module(&format!("fn wired(gate: bool) -> bool => {comparison}\n"));
+            let codes: Vec<_> = checked.findings.iter().map(|found| &*found.code).collect();
+            assert_eq!(
+                codes,
+                ["type/null.context_type"],
+                "{comparison}: {}",
+                checked.report
+            );
+        }
     }
 }

@@ -22,10 +22,12 @@ use super::fit::open;
 use super::{BOOL, Typer};
 use crate::RUN_CONFIG;
 use crate::hir::{Body, Expr, ExprKind, Hook, LocalId, Run, Stmt, ValueCategory};
+use crate::phases::{refuse, refused_by_phase};
 use crate::program::{Declaration, Injectable, InterfaceKind, LocalKind, Role, StoreStatement};
 use crate::signatures::report_run_position;
 use crate::types::{CallArguments, Detail, TraceStyle, Type};
 use crate::{codes, error};
+use hgl_program::capability::Owner;
 
 /// The call an eval or a run statement takes (TST-5, RUN-1).
 #[derive(Clone)]
@@ -173,18 +175,13 @@ impl<'a> Typer<'a> {
             // statement (UNIT-14), and `run_config` (RUN-6), and no
             // other."
             for name in node.tokens().filter(|token| token.is_identifier()) {
-                if name.text.as_ref() != "global_state" && name.text.as_ref() != RUN_CONFIG {
-                    self.results.diagnostics.emit(error(
-                        Category::Phase,
-                        codes::APPLICATION_STATEMENT,
-                        Location::new(self.env.file, name.span),
-                        format!(
-                            "an application injects `run_config` and `global_state`, and \
-                             not `{}`",
-                            name.text.as_ref()
-                        ),
-                        "UNIT-14",
-                    ));
+                if let Some(refusal) = refused_by_phase(name, Owner::Application) {
+                    let message = format!(
+                        "an application injects `run_config` and `global_state`, and not `{}`",
+                        name.text.as_ref()
+                    );
+                    let at = Location::new(self.env.file, name.span);
+                    self.results.diagnostics.emit(refuse(&refusal, at, message));
                 }
             }
             statements.extend(self.inject(&node));
@@ -355,7 +352,7 @@ impl<'a> Typer<'a> {
         // What is not known at all has been reported, or is for a later
         // part: an `eval`, and so a comparison with one (ERR-9). A type
         // known in part is known to be no `bool`: the list of `[]`.
-        if condition.ty != Type::Unknown && condition.ty != BOOL {
+        if !condition.ty.is_untold() && condition.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -735,6 +732,32 @@ impl<'a> Typer<'a> {
         called.is_some_and(|called| self.binding(&called.reference).is_none())
     }
 
+    /// UNIT-14, RUN-6: share the typed injection with later application
+    /// options and entry arguments, matching the resolver's declaration.
+    pub(super) fn inherit_configuration(&mut self, store: Option<&Body>) {
+        if let Some(configuration) = store.and_then(|body| {
+            body.statements
+                .iter()
+                .find_map(|statement| match statement {
+                    Stmt::Inject { local, .. }
+                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
+                    {
+                        Some(&body.locals[*local])
+                    }
+                    _ => None,
+                })
+        }) && configuration.at.span.start < self.env.declaration.at.span.start
+        {
+            self.declare(
+                RUN_CONFIG,
+                configuration.at,
+                LocalKind::Inject(Injectable::RunConfig),
+                configuration.ty.clone(),
+                true,
+            );
+        }
+    }
+
     /// An application's run statement (RUN-1): "its run statement is
     /// `run call` or `eval call`, where the call is of an entry, written
     /// as any call is and giving the entry's const arguments. The
@@ -751,28 +774,7 @@ impl<'a> Typer<'a> {
     /// value, and a temporal call there is `call.role`.
     pub(super) fn run_statement(mut self, store: Option<&Body>) -> Option<Run> {
         self.modes.enter_value_code();
-        // RUN-6: the resolver exposes the application's injection to
-        // the entry arguments. Give the same declaration its typed local.
-        if let Some(configuration) = store.and_then(|body| {
-            body.statements
-                .iter()
-                .find_map(|statement| match statement {
-                    Stmt::Inject { local, .. }
-                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
-                    {
-                        Some(&body.locals[*local])
-                    }
-                    _ => None,
-                })
-        }) {
-            self.declare(
-                RUN_CONFIG,
-                configuration.at,
-                LocalKind::Inject(Injectable::RunConfig),
-                configuration.ty.clone(),
-                true,
-            );
-        }
+        self.inherit_configuration(store);
         let form = self
             .env
             .declaration

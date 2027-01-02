@@ -22,7 +22,7 @@ use crate::body::terms::{
     Role,
 };
 use crate::body::walk::Edge;
-use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
+use crate::body::{OwnerId, Site, Slot, Term, TermId, TermKey, Use, walk};
 use crate::hir::{ExprKind, Hook, Local, PackInput, PackKey, TypePackArgument, ValueCategory};
 use crate::program::{Binding, LocalKind, Phase, Program};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
@@ -44,22 +44,34 @@ use crate::values::{
 use super::instances::{Given, Made, MakingCall, MakingPath, applied_in};
 
 impl Typer<'_> {
-    /// Reports what makes a type written in a branch of `owner` none in this
+    /// Reports what makes a type written in `branch` none in this
     /// instance: its deltas (TYPE-16), a `signal` in it and what a pack spread
     /// in it holds (GEN-7 I10, I11), and its keys (TYPE-1, TYPE-14). True
-    /// where nothing does. `written` is what the branch writes, which holds the
-    /// terms that `within` admits.
+    /// where nothing does. `written` holds the annotations of this pass.
+    /// `within` identifies terms owned by the branch before pass selection.
     pub(super) fn branch_types_stand(
         &mut self,
-        owner: OwnerId,
+        branch: Site,
         written: &BranchTypes<'_>,
         within: impl Fn(TermKey) -> bool,
         map: &[(Location, &Argument)],
     ) -> bool {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
-        let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let reports = faults(program, owner, written.each(), within, (map, packs));
+        let inputs = &self.env.inputs;
+        // GEN-10c, UNIT-8: a default read again for a call has the call's packs
+        // beside its pack inputs alone. Without them `...Ts` counts as one type.
+        let read = || inputs.pack_inputs.as_ref().map(|given| given.types);
+        let packs = inputs.type_packs.or_else(read).unwrap_or(&none);
+        // CTRL-16: key and delta operands have their own term keys.
+        let composed = |key| within(key) && self.composes_in_branch(branch, key);
+        let reports = faults(
+            program,
+            branch.owner,
+            written.each(),
+            composed,
+            (map, packs),
+        );
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -123,7 +135,7 @@ impl Typer<'_> {
         if self.env.instance().is_empty() && self.modes.judges_for_instances() {
             let program = self.env.program;
             let site = tables::branch_site(program, branch.owner, branch.used);
-            program.skipped_branches.borrow_mut().insert(site);
+            program.skip_branch(site);
         }
     }
 }
@@ -134,17 +146,17 @@ fn faults<'t>(
     program: &Program,
     owner: OwnerId,
     written: impl Iterator<Item = (Location, &'t Type)>,
-    within: impl Fn(TermKey) -> bool,
+    mut within: impl FnMut(TermKey) -> bool,
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
 ) -> Diagnostics {
     let project = |ty: &Type| packs.project(ty, map).ok();
     let mut reports = Diagnostics::new();
-    crate::type_values::written_deltas(program, owner, &within, project, &mut reports);
+    crate::type_values::written_deltas(program, owner, &mut within, project, &mut reports);
     if !reports.has_errors() {
         instance_types::branch_types(program, written, (map, packs), project, &mut reports);
     }
     if !reports.has_errors() {
-        crate::key_types::written_keys(program, owner, &within, project, &mut reports);
+        crate::key_types::written_keys(program, owner, within, project, &mut reports);
     }
     reports
 }
@@ -180,7 +192,7 @@ pub(in crate::values) fn check_branch_keys(
     // supplying an empty pack goes directly to InstanceBranches::of.
     let none = PackTypes::new(&[], &[]);
     let packs = match packs.bindings() {
-        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown]) => &none,
+        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]) => &none,
         _ => packs,
     };
     // GEN-8a, GEN-7e: after defaults and requires, an omitted type
@@ -267,22 +279,26 @@ pub(in crate::values) fn check_branch_keys(
             given.push((parameter.at, &unknown));
         }
     }
-    let branches = InstanceBranches::of(program, callee, &given, packs, &[]);
-    let mut excluded = branches.left_out;
-    for (branch, pass) in branches.selected {
-        let map = with_pass(&given, &pass);
+    // UNIT-8: a request makes no call, so it takes no default.
+    let mut branches =
+        InstanceBranches::of(program, callee, &given, packs, &[]).without_defaults(program, callee);
+    for (branch, region, pass) in branches.annotation_passes(program) {
+        let within = branches.written_in_pass(program, branch, region);
+        let map = with_pass(&given, pass);
         crate::key_types::written_keys(
             program,
             branch.owner,
-            program.written_in_branch(branch),
+            within,
             |ty| packs.project(ty, &map).ok(),
             diagnostics,
         );
-        if !excluded.contains(&branch) {
-            excluded.push(branch);
+    }
+    for (branch, _) in &branches.selected {
+        if !branches.left_out.contains(branch) {
+            branches.left_out.push(*branch);
         }
     }
-    excluded
+    branches.left_out
 }
 
 /// TYPE-18: find a retained operand for the common request scope.
@@ -588,6 +604,43 @@ impl InstanceBranches {
         branches
     }
 
+    /// UNIT-8: leaves out the branches in the parameters' defaults of
+    /// `callee`. An instance does not tell which of them its call takes, so
+    /// each is judged where a call leaves the argument out
+    /// ([`Self::in_default`]).
+    pub(in crate::values) fn without_defaults(
+        mut self,
+        program: &Program,
+        callee: (usize, usize),
+    ) -> Self {
+        let owner = program.modules[callee.0].declarations[callee.1].typing_owner();
+        let defaults: Vec<_> = (program.body_tree.owner(owner).roots.iter())
+            .filter(|(slot, _)| matches!(slot, Slot::ParamDefault(_) | Slot::ConfigDefault(_)))
+            .map(|(_, root)| {
+                let origin = root.at;
+                tables::place(program, Site { owner, origin })
+            })
+            .collect();
+        let left_out = &mut self.left_out;
+        self.selected.retain(|(branch, _)| {
+            let at = tables::place(program, *branch);
+            let in_default = defaults.iter().any(|default| within(*default, at));
+            if in_default && !left_out.contains(branch) {
+                left_out.push(*branch);
+            }
+            !in_default
+        });
+        self
+    }
+
+    /// UNIT-8: keeps, of the selected branches, those written in `default`,
+    /// which a call takes.
+    pub(in crate::values) fn in_default(mut self, program: &Program, default: Location) -> Self {
+        self.selected
+            .retain(|(branch, _)| within(default, tables::place(program, *branch)));
+        self
+    }
+
     /// Whether the instance reads what is written at `site` in `pass`: every
     /// branch around it is selected there.
     fn reach(&self, program: &Program, site: Site, pass: &Pass) -> Reach {
@@ -630,17 +683,55 @@ impl InstanceBranches {
     /// CTRL-16: whether what is written at `at` is composed: no arm or loop
     /// body around it is one that nothing selects or that has no pass.
     pub(in crate::values) fn composes(&self, at: Location) -> bool {
-        self.composes_in(at, &Pass::new())
-    }
-
-    /// [`Self::composes`] in `pass`, that of a branch around `at`.
-    fn composes_in(&self, at: Location, pass: &Pass) -> bool {
         (self.regions.iter())
             .filter(|region| within(region.at, at))
-            .all(|region| {
-                let shared = |own: &Pass| own.starts_with(pass) || pass.starts_with(own);
-                region.passes.iter().chain(&region.open).any(shared)
-            })
+            .all(|region| !region.passes.is_empty() || !region.open.is_empty())
+    }
+
+    /// CTRL-16, GEN-7j: the innermost arm or loop holding an annotation
+    /// supplies its full pass, including the keys of enclosing loops.
+    /// Outside nested regions the selecting branch supplies the pass.
+    fn annotation_passes<'a>(
+        &'a self,
+        program: &'a Program,
+    ) -> impl Iterator<Item = (Site, Location, &'a Pass)> {
+        self.selected.iter().flat_map(move |(branch, outer)| {
+            let branch = *branch;
+            let root = tables::place(program, branch);
+            let nested = self
+                .regions
+                .iter()
+                .filter(move |region| within(root, region.at))
+                .flat_map(move |region| {
+                    region
+                        .passes
+                        .iter()
+                        .filter(move |pass| pass.starts_with(outer))
+                        .map(move |pass| (branch, region.at, pass))
+                });
+            std::iter::once((branch, root, outer)).chain(nested)
+        })
+    }
+
+    /// CTRL-16: a nested region owns its annotations even when it has
+    /// zero passes. Nested type tests select their own branches separately.
+    fn written_in_pass<'a>(
+        &'a self,
+        program: &'a Program,
+        branch: Site,
+        scope: Location,
+    ) -> impl Fn(TermKey) -> bool + 'a {
+        let written = program.written_in_branch(branch);
+        move |key| {
+            if !written(key) {
+                return false;
+            }
+            let at = tables::place(program, program.body_tree.term_site(key));
+            within(scope, at)
+                && !self.regions.iter().any(|inner| {
+                    inner.at != scope && within(scope, inner.at) && within(inner.at, at)
+                })
+        }
     }
 
     /// GEN-7a, condition 5: whether only an instance tells if what is written
@@ -675,14 +766,11 @@ impl InstanceBranches {
     ) -> Diagnostics {
         let unit = &program.modules[module];
         let name = &unit.declarations[declaration].name;
-        for (branch, pass) in &self.selected {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = &with_pass(map, pass)[..];
-            let within = program.written_in_branch(*branch);
-            let written = program.types_in_branch(*branch, &within);
-            // CTRL-16, GEN-7j: a different pass may select the inner arm
-            // without selecting this type branch. Match the pass as in applied.
-            let composed = written.each().filter(|(at, _)| self.composes_in(*at, pass));
-            let mut reports = faults(program, branch.owner, composed, &within, (map, packs));
+            let written = program.types_in_branch(branch, &within);
+            let mut reports = faults(program, branch.owner, written.each(), within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
                     .find_map(|(_, written)| sizes::branch_size(program, written, map, name))
@@ -720,12 +808,23 @@ impl InstanceBranches {
                 applied_in(program, ty, *at, scope, discovered);
             }
         }
-        for (branch, pass) in &self.selected {
+        self.applied_in_branches(program, scope, (map, packs), discovered);
+    }
+
+    /// GEN-3: the part of [`Self::applied`] that the written types give, with
+    /// the candidates of `scope` in view.
+    pub(in crate::values) fn applied_in_branches(
+        &self,
+        program: &Program,
+        scope: Option<crate::TestCandidateScope>,
+        (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+        discovered: &mut Vec<Made>,
+    ) {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = with_pass(map, pass);
-            let within = program.written_in_branch(*branch);
-            for (at, ty) in program.types_in_branch(*branch, &within).each() {
-                if self.composes_in(at, pass)
-                    && let Ok(ty) = packs.project(ty, &map)
+            for (at, ty) in program.types_in_branch(branch, within).each() {
+                if let Ok(ty) = packs.project(ty, &map)
                     && followed(&ty)
                 {
                     applied_in(program, &ty, at, scope, discovered);
@@ -817,6 +916,8 @@ fn pack_values(signature: &crate::Signature, packs: &PackTypes<'_>) -> Vec<PackI
                 parameter,
                 key: key.clone(),
                 ty: ty.clone(),
+                ordinary: false,
+                constant: None,
                 function: None,
             });
         }
@@ -1229,7 +1330,7 @@ impl BranchReader<'_> {
             };
             if matches!(
                 ty,
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
             ) {
                 return false;
             }
@@ -1877,7 +1978,7 @@ impl Typer<'_> {
                         .collect(),
                 )
             } else {
-                BoundPack::Deferred
+                BoundPack::Deferred(Some(source))
             }
         } else if source.is_name()
             && let Some(id) = self.source_local(&source)
@@ -1983,40 +2084,73 @@ impl Typer<'_> {
     }
 }
 
+/// One instance of a callable, set up to read the types that its branches write.
+pub(in crate::values) struct BranchInstance<'a> {
+    /// The branches and the loop passes that the instance selects (CTRL-16).
+    pub(in crate::values) branches: InstanceBranches,
+    /// What the instance gives each generic parameter, by its declaration.
+    pub(in crate::values) map: Vec<(Location, &'a Argument)>,
+    /// The types and the keys that the instance gives each type pack (GEN-10).
+    pub(in crate::values) packs: PackTypes<'a>,
+    /// The candidates in view of what it writes (TST-1).
+    pub(in crate::values) scope: Option<crate::TestCandidateScope>,
+}
+
+impl<'a> BranchInstance<'a> {
+    /// The instance of `callee` with the given arguments, and whether it
+    /// composes what is written at `places`. A test's own declaration sees the
+    /// test's candidates, and any other those of the call, `test_candidates`
+    /// (TST-1). `None` for what is no callable.
+    pub(in crate::values) fn of(
+        program: &Program,
+        (callee, test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
+        (generics, type_packs): Given<'a>,
+        places: &[Location],
+    ) -> Option<Self> {
+        let unit = &program.modules[callee.0];
+        let Some(Detail::Callable(signature)) = unit.details.get(callee.1) else {
+            return None;
+        };
+        let test_only = unit.declarations[callee.1].test_only;
+        let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
+            .zip(generics)
+            .collect();
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        Some(Self {
+            branches: InstanceBranches::of(program, callee, &map, &packs, places),
+            map,
+            packs,
+            scope: crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates),
+        })
+    }
+}
+
 /// GEN-3, GEN-7j: adds to `discovered` each struct that `types`, those of the
-/// branches an instance of `declaration` selects, applies. The instance walk
+/// branches an instance of `callee` selects, applies. The instance walk
 /// holds what a struct's own fields apply to its `requires`, at any depth, as
 /// for one written outside a branch. `at` is the call written outside every
 /// generic body, and `here` the calls from it to the instance (GEN-7p).
 pub(in crate::values) fn made_in_branches(
     program: &Program,
-    ((module, declaration), test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
-    (generics, type_packs): Given<'_>,
+    callee: ((usize, usize), Option<crate::TestCandidateScope>),
+    given: Given<'_>,
     types: &[(Location, Type)],
     (at, here): (Location, &Rc<MakingPath>),
     discovered: &mut Vec<Made>,
 ) {
-    let unit = &program.modules[module];
-    let test_only = unit.declarations[declaration].test_only;
-    let scope = crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates);
-    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-        return;
-    };
     if types.is_empty() {
         return;
     }
-    let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
-        .zip(generics)
-        .collect();
-    let packs = PackTypes::new(&signature.generics, type_packs);
     let places: Vec<_> = types.iter().map(|(written, _)| *written).collect();
-    let branches = InstanceBranches::of(program, (module, declaration), &map, &packs, &places);
+    let Some(instance) = BranchInstance::of(program, callee, given, &places) else {
+        return;
+    };
     for (written, ty) in types {
-        if !branches.composes(*written) {
+        if !instance.branches.composes(*written) {
             continue;
         }
         let first = discovered.len();
-        applied_in(program, ty, at, scope, discovered);
+        applied_in(program, ty, at, instance.scope, discovered);
         for made in &mut discovered[first..] {
             let call = MakingCall::new(program, made.callee, &made.generics, &[], *written);
             made.via = Some(MakingPath::new(call, Some(Rc::clone(here))));

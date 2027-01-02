@@ -6,9 +6,10 @@
 //! where an output is assigned, is [`crate::services`]'s.
 
 use crate::constant::ConstantSubstitution;
+use crate::near_names::among_call;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location, Section};
 
 use super::lifting::reference_connection;
 use super::operands::SourceUse;
@@ -24,8 +25,8 @@ use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
 };
-use crate::services::{self, kind_of, sent, signature_of, value_type};
-use crate::types::{Argument, ConstantValue, GenericKind, NamedKind, Parameter, Signature, Type};
+use crate::services::{self, core_type, kind_of, sent, signature_of, value_type};
+use crate::types::{Argument, ConstantValue, GenericKind, Parameter, Signature, Type};
 use crate::{codes, error, local_error};
 
 /// An interface: its module and its declaration there.
@@ -222,33 +223,6 @@ impl Program {
         let given = sent(&signature).map_or(Type::Unknown, |sent| sent.ty.clone());
         Some(output_type(self, kind, &given, signature.result?))
     }
-}
-
-/// The type of core's opaque `name`, `requestor_id` or `request_id`
-/// (SVC-9 item 5, core's CSVC-6), or of its enum `channel_status`
-/// (SVC-17, core's CSVC-4).
-pub(super) fn core_type(program: &Program, name: &str) -> Type {
-    let found = program.core().and_then(|module| {
-        let core = &program.modules[module];
-        let (declaration, kind) = core.scope.get(name)?.iter().copied().find_map(|index| {
-            let declaration = &core.declarations[index];
-            let kind = match declaration.kind {
-                DeclarationKind::NativeType => NamedKind::Native,
-                DeclarationKind::Enum => NamedKind::Enum,
-                _ => return None,
-            };
-            declaration.is_public().then_some((index, kind))
-        })?;
-        Some(Type::Named {
-            widths: None,
-            name: name.to_string(),
-            module,
-            declaration,
-            arguments: Vec::new(),
-            kind,
-        })
-    });
-    found.unwrap_or(Type::Unknown)
 }
 
 /// `dict<tuple<requestor_id, request_id>, value>`: what holds an entry
@@ -567,7 +541,7 @@ impl<'a> Typer<'a> {
                 });
             read.map(|(member, ty)| {
                 // Of a type that is not read, neither is the member.
-                let ty = if sent == Type::Unknown { sent } else { ty };
+                let ty = if sent.is_untold() { sent } else { ty };
                 (member, ty)
             })
             .ok_or_else(|| {
@@ -593,7 +567,7 @@ impl<'a> Typer<'a> {
                 return unread;
             }
         };
-        if ty == Type::Unknown {
+        if ty.is_untold() {
             return unread;
         }
         // `status` and `error` are of the instance the adaptor calls, and
@@ -799,8 +773,13 @@ impl<'a> Typer<'a> {
             return;
         };
         let read = |generics: &[Argument]| {
-            self.instance_default_value(default, &timeout.ty, (&signature.generics, generics))
-                .ok()
+            self.instance_default_value(
+                crate::values::part_equalities::compare_constants,
+                default,
+                &timeout.ty,
+                (&signature.generics, generics),
+            )
+            .ok()
         };
         if read(&[]).is_some_and(|value| services::short_timeout(&value, at).is_some()) {
             return;
@@ -851,13 +830,17 @@ impl<'a> Typer<'a> {
                 .iter()
                 .find(|parameter| parameter.configuration && parameter.name == word)
             else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{word}`", name.text),
-                    "EXPR-2",
-                ));
+                let call = (node.owner, node.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{word}`", name.text),
+                        "EXPR-2",
+                    )
+                    .seeking(word, among_call(&name.text, None, call, Section::Options)),
+                );
                 continue;
             };
             if let Some((_, first)) = given.iter().find(|(earlier, _)| earlier == word) {

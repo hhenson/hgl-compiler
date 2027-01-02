@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostics, Location};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
@@ -103,7 +103,8 @@ fn find_modules(program: &mut Program, diagnostics: &mut Diagnostics) {
                         )
                         .with_note(
                             "a module is found by its `module` line, in the source roots given",
-                        ),
+                        )
+                        .seeking(&import.from, Among::Modules),
                     );
                 }
             }
@@ -123,16 +124,20 @@ fn check_imported_names(program: &Program, index: usize, diagnostics: &mut Diagn
             let Some(target) = import.module else {
                 continue;
             };
+            let exports = Among::Exports(target);
             let target = &program.modules[target];
             let mut declared = target.lookup(&import.name).peekable();
             if declared.peek().is_none() {
-                diagnostics.emit(error(
-                    Category::Name,
-                    codes::IMPORT_UNKNOWN_NAME,
-                    import.at,
-                    format!("module `{}` declares no `{}`", target.path, import.name),
-                    "UNIT-2",
-                ));
+                diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::IMPORT_UNKNOWN_NAME,
+                        import.at,
+                        format!("module `{}` declares no `{}`", target.path, import.name),
+                        "UNIT-2",
+                    )
+                    .seeking(&import.name, exports),
+                );
             } else if let Some(private) = declared.find(|declaration| !declaration.is_public())
                 // Of a temporal and value pair, one exported is enough:
                 // the import binds the public declarations of the name.
@@ -176,16 +181,18 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
                 ));
             }
             match first.get(import.name.as_str()) {
-                Some(&earlier) => diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::NAME_DUPLICATE,
-                        import.at,
-                        format!("`{}` is imported twice in this file", import.name),
-                        "UNIT-12",
-                    )
-                    .with_related(earlier, "first imported here"),
-                ),
+                Some(&earlier) => {
+                    diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::NAME_DUPLICATE,
+                            import.at,
+                            format!("`{}` is imported twice in this file", import.name),
+                            "UNIT-12",
+                        )
+                        .with_related(earlier, "first imported here"),
+                    );
+                }
                 None => {
                     first.insert(&import.name, import.at);
                 }
@@ -514,7 +521,7 @@ fn bind_implementations(program: &mut Program, index: usize, diagnostics: &mut D
 /// The imports of `program`: a node for each module and an edge for each
 /// module another imports, in the order first written. `petgraph` numbers
 /// nodes in the order they are added, so node `n` is module `n`.
-fn import_graph(program: &Program) -> DiGraph<(), ()> {
+pub(crate) fn import_graph(program: &Program) -> DiGraph<(), ()> {
     let mut graph: DiGraph<(), ()> = DiGraph::new();
     for _ in &program.modules {
         graph.add_node(());

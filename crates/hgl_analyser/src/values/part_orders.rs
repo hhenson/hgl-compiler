@@ -66,6 +66,9 @@ pub enum PartOrdering {
 pub(crate) struct PartOrders {
     /// What it declares for each type reached.
     pub(crate) declared: Vec<PartOrder>,
+    /// Structural equalities whose only calls are core's default equality
+    /// of these parents. Request them even before their orders are known.
+    pub(crate) indirect: Vec<(PartOrder, Vec<Type>)>,
     /// The report, at the comparison, of each type reached that candidates
     /// take with no one of them selected (GEN-5).
     pub(crate) faults: Vec<Diagnostic>,
@@ -100,9 +103,7 @@ pub(crate) fn part_orders(
     (scope, at): (Option<TestCandidateScope>, Location),
     structs: &[Type],
 ) -> PartOrders {
-    let single = |kind| matches!(kind, DeclarationKind::Implementation(Role::Value, _));
-    // Its one requirement is `compare_(T, T) -> CmpResult` (OPS-12).
-    let Some(below) = core_candidate(program, "lt_", single) else {
+    let Some(below) = ordered_by(program) else {
         return PartOrders::default();
     };
     let mut walk = Walk {
@@ -118,6 +119,42 @@ pub(crate) fn part_orders(
     };
     walk.held(parent);
     walk.found
+}
+
+/// Core's `lt_<T>`, whose one requirement is `compare_(T, T) -> CmpResult`
+/// (OPS-12).
+fn ordered_by(program: &Program) -> Option<(usize, usize)> {
+    core_candidate(program, "lt_", |kind| {
+        matches!(kind, DeclarationKind::Implementation(Role::Value, _))
+    })
+}
+
+/// OPS-14: whether a part of the type `ty` is compared by an order, its own or
+/// that of its parts, and not by its `==`. `None` where candidates take it, or
+/// a part of it, with no one of them selected (GEN-5). The pipeline gives it to
+/// the program, where the comparison of two constants asks it.
+pub(crate) fn has_order(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+) -> Option<bool> {
+    let _apart = program.read_apart();
+    let below = ordered_by(program)?;
+    let mut walk = Walk {
+        program,
+        parent: ty,
+        below,
+        scope,
+        at: program.modules[below.0].declarations[below.1].at,
+        structs: &[],
+        selected: Vec::new(),
+        seen: Vec::new(),
+        found: PartOrders::default(),
+    };
+    match walk.failed_order(ty, &mut Vec::new()) {
+        Some(failed) => failed.is_empty().then_some(true),
+        None => Some(false),
+    }
 }
 
 /// What an operator selects for two values of a type, with the most specific
@@ -301,9 +338,7 @@ impl Walk<'_> {
                 }
             } else {
                 self.unselected(ty);
-                if self.declares_equality(ty) {
-                    self.keep(ty, PartOrdering::Equal);
-                }
+                self.equality(ty);
             }
         }
     }
@@ -335,18 +370,27 @@ impl Walk<'_> {
         }
     }
 
-    /// True where `==` of two values of `ty` is, or reaches, one the program
-    /// declares (OPS-2).
-    fn declares_equality(&self, ty: &Type) -> bool {
+    /// OPS-2: keep a declared equality immediately. A comparison through
+    /// an abstract part depends on the candidates of its held fields.
+    fn equality(&mut self, ty: &Type) {
         scoped(self.program, self.below, self.scope, |typer| {
             typer.note_equality(ty.clone());
         });
         match part_equality(self.program, ty, self.scope) {
-            PartEquality::Declared(_) => true,
+            PartEquality::Declared(_) => self.keep(ty, PartOrdering::Equal),
             PartEquality::Structural => {
-                !part_calls(self.program, ty, self.scope, self.at).is_empty()
+                let parts = part_calls(self.program, ty, self.scope, self.at);
+                if parts.declared {
+                    self.keep(ty, PartOrdering::Equal);
+                } else if !parts.parents.is_empty() {
+                    let order = PartOrder {
+                        ty: ty.clone(),
+                        by: PartOrdering::Equal,
+                    };
+                    self.found.indirect.push((order, parts.parents));
+                }
             }
-            PartEquality::Plain | PartEquality::Unselected => false,
+            PartEquality::Plain | PartEquality::Unselected => {}
         }
     }
 }

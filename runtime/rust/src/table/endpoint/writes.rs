@@ -3,7 +3,7 @@
 //! value after an `invalidate` in the same evaluation fails (END-4, TIME-7).
 
 use super::{Dict, Key, Store};
-use crate::collections::DictDelta;
+use crate::collections::{DictDelta, Nullable};
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::table::dict;
@@ -21,6 +21,14 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.find(key).is_some_and(|at| table.valid(at)))
     }
 
+    /// The keys of its entries, in no promised order, without those whose entry has no
+    /// value (END-8).
+    pub fn valid_keys(&self) -> impl Iterator<Item = K> {
+        (0..self.slots().count())
+            .filter(move |at| self.value(*at).is_some())
+            .map(move |at| self.key(at))
+    }
+
     /// Its entries, in no promised order, without those that have no value (END-8).
     pub fn entries(&self) -> impl Iterator<Item = (K, V)>
     where
@@ -31,6 +39,22 @@ impl<K: Key, V: Stored> Dict<K, V> {
             walked();
             Some((self.key(at), value))
         })
+    }
+}
+
+impl<K: Key, V: Stored> Nullable for Dict<K, V> {
+    fn is_null(&self) -> bool {
+        each!(self, table => table.null)
+    }
+
+    fn empty(out: &mut Out<'_, Self>, at: Place) -> Result<(), Fault> {
+        out.admit(std::iter::empty(), at)?;
+        out.edit().table.remove_all();
+        Ok(())
+    }
+
+    fn mark(out: &mut Out<'_, Self>, null: bool) {
+        out.edit().table.null = null;
     }
 }
 
@@ -129,10 +153,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
 }
 
 impl<K: Key, V: Stored> In<'_, Dict<K, V>> {
-    /// Whether it has a value and each of its keys has one (END-7).
+    /// Whether it has a value and each of its keys has one (END-7, TIME-9). A held null
+    /// is all valid.
     pub fn all_valid(self) -> bool {
         self.value()
-            .is_some_and(|dict| each!(dict, table => table.valid == table.held))
+            .is_some_and(|dict| each!(dict, table => table.null || table.valid == table.held))
     }
 
     /// What it published in this cycle (END-3), or `None` where it did not tick.

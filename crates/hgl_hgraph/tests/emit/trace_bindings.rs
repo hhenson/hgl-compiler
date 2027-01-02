@@ -2,7 +2,7 @@
 //! statements the value writer transforms before emitting them.
 
 use super::{analysed, module};
-use hgl_hgraph::{CALLABLE_LIMITS, RETURNING_PASSES, runtime, transpile_for};
+use hgl_hgraph::{runtime, transpile_for};
 
 fn source(test: &str) -> String {
     format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n")
@@ -128,12 +128,7 @@ fn hoisted_trace_runs_only_in_its_case() {
 #[track_caller]
 fn refused_once(test: &str, initializer: &str) {
     let (sources, program, mut diagnostics) = analysed(&[("m.hgl", &source(test))]);
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let mut reports = hgl_diagnostics::Diagnostics::new();
     let output = transpile_for(&lowered, &runtime::provides, None, &mut reports);
@@ -159,37 +154,50 @@ const CONDITIONAL: &str = "if true { eval pass([1]) } else { eval pass([2]) }";
 /// UNIT-12, TST-14: neither the hoisted trace nor its alias adds a refusal.
 #[test]
 fn hoisted_traces_are_refused_once_at_the_origin() {
-    for initializer in ["eval maker([1])", CONDITIONAL] {
-        refused_once(
-            &format!(
-                "fn maker(x: i64) -> rolling_window<list<i64>?, 3> {{ when {{ return [x] }} }}
-test switched {{
+    refused_once(
+        "fn maker(x: i64) -> rolling_window<list<i64>?, 3> { when { return [x] } }
+test switched {
+    switch true {
+        default:
+            let seen = eval maker([1])
+            let saved = seen
+    }
+    assert saved == seen
+}",
+        "eval maker([1])",
+    );
+}
+
+/// CTRL-10, TST-4, TST-16: both arms record the same type. A switch
+/// hoists storage for the choice and its alias (UNIT-12).
+#[test]
+fn conditional_traces_can_be_bound_and_hoisted() {
+    let plain = written(&format!(
+        "test plain {{
+    let seen = {CONDITIONAL}
+    assert seen == [1]
+}}"
+    ));
+    let switched = written(&format!(
+        "test switched {{
     switch true {{
         default:
-            let seen = {initializer}
+            let seen = {CONDITIONAL}
             let saved = seen
     }}
     assert saved == seen
 }}"
-            ),
-            initializer,
-        );
+    ));
+    for cpp in [&plain, &switched] {
+        assert_eq!(cpp.matches("::testing::evaluate<").count(), 2, "{cpp}");
+        assert!(cpp.contains("::testing::expect_same("), "{cpp}");
     }
-}
-
-/// TST-14, TST-16: an inferred binding outside a switch leaves the
-/// refusal at the conditional and adds none at the local's name.
-#[test]
-fn conditional_trace_is_refused_once_at_the_origin() {
-    refused_once(
-        &format!(
-            "test plain {{
-    let seen = {CONDITIONAL}
-    assert seen == [1]
-}}"
-        ),
-        CONDITIONAL,
+    assert!(plain.contains("const auto seen_hgl = "), "{plain}");
+    assert!(
+        switched.contains("Recording<::hgraph::Int> seen_hgl{};"),
+        "{switched}"
     );
+    assert!(switched.contains("saved_hgl = seen_hgl;"), "{switched}");
 }
 
 /// CTRL-10, TST-16, ERR-12: a missing arm leaves a nullable recording.
@@ -296,6 +304,22 @@ fn empty_blocks_preserve_trace_bindings_and_comparisons() {
     assert!(cpp.contains("::testing::expect_same("));
 }
 
+/// TST-4, CTRL-10: a failing conditional trace assertion uses the
+/// harness's first-mismatch reporting path.
+#[test]
+fn conditional_trace_assertions_report_the_trace_difference() {
+    let cpp = written(
+        "test chosen {
+    let first = true
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    assert (if first { seen } else { other }) == [2]
+}",
+    );
+    assert!(cpp.contains("::testing::expect_same("), "{cpp}");
+    assert!(!cpp.contains("::testing::check("), "{cpp}");
+}
+
 /// CTRL-12, TST-4, TST-10, TST-11: both copies of the assertion have the
 /// same place, but each checks its own local inside the expected failure.
 #[test]
@@ -360,4 +384,36 @@ test widened {
     );
     assert!(cpp.contains("::testing::replay_items_as<"), "{cpp}");
     assert!(cpp.contains(">(seen_hgl, start_)"), "{cpp}");
+}
+
+/// TST-4, EXPR-13: the options are evaluated between the traces, in the order
+/// written, and one left out is zero. A comparison used as a value has them too.
+#[test]
+fn a_tolerance_is_evaluated_between_the_traces() {
+    let cpp = module(
+        "module m
+fn pass(x: f64) -> f64 => x
+test close {
+    let seen = eval pass([1.0])
+    assert seen =={rel: 0.5, abs: 0.25} [1.0]
+    let near = seen !={abs: 0.25} seen
+}
+",
+    );
+    let places = [
+        "const auto left_0",
+        "const ::hgraph::Float rel_0",
+        "const ::hgraph::Float abs_0",
+        "const auto right_0",
+        "::hglrt::testing::expect_same(left_0",
+        "::hglrt::testing::tolerance(abs_0",
+        ", rel_0",
+        "return !::hglrt::testing::same(left_0",
+        ", 0.0)); }()",
+    ]
+    .map(|part| {
+        cpp.find(part)
+            .unwrap_or_else(|| panic!("no `{part}`\n{cpp}"))
+    });
+    assert!(places.is_sorted(), "{cpp}");
 }

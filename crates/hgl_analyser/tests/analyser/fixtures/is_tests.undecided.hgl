@@ -409,7 +409,6 @@ instantiate defaulted_open<Round, i64, 2>
 # expect-error(type, "key.unstable")
 instantiate defaulted_open<Round, i64>
 
-# expect-error(type, "key.unstable")
 instantiate defaulted_open<Round, _>
 
 instantiate flag_key<f64>
@@ -422,8 +421,9 @@ instantiate flag_deep<Square>
 # expect-error(type, "key.unstable")
 instantiate flag_deep<Round>
 
-# expect-error(type, "key.unstable")
 instantiate flag_open<Round, _>
+# expect-error(type, "key.unstable")
+instantiate flag_open<Round, Round>
 
 instantiate flag_open<f64, _>
 

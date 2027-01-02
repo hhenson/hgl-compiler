@@ -18,17 +18,20 @@
 //! ordinary value type shown. `read::lengths` then tells whether some
 //! lengths meet it, as it does for the lists of arguments the reader checks.
 //!
-//! `fields` reads what a struct shows of its arguments, and `places` holds
-//! where in a list they stand. This asks the program for the fields of a
+//! `fields` reads what a struct shows of its arguments, `places` holds where
+//! in a list they stand, and `offsets` what a key that is not known has to be
+//! to select them. This asks the program for the fields of a
 //! struct, so it stands after the structs have been read against one
 //! another.
 
 mod fields;
+mod offsets;
 mod places;
 
 use hgl_diagnostics::Location;
 
-use self::fields::Fields;
+use self::fields::{Fields, Reach};
+use self::offsets::{Bound, Even, Row, Selected, Side, Tie, some_offsets_fit};
 use self::places::{ALL, Area, END, Run};
 use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
@@ -61,11 +64,18 @@ pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Ty
         })
 }
 
-/// A positional i64 key is either a tried index or outside the tried range.
+/// What a walk takes a positional i64 key to be. An index counts from the
+/// front of its pack or, below zero, from the back (GEN-17a), and the untried
+/// ones are told apart by that end: what is beyond an offset from one end
+/// leaves out the types up to it there, and none at the other.
 #[derive(Clone, Copy)]
 enum KeyTrial {
+    /// This index.
     Index(i64),
-    Outside(i64),
+    /// Any index from the front with at least so many types before its own.
+    Front(u64),
+    /// Any index from the back with at least so many types behind its own.
+    Back(u64),
 }
 
 /// Total walks across the branches of one declaration proof (GEN-13).
@@ -123,24 +133,43 @@ fn try_keys(
     }
 
     let mut rejected = false;
-    for offset in 0..KEY_TRIAL_LIMIT as i64 {
-        // GEN-17a: the same offset can count from the front or the back.
-        // Rule out the untried offsets by their required pack lengths.
-        trials.push((key, KeyTrial::Outside(offset)));
-        let outside = try_keys(program, asked, beside, strict, trials, budget);
-        trials.pop();
-        // Establish a fitting key before reporting a channel fault.
-        if outside == Evidence::Impossible || (outside == Evidence::Rejected && rejected) {
-            break;
-        }
-        for index in [offset, -1 - offset] {
+    for from_front in [true, false] {
+        // GEN-17a: the untried indices of this end are ruled out together, by
+        // the pack lengths they need, the types they leave out and the one
+        // place that each use of the key then selects (`offsets`). That is
+        // asked at doubling offsets, and past an index that no length has, so
+        // that most of the budget goes to the indices.
+        let mut next = 0;
+        let mut ruled_out = false;
+        for offset in 0..KEY_TRIAL_LIMIT as u64 {
+            let (beyond, index) = if from_front {
+                (KeyTrial::Front(offset), offset as i64)
+            } else {
+                (KeyTrial::Back(offset), -1 - offset as i64)
+            };
+            if offset == next {
+                next = (2 * offset).max(1);
+                trials.push((key, beyond));
+                let evidence = try_keys(program, asked, beside, strict, trials, budget);
+                trials.pop();
+                ruled_out |= evidence == Evidence::Rejected;
+                // Establish a fitting key before reporting a channel fault.
+                if evidence == Evidence::Impossible || (ruled_out && rejected) {
+                    break;
+                }
+            }
             trials.push((key, KeyTrial::Index(index)));
             let evidence = try_keys(program, asked, beside, strict, trials, budget);
             trials.pop();
             match evidence {
                 Evidence::Possible => return Evidence::Possible,
-                Evidence::Rejected => rejected = true,
-                Evidence::Impossible => {}
+                Evidence::Rejected => {
+                    rejected = true;
+                    if ruled_out {
+                        break;
+                    }
+                }
+                Evidence::Impossible => next = offset + 1,
             }
         }
     }
@@ -170,6 +199,8 @@ pub(crate) enum Ask<'a> {
 enum Goal {
     /// So many arguments in a stretch of a list.
     Fits(Stretch),
+    /// A bound on the offset of an untried key, by the lengths (GEN-17a).
+    Tied(Bound),
     /// Each of these. With none it is met whatever the lengths.
     All(Vec<Goal>),
     /// One of these. With none it is not met whatever the lengths.
@@ -409,6 +440,48 @@ impl Walk<'_> {
         }
     }
 
+    /// The condition that `tie` holds in a list of `whole`, with `beside`
+    /// added to its bound. Numbers too great to hold ask nothing (GEN-13).
+    fn tied(&self, tie: &Tie, whole: &Sum, beside: &Sum) -> Goal {
+        let bound = || {
+            let count = |whole: u64, beside: u64| {
+                let times = tie.bound.times.checked_mul(i128::from(whole))?;
+                times.checked_add(i128::from(beside))
+            };
+            let of = |sum: &Sum, pack: usize| sum.times.get(pack).copied().unwrap_or(0);
+            let times: Option<Vec<i128>> = (0..self.packs.len())
+                .map(|pack| count(of(whole, pack), of(beside, pack)))
+                .collect();
+            Some(Bound {
+                key: tie.key,
+                least: tie.least,
+                fixed: count(whole.single, beside.single)?.checked_add(tie.bound.fixed)?,
+                times: times?,
+            })
+        };
+        bound().map_or(Goal::MET, Goal::Tied)
+    }
+
+    /// The condition that the key of `at` selects `place`, in a list of
+    /// `whole`: its offset is at least what is beside the place at that end,
+    /// and less than that with the place.
+    fn selects(&self, at: &Selected, place: &Place<'_>, whole: &Sum) -> Goal {
+        let beside = match at.side {
+            Side::Front => &place.front,
+            Side::Back => &place.back,
+        };
+        let tie = |least, bound| Tie {
+            key: at.key,
+            least,
+            bound,
+        };
+        let first = self.tied(&tie(true, at.less), whole, beside);
+        let last = at.less.and(-1).map_or(Goal::MET, |less| {
+            self.tied(&tie(false, less), whole, &beside.with(place.pack))
+        });
+        Goal::all(vec![first, last])
+    }
+
     /// The condition under which `ty` is what is asked.
     fn goal(&mut self, ty: &Type, ask: Ask<'_>) -> Goal {
         if let Ask::Without(test) = ask
@@ -487,7 +560,7 @@ impl Walk<'_> {
                     }
                     ConstantValue::Parameter { at, .. } if positional() => {
                         match self.fields.key_trial(at) {
-                            Some(KeyTrial::Index(index)) => {
+                            Some((_, KeyTrial::Index(index))) => {
                                 let offset = if index < 0 {
                                     index.unsigned_abs() - 1
                                 } else {
@@ -495,7 +568,21 @@ impl Walk<'_> {
                                 };
                                 self.past(&length, offset)
                             }
-                            Some(KeyTrial::Outside(offset)) => self.past(&length, offset as u64),
+                            Some((key, KeyTrial::Front(offset) | KeyTrial::Back(offset))) => {
+                                // The offset is less than the length.
+                                let tie = Tie {
+                                    key,
+                                    least: false,
+                                    bound: Even {
+                                        fixed: -1,
+                                        times: 1,
+                                    },
+                                };
+                                Goal::all(vec![
+                                    self.past(&length, offset),
+                                    self.tied(&tie, &length, &Sum::default()),
+                                ])
+                            }
                             None => self.past(&length, 0),
                         }
                     }
@@ -510,7 +597,8 @@ impl Walk<'_> {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => Goal::MET,
+            | Type::Unknown
+            | Type::Hole => Goal::MET,
         }
     }
 
@@ -565,48 +653,87 @@ impl Walk<'_> {
         let shown = self.fields.shown(id, shape.given(&constants, arguments));
         if self.strict {
             goals.extend(shown.lost.iter().map(|run| self.avoids(&whole, run)));
+            for bound in &shown.bounds {
+                let tie = self.tied(&bound.tie, &whole, &Sum::default());
+                goals.extend(
+                    bound
+                        .counts
+                        .iter()
+                        .map(|run| Goal::any(vec![self.avoids(&whole, run), tie.clone()])),
+                );
+            }
         }
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
-            let mut selected = Vec::new();
-            let selects = shown.selected.iter().next().is_some();
+            // The arguments that can be ordinary, for a key to select one.
+            let mut members = Vec::new();
+            let selects = !shown.selections.is_empty();
+            // Each argument that is not ordinary for every length.
+            let mut read_places = Vec::new();
             for place in &places {
                 let Argument::Type(ty) = place.argument else {
                     continue;
                 };
                 let goal = self.element(ty, ask);
-                if selects
-                    && !goal.is_unmet()
-                    && let Some((slot, _)) = shape.pack
-                {
-                    // An ordinary argument is a possible member if its
-                    // segment reaches past the fixed parameters on both sides.
-                    let behind = read.generics.len() - slot - 1;
-                    let mut candidate = vec![
-                        goal.clone(),
-                        self.past(&place.front.with(place.pack), slot as u64),
-                        self.past(&place.back.with(place.pack), behind as u64),
-                    ];
-                    if let Some(pack) = place.pack {
-                        candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
-                    }
-                    selected.push(Goal::all(candidate));
+                if selects && !goal.is_unmet() {
+                    let some = match place.pack {
+                        Some(pack) => self.past(&Sum::default().with(Some(pack)), 0),
+                        None => Goal::MET,
+                    };
+                    members.push((Goal::all(vec![goal.clone(), some]), place));
                 }
                 if !goal.is_met() {
                     let areas = shown.places.iter();
                     let hidden = areas.map(|area| self.hidden(place, &whole, area));
-                    goals.push(Goal::any(vec![goal, Goal::all(hidden.collect())]));
+                    goals.push(Goal::any(vec![goal.clone(), Goal::all(hidden.collect())]));
+                    read_places.push((place, goal));
                 }
             }
             if selects {
-                // The key selects one member, so an ordinary witness suffices
-                // here. The concrete instance still checks its actual key.
-                let ordinary_member = Goal::any(selected);
-                goals.extend(
-                    shown.selected.iter().map(|run| {
+                // A key selects one member, so an ordinary witness suffices for
+                // it here, and each use of a key needs its own. The concrete
+                // instance still checks its actual key. A member that a field
+                // builds from several arguments is one where each of them is.
+                // An argument is a possible member if its segment reaches
+                // past what the key leaves out at both ends, the fixed
+                // parameters among that. Where the place that the key selects
+                // is known, the key has to be the one that is in the segment.
+                let member_in = |reach: Reach| {
+                    let ways = members.iter().map(|(goal, place)| {
+                        let selected = reach.at.as_ref();
+                        Goal::all(vec![
+                            goal.clone(),
+                            self.past(&place.front.with(place.pack), reach.front),
+                            self.past(&place.back.with(place.pack), reach.back),
+                            selected.map_or(Goal::MET, |at| self.selects(at, place, &whole)),
+                        ])
+                    });
+                    Goal::any(ways.collect())
+                };
+                for selection in &shown.selections {
+                    let choices = selection.choices.iter().map(|choice| {
+                        let counts = choice.counts.iter();
+                        let mut asks = vec![Goal::any(
+                            counts.map(|run| self.fits(&whole, run)).collect(),
+                        )];
+                        for (place, goal) in &read_places {
+                            for area in choice.places.iter() {
+                                asks.push(Goal::any(vec![
+                                    goal.clone(),
+                                    self.hidden(place, &whole, area),
+                                ]));
+                            }
+                        }
+                        let ties = choice.ties.iter();
+                        asks.extend(ties.map(|tie| self.tied(tie, &whole, &Sum::default())));
+                        asks.extend(choice.member.map(&member_in));
+                        Goal::all(asks)
+                    });
+                    let ordinary_member = Goal::any(choices.collect());
+                    goals.extend(selection.counts.iter().map(|run| {
                         Goal::any(vec![self.avoids(&whole, run), ordinary_member.clone()])
-                    }),
-                );
+                    }));
+                }
             }
         }
         Goal::all(goals)
@@ -684,37 +811,97 @@ impl Walk<'_> {
         {
             return Ok(false);
         }
-        search(&lengths, goals.to_vec(), Vec::new(), &mut Tries::default())
+        let unknowns = Unknowns {
+            lengths,
+            offsets: self.fields.offsets(),
+        };
+        let taken = Taken::default();
+        search(&unknowns, goals.to_vec(), taken, &mut Tries::default())
     }
 }
 
-/// Whether some of `lengths` meet the `open` goals and fit the `stretches`.
+/// What a search looks for.
+struct Unknowns {
+    /// The lengths that each pack may have.
+    lengths: Vec<Range>,
+    /// The least offset of each key tried.
+    offsets: Vec<u64>,
+}
+
+/// What a search has to meet by the choices it took.
+#[derive(Clone, Default)]
+struct Taken<'a> {
+    stretches: Vec<Stretch>,
+    ties: Vec<&'a Bound>,
+}
+
+impl Taken<'_> {
+    /// False where no lengths and offsets meet the ties and fit the stretches
+    /// together. Without a tie the lengths alone say.
+    fn some_keys_fit(&self, unknowns: &Unknowns) -> bool {
+        if self.ties.is_empty() {
+            return true;
+        }
+        let (packs, keys) = (unknowns.lengths.len(), unknowns.offsets.len());
+        let count = packs + keys;
+        let one = |at: usize| {
+            let mut counts = vec![0; count];
+            counts[at] = 1;
+            counts
+        };
+        // Each row is made when it is read, which ends at a limit (GEN-13).
+        let lengths = unknowns.lengths.iter().enumerate();
+        let lengths = lengths.flat_map(|(at, &(least, most))| {
+            let most = most.map(i128::from);
+            Row::between(&one(at), count, i128::from(least), most)
+        });
+        let offsets = unknowns.offsets.iter().enumerate();
+        let offsets = offsets.flat_map(|(key, &least)| {
+            Row::between(&one(packs + key), count, i128::from(least), None)
+        });
+        let stretches = self.stretches.iter().flat_map(|stretch| {
+            let left = |takes: u64| i128::from(takes) - i128::from(stretch.single);
+            let (least, most) = (left(stretch.takes.0), stretch.takes.1.map(left));
+            Row::between(&stretch.times, count, least, most)
+        });
+        // One too great to hold is left out, which asks less.
+        let ties = self.ties.iter();
+        let ties = ties.filter_map(|tie| Row::bound(tie, packs, keys));
+        some_offsets_fit(lengths.chain(offsets).chain(stretches).chain(ties))
+    }
+}
+
+/// Whether some of the `unknowns` meet the `open` goals and what is `taken`.
+/// With ties, true says only that nothing was found to rule them out.
 ///
 /// What holds of every choice is taken first, so a choice is tried only with
 /// lengths that all of it leaves. The choice with the fewest ways is next.
-fn search(
-    lengths: &[Range],
-    mut open: Vec<&Goal>,
-    mut stretches: Vec<Stretch>,
+fn search<'a>(
+    unknowns: &Unknowns,
+    mut open: Vec<&'a Goal>,
+    mut taken: Taken<'a>,
     tries: &mut Tries,
 ) -> Result<bool, Undecided> {
+    let lengths = &unknowns.lengths;
     let mut choices: Vec<&Goal> = Vec::new();
     while let Some(goal) = open.pop() {
         match goal {
             Goal::Fits(stretch) => {
                 let mut stretch = stretch.clone();
                 stretch.times.resize(lengths.len(), 0);
-                if !stretches.contains(&stretch) {
-                    stretches.push(stretch);
+                if !taken.stretches.contains(&stretch) {
+                    taken.stretches.push(stretch);
                 }
             }
+            Goal::Tied(bound) if taken.ties.contains(&bound) => {}
+            Goal::Tied(bound) => taken.ties.push(bound),
             Goal::All(goals) => open.extend(goals),
             Goal::Any(ways) if ways.is_empty() => return Ok(false),
             Goal::Any(_) if choices.contains(&goal) => {}
             Goal::Any(_) => choices.push(goal),
         }
     }
-    if !some_lengths_fit(lengths, &stretches, tries)? {
+    if !some_lengths_fit(lengths, &taken.stretches, tries)? || !taken.some_keys_fit(unknowns) {
         return Ok(false);
     }
     let ways = |goal: &Goal| match goal {
@@ -728,11 +915,11 @@ fn search(
     for way in ways {
         let mut open = choices.clone();
         open.push(way);
-        let stretches = stretches.clone();
+        let taken = taken.clone();
         // One call for each choice; `stacker` gives the thread more stack
         // where it runs low.
         let met = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-            search(lengths, open, stretches, tries)
+            search(unknowns, open, taken, tries)
         });
         if met? {
             return Ok(true);

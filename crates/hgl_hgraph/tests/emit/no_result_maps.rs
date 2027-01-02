@@ -166,6 +166,57 @@ fn a_set_of_sets_is_split_by_its_sets() {
     }
 }
 
+/// MAP-2, MAP-6, MAP-9, MAP-10: both map forms join only split lists.
+/// The position and the whole argument have no part in the length.
+#[test]
+fn several_growing_lists_join_positions_separately_from_values() {
+    let text = unit(
+        r#"fn pair(key: i64, x: i64, by: i64, y: i64) -> i64 => key + x * by + y
+fn pairs(xs: list<i64>, ys: list<i64>, by: i64) -> list<i64> => map(pair, xs, by, ys)
+fn log_pair(x: i64, y: i64) { when { debug_print("{} {}", x, y) } }
+fn log_pairs(xs: list<i64>, ys: list<i64>) { map{join: .left}(log_pair, y: ys, x: xs) }
+test joined {
+    eval pairs([], [], [])
+    eval log_pairs([], [])
+}
+"#,
+    );
+    assert_eq!(text.matches("::hglrt::position_entries<").count(), 4);
+    assert_eq!(text.matches("::hglrt::joined_map_keys(").count(), 2);
+    assert_eq!(text.matches("::hglrt::position_list(").count(), 1);
+    assert!(text.contains("split_{0, 2}"), "{text}");
+    assert!(text.contains("::hglrt::MapKeyJoin::Left"), "{text}");
+}
+
+/// SVC-39, TIME-2, MAP-6: register the integer-keyed host before the
+/// list writer. A service sink has no list to publish.
+#[test]
+fn joined_service_clients_name_the_map_itself() {
+    let text = unit(
+        r#"fn read_pair(x: i64, y: i64) -> i64 => x + y + seen()
+fn read_pairs(xs: list<i64>, ys: list<i64>) -> list<i64> => map(read_pair, xs, ys)
+fn send_pair(x: i64, y: i64) { audit(x + y) }
+fn send_pairs(xs: list<i64>, ys: list<i64>) { map(send_pair, xs, ys) }
+test clients {
+    bind journal
+    eval read_pairs([], [])
+    eval send_pairs([], [])
+}
+"#,
+    );
+    let (before, after) = text.split_once("::hglrt::position_list(").expect(&text);
+    assert!(
+        before.contains("::hglrt::services::holding(wiring_, keyed_map_00_children_"),
+        "{text}"
+    );
+    assert!(
+        after.starts_with("wiring_, keyed_map_00_children_.erased(), "),
+        "{text}"
+    );
+    assert!(!after.contains("::hglrt::position_list("), "{text}");
+    assert!(text.contains("holding_sink<::hgraph::TSD<::hgraph::Int, ::hgraph::TS<::hgraph::Bool>>>(wiring_, keyed_map_00_children_"), "{text}");
+}
+
 /// MAP-7, MAP-8, FN-17. An anonymous stop guard captures the direct
 /// split. Passing the other split through a producer ends its binding.
 #[test]
@@ -202,4 +253,24 @@ test stop_reads { eval together([], []) }
         2,
         "{text}"
     );
+}
+
+/// MAP-7, MAP-9, TIME-5. A stop read needs the list and position even
+/// when the callback does not request its key.
+#[test]
+fn stop_reads_the_original_list_by_position() {
+    let text = unit(
+        r#"fn closing(x: i64) {
+    when { }
+    stop { if valid(x) { debug_print("{}", x) } }
+}
+fn positions(xs: list<i64>) { map(closing, xs) }
+test list_stop { eval positions([[1]]) }
+"#,
+    );
+    assert!(
+        text.contains("map_entry(input_0_.erased(), stop_book_0_.erased(), stop_key_.erased()"),
+        "{text}"
+    );
+    assert!(!text.contains("::hglrt::map_split_references("), "{text}");
 }

@@ -272,8 +272,12 @@ const fn gives_on_plain(f: const fn(i64, i64) -> i64, a: i64) -> str => by_law(f
 const fn gives_on_no_law<T>(f: const fn(T, T) -> T, a: T) -> str => by_no_law(f, a)
 const fn gives_on_tie<A, B>(f: const fn(i64, i64) -> i64, a: A, b: B) -> i64 => law_tie(f, a, b)
 
+# GEN-18: a complete request leaves the law for the call to prove.
+instantiate twice<i64>
+
 /** GEN-7b, GEN-18b: the function an instance is given brings no law to it. */
 test an_instance_selects_by_the_laws_its_body_states {
+    assert twice<i64>(add_, 2) == 4
     assert by_law(add_, 1) == "law" && by_no_law(minus, 1) == "no law"
     assert gives_on(add_, 1) == "any" && gives_on_twice(add_, 1) == "any"
     assert gives_on_stated(add_, 1) == "law"

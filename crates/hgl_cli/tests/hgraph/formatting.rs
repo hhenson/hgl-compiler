@@ -30,12 +30,16 @@ impl const fn required_format{const pattern: str}(value: f64) -> str => format(p
 impl const fn required_format{const pattern: str}(value: i64) -> str => pattern
 const fn required_variant<T>(const pattern: str, value: T) -> str
     requires required_format(T) -> str => required_format{pattern: pattern}(value)
-const fn indexed_variant<...As>(const pattern: str, values: ...As) -> str =>
+# GEN-16, GEN-17b: pack_member names its key, even for a fixed position.
+const FIRST: i64 = 0
+const fn indexed_variant<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires required_format(As[FIRST]) -> str =>
     required_format{pattern: pattern}(values[0])
 operator packed_format<T>{const pattern: str = "<{}>"}(value: T) -> str
 impl const fn packed_format{const pattern: str}(value: f64) -> str => format(pattern, value)
 impl const fn packed_format{const pattern: str}(value: i64) -> str => format(pattern, value)
-const fn indexed_format<...As>(const pattern: str, values: ...As) -> str =>
+const fn indexed_format<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires packed_format(As[FIRST]) -> str =>
     packed_format{pattern: pattern}(values[0])
 const fn repeat_variant<T>(const pattern: str, value: T, turns: i64) -> str
     requires T in {f64, i64} {
@@ -315,7 +319,9 @@ test t {
     );
 }
 
-const KEYED_DICTIONARY_SOURCE: &str = include_str!("fixtures/full/formatting/keyed_format.hgl");
+const KEYED_DICTIONARY_SOURCE: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/formatting/keyed_format.hgl"
+);
 
 /// FMT-1, FN-1, EXPR-7 and EXPR-9: a constant dictionary supplies a format
 /// pattern through a module constant, a const parameter and a dictionary-valued
@@ -699,7 +705,7 @@ fn value_debug_print_runs_on_the_sdk() {
         return;
     }
     let root = scratch("value-debug-print");
-    let source = include_str!("../../../../spec/hgl_core/tests/core_conformance/diagnostics.hgl");
+    let source = hgl_test_paths::fixture!("spec/hgl_core/tests/core_conformance/diagnostics.hgl");
     let file = write(&root, "diagnostics.hgl", source);
     let kept = root.join("build");
     let report = hgl_in(
@@ -756,8 +762,8 @@ fn value_debug_print_runs_on_the_sdk() {
     // line holds the wall-clock year, which is run by name below. The bytes
     // are the case's own, whole: a cycle that writes nothing adds none, and a
     // line that is missing, wrong or written twice fails (#1569).
-    let record: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../spec/hgl_core/tests/core_conformance/run_output.json"
+    let record: serde_json::Value = serde_json::from_str(hgl_test_paths::fixture!(
+        "spec/hgl_core/tests/core_conformance/run_output.json"
     ))
     .unwrap();
     let recorded: Vec<(&String, &serde_json::Value)> = record

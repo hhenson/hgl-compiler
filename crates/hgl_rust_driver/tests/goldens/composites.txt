@@ -69,3 +69,99 @@ cell 0 12.0
 cell 1 16.0
 ended
 passed
+test demo.fixed_parts::published_null
+eval 93
+cell 0 null
+cell 2 2
+cell 3 null
+ended
+eval 94
+cell 0 null
+ended
+passed
+test demo.fixed_parts::recorded_parts
+eval 101
+cell 0 delta<list<i64, 2>>(updated: {0: 1, 1: 2}), holding [1, 2]
+cell 1 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]
+ended
+eval 102
+cell 0 delta<list<i64, 2>>(updated: {0: 1, 1: 2}), holding [1, 2]
+cell 1 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]
+ended
+eval 103
+cell 0 delta<tuple<f64, bool>>(updated: (1.0, false)), holding (1.0, false)
+cell 1 delta<tuple<f64, bool>>(updated: (2.0, true)), holding (2.0, true)
+ended
+eval 104
+cell 0 delta<demo.fixed_parts::Quote>(bid: 1.0)
+cell 1 delta<demo.fixed_parts::Quote>(ask: 3.0), holding demo.fixed_parts::Quote(bid: 1.0, ask: 3.0)
+cell 2 delta<demo.fixed_parts::Quote>(bid: 2.0), holding demo.fixed_parts::Quote(bid: 2.0, ask: 3.0)
+ended
+passed
+test demo.fixed_parts::part_missing
+eval 130
+cell 0 1.0
+cell 1 5.0
+ended
+eval 131
+cell 1 6.0
+ended
+eval 132
+cell 1 6.0
+cell 3 8.0
+ended
+passed
+test demo.fixed_parts::aliased_positions
+eval 160
+cell 1 true
+cell 2 false
+ended
+eval 161
+cell 1 true
+cell 2 false
+ended
+passed
+test demo.fixed_parts::a_tuple_position
+eval 177
+cell 1 true
+cell 2 false
+cell 4 true
+ended
+passed
+test demo.fixed_parts::generic_structs
+eval 192
+cell 0 delta<demo.fixed_parts::Packet<i64>>(value: 1), holding demo.fixed_parts::Packet<i64>(value: 1)
+cell 1 delta<demo.fixed_parts::Packet<i64>>(value: 2), holding demo.fixed_parts::Packet<i64>(value: 2)
+ended
+eval 193
+cell 0 delta<demo.fixed_parts::Packet<str?>>(value: delta<str?>()), holding demo.fixed_parts::Packet<str?>(value: null)
+cell 1 delta<demo.fixed_parts::Packet<str?>>(value: delta<str?>(value: "a")), holding demo.fixed_parts::Packet<str?>(value: "a")
+ended
+passed
+test demo.fixed_parts::fields_of_each_kind
+eval 207
+cell 0 delta<demo.fixed_parts::Ticket>(side: Side.sell, note: delta<str?>(), levels: delta<list<i64, 2>>(updated: {0: 1, 1: 2}), best: delta<tuple<i64, bool>>(updated: (1, true))), holding demo.fixed_parts::Ticket(side: Side.sell, note: null, levels: [1, 2], best: (1, true))
+ended
+eval 208
+cell 0 delta<demo.fixed_parts::Ticket>(levels: delta<list<i64, 2>>(updated: {1: 5}))
+ended
+eval 209
+cell 0 2
+cell 1 3
+ended
+eval 210
+cell 0 1
+cell 1 2
+ended
+eval 211
+cell 0 true
+ended
+passed
+test demo.fixed_parts::an_atomic_with_a_list
+eval 217
+cell 0 demo.fixed_parts::Ticket(side: Side.buy, note: null, levels: [1, 2], best: (3, false))
+ended
+eval 218
+cell 0 2
+ended
+passed

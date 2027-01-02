@@ -4,11 +4,11 @@ use hgl_analyser::LayoutChecks;
 use std::ptr;
 
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
-use hgl_analyser::{Detail, Program, Scalar, Type};
+use hgl_analyser::{Constant, ConstantValue, Detail, Program, Scalar, Type};
 
-use crate::instances::{CallableLimits, Suffixes};
+use crate::instances::{CallableLimit, CallableLimits, Suffixes};
 
-use super::{PASSES, body, declaration, program, returned};
+use super::{LIMITS, PASSES, body, declaration, program, returned};
 
 const TEST_CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 1,
@@ -467,8 +467,8 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
 
 /// GEN-8, GEN-6, TYPE-8, TYPE-10 and TYPE-14: `instantiate` materialization
 /// never binds a candidate generic to `any`, applies parameter vs result
-/// admission in their respective directions (fixed-size list for unsized
-/// parameter, nullable parameter widening, and covariant result checks), and
+/// admission in their respective directions (the extent of a
+/// list, nullable inputs, and covariant result checks), and
 /// leaves an omitted zero-minimum trailing pack open.
 #[test]
 fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
@@ -476,18 +476,19 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
         "m.hgl",
         concat!(
             "module m\n",
-            // Public `any` contract must not bind candidate `T` to `any`.
-            "operator choose_member<R>(value: any) -> R\n",
+            // The type that the request gives the public `T` is the candidate's
+            // own `T` too (GEN-6b.3).
+            "operator choose_member<R, T>(value: T) -> R\n",
             "impl const fn choose_member<T>(value: T) -> T => value\n",
             "operator inspect_any<R>(value: any) -> i64\n",
-            "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+            "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
             "const fn direct_any<T>(value: T) -> i64 => 7\n",
-            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10).
+            // The extent of a requested fixed-size list binds the candidate's (TYPE-10).
             "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
-            "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
-            // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
-            "operator widen_param<T>(fallback: T, value: T) -> T?\n",
-            "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
+            "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
+            // GEN-6b, GEN-6d: matching nullable inputs and a plain result for T?.
+            "operator nullable_param<T>(fallback: T, value: T?) -> T?\n",
+            "impl const fn nullable_param<U>(fallback: U, value: U?) -> U => fallback\n",
             "operator pick_result<T, R>(value: T) -> R\n",
             "impl const fn pick_result<U>(value: U) -> U? => null\n",
             "operator list_result<T, R>(value: T) -> R\n",
@@ -499,21 +500,21 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             // and an `any` candidate result.
             "abstract struct Base { x: i64 }\n",
             "struct Child : Base { y: i64 }\n",
-            "operator pick_base<T>(value: T, other: T) -> i64\n",
+            "operator pick_base<T, V>(value: T, other: V) -> i64\n",
             "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
             "operator pick_any_result<R>(value: R) -> any
 ",
             "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
-            "instantiate choose_member<i64>\n",
+            "instantiate choose_member<i64, i64>\n",
             "instantiate inspect_any<i64>\n",
             "instantiate direct_any<any>\n",
             "instantiate energy<i64, 2>\n",
-            "instantiate widen_param<i64>\n",
+            "instantiate nullable_param<i64>\n",
             "instantiate pick_result<str, str?>\n",
             "instantiate list_result<str, list<str>>\n",
             "instantiate omitted_pack<i64>\n",
             "instantiate written_pack<i64, str, bool>\n",
-            "instantiate pick_base<Child>\n",
+            "instantiate pick_base<Child, Child>\n",
             "instantiate pick_any_result<i64>\n",
         ),
     )]);
@@ -533,18 +534,18 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             .collect()
     };
 
-    // `choose_member<i64>` binds `T = i64` from the result (never `any`);
+    // `choose_member<i64, i64>` binds `T = i64`;
     // `inspect_any<i64>` leaves `T` unbound; `direct_any<any>` is not concrete.
     assert_eq!(suffixes("choose_member", true), ["i64"]);
     assert!(suffixes("inspect_any", true).is_empty());
     assert!(suffixes("direct_any", false).is_empty());
 
-    // A top-level fixed-list parameter matches an unsized candidate.
-    assert_eq!(suffixes("energy", true), ["i64"]);
+    // The requested extent is the instance's.
+    assert_eq!(suffixes("energy", true).len(), 1);
 
-    // Nullable parameter widening succeeds, and the requested nullable
+    // The nullable input binds U, and the requested nullable
     // and unsized list results admit their matching candidates.
-    assert_eq!(suffixes("widen_param", true), ["i64"]);
+    assert_eq!(suffixes("nullable_param", true), ["i64"]);
     assert_eq!(suffixes("pick_result", true), ["str"]);
     assert_eq!(suffixes("list_result", true), ["str"]);
 
@@ -697,6 +698,227 @@ const fn again() -> i64 => outer(identity, 5)
         returned(&made.instances()[outer].body).at,
         hgl_analyser::CallableLimit::Total,
     )));
+}
+
+/// FN-17, CEVAL-1: the target of a generic eval spends the budget of the pass
+/// as any other call does: what the same call costs in a graph is what it
+/// costs here. Where it is declined, wiring the eval copies no function for
+/// it, and its trace is still replayed as what the input is.
+#[test]
+fn a_generic_evals_target_spends_the_budget_of_the_pass() {
+    const DECLARED: &str = r#"module m
+fn applied<T>(f: const fn(T) -> T, x: atomic<T>) -> atomic<T> { when { return f(x) } }
+const fn same(xs: list<i64>) -> list<i64> => xs
+const fn other(xs: list<i64>) -> list<i64> => xs
+"#;
+    const ORDINARY: &str =
+        "fn ordinary(x: atomic<list<i64>>) -> atomic<list<i64>> => applied(same, x)\n";
+    const EVALS: &str = r#"test budget {
+    assert eval applied(same, [[1, 2]]) == [[1, 2]]
+    assert eval applied(other, [[3, 4]]) == [[3, 4]]
+    assert eval applied(same, [[5, 6]]) == [[5, 6]]
+}
+"#;
+    let with = |rest: &str| program(&[("m.hgl", &format!("{DECLARED}{rest}"))]);
+    let fixture = || with(EVALS);
+    let limits = |total: usize| CallableLimits {
+        size: 1000,
+        total,
+        depth: 64,
+        growth: 4,
+    };
+    // The evals of the test, each with its type and its target's call.
+    let evals = |program: &Program| {
+        let unit = program.module("m").expect("fixture module");
+        let body = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found.push((value.ty.clone(), (**call).clone()));
+            }
+        });
+        assert_eq!(found.len(), 3);
+        found
+    };
+    // How many instances of `applied` with its function the table has.
+    let copies = |program: &Program| {
+        let module = program.module_index("m").expect("fixture module");
+        let applied = declaration(&program.modules[module], "applied");
+        let table = program.instances();
+        let made = table.instances().iter();
+        made.filter(|made| {
+            let key = made.key();
+            key.declaration == (module, applied) && !key.functions.is_empty()
+        })
+        .count()
+    };
+    // The instance that each eval's target has in a pass with `total` nodes to
+    // spend, and where the pass declined one.
+    let pass = |program: &Program, total: usize| {
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let made = hgl_analyser::monomorphise(program, limits(total), &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let (core, replay) =
+            crate::instances::core_function(program, "replay").expect("core has a replay");
+        let (_, record) =
+            crate::instances::core_function(program, "record").expect("core has a record");
+        let whole = Type::Atomic(Box::new(Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: None,
+        }));
+        let targets: Vec<_> = evals(program)
+            .iter()
+            .map(|(ty, call)| {
+                let wiring = crate::instances::run_wiring(program, call, ty).expect("a wiring");
+                let [(_, input)] = wiring.inputs.as_slice() else {
+                    panic!("one trace is replayed")
+                };
+                assert_eq!(*input, whole);
+                assert_eq!(wiring.result.as_ref(), Some(&whole));
+                for function in [replay, record] {
+                    let generics = [hgl_analyser::Argument::Type(whole.clone())];
+                    assert!(made.find(program, (core, function), &generics).is_some());
+                }
+                let ExprKind::Call {
+                    callee, arguments, ..
+                } = &call.kind
+                else {
+                    panic!("an eval takes a call")
+                };
+                made.find_call(program, callee, arguments)
+            })
+            .collect();
+        (targets, made.declined())
+    };
+    let total = CallableLimit::Total;
+    let places = |program: &Program| -> Vec<_> {
+        let calls = evals(program).into_iter();
+        calls.map(|(_, call)| (call.at, total)).collect()
+    };
+
+    // What the call costs, from a program with no eval: the least total that
+    // admits it where a graph makes it.
+    let plain = with(ORDINARY);
+    let (callee, arguments) = call(body(&plain, "m", "ordinary"));
+    let cost = (0..1000)
+        .find(|&nodes| {
+            let made = crate::tests::typed(&plain, limits(nodes));
+            made.find_call(&plain, callee, arguments).is_some()
+        })
+        .expect("a total that admits the call");
+    assert!(cost > 1);
+
+    // One node short, in a program that no pass has run on.
+    let short = fixture();
+    let (targets, declined) = pass(&short, cost - 1);
+    assert_eq!(targets, [None; 3]);
+    assert_eq!(declined, places(&short));
+    assert_eq!(copies(&short), 0);
+
+    // The exact fit: the first target takes the whole budget, the second has
+    // none left, and the third is the first again, which is free.
+    let exact = fixture();
+    let (targets, declined) = pass(&exact, cost);
+    assert!(targets[0].is_some());
+    assert_eq!(targets, [targets[0], None, targets[0]]);
+    assert_eq!(declined, [places(&exact)[1]]);
+    assert_eq!(copies(&exact), 1);
+
+    // Twice that admits both, each charged once.
+    let (targets, declined) = pass(&fixture(), 2 * cost);
+    assert!(targets.iter().all(Option::is_some));
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    assert!(declined.is_empty());
+}
+
+/// CEVAL-1, GEN-2d: a generic default that was still open when the eval was
+/// read is completed for its wiring as for the request of its target. The
+/// replay and the record have the types that the admitted instance has, a
+/// fixed input's and a pack entry's (FN-8), whose `atomic` no trace tells.
+#[test]
+fn an_evals_wiring_completes_an_open_generic_default() {
+    let sized = |value: ConstantValue| Type::List {
+        element: Box::new(Type::Scalar(Scalar::I64)),
+        size: Some(Constant {
+            text: String::new(),
+            value,
+        }),
+    };
+    let three = || sized(ConstantValue::Int(3));
+    let open_type = sized(ConstantValue::Unevaluated);
+    let number = || Type::Scalar(Scalar::I64);
+    for (source, input, result, read) in [
+        (
+            "fn held<const N: i64 = three()>(xs: list<i64, N>) -> list<i64, N> { when { return xs } }
+test lengths { assert eval held<3>([[1, 2, 3]]) == [[1, 2, 3]] }
+",
+            three(),
+            three(),
+            open_type,
+        ),
+        (
+            "fn packed<const N: i64 = three()>(xs: ...atomic<list<i64, N>>) -> i64 { when { return N } }
+test lengths { assert eval packed<3>([[1, 2, 3]]) == [3] }
+",
+            Type::Atomic(Box::new(three())),
+            number(),
+            number(),
+        ),
+    ] {
+        let text = format!("module m\nconst fn three() -> i64 => 3\n{source}");
+        let program = program(&[("m.hgl", &text)]);
+        let unit = program.module("m").expect("fixture module");
+        let test = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = None;
+        walk_statements(&test.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found = Some((value.ty.clone(), (**call).clone()));
+            }
+        });
+        let (trace, written) = found.expect("an eval");
+        // The same call as a reading leaves it that could not work out
+        // `three()`, with the type `read` for its result.
+        let mut open = written.clone();
+        open.ty = read;
+        let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    generics,
+                    defaulted,
+                    ..
+                },
+            ..
+        } = &mut open.kind
+        else {
+            panic!("an eval takes a call of a function")
+        };
+        generics[0] = hgl_analyser::Argument::Constant(Constant {
+            text: "three()".to_owned(),
+            value: ConstantValue::Unevaluated,
+        });
+        *defaulted = vec![0];
+
+        let instances = crate::tests::typed(&program, LIMITS);
+        let mut targets = Vec::new();
+        for call in [&written, &open] {
+            let wiring = crate::instances::run_wiring(&program, call, &trace).expect("a wiring");
+            assert_eq!(wiring.inputs, [(0, input.clone())], "{source}");
+            assert_eq!(wiring.result.as_ref(), Some(&result), "{source}");
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &call.kind
+            else {
+                unreachable!("matched above")
+            };
+            let target = instances
+                .find_call(&program, callee, arguments)
+                .expect("the target is admitted");
+            assert_eq!(target.signature.parameters[0].ty, input, "{source}");
+            targets.push(target.id);
+        }
+        assert_eq!(targets[0], targets[1], "{source}");
+    }
 }
 
 /// GEN-7, FN-17: the monomorphisation pass records the call outside every
@@ -1202,4 +1424,26 @@ const fn relayed() -> bool => relay<LIFTED>()
     }
     reads.sort();
     assert_eq!(reads, [(false, true), (true, false), (true, true)]);
+}
+
+/// MAP-2, FN-8, UNIT-8: the function given to a map takes its own default for
+/// an input that the map leaves out. What the default calls has its instance,
+/// over a list of a fixed size, one that grows and a dictionary.
+#[test]
+fn a_default_that_a_map_leaves_out_has_its_instance() {
+    for ty in ["list<f64, 2>", "list<f64>", "dict<str, f64>"] {
+        let program = program(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 const fn spare<T>() -> i64 => 3\n\
+                 fn kept<T>(x: T, tag: i64 = spare<T>()) -> T => x\n\
+                 fn entry(xs: {ty}) -> {ty} => map(kept<f64>, xs)\n"
+            ),
+        )]);
+        let module = program.module_index("m").expect("fixture module");
+        let spare = declaration(&program.modules[module], "spare");
+        let instances = crate::tests::typed(&program, LIMITS);
+        assert_eq!(instances.declared(module, spare).len(), 1, "{ty}");
+    }
 }

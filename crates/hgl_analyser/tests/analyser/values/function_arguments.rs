@@ -250,7 +250,7 @@ fn explicit_operator_references_diagnose_unresolved_and_mismatched_templates() {
     let checked = module(concat!(
         "const fn take_integer(f: const fn(i64) -> i64) -> i64 => f(1)\n",
         "operator unresolved<T, Unused>(value: T) -> T\n",
-        "impl const fn unresolved(value: i64) -> i64 => value\n",
+        "impl const fn unresolved<Unused>(value: i64) -> i64 => value\n",
         "operator changed<R, V>(value: V) -> R\n",
         "impl const fn changed(value: i64) -> f64 => 1.0\n",
         "const fn missing() -> i64 => take_integer(unresolved<i64>)\n",
@@ -270,7 +270,8 @@ fn explicit_operator_references_diagnose_unresolved_and_mismatched_templates() {
 }
 
 /// FN-17 and GEN-8: an explicit callback option must fit the candidate's
-/// value parameter after resolving any types it names.
+/// value parameter after resolving any types it names. The declaration rejects
+/// too, as the operator writes another type (GEN-6b.1).
 #[test]
 fn explicit_operator_references_check_candidate_option_types() {
     let checked = module(concat!(
@@ -281,14 +282,15 @@ fn explicit_operator_references_check_candidate_option_types() {
         "const fn wrong_public_type() -> i64 => use_it(select<\"slow\">)\n",
     ));
     let faults = checked.summary();
-    assert_eq!(faults.len(), 2, "{}", checked.report);
+    assert_eq!(faults.len(), 3, "{}", checked.report);
+    assert_eq!(faults[0], "m.hgl:4:28 operator/impl.parameter GEN-6");
     assert!(
-        faults[0].contains("operator/operator.no_candidate FN-17"),
+        faults[1].contains("operator/operator.no_candidate FN-17"),
         "{}",
         checked.report
     );
     assert!(
-        faults[1].contains("type/type.mismatch"),
+        faults[2].contains("type/type.mismatch"),
         "{}",
         checked.report
     );
@@ -309,6 +311,7 @@ fn explicit_operator_reference_defaults_preserve_typed_constants() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:5:29 operator/impl.parameter GEN-6",
             "m.hgl:6:36 operator/operator.no_candidate FN-17",
             "m.hgl:7:36 operator/operator.no_candidate FN-17",
         ],
@@ -340,6 +343,9 @@ fn explicit_operator_reference_defaults_preserve_collection_types() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:5:38 operator/impl.parameter GEN-6",
+            "m.hgl:9:35 operator/impl.parameter GEN-6",
+            "m.hgl:11:34 operator/impl.parameter GEN-6",
             "m.hgl:12:34 operator/operator.no_candidate FN-17",
             "m.hgl:13:36 operator/operator.no_candidate FN-17",
             "m.hgl:14:34 operator/operator.no_candidate FN-17",
@@ -355,16 +361,19 @@ fn explicit_operator_reference_defaults_preserve_collection_types() {
 fn explicit_operator_reference_defaults_preserve_prior_generic_values() {
     let checked = module(concat!(
         "const fn apply(f: const fn(i64) -> f64) -> f64 => f(0)\n",
-        "operator pair<const First: i64, const Pair: tuple<i64, i64> = (First, 3)>(x: i64) -> f64\n",
+        "operator pair<A, const First: i64, const Pair: tuple<i64, A> = (First, 3)>(x: i64) -> f64\n",
         "impl const fn pair<const First: i64, const Pair: tuple<i64, f64> = (First, 3.0)>(x: i64) -> f64 => Pair[1]\n",
         "operator floats<const First: i64, const Pair: tuple<i64, i64> = (First, 3)>(x: i64) -> f64\n",
         "impl const fn floats<const First: i64, const Pair: tuple<f64, f64> = (3.0, 3.0)>(x: i64) -> f64 => Pair[1]\n",
-        "const fn accepted_pair() -> f64 => apply(pair<5>)\n",
+        "const fn accepted_pair() -> f64 => apply(pair<f64, 5>)\n",
         "const fn rejected() -> f64 => apply(floats<5>)\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:8:37 operator/operator.no_candidate FN-17"],
+        [
+            "m.hgl:6:46 operator/impl.parameter GEN-6",
+            "m.hgl:8:37 operator/operator.no_candidate FN-17",
+        ],
         "{}",
         checked.report
     );
@@ -376,9 +385,9 @@ fn explicit_operator_reference_defaults_preserve_prior_generic_values() {
 fn explicit_operator_references_infer_types_from_candidate_options() {
     let checked = module(concat!(
         "const fn use_it(f: const fn(i64) -> i64) -> i64 => f(1)\n",
-        "operator select<const mode: bool>(value: i64) -> i64\n",
+        "operator select<E, const mode: E>(value: i64) -> i64\n",
         "impl const fn select<T, const mode: T>(value: i64) -> i64 => value\n",
-        "const fn picked() -> i64 => use_it(select<true>)\n",
+        "const fn picked() -> i64 => use_it(select<bool, true>)\n",
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }

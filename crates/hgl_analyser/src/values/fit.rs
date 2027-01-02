@@ -6,16 +6,16 @@
 //! Part of the typing pass ([`super`]).
 
 use crate::declared::{MemberTypes, parents_above};
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, change_held_types, change_types};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
-    Parameter, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Location};
 
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
@@ -34,8 +34,132 @@ use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
     ExprKind, IfInference, LocalId, UnaryOperator, Value, ValueCategory,
 };
-use crate::program::{DeclarationKind, Program, Role};
+use crate::program::{Declaration, DeclarationKind, Program, Role};
 use crate::{codes, error};
+
+/// TYPE-10: give a list literal the length its place requests when it matches.
+fn fit_list_length(value: &mut Expr, expected: &Type) {
+    if let ExprKind::Sequence(entries) = &value.kind
+        && let Type::List {
+            element,
+            size: None,
+        } = &value.ty
+        && let Type::List {
+            size: Some(size), ..
+        } = expected
+        && i64::try_from(entries.len())
+            .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+    {
+        value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+    }
+}
+
+/// TYPE-3: a construction at `at` of `declared`, an abstract struct.
+pub(super) fn abstract_construction(declared: &Declaration, at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::STRUCT_ABSTRACT,
+        at,
+        format!(
+            "`{}` is an abstract struct and is not constructed",
+            declared.name
+        ),
+        "TYPE-3",
+    )
+    .with_related(declared.at, "declared here")
+}
+
+/// GEN-3e: an instance can still supply an abstract struct for an open type.
+pub(super) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+    match ty {
+        Type::Unknown
+        | Type::Hole
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::StripNull(_) => None,
+        Type::Named {
+            kind: NamedKind::Struct,
+            module,
+            declaration,
+            ..
+        } => {
+            let declared = &program.modules[*module].declarations[*declaration];
+            Some(
+                declared.kind == DeclarationKind::Struct
+                    && program
+                        .body_tree
+                        .owner(declared.typing_owner())
+                        .declaration
+                        .abstract_struct,
+            )
+        }
+        _ => Some(false),
+    }
+}
+
+/// GEN-7d: evidence from the declaration's requirements for a delta payload.
+pub(super) trait PayloadFacts {
+    /// Whether the requirements establish a struct or enum category.
+    fn has_named_category(&self, ty: &Type) -> bool;
+}
+
+/// GEN-7d: an open payload is non-null if its category excludes null.
+fn non_null_payload(facts: &impl PayloadFacts, ty: &Type) -> bool {
+    never_null(ty) || matches!(ty, Type::StripNull(_)) || facts.has_named_category(ty)
+}
+
+/// Whether no instance can make a nullable type of `ty`.
+pub(super) fn never_null(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(_)
+        | Type::StripNull(_)
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Expansion { .. }
+        | Type::Unknown
+        | Type::Hole => false,
+        // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
+        Type::Atomic(_) => !crate::declared::names_parameter(ty),
+        // TYPE-16: even an open delta has its own type or reduces to
+        // a non-null value. A published null is carried inside it.
+        _ => true,
+    }
+}
+
+/// GEN-7a.1: pack evidence supplied by generic selection for type comparison.
+pub(super) trait PackFacts {
+    /// Expand the splices whose entries are known.
+    fn known_tuple_entries(&self, types: &[Type]) -> Option<Vec<Type>>;
+    /// The positional places for a tuple with a fixed tail.
+    fn projected_places(&self, types: &[Type], count: usize) -> Option<Vec<Type>>;
+    /// The type established for a single projected entry.
+    fn stated_projection(&self, ty: &Type) -> Option<Type>;
+
+    /// GEN-7a.1, GEN-10: compare the same sequences used to settle the
+    /// shared pack. A callback can prove a splice empty even when the
+    /// generic parameter by itself allows entries.
+    fn stated_tuple_agrees(&self, expected: &[Type], actual: &[Type]) -> bool {
+        let left = self.known_tuple_entries(expected);
+        let right = self.known_tuple_entries(actual);
+        let actual = right.as_deref().unwrap_or(actual);
+        let places = left.or_else(|| self.projected_places(expected, actual.len()));
+        let places = places.as_deref().unwrap_or(expected);
+        places.len() == actual.len()
+            && places
+                .iter()
+                .zip(actual)
+                .all(|(a, b)| crate::declared::agree(a, b) || self.stated_projection_agrees(a, b))
+    }
+
+    /// GEN-7a.1: either side may still denote a projected entry.
+    fn stated_projection_agrees(&self, expected: &Type, actual: &Type) -> bool {
+        self.stated_projection(actual)
+            .is_some_and(|entry| crate::declared::agree(expected, &entry))
+            || self
+                .stated_projection(expected)
+                .is_some_and(|entry| crate::declared::agree(&entry, actual))
+    }
+}
 
 /// FN-17a: true for the operand that stands for an input a function type
 /// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
@@ -102,13 +226,22 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
     )
 }
 
-/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
-/// the `list<T>?` a parameter is declared with.
+/// GEN-5d, TYPE-10, TYPE-14: a nullable fixed list fits whole. Only a
+/// present list needs widening to a nullable parameter. None means that
+/// the fixed-to-unsized parameter rule does not apply.
+pub(super) fn fixed_list_widening(expected: &Type, actual: &Type) -> Option<bool> {
+    let (expected, actual, widened) = match (expected.omission_removed(), actual.omission_removed())
+    {
+        (Type::Nullable(place), Type::Nullable(value)) => (place.as_ref(), value.as_ref(), false),
+        (Type::Nullable(place), value) => (place.as_ref(), value, true),
+        (place, value) => (place, value, false),
+    };
+    fixed_list_for_unsized(expected, actual).then_some(widened)
+}
+
+/// GEN-5d: admission and final fitting accept either list match.
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
-    match expected.omission_removed() {
-        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        present => fixed_list_for_unsized(present, actual),
-    }
+    fixed_list_widening(expected, actual).is_some()
 }
 
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
@@ -122,12 +255,6 @@ pub(super) fn mark_widened(program: &Program, value: &mut Expr, expected: &Type)
     {
         value.widened = true;
     }
-}
-
-/// [`mark_widened`] of a value taken by its owner.
-fn mark_widened_value(program: &Program, mut value: Expr, expected: &Type) -> Expr {
-    mark_widened(program, &mut value, expected);
-    value
 }
 
 /// TYPE-10: when an operand or a component fits a public input pattern, keep
@@ -195,7 +322,7 @@ impl<'a> Typer<'a> {
     /// GEN-7b, GEN-13b: an operand awaiting a finite choice of value
     /// type can participate in selection before an instance supplies N.
     pub(super) fn listed_value(&self, value: &Expr) -> Option<Location> {
-        if value.ty != Type::Unknown {
+        if !value.ty.is_untold() {
             return None;
         }
         let at = self.untyped_parameter(value)?;
@@ -226,25 +353,11 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        // TYPE-10: a list a call gives a value parameter written without a
-        // type is one of its length where the place asks for that.
         let mut value = value;
-        if let ExprKind::Sequence(entries) = &value.kind
-            && let Type::List {
-                element,
-                size: None,
-            } = &value.ty
-            && let Type::List {
-                size: Some(size), ..
-            } = expected
-            && i64::try_from(entries.len())
-                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
-        {
-            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
-        }
+        fit_list_length(&mut value, expected);
         // GEN-3b, GEN-7d: of a value parameter whose type is one of those
         // `type(N) in {i64, str}` lists, the place admits every one.
-        if value.ty == Type::Unknown
+        if value.ty.is_untold()
             && let Some(at) = self.untyped_parameter(&value)
             && let Some(report) = self
                 .untyped_parameter_types(at)
@@ -258,7 +371,7 @@ impl<'a> Typer<'a> {
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
         let written_place = expected;
-        let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
+        let ordinary = (!self.in_composition() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         // ERR-12, ERR-15: try the type as written before its singleton bound.
@@ -363,11 +476,38 @@ impl<'a> Typer<'a> {
             return value;
         }
         let mut value = as_tuple_delta(value, expected);
-        mark_widened(self.env.program, &mut value, expected);
+        self.mark_fitted_widening(&mut value, expected);
         if let Some(report) = self.conformance_fault(&value.ty, expected, value.at, what) {
             self.report_conversion_failure(report, [&value.ty, written_place]);
         }
         value
+    }
+
+    /// TYPE-14: retain the widening for both graph inputs and ordinary values.
+    fn mark_fitted_widening(&self, value: &mut Expr, expected: &Type) {
+        mark_widened(self.env.program, value, expected);
+        // GEN-3e, TYPE-14: a singleton bound can make this exactly the
+        // payload even before the graph instance substitutes its type.
+        let Type::Nullable(payload) = super::held::omission_removed(self.env.program, expected)
+        else {
+            return;
+        };
+        if self.singleton_type_bound(&value.ty).as_ref() == Some(payload.as_ref()) {
+            value.widened = true;
+            return;
+        }
+        // GEN-7d: bind_required stores Box<3> for Box<N> under N == 3.
+        // Compare the payload under the same equalities, even when other
+        // arguments of the concrete struct are still open.
+        if !self.flow.stated_structs().is_empty() {
+            let placed = self.flow.equated().placed_in(payload);
+            let payload = placed.as_ref().unwrap_or(payload);
+            if self.has_stated_parent(&value.ty, |parent| {
+                parent == payload && abstract_struct(self.env.program, parent) == Some(false)
+            }) {
+                value.widened = true;
+            }
+        }
     }
 
     /// TYPE-14: a connection whose `?` marks omission publishes no null, so
@@ -528,7 +668,9 @@ impl<'a> Typer<'a> {
     /// T takes a connection of T as any parameter of T does (FN-16).
     pub(super) fn fit_input(&mut self, value: Expr, expected: &Type, what: &str) -> Expr {
         if self.composes(&value) && self.crosses(expected, &value.ty) {
-            return mark_widened_value(self.env.program, value, expected);
+            let mut value = value;
+            self.mark_fitted_widening(&mut value, expected);
+            return value;
         }
         self.fit(value, expected, what)
     }
@@ -580,7 +722,7 @@ impl<'a> Typer<'a> {
     ) {
         if let Some(memberships) = self.modes.branch_memberships()
             && {
-                let condition = self.env.declaration.written_condition(self.env.program);
+                let condition = self.env.declaration.stated_condition(self.env.program);
                 let own = self.env.generic_locations();
                 let has_bound = |part: &Type| {
                     let stated_struct = self
@@ -644,7 +786,11 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        Some(diagnostic)
+        let apart = told_apart(self.env.program, &shown_actual, &shown_expected);
+        Some(match apart {
+            Some(apart) => diagnostic.with_note(apart),
+            None => diagnostic,
+        })
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -674,12 +820,19 @@ impl<'a> Typer<'a> {
             && descriptor.abstract_struct
             && whole(decided)
             && !agree(later, decided)
-            && self.inherits(decided, later)
+            && (self.inherits(decided, later) || self.stated_as(decided, later))
     }
 
     /// GEN-1c: true where a later argument can widen the struct `decided`:
     /// it inherits from another ([`Self::widens`]).
     pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        if let Type::Atomic(held) = decided {
+            return self.may_widen(held);
+        }
+        // GEN-7d: a stated parent can be supplied by a later argument.
+        if matches!(decided, Type::Parameter { .. } | Type::PackMember { .. }) {
+            return self.has_stated_parent(decided, |_| true);
+        }
         matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
             if matches!(&self.env.program.modules[*module].details[*declaration],
                 Detail::Struct(structure) if !structure.parents.is_empty()))
@@ -746,7 +899,17 @@ impl<'a> Typer<'a> {
         if *expected == Type::Scalar(Scalar::Any) {
             return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
         }
-        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
+        if expected.is_untold() || ty.is_untold() || agree(expected, ty) {
+            return true;
+        }
+        // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
+        // used to settle a shared pack, including a rebuilt tuple's members.
+        if let (Type::Tuple(places), Type::Tuple(entries)) = (expected, ty)
+            && self.stated_tuple_agrees(places, entries)
+        {
+            return true;
+        }
+        if self.stated_projection_agrees(expected, ty) {
             return true;
         }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
@@ -792,8 +955,16 @@ impl<'a> Typer<'a> {
             // Nothing inside a payload widens: "a `list<Child>` is no
             // `list<Base>`".
             Type::Atomic(parent) => {
-                matches!(ty, Type::Atomic(child)
-                    if self.inherits(child, parent) || self.stated_as(child, parent))
+                let Type::Atomic(child) = ty else {
+                    return false;
+                };
+                // TYPE-3, TYPE-14: an optional whole struct retains
+                // the same parent relation for every present value.
+                let (child, parent) = match (&**child, &**parent) {
+                    (Type::Nullable(child), Type::Nullable(parent)) => (child, parent),
+                    _ => (child, parent),
+                };
+                self.inherits(child, parent) || self.stated_as(child, parent)
             }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
@@ -801,10 +972,11 @@ impl<'a> Typer<'a> {
             // is expected".
             Type::Delta(of) => match &**of {
                 Type::Nullable(payload) => self.admits(&Type::delta((**payload).clone()), ty),
-                Type::Atomic(inner) => match &**inner {
-                    Type::Nullable(payload) => self.admits(payload, ty),
-                    _ => false,
-                },
+                // GEN-7d: equality with W alone does not exclude a null
+                // when an instance can still choose a nullable W.
+                Type::Atomic(_) => atomic_delta_payload(of).is_some_and(|payload| {
+                    non_null_payload(self.env.program, payload) && self.admits(payload, ty)
+                }),
                 // TYPE-16d: "A held tuple must already have that type", the
                 // one of the delta's `updated`.
                 Type::Tuple(positions) => {
@@ -972,36 +1144,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-7d.1: a written equality can supply a literal's context even
-    /// when the type on its other side still names an open parameter. One
-    /// type for each equality, in the order written; none where `ty` names
-    /// no parameter that one bounds.
-    pub(super) fn symbolic_conversion_types(&self, ty: &Type) -> Vec<Type> {
-        (self.symbolic_readings([ty]).into_iter())
-            .map(|[ty]| ty)
-            .collect()
-    }
-
-    /// `types` under each reading of the equalities that bounds one of them
-    /// (GEN-7d.1), both sides of a conversion under the same reading.
-    fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
-        let mut readings: Vec<[Type; N]> = Vec::new();
-        let Some(equal) = self.flow.equal_types() else {
-            return readings;
-        };
-        let named: Vec<_> = (equal.names())
-            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
-            .collect();
-        for reading in equal.readings(&named) {
-            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
-            let read = types.map(|ty| substitute_within(ty, &map));
-            if !readings.contains(&read) {
-                readings.push(read);
-            }
-        }
-        readings
-    }
-
     /// GEN-7d: check each admitted finite trial with the exact type
     /// relationships in place. The relationships may introduce parameters
     /// that the original types did not name. A successful proof is revisited
@@ -1012,28 +1154,46 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
         let [left, right] = types;
-        let readings = self.symbolic_readings(types);
-        let mut named = self.env.generic_locations();
-        // GEN-10h: a selected field participates like a type parameter.
-        named.extend(self.flow.fields().iter().map(|field| field.at));
-        named.retain(|at| {
-            (types.into_iter().chain(readings.iter().flatten())).any(|ty| mentions(ty, &[*at]))
-        });
-        let holds_symbolically = |map: &[(Location, &Argument)]| {
-            readings.iter().any(|reading| {
-                let [left, right] = reading.each_ref().map(|ty| substitute_within(ty, map));
-                whole(&left) && whole(&right) && holds(&left, &right)
-            })
-        };
+        let equal = self.flow.equal_types();
+        let readings = || equal.iter().flat_map(|equal| equal.projections(types));
+        // GEN-10h: selected fields also occur in the finite trials. Find
+        // the trials a projection can introduce without retaining the types.
+        let (mut named, mut pending): (Vec<_>, Vec<_>) = self
+            .flow
+            .trial_parameters()
+            .partition(|at| types.iter().any(|ty| mentions(ty, &[*at])));
+        if !pending.is_empty() {
+            for reading in readings() {
+                named.extend(
+                    pending.extract_if(.., |at| reading.iter().any(|ty| mentions(ty, &[*at]))),
+                );
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
-                holds(
-                    &substitute_within(left, &map),
-                    &substitute_within(right, &map),
-                ) || holds_symbolically(&map)
-            }),
-            None => holds_symbolically(&[]),
+            Some(mut pending) => {
+                // One projection may settle several trials. Only keep the
+                // maps for those that still need a different equality.
+                pending.retain(|map| {
+                    !holds(
+                        &substitute_within(left, map),
+                        &substitute_within(right, map),
+                    )
+                });
+                pending.is_empty()
+                    || readings().any(|reading| {
+                        pending.retain(|map| {
+                            let [left, right] =
+                                reading.each_ref().map(|ty| substitute_within(ty, map));
+                            !whole(&left) || !whole(&right) || !holds(&left, &right)
+                        });
+                        pending.is_empty()
+                    })
+            }
+            None => readings()
+                .any(|[left, right]| whole(&left) && whole(&right) && holds(&left, &right)),
         };
         if proven {
             self.results.defer_type_fit();
@@ -1094,7 +1254,7 @@ impl<'a> Typer<'a> {
                 // is a type like any other, and is compared.
                 let parent = program
                     .placed_in(read, arguments, widths.as_deref(), parent)
-                    .filter(|placed| *placed != Type::Unknown)
+                    .filter(|placed| !placed.is_untold())
                     .map_or_else(
                         || parent.clone(),
                         |placed| program.resolve_instance_type(placed),
@@ -1133,13 +1293,20 @@ impl<'a> Typer<'a> {
     /// generic parameter, a member of a pack or the value of a loop over a
     /// struct's fields, is `expected` or a struct that inherits from it.
     pub(super) fn stated_as(&self, ty: &Type, expected: &Type) -> bool {
+        self.has_stated_parent(ty, |stated| {
+            is_or_inherits(self.env.program, stated, expected) == Some(true)
+        })
+    }
+
+    /// GEN-7d: check only the struct facts retained for this subject.
+    pub(super) fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
         let over = self.flow.fields().iter().find_map(|field| {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
-        self.flow.stated_structs().iter().any(|(of, stated)| {
-            self.stated_subject(of, ty, over)
-                && is_or_inherits(self.env.program, stated, expected) == Some(true)
-        })
+        self.flow
+            .stated_structs()
+            .iter()
+            .any(|(of, stated)| self.stated_subject(of, ty, over) && accepts(stated))
     }
 
     /// Match a retained struct fact to its subject, including a pack
@@ -1754,7 +1921,7 @@ pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
             _ => false,
         }
     }
-    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+    if !not_null(Some(&value.ty)).is_some_and(Type::is_untold) {
         return None;
     }
     let mut at = None;
@@ -1823,13 +1990,47 @@ pub(super) fn null_context(at: Location) -> Diagnostic {
     )
 }
 
+/// GEN-8, TYPE-7, TYPE-14, EXPR-9, ERR-2: whether `report` says that a value
+/// lacks a type which its place could have given.
+pub(super) fn lacks_place(report: &Diagnostic) -> bool {
+    [
+        codes::GENERIC_UNRESOLVED,
+        codes::NULL_CONTEXT,
+        codes::ENUM_CONTEXT,
+        codes::SEQUENCE_CONTEXT,
+        codes::RESULT_CONTEXT_TYPE,
+    ]
+    .contains(&report.code.as_str())
+}
+
 /// `T?` for a `T`; a type that is nullable already, or not known, as it
 /// is. `any` holds no null of its own, so its nullable is `any?` (TYPE-8,
 /// TYPE-14).
 pub(super) fn nullable(ty: Type) -> Type {
     match ty {
-        Type::Unknown | Type::Nullable(_) => ty,
+        Type::Unknown | Type::Hole | Type::Nullable(_) => ty,
         other => Type::Nullable(Box::new(other)),
+    }
+}
+
+/// TYPE-16: the W that a delta of `atomic<W?>` takes whole.
+fn atomic_delta_payload(of: &Type) -> Option<&Type> {
+    if let Type::Atomic(inner) = of
+        && let Type::Nullable(payload) = inner.as_ref()
+    {
+        Some(payload)
+    } else {
+        None
+    }
+}
+
+/// GEN-2b, GEN-2e, TYPE-16: a constructor or named result takes its
+/// arguments from the struct that the place accepts whole.
+pub(super) fn named_place(place: &Type) -> &Type {
+    let place = not_null(Some(place)).unwrap_or(place);
+    match place {
+        Type::Delta(of) => atomic_delta_payload(of).unwrap_or(place),
+        _ => place,
     }
 }
 
@@ -1840,10 +2041,7 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     let Type::Delta(of) = ty else { return None };
     match of.as_ref() {
         Type::Nullable(payload) => Some(Type::delta((**payload).clone())),
-        Type::Atomic(inner) => match inner.as_ref() {
-            Type::Nullable(payload) => Some((**payload).clone()),
-            _ => None,
-        },
+        Type::Atomic(_) => atomic_delta_payload(of).cloned(),
         Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
     }
@@ -2016,14 +2214,17 @@ pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
 }
 
 /// True when a type is known all the way down: no part of it is
-/// `Type::Unknown`.
+/// `Type::Unknown` or `Type::Hole`.
 pub(super) fn whole(ty: &Type) -> bool {
-    !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    !ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
-/// ERR-9: only a missing type suppresses further checking.
+/// ERR-9: only a missing type, reported or yet to be inferred, suppresses
+/// further checking.
 pub(super) fn open(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown)
+    matches!(ty, Type::Unknown | Type::Hole)
 }
 
 /// EXPR-5, EXPR-9, ERR-2: public places that type literal entries or
@@ -2049,7 +2250,7 @@ pub(super) fn has_any_slot(pattern: &Type) -> bool {
 
 /// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
 pub(super) fn no_context(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
+    matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::Any))
 }
 
 /// True when an `i64` is widened in a place that expects `expected`: an
@@ -2255,6 +2456,108 @@ pub(super) fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
     }
 }
 
+/// What differs between two types that print the same, for a note. A message
+/// writes a declared type by its name alone, and a constant with no known
+/// value as the source does (TYPE-18), so two of either can read alike.
+/// `None` where the types already print apart, or neither is the cause.
+fn told_apart(program: &Program, actual: &Type, expected: &Type) -> Option<String> {
+    if actual.to_string() != expected.to_string() {
+        return None;
+    }
+    let (mut one, mut other) = (TypeParts::default(), TypeParts::default());
+    one.add_type(actual);
+    other.add_type(expected);
+    let declaration = |(module, declaration): (usize, usize)| {
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        let qualified = unit.qualified_declaration_name(&declared.name, declared.test_owner);
+        (&declared.name, qualified)
+    };
+    let declared = (one.declared.iter().zip(&other.declared))
+        .filter(|(one, other)| one != other)
+        .map(|(one, other)| (declaration(*one), declaration(*other)))
+        .find(|((name, _), (other_name, _))| name == other_name)
+        .map(|((name, one), (_, other))| {
+            format!("`{name}` is `{one}` in the first type and `{other}` in the second")
+        });
+    declared.or_else(|| {
+        // Two constants of no known value are not equal, even written alike.
+        let unvalued = |constant: &Constant| constant.value.canonical_spelling().is_none();
+        (one.constants.iter().zip(&other.constants))
+            .find(|(one, other)| one != other && unvalued(one) && unvalued(other))
+            .map(|(one, _)| {
+                format!(
+                    "the value of `{one}` is not known here, so the two types are not known to \
+                     be the same"
+                )
+            })
+    })
+}
+
+/// The parts of a type that can print alike and differ, at any depth, in the
+/// order the type has them ([`told_apart`]).
+#[derive(Default)]
+struct TypeParts {
+    /// What a named type or an enum's member is declared as: its module and
+    /// its position there.
+    declared: Vec<(usize, usize)>,
+    /// Each size and constant argument.
+    constants: Vec<Constant>,
+}
+
+impl TypeParts {
+    fn add_type(&mut self, ty: &Type) {
+        // `any_part` takes `Fn` closures, so they fill a cell.
+        let parts = std::cell::RefCell::new(self);
+        ty.any_part(
+            &|part| {
+                if let Type::Named {
+                    module,
+                    declaration,
+                    ..
+                } = part
+                {
+                    parts.borrow_mut().declared.push((*module, *declaration));
+                }
+                false
+            },
+            &|constant| {
+                let mut parts = parts.borrow_mut();
+                parts.constants.push(constant.clone());
+                parts.add_value(&constant.value);
+                false
+            },
+        );
+    }
+
+    /// The types and the enum members that a constant's value holds.
+    fn add_value(&mut self, value: &ConstantValue) {
+        match value {
+            ConstantValue::Type(ty) => self.add_type(ty),
+            ConstantValue::Member(member) => {
+                self.declared
+                    .extend(member.of.as_ref().map(|of| of.declared));
+            }
+            ConstantValue::Boxed(_, value, _) => self.add_value(value),
+            ConstantValue::Struct(ty, fields) => {
+                self.add_type(ty);
+                for (_, value) in fields {
+                    self.add_value(value);
+                }
+            }
+            ConstantValue::List(values)
+            | ConstantValue::Tuple(values)
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => {
+                for value in values {
+                    self.add_value(value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// For diagnostics, render a list size spelled `unbounded` from an
 /// in-scope integer constant as its numeric value so it is not
 /// confused with the unsized `list<T, unbounded>` spelling (TYPE-10,
@@ -2357,7 +2660,12 @@ impl<'a> Typer<'a> {
             return first;
         }
         if open(&first) || open(&second) {
-            return Type::Unknown;
+            // ERR-9: a branch that was reported says so of the whole.
+            return if first == Type::Unknown || second == Type::Unknown {
+                Type::Unknown
+            } else {
+                Type::Hole
+            };
         }
         // CTRL-10, TYPE-8: an inferred box needs the same conversion
         // as a declared one, including a whole nullable on the other arm.
@@ -2558,7 +2866,7 @@ impl<'a> Typer<'a> {
                 self.enum_member(name, *module, *declaration)
             }
             // What the place expects is not known.
-            Some(expected) if open(expected) => (ExprKind::Unread, Type::Unknown),
+            Some(expected) if open(expected) => (ExprKind::Unread, expected.clone()),
             expected => {
                 let place = match expected {
                     Some(expected) => format!("a `{expected}` is expected here"),
@@ -2621,7 +2929,8 @@ impl<'a> Typer<'a> {
                         format!("`{}` has no member `{}`", declared.name, name.text.as_ref()),
                         "TYPE-7",
                     )
-                    .with_related(declared.at, "declared here"),
+                    .with_related(declared.at, "declared here")
+                    .seeking(&name.text, Among::Members(module, declaration)),
                 );
                 // It is of the enum still: one report.
                 (ExprKind::Unread, ty)
@@ -2657,12 +2966,81 @@ pub(super) fn open_slot(ty: &Type) -> bool {
     )
 }
 
+/// The argument of `generic` where nothing has said one yet (GEN-2): a hole.
+/// A pack's slot is no type to infer. Its types are held beside the
+/// arguments, and every writer puts the one placeholder in the slot.
+pub(super) fn uninferred(generic: &GenericParameter) -> Argument {
+    Argument::Type(match generic.kind {
+        GenericKind::Pack { .. } => Type::Unknown,
+        _ => Type::Hole,
+    })
+}
+
+/// `ty` of a call that was reported: what it still left to infer is not
+/// inferred any more, so each hole in it is an unknown (ERR-9).
+pub(super) fn rejected(mut ty: Type) -> Type {
+    close(&mut ty);
+    ty
+}
+
+/// The generic arguments of a call that was reported, as [`rejected`] has its
+/// type (GEN-2, ERR-9).
+pub(super) fn rejected_arguments(mut generics: Vec<Argument>) -> Vec<Argument> {
+    for argument in &mut generics {
+        match argument {
+            Argument::Type(ty) => close(ty),
+            Argument::Constant(constant) => close_constant(&mut constant.value),
+            Argument::NoResult => {}
+        }
+    }
+    generics
+}
+
+/// The call `kind` of type `ty` where it was reported. Neither its type nor
+/// what it gives its callee is then still to be inferred (GEN-2, ERR-9).
+pub(super) fn rejected_call_of(kind: &mut ExprKind, ty: Type) -> Type {
+    if let ExprKind::Call {
+        callee:
+            Callee::Function {
+                generics,
+                type_packs,
+                ..
+            },
+        ..
+    } = kind
+    {
+        *generics = rejected_arguments(std::mem::take(generics));
+        (type_packs.iter_mut())
+            .flat_map(|pack| &mut pack.types)
+            .for_each(close);
+    }
+    rejected(ty)
+}
+
+/// Makes each hole in `ty` an unknown.
+fn close(ty: &mut Type) {
+    change_types(ty, &mut close_hole);
+}
+
+/// Closes each hole in a type that `value` holds, where `contains_part`
+/// looks for one.
+fn close_constant(value: &mut ConstantValue) {
+    change_held_types(value, &mut close_hole);
+}
+
+/// Makes `ty` an unknown where it is itself a hole.
+fn close_hole(ty: &mut Type) {
+    if *ty == Type::Hole {
+        *ty = Type::Unknown;
+    }
+}
+
 /// A type once generic arguments are put in place of the parameters
-/// declared at `own`: not known when it still names one of them, which
+/// declared at `own`: a hole when it still names one of them, which
 /// has then been given no argument.
 pub(super) fn placed(ty: Type, own: &[Location]) -> Type {
     if crate::type_facts::mentions(&ty, own) {
-        Type::Unknown
+        Type::Hole
     } else {
         ty
     }
@@ -2945,5 +3323,92 @@ impl<'a> Typer<'a> {
             "FN-17",
         );
         self.report_conversion_failure(report, expected.types().chain(actual.types()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::octets::Octets;
+    use crate::types::ProjectionType;
+    use hgl_source::{SourceMap, Span};
+
+    /// A size that is `value`, whatever a size may be.
+    fn sized(value: ConstantValue) -> Type {
+        Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: Some(Constant {
+                text: String::new(),
+                value,
+            }),
+        }
+    }
+
+    /// ERR-9: a hole is closed also in a type that is a constant, and in what
+    /// a type query binds, at any depth.
+    #[test]
+    fn a_rejected_type_has_no_hole_in_a_constant() {
+        let file = SourceMap::new().add("m.hgl", "").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let with = |part: Type| {
+            let passed = ConstantValue::Type(Box::new(Type::Set(Box::new(part))));
+            let Type::List { size, .. } = sized(passed.clone()) else {
+                unreachable!("`sized` gives a list");
+            };
+            let bindings = vec![
+                (at, Argument::Type(sized(passed.clone()))),
+                (at, Argument::Constant(size.unwrap())),
+            ];
+            let query = ConstantValue::InstanceTypeQuery { at, bindings };
+            sized(ConstantValue::Tuple(vec![passed, query]))
+        };
+        assert_closes(with);
+    }
+
+    /// `with` of a hole is, once it is rejected, `with` of an unknown, and
+    /// differs in nothing else. A constant that is not worked out equals
+    /// nothing, so the text is compared.
+    fn assert_closes(with: impl Fn(Type) -> Type) {
+        let text = |ty: &Type| format!("{ty:?}");
+        let open = with(Type::Hole);
+        assert!(text(&open).contains("Hole"));
+        assert_eq!(text(&rejected(open)), text(&with(Type::Unknown)));
+    }
+
+    /// ERR-9: closing a hole evaluates nothing. A choice keeps both its arms,
+    /// an entry and a field stay unread, and octets keep what names them.
+    #[test]
+    fn a_rejected_type_keeps_the_form_of_its_constants() {
+        let passed = |part: Type| ConstantValue::Type(Box::new(part));
+        let pair = |part: Type| ConstantValue::Tuple(vec![passed(part), ConstantValue::Int(1)]);
+        assert_closes(|part| {
+            sized(ConstantValue::Choice(Box::new([
+                ConstantValue::Bool(true),
+                ConstantValue::Int(1),
+                passed(part),
+            ])))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Entry(
+                Box::new(pair(part)),
+                Box::new(ConstantValue::Int(1)),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            let of = Type::Set(Box::new(part));
+            let fields = vec![("width".to_string(), ConstantValue::Int(1))];
+            sized(ConstantValue::Field(
+                Box::new(ConstantValue::Struct(Box::new(of), fields)),
+                "width".to_string(),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Octets {
+                read: Box::new(pair(part)),
+                octets: Octets::of("a"),
+            })
+        });
     }
 }

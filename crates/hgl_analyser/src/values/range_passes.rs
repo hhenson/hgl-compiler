@@ -10,20 +10,23 @@
 //! In a pass the name is a constant. A body that reads it only as an ordinary
 //! value is the same in every pass, and stays one loop, which the target
 //! unrolls. A body that uses it where a constant decides something, a tuple's
-//! index, a generic argument, a `switch` label or the condition of an `if`,
-//! is read once for each pass by [`super::control`]. Where a bound names a
+//! index, a generic argument, a type's size, a `switch` label or the condition
+//! of an `if`, is read once for each pass by [`super::control`]. Where a bound names a
 //! generic value parameter, the passes are each instance's (GEN-7j).
 
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::{INTEGER, RangePasses, integer, is_range};
-use super::forms::{atomic_payload, indexed_payload};
+use super::forms::{atomic_payload, indexed_payload, iterates};
 use super::operands::{SourceOperands, SourceUse, ungrouped};
 use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
     Use,
-    terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Role, Term},
+    terms::{
+        CollectionMode, CoreName, Head, Match, Operand, Predicate, Primitive, ReadMode, Role, Term,
+        TypeConstructor,
+    },
     walk,
 };
 use crate::hir::{Expr, LocalId, PackKey, ValueCategory};
@@ -65,20 +68,25 @@ impl Typer<'_> {
         name: Location,
         body: &SourceUse,
     ) -> Option<RangePasses> {
-        let passes = self.range_bounds(domain)?;
-        if !self.needs_passes(body, name) {
-            return None;
+        let mut passes = self.range_bounds(domain)?;
+        if let RangePasses::Known(values) = &passes
+            && self.past_pass_limit(values)
+        {
+            passes = RangePasses::TooMany;
         }
-        if let RangePasses::Known(values) = &passes {
-            let count = i128::from(values.end) - i128::from(values.start);
-            let around: i128 = (self.flow.range_counts().iter())
-                .map(|&count| count as i128)
-                .product();
-            if count * around > crate::INSTANCES as i128 {
-                return Some(RangePasses::TooMany);
-            }
-        }
-        Some(passes)
+        // CTRL-16, EXPR-7: past the limit, check a mixed guard when
+        // reading the actual field pass, so other indexes stay checked.
+        let speculate = !matches!(passes, RangePasses::TooMany);
+        self.needs_passes(body, name, speculate).then_some(passes)
+    }
+
+    /// Whether reading each pass would exceed the nested loop budget.
+    fn past_pass_limit(&self, values: &std::ops::Range<i64>) -> bool {
+        let count = i128::from(values.end) - i128::from(values.start);
+        let around: i128 = (self.flow.range_counts().iter())
+            .map(|&count| count as i128)
+            .product();
+        count * around > crate::INSTANCES as i128
     }
 
     /// Reads one of `count` passes, in which `name` is `value`.
@@ -189,7 +197,7 @@ impl Typer<'_> {
 
     /// Whether `body` uses the name declared at `name` where a constant
     /// decides what is composed, or how it is typed (CTRL-16).
-    fn needs_passes(&mut self, body: &SourceUse, name: Location) -> bool {
+    fn needs_passes(&mut self, body: &SourceUse, name: Location, speculate: bool) -> bool {
         // GEN-14: `f<i>(x)` is also two comparisons until it is decided, and
         // both readings stand at one place. Each term is looked at.
         let parts: Vec<SourceUse> = walk::reached(body.body(), [body.used])
@@ -207,53 +215,88 @@ impl Typer<'_> {
             .map(|&local| self.flow.locals()[local].at)
             .collect();
         names.push(name);
+        // CTRL-16, EXPR-17: the first binder of a nested loop may
+        // name a field. Only the actual pass knows whether it does.
+        let mut fields = Vec::new();
+        if speculate {
+            fields.extend(self.flow.field_passes().iter().map(|(at, _)| *at));
+        }
         for part in &parts {
-            names.extend(self.range_name(part));
+            let Term::Iterate { binders, .. } = part.term() else {
+                continue;
+            };
+            let ([first] | [first, _]) = binders.as_slice() else {
+                continue;
+            };
+            let Some(binder) = &first.name else {
+                continue;
+            };
+            let at = Location::new(self.env.file, binder.span);
+            let Some(domain) = part.iteration_domain() else {
+                continue;
+            };
+            if is_range(&domain) {
+                names.push(at);
+            } else if speculate
+                && self.known_type(&domain).is_none_or(|ty| {
+                    let ty = atomic_payload(indexed_payload(&ty));
+                    !iterates(ty) && !matches!(ty, Type::Tuple(_))
+                })
+            {
+                fields.push(at);
+            }
         }
         parts
             .iter()
-            .any(|part| self.needs_constant(part, name, &names))
+            .any(|part| self.needs_constant(part, name, &names, &fields, speculate))
     }
 
-    /// The name that `part` binds, where it is a loop over a range.
-    fn range_name(&self, part: &SourceUse) -> Option<Location> {
-        let Term::Iterate { binders, .. } = part.term() else {
-            return None;
-        };
-        let [binder] = binders.as_slice() else {
-            return None;
-        };
-        let name = binder.name.as_ref()?;
-        is_range(&part.iteration_domain()?).then(|| Location::new(self.env.file, name.span))
-    }
-
-    /// Whether `part` itself asks for the name at `name` as a constant.
-    /// `names` are all that are constants in a pass.
-    fn needs_constant(&mut self, part: &SourceUse, name: Location, names: &[Location]) -> bool {
-        let program = self.env.program;
-        let bindings = |node: &SourceUse| -> Vec<(Location, LocalKind)> {
-            walk::references(node.body(), node.used)
-                .filter_map(|used| match program.binding_of(node.owner, used)? {
-                    Binding::Local { at, kind } => Some((*at, *kind)),
-                    Binding::Declarations { .. } => None,
-                })
-                .collect()
-        };
-        let uses = |node: &SourceUse| bindings(node).iter().any(|(at, _)| *at == name);
-        let constant = |node: &SourceUse| {
-            bindings(node).iter().all(|(at, kind)| match kind {
+    /// CTRL-16: every local must be constant in a pass. Planning
+    /// allows possible field names, while a diagnostic uses actual passes.
+    fn pass_constant(&self, node: &SourceUse, iteration: impl Fn(Location) -> bool) -> bool {
+        walk::references(node.body(), node.used).all(|used| {
+            let Some(Binding::Local { at, kind }) = self.env.program.binding_of(node.owner, used)
+            else {
+                return true;
+            };
+            match kind {
                 LocalKind::GenericParameter | LocalKind::PackKey | LocalKind::PackIterationKey => {
                     true
                 }
-                LocalKind::Iteration => names.contains(at),
+                LocalKind::Iteration => iteration(*at),
                 _ => false,
+            }
+        })
+    }
+
+    /// Whether `part` itself asks for the name at `name` as a constant.
+    /// Possible field names matter only for a guard that uses this range.
+    fn needs_constant(
+        &mut self,
+        part: &SourceUse,
+        name: Location,
+        names: &[Location],
+        fields: &[Location],
+        speculate: bool,
+    ) -> bool {
+        let program = self.env.program;
+        let uses = |node: &SourceUse| {
+            walk::references(node.body(), node.used).any(|used| {
+                matches!(program.binding_of(node.owner, used), Some(Binding::Local { at, .. }) if *at == name)
             })
         };
-        if let Some(guard) = part.guard()
-            && constant(&guard)
-            && (uses(&guard) || self.is_constant_guard(&guard))
-        {
-            return true;
+        let constant = |node: &SourceUse, possible_fields: &[Location]| {
+            self.pass_constant(node, |at| {
+                names.contains(&at) || possible_fields.contains(&at)
+            })
+        };
+        if let Some(guard) = part.guard() {
+            let reads_range = uses(&guard);
+            if constant(&guard, if reads_range { fields } else { &[] })
+                && (reads_range || self.is_constant_guard(&guard))
+            {
+                return true;
+            }
         }
         match part.term() {
             Term::Select { arms, .. } => arms.iter().any(|arm| match arm.test {
@@ -271,7 +314,7 @@ impl Typer<'_> {
                 let Some(domain) = part.iteration_domain() else {
                     return false;
                 };
-                if !is_range(&domain) || !uses(&domain) || !constant(&domain) {
+                if !is_range(&domain) || !uses(&domain) || !constant(&domain, &[]) {
                     return false;
                 }
                 if *collect == CollectionMode::List {
@@ -279,12 +322,23 @@ impl Typer<'_> {
                 }
                 match (binders.as_slice(), part.iteration_body()) {
                     ([binder], Some(body)) => binder.name.as_ref().is_some_and(|inner| {
-                        self.needs_passes(&body, Location::new(self.env.file, inner.span))
+                        self.needs_passes(
+                            &body,
+                            Location::new(self.env.file, inner.span),
+                            speculate,
+                        )
                     }),
                     _ => false,
                 }
             }
             Term::Apply { head, inputs } => {
+                // TYPE-10, TYPE-11: the sizes of a type, wherever it is written.
+                let sized = matches!(
+                    head,
+                    Head::Primitive(Primitive::Type(
+                        TypeConstructor::List | TypeConstructor::RollingWindow
+                    ))
+                );
                 if inputs.iter().any(|input| {
                     let generic = match &input.role {
                         Role::Generic => true,
@@ -293,7 +347,8 @@ impl Typer<'_> {
                         }
                         _ => false,
                     };
-                    generic && uses(&part.to(input.value))
+                    let size = sized && input.mode != ReadMode::Type;
+                    (generic || size) && uses(&part.to(input.value))
                 }) {
                     return true;
                 }
@@ -310,7 +365,7 @@ impl Typer<'_> {
                     })
                     .collect();
                 places.iter().any(uses)
-                    && places.iter().all(constant)
+                    && places.iter().all(|place| constant(place, &[]))
                     && base.is_none_or(|base| self.place_decides_type(&base, slice))
             }
             _ => false,
@@ -465,6 +520,89 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// CTRL-16, EXPR-17: the locals of a guard that reads an actual
+    /// field name. An ordinary collection element supplies no such name.
+    fn field_guard_names(&self, guard: &SourceUse) -> Vec<LocalId> {
+        let passes = self.flow.field_passes();
+        if passes.is_empty()
+            || !self.pass_constant(guard, |at| {
+                passes.iter().any(|(pass, _)| *pass == at)
+                    || self
+                        .flow
+                        .unrolled_range_bindings()
+                        .iter()
+                        .any(|&local| self.flow.locals()[local].at == at)
+            })
+        {
+            return Vec::new();
+        }
+        // Range passes share this stack with fields, but carry integers.
+        let field = |local: &LocalId| {
+            let at = self.flow.locals()[*local].at;
+            passes.iter().any(|(name, value)| {
+                *name == at
+                    && matches!(
+                        value,
+                        Argument::Constant(Constant {
+                            value: ConstantValue::Str(_),
+                            ..
+                        })
+                    )
+            })
+        };
+        let names = self.locals_named(guard);
+        if names.iter().any(field) {
+            names
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// CTRL-16: a range whose pass limit left this field guard to
+    /// ordinary checking. Only a rejection in this conditional needs
+    /// the explanation, even when the enclosing loop has other errors.
+    pub(super) fn limited_field_range(&self, guard: &SourceUse) -> Option<Location> {
+        let names = self.field_guard_names(guard);
+        for (local, domain) in self.flow.range_domains() {
+            if names.contains(local)
+                && let Some(domain) = domain
+                && let Some(RangePasses::Known(values)) = self.range_bounds(domain)
+                && self.past_pass_limit(&values)
+            {
+                return Some(domain.at());
+            }
+        }
+        None
+    }
+
+    /// CTRL-16, EXPR-7: a guard protects only an index that depends
+    /// on the guarded name, directly or through inner range bounds.
+    fn field_guarded_index(
+        &self,
+        node: &SourceUse,
+        range: LocalId,
+        inner: &[(LocalId, Option<SourceUse>)],
+    ) -> bool {
+        if self.flow.field_passes().is_empty() {
+            return false;
+        }
+        // Walk from the subscript outwards. A bound can only name
+        // earlier binders, so a single reverse pass finds the whole chain.
+        let mut dependencies = self.locals_named(node);
+        for (local, domain) in inner.iter().rev() {
+            if dependencies.contains(local)
+                && let Some(domain) = domain
+            {
+                dependencies.extend(self.locals_named(domain));
+            }
+        }
+        dependencies.contains(&range)
+            && std::iter::successors(node.parent_edge(), |(part, _)| part.parent_edge())
+                .filter(|(_, edge)| matches!(edge, walk::Edge::ArmBody(_)))
+                .filter_map(|(part, _)| part.guard())
+                .any(|guard| self.field_guard_names(&guard).contains(&range))
+    }
+
     /// The first pass of `ranges`, the outermost first, that is composed and
     /// in which `node` is outside a list of `length` elements. A range whose
     /// count is not known, `None`, may compose nothing. `allowance` bounds the
@@ -495,6 +633,12 @@ impl Typer<'_> {
         let decides = self.locals_named(node).contains(local)
             || (inner.iter().filter_map(|(_, domain)| domain.as_ref()))
                 .any(|domain| self.locals_named(domain).contains(local));
+        // CTRL-16: the guard also limits an index through the bounds
+        // of an inner range, as in j over 0..<i under a guard on i.
+        if decides && self.past_pass_limit(&values) && self.field_guarded_index(node, *local, inner)
+        {
+            return RangeIndex::Within;
+        }
         if !decides && !values.is_empty() {
             values.end = values.start + 1;
         }

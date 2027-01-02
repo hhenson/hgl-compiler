@@ -47,7 +47,8 @@ check that the code shown is the code in its sources
 
 - [Trades and quotes](trades-and-quotes/): readings and quotes that inherit
   from abstract structs. A `dispatch`, a mesh keyed by type, keys checked by
-  their concrete type, an enum's own member, and a native signature.
+  their concrete type, a list of optional quotes, an enum's own member, and a
+  native signature.
 
 - [Sized batches](sized-batches/): batches whose size is part of their type.
   `const` generic sizes with `requires`, sizes tied by a formula, nullable
@@ -82,7 +83,8 @@ check that the code shown is the code in its sources
 ## Native C++
 
 - [Native symbols](native-symbols/): a value function declared in HGL and
-  written in C++, with `hgl prepare` and the project's own provider.
+  written in C++, with `hgl prepare` and the project's own provider, and one
+  C++ function that reads the fields of any struct.
 
 ## Dates and calendars
 

@@ -49,6 +49,7 @@ fn assert_settled(instance: &Body, call: &str) {
 }
 
 const MISMATCH: &[&str] = &["type/type.mismatch"];
+const NO_CANDIDATE: &[&str] = &["operator/operator.no_candidate"];
 
 /// GEN-2, GEN-12, EXPR-5: a tuple beside an earlier argument that settles
 /// late decides none of what that one does (#2095).
@@ -946,17 +947,17 @@ fn late_graph_uncalled_callback() {
         ),
         // GEN-17b: only the element depends on the pack.
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &returned,
         ),
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &NONE,
         ),
         // GEN-10c: a mandatory entry counts even before the pack settles.
@@ -1007,7 +1008,7 @@ fn late_graph_uncalled_callback() {
             "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
             positional,
             "1",
-            identity,
+            "return ap(gid<1>, chosen)",
             &NONE,
         ),
     ] {
@@ -1102,14 +1103,13 @@ fn late_graph_uncalled_callback_constraints() {
             &["m.hgl:9:11 type/pack.name GEN-17"],
         ),
         (member, tag, "return ap(gid<0>, chosen)", &NONE),
-        // GEN-2d: a usable default supplies its value. A cycle cannot.
+        // FN-17d.3–4: the template supplies neither K nor J.
         (
             "native const fn gid<const K: i64 = J, const J: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n",
             tag,
-            bare,
+            "return ap(gid<0, 0>, chosen)",
             &NONE,
         ),
-        (member, tag, bare, &NONE),
         (
             "const fn gid<const N: i64 = N, U>(x: U) -> U => x\n",
             "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
@@ -1145,16 +1145,16 @@ fn late_graph_uncalled_callback_infers_from_held_inputs() {
 }
 
 /// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
-/// through the separate size expression. Its default fixes the size.
+/// through the separate size expression. The reference writes N.
 #[test]
 fn late_graph_uncalled_callback_fixed_size() {
-    let gid = "const fn gid<const N: i64 = 1, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
+    let gid = "const fn gid<const N: i64, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
     let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
     for (size, expected) in [(2, &NONE[..]), (3, &mismatch)] {
         let ap = format!(
             "const fn ap<P>(f: const fn(tuple<P, list<i64, {size}>>) -> i64, x: P) -> i64 => 1"
         );
-        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+        check_uncalled(gid, &ap, "1", "return ap(gid<1>, chosen)", expected);
     }
 }
 
@@ -1177,22 +1177,15 @@ fn late_graph_uncalled_callback_repeated_input() {
     );
 }
 
-/// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
+/// FN-17d.5: replay infers U and the pack after the reference writes its keys.
 #[test]
-fn late_graph_callback_replay_defaults() {
-    for defaults in [
-        "const K: i64 = J, const J: i64 = 0",
-        "const J: i64 = 0, const K: i64 = J",
-    ] {
-        settled_graph(&late_graph(
-            &format!(
-                "native const fn gid<{defaults}, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
-                const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1"
-            ),
-            "i64",
-            "return ap(gid, chosen)",
-        ));
-    }
+fn late_graph_callback_replay_written_keys() {
+    settled_graph(&late_graph(
+        "native const fn gid<const K: i64, const J: i64, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
+         const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1",
+        "i64",
+        "return ap(gid<0, 0>, chosen)",
+    ));
 }
 
 const UNARY_AP: &str = "const fn ap<P>(f: const fn(P) -> i64, x: P) -> i64 => 1";
@@ -1209,10 +1202,10 @@ fn late_graph_callback_replay_member() {
     ] {
         let read = |key| {
             super::late_graph_body(
-                &format!("native const fn gid<const K: i64 = {key}, ...Ts>{signature}\n{template}"),
+                &format!("native const fn gid<const K: i64, ...Ts>{signature}\n{template}"),
                 "(1,)",
                 "i64",
-                "return ap(gid, chosen)",
+                &format!("return ap(gid<{key}>, chosen)"),
             )
         };
         settled_graph(&read(0));
@@ -1435,13 +1428,13 @@ fn late_graph_callback_decides_size() {
 }
 
 /// EXPR-9: check the inferred column types as well as acceptance.
-fn assert_dictionary(body: &Body, entries: &str, expected: &str) {
-    let dictionary = body
+fn assert_collection(body: &Body, entries: &str, expected: &str) {
+    let collection = body
         .locals
         .iter()
         .find(|local| local.name == "d")
         .expect("local d");
-    assert_eq!(dictionary.ty.to_string(), expected, "{entries}");
+    assert_eq!(collection.ty.to_string(), expected, "{entries}");
 }
 
 /// EXPR-9, TYPE-14: a whole sibling supplies a nested null's place
@@ -1466,7 +1459,7 @@ fn late_graph_dictionary_tuple_context() {
                       return chosen"
             ),
         );
-        assert_dictionary(
+        assert_collection(
             &settled_graph(&checked),
             entries,
             "dict<i64, tuple<i64, i64?>>",
@@ -1489,7 +1482,28 @@ fn direct_dictionary_tuple_context() {
         assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
         let direct = body(&checked, "direct");
         assert_settled(direct, entries);
-        assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+        assert_collection(direct, entries, "dict<i64, tuple<i64, i64?>>");
+    }
+}
+
+/// CTRL-10, EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
+/// second tuple with the same hole supplies a type for a null.
+#[test]
+fn dictionary_tuple_positions_without_context() {
+    for (entries, count) in [
+        ("1: (1, null)", 1),
+        ("1: (1, null), 2: (2, null)", 2),
+        ("1: { let n = 1\n (n, null) }", 1),
+        ("1: if flag { (1, null) } else { (2, null) }", 2),
+    ] {
+        let checked = super::module(&format!(
+            "const fn direct(flag: bool) -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
+        ));
+        assert_eq!(checked.findings.len(), count, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "type/null.context_type", "{}", checked.report);
+            assert_eq!(finding.primary, "null");
+        }
     }
 }
 
@@ -1526,7 +1540,7 @@ fn late_graph_dictionary_call_context() {
             "i64",
             &format!("let d = {{{entries}}}\nreturn 0"),
         );
-        assert_dictionary(&settled_graph(&checked), entries, result);
+        assert_collection(&settled_graph(&checked), entries, result);
     }
 }
 
@@ -1541,7 +1555,7 @@ fn late_graph_dictionary_pending_null() {
         "i64",
         &format!("let x = {{1: 1.5, 2: null}}\nlet d = {{{entries}}}\nreturn 0"),
     );
-    assert_dictionary(
+    assert_collection(
         &settled_graph(&checked),
         entries,
         "dict<i64, tuple<f64, dict<i64, f64?>>>",
@@ -1796,6 +1810,8 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
 
 /// The struct of two fields and the calls that the cases below read.
 const PLACES: &str = "\
+const fn lost<V, W>(a: V) -> W? => null
+const fn no_entries<W>() -> list<W> => []
 struct Two<V> {
     first: V
     second: V
@@ -1836,6 +1852,175 @@ fn both_readings(cases: &[(&str, &str)]) -> [super::Checked; 2] {
         );
     }
     [super::module(&direct), super::module(&graph)]
+}
+
+/// GEN-2, GEN-8, EXPR-5, EXPR-9, CTRL-13 (#4693, #4695): the
+/// first input supplies the missing result parameter or both arm types.
+/// Check the actual generic bindings, including both arms of the graph.
+#[test]
+fn a_late_place_decides_open_results_and_disagreeing_branches() {
+    for (first, second, name, expected) in [
+        ("chosen", "lost(1)", "lost(", vec!["lost(V) <i64, f64>"]),
+        (
+            "mk(chosen)",
+            "if flag { mk(1.0) } else { mk(2) }",
+            "mk(",
+            vec!["mk(V) <f64>"; 3],
+        ),
+    ] {
+        for expression in [
+            format!("same({first}, {second})"),
+            format!("Two(first: {first}, second: {second})"),
+            format!("{{1: {first}, 2: {second}}}"),
+        ] {
+            let statements = format!("let flag = maybe != null\nlet result_value = {expression}");
+            let [direct, graph] = both_readings(&[("1.5", &statements)]);
+            for checked in [&direct, &graph] {
+                assert_eq!(checked.summary(), NONE, "{expression}\n{}", checked.report);
+            }
+            let instance = instance_called_by(&graph, body(&graph, "run_0"));
+            for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+                let mut calls = super::called(checked, read);
+                calls.retain(|call| call.starts_with(name));
+                assert_eq!(calls, expected, "{expression}");
+            }
+        }
+    }
+}
+
+/// GEN-8, EXPR-9 (#4693, #5295): an open result cannot be its own witness. The
+/// set holds a call that is never null: a nullable element is a fault of its
+/// own, whatever its type is (TYPE-14).
+#[test]
+fn a_collection_without_a_result_witness_reports_the_missing_type() {
+    for entries in ["{1: lost(1)}", "[lost(1)]", "{no_entries(),}"] {
+        for checked in both_readings(&[("1.5", &format!("let d = {entries}"))]) {
+            assert_unresolved(&checked, "W");
+        }
+    }
+}
+
+/// EXPR-9, TYPE-14 (#4693, #5295): the open result's question mark belongs
+/// to the call. Only an actual null here makes the collection nullable. In
+/// composition a connection among the entries fixes the length of a list.
+#[test]
+fn an_open_result_does_not_make_the_collection_nullable() {
+    let pairs = "list<tuple<i64, f64>>";
+    for (chosen, entries, now, late) in [
+        ("1.5", "{1: chosen, 2: lost(1)}", "dict<i64, f64>", None),
+        ("1.5", "{1: lost(1), 2: chosen}", "dict<i64, f64>", None),
+        (
+            "1.5",
+            "{1: lost(1), 2: chosen, 3: null}",
+            "dict<i64, f64?>",
+            None,
+        ),
+        (
+            "1.5",
+            "[chosen, lost(1)]",
+            "list<f64>",
+            Some("list<f64, 2>"),
+        ),
+        (
+            "1.5",
+            "[lost(1), chosen]",
+            "list<f64>",
+            Some("list<f64, 2>"),
+        ),
+        (
+            "1.5",
+            "[lost(1), chosen, null]",
+            "list<f64?>",
+            Some("list<f64?, 3>"),
+        ),
+        ("1", "{lost(1), chosen}", "set<i64>", None),
+        // The call is in an entry that takes its type from its place whole.
+        (
+            "1.5",
+            "[(1, lost(1)), (2, chosen)]",
+            pairs,
+            Some("list<tuple<i64, f64>, 2>"),
+        ),
+        (
+            "1.5",
+            "[(2, chosen), (1, lost(1))]",
+            pairs,
+            Some("list<tuple<i64, f64>, 2>"),
+        ),
+        (
+            "1.5",
+            "[[lost(1)], [chosen]]",
+            "list<list<f64>>",
+            Some("list<list<f64, 1>, 2>"),
+        ),
+    ] {
+        let statements = format!("let d = {entries}");
+        let [direct, graph] = both_readings(&[(chosen, &statements)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{entries}\n{}", checked.report);
+        }
+        assert_collection(body(&direct, "direct_0"), entries, now);
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        assert_collection(&instance, entries, late.unwrap_or(now));
+        assert_settled(&instance, entries);
+    }
+}
+
+/// GEN-8, CTRL-13: replay still checks an incompatible generic argument
+/// and a parameter that cannot be inferred from the result.
+#[test]
+fn a_late_place_keeps_independent_errors() {
+    check(
+        "const fn unused<V, W>(a: V) -> V => a",
+        &[
+            (
+                "1.5",
+                "same(chosen, unused(1))",
+                &["type/generic.unresolved"],
+            ),
+            (
+                "1.5",
+                "same(mk(chosen), if true { mk(1.0) } else { mk(\"x\") })",
+                MISMATCH,
+            ),
+        ],
+    );
+}
+
+/// GEN-8, ERR-9 (#5188): the body reports the inner call, which waits for
+/// nothing. The outer one waits, and its own open parameter is reported in the
+/// instance, also where it is the same parameter of the same function.
+#[test]
+fn a_nested_call_does_not_hide_what_the_outer_one_leaves_open() {
+    for first in ["chosen", "id(chosen)", "{ id(chosen) }"] {
+        for (inner, left) in [("pair", "W"), ("other", "X")] {
+            let checked = super::late_graph_body(
+                "const fn pair<V, U, W>(a: V, b: U) -> V => a\n\
+                 const fn other<V, U, X>(a: V, b: U) -> V => a\n\
+                 const fn id<T>(x: T) -> T => x",
+                "1.5",
+                "bool",
+                &format!("let y = pair({first}, {inner}(1, 1))\nreturn true"),
+            );
+            let mut found: Vec<_> = (checked.findings.iter())
+                .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+                .collect();
+            found.sort_unstable();
+            // No argument of `pair` names `W`, whatever became of the inner
+            // call, and also where another argument still waits (#5218).
+            let code = "type/generic.unresolved";
+            assert_eq!(
+                found,
+                [(code, inner), (code, "wrapper(1)")],
+                "{first}\n{}",
+                checked.report
+            );
+            for name in [left, "W"] {
+                let message = format!("leaves `{name}` unresolved");
+                assert!(checked.report.contains(&message), "{}", checked.report);
+            }
+        }
+    }
 }
 
 /// GEN-2, EXPR-5, EXPR-9 (#2977): a generic call in a constructor's field, or
@@ -1986,21 +2171,43 @@ fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
     }
 }
 
+/// EXPR-9, TYPE-1, ERR-9 (#4707): the settled key type reaches the generic
+/// call. Only the unstable key is reported, in either order.
+#[test]
+fn a_generic_key_beside_a_late_float_is_judged_as_in_a_direct_dictionary() {
+    let cases = [
+        ("1.5", "let b = {chosen: 1, id(1): 2}"),
+        ("1.5", "let b = {id(1): 1, chosen: 2}"),
+        ("1.5", "let b = {chosen: chosen, id(1): id(2)}"),
+    ];
+    for case in cases {
+        for checked in both_readings(&[case]) {
+            assert_eq!(
+                call_codes(&checked),
+                ["type/key.unstable"],
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// EXPR-5, EXPR-9, ERR-9 (#2977): one that does not fit the settled place
 /// either is reported once, as the direct reading reports it.
 #[test]
-fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
+fn a_field_or_a_dictionary_entry_that_never_fits_is_reported_once() {
     let cases = [
         ("\"a\"", "let a = Two(first: chosen, second: id(1))"),
         ("1.5", "let a = Two(first: id(1), second: chosen)"),
         ("1", "let a = Two(first: chosen, second: id(1.5))"),
         ("\"a\"", "let b = {1: chosen, 2: id(1)}"),
+        ("\"a\"", "let b = {chosen: 1, id(1): 2}"),
         ("1.5", "let b = {1: chosen, 2: mk(1)}"),
         ("1.5", "let b = {1: chosen, 2: id<i64>(1)}"),
     ];
     for checked in both_readings(&cases) {
         let codes = call_codes(&checked);
-        assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
+        assert_eq!(codes, [MISMATCH[0]; 7], "{}", checked.report);
     }
 }
 
@@ -2019,6 +2226,12 @@ fn a_late_list_can_supply_a_parent() {
                 "[as_base()]",
                 "repeated(Child(count: 1), (Child(count: 2), chosen))",
                 &[],
+            ),
+            // GEN-2b.7: a sibling cannot widen Child to a common parent.
+            (
+                "[Other(count: 3)]",
+                "repeated(Child(count: 1), (Child(count: 2), chosen))",
+                MISMATCH,
             ),
         ],
     );
@@ -2055,4 +2268,64 @@ fn a_partial_tuple_can_widen_the_same_parameter_twice() {
             &[],
         )],
     );
+}
+
+/// GEN-2, EXPR-5, EXPR-9 (#5277): the settled place reaches an operator's call
+/// beside it through the operand that reads by its place.
+#[test]
+fn a_settled_place_reaches_an_operand_of_a_symbol() {
+    let cases = [
+        ("1.5", "let a = Two(first: chosen, second: id(1) + 2)"),
+        ("1.5", "let b = {1: chosen, 2: id(1) + 2}"),
+        ("1.5", "let c = same(chosen, id(1) + 2)"),
+        // What the operands have alone stays where it is the settled type.
+        ("1", "let a = Two(first: chosen, second: id(1) + 2)"),
+        ("true", "let a = Two(first: chosen, second: id(1) == 2)"),
+    ];
+    for checked in both_readings(&cases) {
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-2, EXPR-5, ERR-9 (#5277): an operator's call beside a settled place is
+/// accepted or rejected in the graph as it is directly, and reported once.
+#[test]
+fn an_operand_in_a_settled_place_is_judged_as_in_a_direct_reading() {
+    check(
+        "operator plus<V>(a: V, b: V) -> V\n\
+         impl const fn plus(a: i64, b: i64) -> i64 => a\n\
+         impl const fn plus(a: f64, b: f64) -> f64 => a\n",
+        &[
+            ("1.5", "same(chosen, id(1) + 2)", &[]),
+            ("1.5", "same(chosen, 2 + id(1))", &[]),
+            ("1.5", "same(chosen, plus(id(1), 2))", &[]),
+            // GEN-5: no candidate gives the type that the place asks for.
+            ("1.5", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, id(1) + 2)", NO_CANDIDATE),
+        ],
+    );
+}
+
+/// GEN-2, EXPR-5, EXPR-9 (#5298): in a dictionary inside another, the type of the
+/// column reaches the calls inside an entry, also where the entry has that type
+/// alone.
+#[test]
+fn a_nested_column_decides_the_calls_inside_its_entries() {
+    for (chosen, ty) in [("1.5", "f64"), ("1", "i64")] {
+        let statement = "let d = {1: {1: mk(chosen), 2: mk(id(1))}}";
+        let [direct, graph] = both_readings(&[(chosen, statement)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{chosen}\n{}", checked.report);
+        }
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+            assert_collection(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
+            let mut calls = super::called(checked, read);
+            calls.retain(|call| call.starts_with("mk(") || call.starts_with("id("));
+            calls.sort();
+            let [id, mk] = ["id", "mk"].map(|name| format!("{name}(V) <{ty}>"));
+            assert_eq!(calls, [id, mk.clone(), mk], "{chosen}");
+        }
+    }
 }

@@ -13,8 +13,7 @@ use std::ops::Range;
 use hgl_parser::SyntaxKind::DocComment;
 use hgl_parser::{SyntaxElement, SyntaxNode, SyntaxToken};
 
-use crate::document::first_line;
-use crate::printer::push_break;
+use crate::document::{first_line, push_break};
 use crate::tokens::{Written, indentation, named_line, start, without_continuations, written};
 
 /// A comment that goes with the token after it.
@@ -77,11 +76,12 @@ impl Source {
             ending,
             places: HashMap::new(),
         };
+        let mut line = LineIndentation::default();
         // The comments since the last token.
         let mut before: Vec<Comment> = Vec::new();
         for (index, one) in all.into_iter().enumerate() {
             let ends_line = starts_line.get(index + 1).is_none_or(|starts| *starts);
-            let indentation = line_indentation(&source.text, start(&one.token));
+            let indentation = line.of(&source.text, start(&one.token));
             if one.is_significant() {
                 source.end_line(&mut before, one.starts_line());
                 source.places.insert(start(&one.token), source.tokens.len());
@@ -189,11 +189,39 @@ pub(crate) fn parts(node: &SyntaxNode) -> Vec<SyntaxElement> {
         .collect()
 }
 
-/// The indentation of the line of `offset`.
-fn line_indentation(text: &str, offset: u32) -> usize {
-    let before = &text[..offset as usize];
-    let line = before.rfind(['\n', '\r']).map_or(0, |end| end + 1);
-    indentation(&text[line..])
+/// The indentation of the line that reading has come to. It is remembered from
+/// one token to the next: a search back to the start of the line for each would
+/// take time that grows with the square of the line's length.
+#[derive(Default)]
+struct LineIndentation {
+    /// How much of the text has been searched for line breaks.
+    searched: usize,
+    /// The indentation of the line there, once it is known.
+    columns: Option<usize>,
+    /// The bytes searched in all, for the test of how the work grows.
+    #[cfg(test)]
+    work: usize,
+}
+
+impl LineIndentation {
+    /// The indentation of the line of `offset`, which is never before the one
+    /// asked for last.
+    fn of(&mut self, text: &str, offset: u32) -> usize {
+        let offset = offset as usize;
+        let unsearched = &text[self.searched..offset];
+        #[cfg(test)]
+        {
+            self.work += unsearched.len();
+        }
+        let line = unsearched
+            .rfind(['\n', '\r'])
+            .map(|end| self.searched + end + 1);
+        self.searched = offset;
+        match (line, self.columns) {
+            (None, Some(columns)) => columns,
+            (line, _) => *self.columns.insert(indentation(&text[line.unwrap_or(0)..])),
+        }
+    }
 }
 
 /// For each annotation of the file, the numbers of the tokens on the line it
@@ -208,4 +236,39 @@ pub(crate) fn named_tokens(all: &[Written]) -> Vec<Range<usize>> {
         .map(|index| named_line(all, index))
         .map(|line| numbers[line.start]..numbers[line.end])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineIndentation;
+
+    /// The indentation found for each word of `text`, and the bytes searched.
+    fn read(text: &str) -> (Vec<usize>, usize) {
+        let mut line = LineIndentation::default();
+        let mut found = Vec::new();
+        let mut before = ' ';
+        for (offset, one) in text.char_indices() {
+            if !one.is_whitespace() && before.is_whitespace() {
+                found.push(line.of(text, u32::try_from(offset).unwrap()));
+            }
+            before = one;
+        }
+        (found, line.work)
+    }
+
+    #[test]
+    fn each_word_has_the_indentation_of_its_line() {
+        let (found, _) = read("a b\n  c d\r\te\r\n\n f g\nh");
+        assert_eq!(found, [0, 0, 2, 2, 4, 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_long_line_is_searched_once() {
+        // A search back to the start of the line for each word would read
+        // some thousand times the text.
+        let text = format!("    {}", "word ".repeat(2_000));
+        let (found, work) = read(&text);
+        assert_eq!(found, [4; 2_000]);
+        assert!(work <= text.len(), "{work} bytes of {}", text.len());
+    }
 }

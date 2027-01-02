@@ -195,10 +195,11 @@ impl Family for Wholes {
         let Type::Atomic(payload) = &declared else {
             return None;
         };
+        let payload = &**payload;
         // ERR-12: "a binding a test has proved is not null is read as its
         // payload's type there".
-        let proved = matches!(&**payload, Type::Nullable(inner) if **inner == value.ty);
-        if **payload != value.ty && !proved {
+        let proved = matches!(payload, Type::Nullable(inner) if **inner == value.ty);
+        if *payload != value.ty && !proved {
             return None;
         }
         let view = scope.local(local);

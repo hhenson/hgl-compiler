@@ -393,19 +393,37 @@ fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     );
 }
 
-/// TIME-1 and GEN-7: a fixed list read whole needs all-valid admission
-/// even when the entry type is supplied by a pack instance.
+/// FN-19, TIME-1 and TIME-7: returning a fitted fixed-list entry to
+/// a matching result passes on its delta under ordinary admission.
 #[test]
-fn a_packed_whole_list_needs_all_valid_admission() {
+fn a_packed_fixed_list_passes_on_under_ordinary_admission() {
     let checked = module(concat!(
         "fn read_pack<...As>(items: ...As) -> list<i64, 2> {\n",
         "    when { return items[0] }\n",
         "}\n",
         "fn via_pack(first: list<i64, 2>) -> list<i64, 2> => read_pack(first)\n",
     ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-19, TIME-1 and TIME-7: a mutable copy reads the whole fixed list
+/// once the entry's type is supplied by the call.
+#[test]
+fn a_packed_whole_list_needs_all_valid_admission() {
+    let checked = module(concat!(
+        "fn copy_pack<...As>(items: ...As) -> list<i64, 2> {\n",
+        "    when {\n",
+        "        var copy = items[0]\n",
+        "        return copy\n",
+        "    }\n",
+        "}\n",
+        "fn via_pack(first: list<i64, 2>) -> list<i64, 2> => copy_pack(first)\n",
+    ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:53 phase/payload.unguarded TIME-1"]
+        ["m.hgl:8:53 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
     );
 }
 

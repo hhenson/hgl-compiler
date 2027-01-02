@@ -25,8 +25,8 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
-use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Raise, Stmt};
+use hgl_analyser::{DeclarationKind, Detail, Injectable, LocalKind, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 use hgl_lower::types::is_nullable;
@@ -36,6 +36,7 @@ use super::forms::Family;
 use super::keyed;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::structs::endpoint_type;
 use super::values::INDENT;
@@ -101,6 +102,21 @@ pub(super) fn pool(program: &Program, ty: &Type) -> bool {
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
+/// What a path to a child does with a null held by a nullable on the way
+/// (TIME-9).
+#[derive(Clone, Copy)]
+enum Nulls {
+    /// The child's value is read, which the null fails (`value.null`).
+    Fail,
+    /// The child is an endpoint, and is not valid.
+    Pass,
+    /// A binding of the child, whose use says which (END-8, ERR-14).
+    AsUsed,
+}
+
+/// The parameter of a bound child's selector that says a value is read.
+const READS: &str = "reads_";
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -114,22 +130,36 @@ impl Emitter<'_> {
         Some(format!("::{}::BoundChild<{schema}>", runtime::NAMESPACE))
     }
 
-    /// The view chosen by an ERR-14 read or metadata operation. At a
-    /// bound endpoint the arguments have already been captured.
+    /// The view of a child whose value is read (ERR-14). At a bound endpoint
+    /// the arguments have already been captured. A null held by a nullable on
+    /// the way to it fails the read (TIME-9, ERR-12).
     pub(super) fn read_endpoint_view(
         &mut self,
         scope: &mut Scope,
         endpoint: &Expr,
     ) -> Option<String> {
         let at = self.source_location(endpoint.at);
-        self.endpoint_view(scope, endpoint, &mut None, &at)
+        self.endpoint_view(scope, endpoint, Nulls::Fail, &mut None, &at)
+    }
+
+    /// The view of a child that an endpoint operation asks, which reads no
+    /// value: a null held on the way leaves the child invalid (TIME-9).
+    pub(super) fn asked_endpoint_view(
+        &mut self,
+        scope: &mut Scope,
+        endpoint: &Expr,
+    ) -> Option<String> {
+        let at = self.source_location(endpoint.at);
+        self.endpoint_view(scope, endpoint, Nulls::Pass, &mut None, &at)
     }
 
     /// `invalidate` of `place`, a part of the node's `out` (END-11).
-    /// Nullable composite places need the child-bearing representation in #1605.
     pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
         let Some(path) = self.part_path(scope, place) else {
-            return self.missing(place.at, "`invalidate` of a dictionary's entry");
+            return self.missing_reason(
+                place.at,
+                reasons::with(&reasons::ENTRY_OPERATION, &[&"invalidate"]),
+            );
         };
         scope.acted = true;
         let at = self.source_location(place.at);
@@ -146,11 +176,11 @@ impl Emitter<'_> {
         if self.role(root) != Role::Out {
             return None;
         }
-        path.steps
-            .into_iter()
+        path.places()
             .map(|step| match step.part()? {
                 Selector::Field(member) => Some(member.to_string()),
                 Selector::Index(index) => Some(self.expression(scope, index)),
+                Selector::Payload(_) => None,
             })
             .collect()
     }
@@ -162,11 +192,16 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         endpoint: &Expr,
+        nulls: Nulls,
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
         let path = endpoints::read_path(endpoint)?;
-        self.endpoint_steps(scope, path, captures, where_)
+        // TYPE-9, TIME-9a: what is held whole has no endpoint of a part.
+        if path.through_nullable() && part_of_payload(self, scope, endpoint) {
+            return None;
+        }
+        self.endpoint_steps(scope, path, nulls, captures, where_)
     }
 
     /// EXPR-2, IDX-2: write the last selection around its parent. A named
@@ -175,24 +210,66 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         mut path: endpoints::Path<'_>,
+        nulls: Nulls,
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
         let Some(step) = path.steps.pop() else {
             return match path.root {
                 Root::Local(local) => self.view(&scope.body.locals, local),
-                Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
+                // TIME-9, ERR-14: a bound child checks its captured selectors
+                // and nulls when read, before any outer selector runs (EXPR-2).
+                Root::Bound(local) => {
+                    if captures.is_none() {
+                        scope.read = true;
+                        scope.acted = true;
+                    }
+                    Some(
+                        if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) {
+                            format!("{}({where_}, true)", scope.local(local))
+                        } else if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) {
+                            format!("{}({where_}, {READS})", scope.local(local))
+                        } else {
+                            format!("{}({where_})", scope.local(local))
+                        },
+                    )
+                }
             };
         };
         let lib = runtime::NAMESPACE;
         let read = step.read()?;
         match read {
+            Read::Payload(raise) => {
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
+                let view = match (nulls, raise) {
+                    (Nulls::Pass, _) | (_, None) => format!("::{lib}::held_view({parent})"),
+                    (Nulls::AsUsed, Some(raise)) => {
+                        let returns = raise == Raise::Return;
+                        format!("::{lib}::used_view<{returns}>({parent}, {READS}, {where_})")
+                    }
+                    (Nulls::Fail, Some(Raise::Return)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
+                        format!("::{lib}::propagate_non_null_view({parent})")
+                    }
+                    (Nulls::Fail, Some(_)) => {
+                        if captures.is_none() {
+                            scope.read = true;
+                            scope.acted = true;
+                        }
+                        format!("::{lib}::non_null_view({parent}, {where_})")
+                    }
+                };
+                Some(view)
+            }
             Read::Field(member) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                 Some(format!("::{lib}::child<{member}>({parent})"))
             }
             Read::Tuple(position) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                 Some(format!("::{lib}::child<{position}>({parent})"))
             }
             Read::Position(index) | Read::Key(index) => {
@@ -206,42 +283,69 @@ impl Emitter<'_> {
                 };
                 // TIME-9, EXPR-2: a binding captures selectors now, while
                 // a direct read evaluates them in its own expression.
-                if key_before_parent(step.base, index) {
-                    let selected = temporary("selector", self.temporary());
-                    let key = self.expression(scope, index);
-                    let declaration = format!("const auto {selected} = {key};");
-                    if let Some(names) = captures {
-                        scope.before.push(declaration);
-                        names.push(selected.clone());
-                        let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                if captures.is_some() {
+                    if key_before_parent(step.base, index) {
+                        let selected = temporary("selector", self.temporary());
+                        let key = self.expression(scope, index);
+                        scope.before.push(format!("const auto {selected} = {key};"));
+                        captures.as_mut().expect("checked").push(selected.clone());
+                        let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                         return Some(select(&parent, &selected));
                     }
-                    let parent = self.endpoint_steps(scope, path, captures, where_)?;
-                    let view = select(&parent, &selected);
-                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
-                }
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
-                let index_code = self.expression(scope, index);
-                if let Some(captures) = captures {
+                    let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
+                    let index_code = self.expression(scope, index);
                     let held = temporary("selector", self.temporary());
                     scope
                         .before
                         .push(format!("const auto {held} = {index_code};"));
-                    captures.push(held.clone());
+                    captures.as_mut().expect("checked").push(held.clone());
                     return Some(select(&parent, &held));
                 }
-                // EXPR-2: the parent is written first here.
-                if self.held_read(step.base, index) {
-                    let held = temporary("parent", self.temporary());
-                    let selected = temporary("selector", self.temporary());
-                    let view = select(&held, &selected);
-                    return Some(format!(
-                        "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
-                    ));
-                }
-                Some(select(&parent, &index_code))
+                self.direct_selector(
+                    scope,
+                    step.base,
+                    index,
+                    |emitter, scope| emitter.endpoint_steps(scope, path, nulls, &mut None, where_),
+                    select,
+                )
             }
         }
+    }
+
+    /// EXPR-2, EXPR-3, IDX-2: evaluate a direct list or dictionary selector
+    /// around its parent in written order and record the fallible barrier
+    /// before any outer selector runs.
+    pub(super) fn direct_selector(
+        &mut self,
+        scope: &mut Scope,
+        base: &Expr,
+        index: &Expr,
+        emit_parent: impl FnOnce(&mut Self, &mut Scope) -> Option<String>,
+        select: impl Fn(&str, &str) -> String,
+    ) -> Option<String> {
+        let written = if key_before_parent(base, index) {
+            let selected = temporary("selector", self.temporary());
+            let key = self.expression(scope, index);
+            let parent = emit_parent(self, scope)?;
+            let view = select(&parent, &selected);
+            format!("[&]() {{ const auto {selected} = {key}; return {view}; }}()")
+        } else {
+            let parent = emit_parent(self, scope)?;
+            let index_code = self.expression(scope, index);
+            if self.held_read(scope, base, index) {
+                let held = temporary("parent", self.temporary());
+                let selected = temporary("selector", self.temporary());
+                let view = select(&held, &selected);
+                format!(
+                    "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
+                )
+            } else {
+                select(&parent, &index_code)
+            }
+        };
+        scope.read = true;
+        scope.acted = true;
+        Some(written)
     }
 }
 
@@ -252,6 +356,14 @@ fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
         .into_iter()
         .find(|&(held, _)| held == local)
         .map(|(_, root)| root)
+}
+
+/// Whether the selector of the bound child `local` is told that a value is read
+/// (TIME-9): one bound through a nullable, and each that a value helper
+/// captured, which cannot say how its caller bound it (FN-14, `BoundChild`).
+fn takes_reads(scope: &Scope, local: LocalId) -> bool {
+    scope.null_bound.contains(&local)
+        || matches!(scope.body.locals[local].kind, LocalKind::Parameter)
 }
 
 /// Resolve an input or `out` by role before following the declared path (TIME-9).
@@ -292,32 +404,43 @@ impl Family for Endpoints {
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
-            ExprKind::ChildEndpointOf(child) if bound_local(child).is_some() => {
-                let view = emitter.read_endpoint_view(scope, child)?;
+            // TIME-9: a native borrows a part of `out` through the view that its
+            // writes go to, an entry or an element among them.
+            ExprKind::ChildEndpointOf(child)
+                if bound_local(child).is_some()
+                    || (child.place_root().local_read())
+                        .is_some_and(|local| emitter.role(local) == Role::Out) =>
+            {
+                let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 Some(view)
             }
-            // TIME-1, TIME-7: an entry of a dictionary `out`, at any depth, is
-            // a child endpoint, checked where it is read. As `out` itself, it
-            // holds what the hook has written so far. What an atomic entry
-            // holds is a part of the value read.
-            ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
+            // TIME-1, TIME-7: follow the path through the entry to the child
+            // the guard admits. Only that child needs a value, including
+            // what the hook has written so far.
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if collection_out_child(emitter, locals, value) =>
+            {
                 match declared(emitter, scope, value) {
+                    // TYPE-9: a field of an atomic entry belongs to its value.
                     Some(Declared::Payload) => None,
-                    Some(Declared::Endpoint(_)) if keyed::out_entry(emitter, value) => {
+                    // IDX-8, IDX-9, CAP-1: a property of the value, such as
+                    // a date's year, has no endpoint of its own.
+                    None if matches!(value.kind, ExprKind::Field { .. }) => None,
+                    Some(Declared::Endpoint(_)) if keyed::holds_out_writes(emitter) => {
                         let view = emitter.read_endpoint_view(scope, value)?;
                         let at = emitter.source_location(value.at);
                         scope.read = true;
                         scope.acted = true;
-                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                        let native = checked_reader(emitter, scope, value, true, false);
+                        Some(format!("::{lib}::{native}({view}, {at})"))
                     }
-                    // Left: an element of a list, and an entry whose own parts
-                    // are endpoints (#2026).
-                    _ => Some(emitter.missing(value.at, "a read of `out`")),
+                    // Left: an element of a list result.
+                    _ => Some(emitter.missing_reason(value.at, &reasons::OUT_READ)),
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
-                let view = emitter.read_endpoint_view(scope, child)?;
+                let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();
                 if *operation == EndpointOperation::DeltaValue {
@@ -393,7 +516,7 @@ impl Family for Endpoints {
                     let view = scope.local(*local);
                     if value.is_narrowed() {
                         return Some(
-                            emitter.missing(value.at, "a read of an input narrowed by a test"),
+                            emitter.missing_reason(value.at, &reasons::NARROWED_INPUT_READ),
                         );
                     }
                     Some(emitter.temporal_read(&declared.ty, &view, value.at))
@@ -418,10 +541,8 @@ impl Family for Endpoints {
                 // TIME-1, TIME-7, ERR-12: read the current whole output,
                 // taking just its payload after a non-null test.
                 Role::Out
-                    if matches!(
-                        locals[*local].ty,
-                        Type::Scalar(_) | Type::Nullable(_) | Type::Atomic(_)
-                    ) =>
+                    if is_nullable(&locals[*local].ty)
+                        || matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) =>
                 {
                     scope.read = true;
                     scope.acted = true;
@@ -446,12 +567,12 @@ impl Family for Endpoints {
                     scope.acted = true;
                     Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))
                 }
-                Role::Out => Some(emitter.missing(value.at, "a read of `out`")),
+                Role::Out => Some(emitter.missing_reason(value.at, &reasons::OUT_READ)),
                 Role::Plain | Role::Connection => None,
             },
             ExprKind::EndpointOf(local) => match emitter.view(locals, *local) {
                 Some(view) => Some(view),
-                None => Some(emitter.missing(value.at, "this endpoint")),
+                None => Some(emitter.missing_reason(value.at, &reasons::ENDPOINT_VIEW)),
             },
             ExprKind::Endpoint { operation, inputs } => Some(endpoint(
                 emitter,
@@ -464,7 +585,7 @@ impl Family for Endpoints {
             // `delta_value` takes a `result`.
             ExprKind::CheckedDelta(read) => match &read.kind {
                 ExprKind::ChildEndpoint { child, .. } => {
-                    let view = emitter.read_endpoint_view(scope, child)?;
+                    let view = emitter.asked_endpoint_view(scope, child)?;
                     scope.acted = true;
                     Some(emitter.checked_delta(scope, child, &view))
                 }
@@ -475,7 +596,7 @@ impl Family for Endpoints {
                     scope.acted = true;
                     Some(emitter.delta_value(locals, inputs[0], true, read.at))
                 }
-                _ => Some(emitter.missing(value.at, "this read of a delta into a `result`")),
+                _ => Some(emitter.missing_reason(value.at, &reasons::CHECKED_DELTA_READ)),
             },
             // CAP-1: "A property is read as an ordinary value": a member
             // function of the library's capability, of the property's
@@ -534,7 +655,19 @@ impl Family for Endpoints {
             let name = scope.local(*local);
             let mut captures = Some(Vec::new());
             let at = temporary("read_at", emitter.temporary());
-            if let Some(view) = emitter.endpoint_view(scope, child, &mut captures, &at) {
+            // TIME-9: one of a nullable is asked, or read, where it is used.
+            let nullable = endpoints::path(child).is_some_and(|path| {
+                path.through_nullable()
+                    || matches!(path.root, Root::Bound(of) if takes_reads(scope, of))
+            });
+            let reads = if nullable {
+                scope.null_bound.insert(*local);
+                format!(", [[maybe_unused]] bool {READS} = false")
+            } else {
+                String::new()
+            };
+            let view = emitter.endpoint_view(scope, child, Nulls::AsUsed, &mut captures, &at);
+            if let Some(view) = view {
                 let captured = captures.expect("a binding records its selectors");
                 let captures = if captured.is_empty() {
                     "&".to_string()
@@ -543,10 +676,10 @@ impl Family for Endpoints {
                 };
                 let indent = INDENT.repeat(depth);
                 text.push_str(&format!(
-                    "{indent}const auto {name} = [{captures}]([[maybe_unused]] ::std::source_location {at}) {{ return {view}; }};\n"
+                    "{indent}const auto {name} = [{captures}]([[maybe_unused]] ::std::source_location {at}{reads}) {{ return {view}; }};\n"
                 ));
             } else {
-                emitter.unsupported(child.at, "this child endpoint binding");
+                emitter.refuse(child.at, &reasons::CHILD_ENDPOINT_BINDING);
             }
             return true;
         }
@@ -573,14 +706,16 @@ impl Family for Endpoints {
     }
 }
 
-/// Whether `value` is an entry or an element, at any depth, of `out` of
-/// a dictionary or a list result, as `out["a"]` or `out[0]`.
+/// Whether `value` selects an entry or a child of one in a dictionary
+/// result, or indexes a list result.
 fn collection_out_child(emitter: &Emitter<'_>, locals: &[Local], value: &Expr) -> bool {
     matches!(
         value.place_root().local_read(),
         Some(local)
             if emitter.role(local) == Role::Out
-                && matches!(locals[local].ty, Type::Dict { .. } | Type::List { .. })
+                && (matches!(locals[local].ty, Type::Dict { .. })
+                    || matches!(locals[local].ty, Type::List { .. })
+                        && matches!(value.kind, ExprKind::Index { .. }))
     )
 }
 
@@ -594,14 +729,17 @@ fn endpoint(
     inputs: Option<&[usize]>,
 ) -> String {
     if !matches!(emitter.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
-        return emitter.missing(value.at, &format!("`{}` here", operation.name()));
+        return emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERATION, &[&operation.name()]),
+        );
     }
     let locals = &scope.body.locals;
     // TIME-3. Lowering folds modified([]) to true in the selected body.
     // Elsewhere in a handler it negates modified(), including samples.
     let none_modified = operation == EndpointOperation::Modified && inputs == Some(&[]);
     if none_modified && emitter.kind() != Some(Kind::Hook(Hook::When)) {
-        return emitter.missing(value.at, "`modified([])` as a value");
+        return emitter.missing_reason(value.at, &reasons::MODIFIED_NONE_VALUE);
     }
     let every: Vec<usize> = (0..locals.len())
         .filter(|&local| emitter.role(local) == Role::Input)
@@ -622,7 +760,10 @@ fn endpoint(
         })
         .collect();
     let Some(views) = views else {
-        return emitter.missing(value.at, &format!("`{}` of this", operation.name()));
+        return emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERAND, &[&operation.name()]),
+        );
     };
     let native = |name: &str, view: &str| format!("::{}::{name}({view})", runtime::NAMESPACE);
     match operation {
@@ -670,7 +811,10 @@ fn endpoint(
                 .unwrap_or_else(|| native("fn_invalidate", &views[0]));
             emitter.marked(invalidation)
         }
-        _ => emitter.missing(value.at, &format!("`{}` here", operation.name())),
+        _ => emitter.missing_reason(
+            value.at,
+            reasons::with(&reasons::ENDPOINT_OPERATION, &[&operation.name()]),
+        ),
     }
 }
 
@@ -678,7 +822,7 @@ impl Emitter<'_> {
     /// The arguments that give a read the designation of the observed list
     /// `local` (TIME-10, TYPE-16e.1): its observer, and whether the node held a
     /// designation before this evaluation. `None` where the list is not observed.
-    fn observation(&self, local: usize) -> Option<String> {
+    pub(super) fn observation(&self, local: usize) -> Option<String> {
         self.temporal
             .as_ref()
             .is_some_and(|context| context.observed.contains(&local))
@@ -773,7 +917,10 @@ impl Emitter<'_> {
         at: hgl_diagnostics::Location,
     ) -> String {
         let Some(view) = self.metadata_view(locals, local) else {
-            return self.missing(at, "`delta_value` of this");
+            return self.missing_reason(
+                at,
+                reasons::with(&reasons::ENDPOINT_OPERAND, &[&"delta_value"]),
+            );
         };
         let ty = match self.role(local) {
             Role::Out => match self
@@ -782,7 +929,12 @@ impl Emitter<'_> {
                 .and_then(|context| context.result.clone())
             {
                 Some(result) => result,
-                None => return self.missing(at, "`delta_value` of this"),
+                None => {
+                    return self.missing_reason(
+                        at,
+                        reasons::with(&reasons::ENDPOINT_OPERAND, &[&"delta_value"]),
+                    );
+                }
             },
             _ => locals[local].ty.clone(),
         };

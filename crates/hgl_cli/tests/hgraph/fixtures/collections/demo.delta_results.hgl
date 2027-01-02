@@ -1,5 +1,5 @@
 module demo.delta_results
-# eval-run: compiler, 3 tests: hgraph must emit matching trace types for delta results and their written expectations (#4386).
+# eval-run: compiler, 4 tests: hgraph must emit matching trace types for delta results and their written expectations (#4386).
 
 fn book_change(book: dict<str, i64>) -> delta<dict<str, i64>> {
     when modified(book) { return delta_value(book) }
@@ -52,4 +52,25 @@ test list_result {
 test set_result {
     let seen = eval add_member(member: [7])
     assert [delta<set<i64>>(added: {7,})] == seen
+}
+
+# TST-4, CTRL-10, TST-16: the two recording types can publish the same delta.
+test conditional_recordings {
+    let whole = eval same([[1]])
+    let change = eval changed([[2]])
+    var first = true
+    let picked = if first { whole } else { change }
+    assert picked == eval changed([[1]])
+    # TST-5, CEVAL-2: an eval can replay the selected recording.
+    assert eval same(picked) == [[1]]
+    first = false
+    assert (if first { picked } else { change }) == eval same([[2]])
+    assert (if first { whole } else { change }) != picked
+
+    # TST-5, TST-7: a delta result makes each timed expectation cell a delta value.
+    let first_change = eval list_change([0s: delta<list<i64>>(updated: {0: 3}, size_modified: 1)])
+    let second_change = eval list_change([0s: delta<list<i64>>(updated: {0: 4}, size_modified: 1)])
+    assert [0s: delta<list<i64>>(updated: {0: 4}, size_modified: 1)] == (
+        if first { first_change } else { second_change }
+    )
 }

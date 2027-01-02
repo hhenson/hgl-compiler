@@ -12,6 +12,9 @@
 //!   (FN-15), and a `ref` mark one of a node (FN-16);
 //! * a named operator requirement is supplied types, not a value or a
 //!   set (GEN-16).
+//!
+//! It also reads each `requires` clause into a typed tree, in `requires`
+//! (GEN-3).
 
 use std::collections::HashMap;
 
@@ -21,7 +24,9 @@ use hgl_source::FileId;
 use crate::TestCandidateScope;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
-use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::body::{
+    BodyStore, OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm,
+};
 use crate::constant::{Constants, Fault, Refused, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
@@ -30,6 +35,8 @@ use crate::{codes, error};
 
 mod native;
 pub(crate) use native::Relation;
+mod requires;
+pub(crate) use requires::read_requires;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.
@@ -51,10 +58,11 @@ pub(crate) fn check_defaults(program: &Program, store: &BodyStore, diagnostics: 
 }
 
 /// Checks operator options (GEN-6), packs (FN-8) and configuration shapes.
-pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
-    option_kinds(program, diagnostics, tests);
+pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics) {
+    option_kinds(program, diagnostics);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
+    comparison_order_statements(program, diagnostics);
 }
 
 /// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
@@ -67,6 +75,127 @@ pub(crate) fn check_parameters(
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, read_relation, diagnostics);
+}
+
+/// GEN-45 and GEN-46: check the declaration metadata before typing calls.
+fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = program.body_tree.owner(owner);
+            let Some(first) = body.declaration.order_statements.first() else {
+                continue;
+            };
+            let report = |word: &TokenSite, message: &str| {
+                error(
+                    Category::FunctionKind,
+                    codes::PARAMETER_CONFIGURATION,
+                    Location::new(declaration.at.file, word.span),
+                    message.to_owned(),
+                    "GEN-45, GEN-46",
+                )
+            };
+            if declaration.name != "compare_"
+                || !matches!(
+                    declaration.kind,
+                    DeclarationKind::Implementation(..)
+                        | DeclarationKind::NativeCandidate(..)
+                        | DeclarationKind::NativeCandidateImplementation(..)
+                )
+            {
+                diagnostics.emit(report(
+                    first,
+                    "`ordered` belongs to a candidate of `compare_`",
+                ));
+                continue;
+            }
+            for repeated in body.declaration.order_statements.iter().skip(1) {
+                diagnostics.emit(report(
+                    repeated,
+                    "this candidate already has an `ordered` entry",
+                ));
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            // A native implementation matches the declaration's settings.
+            // NATIVE-2 does not require repeating defaults.
+            if matches!(
+                declaration.kind,
+                DeclarationKind::NativeCandidateImplementation(_)
+            ) {
+                continue;
+            }
+            let conditions = [Slot::Requires, Slot::OrderCondition]
+                .into_iter()
+                .filter_map(|slot| body.root(slot));
+            let reads: Vec<_> = written(body, conditions)
+                .iter()
+                .filter_map(|node| {
+                    match program.binding_of(
+                        owner,
+                        Use {
+                            term: node.term,
+                            at: node.site,
+                        },
+                    ) {
+                        Some(Binding::Local { at, .. }) => Some(*at),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let public_operands = declaration
+                .kind
+                .candidate()
+                .and_then(|(_, operator)| operator)
+                .and_then(|operator| {
+                    let Detail::Callable(public) =
+                        &program.modules[operator.module].details[operator.declaration]
+                    else {
+                        return None;
+                    };
+                    Some(
+                        public
+                            .candidate_parameters(signature)
+                            .zip(&public.parameters)
+                            .filter_map(|(slot, parameter)| {
+                                (!parameter.configuration).then_some(slot).flatten()
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+            let invalid_parameter =
+                signature
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, parameter)| {
+                        let option = parameter.configuration
+                            || public_operands
+                                .as_ref()
+                                .is_some_and(|operands| !operands.contains(&slot));
+                        option && (!parameter.has_default || reads.contains(&parameter.at))
+                    });
+            let invalid_generic = signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_))
+                    && !public_operands.iter().flatten().any(|&slot| {
+                        crate::declared::mentions(&signature.parameters[slot].ty, &[generic.at])
+                    })
+                    && (reads.contains(&generic.at)
+                        || !body.declaration.generics.iter().any(|binder| {
+                            binder.default.is_some()
+                                && binder
+                                    .parameter_name()
+                                    .is_some_and(|name| name.span == generic.at.span)
+                        }))
+            });
+            if invalid_parameter || invalid_generic {
+                diagnostics.emit(report(first, "a comparison with `ordered` needs defaults for every option, and its conditions cannot read them"));
+            }
+        }
+    }
 }
 
 /// The parameters a callable writes, as `read` reads them: its
@@ -389,10 +518,13 @@ fn native_node(body: &OwnerBody) -> bool {
 
 /// FN-15: "A value function, a `const fn` or a native one, may mark a
 /// parameter `var` ... So may a value candidate of an operator (GEN-6).
-/// Its type is an ordinary value type, and no capability's (TIME-8) or
-/// `endpoint<T>` (TIME-9), which no place holds ... A temporal `fn`, a
-/// temporal candidate, and an operator declare none (`parameter.var`)".
-/// Each is reported at the `var`.
+/// Its type is an ordinary value type or `endpoint<T>`, and no
+/// capability's (TIME-8), which no place holds (`parameter.var`) ... A
+/// temporal `fn` and a temporal candidate declare none (`parameter.var`)
+/// ... An operator may mark a parameter `var` ... every candidate then
+/// marks it (GEN-6)", which the candidates' contracts check. Each is
+/// reported at the `var`. Where an endpoint may stand, `endpoint.position`
+/// says (TYPE-12).
 fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
@@ -409,11 +541,8 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                 | DeclarationKind::NativeFunction(Role::Value)
                 | DeclarationKind::NativeImplementation(Role::Value)
                 | DeclarationKind::NativeCandidateImplementation(Role::Value) => None,
-                // "an operator gives the parameters every candidate
-                // takes, and each candidate says which of its own is
-                // `var`".
+                DeclarationKind::Operator => None,
                 kind if matches!(kind.candidate(), Some((Role::Value, _))) => None,
-                DeclarationKind::Operator => Some("an operator"),
                 kind if kind.candidate().is_some() => Some("a temporal candidate of an operator"),
                 DeclarationKind::NativeCandidateImplementation(_) => {
                     Some("a temporal candidate of an operator")
@@ -452,12 +581,11 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                         module: of,
                         ..
                     } if Some(*of) == program.core() => Some("a capability"),
-                    Type::Endpoint(_) => Some("an endpoint"),
                     _ => None,
                 };
                 let message = match (declares_none, no_place) {
                     (Some(what), _) => format!(
-                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function or a value candidate declares one",
+                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function, an operator or a value candidate declares one",
                         parameter.name
                     ),
                     (None, Some(what)) => format!(
@@ -547,6 +675,45 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
     }
 }
 
+/// GEN-2d.8: why the default `used`, of a generic value parameter of the type
+/// `ty`, is no compile-time constant whatever a call gives. `None` for one that
+/// reads a parameter, which is judged at the call (GEN-2d, item 7).
+fn no_constant(used: (OwnerId, Use), ty: &Type, scope: &Scope) -> Option<Refused> {
+    let program = scope.program;
+    if crate::constant_terms::names_generic_parameter(program, used) {
+        return None;
+    }
+    // EXPR-6: a side that a call stands in is followed, so that one that
+    // `true ||` skips leaves the default its value.
+    let read = crate::constant::computed(used, Some(ty), scope)
+        .map(|read| crate::constant::fit(read, Some(ty), program));
+    let (unknown, unselected) = match &read {
+        Ok(Ok(value)) => (
+            !crate::constant::worked_out(value),
+            crate::constant::unselected(value),
+        ),
+        Ok(Err(_)) => (false, false),
+        Err(fault) => (*fault == Fault::NotConstant, false),
+    };
+    // LEX-12: one computed from a zoned datetime with no offset is none. Nor,
+    // OPS-12, is a comparison whose candidate this compiler does not evaluate.
+    let left_out = unknown && scope.constants.reads_left_out(program, used);
+    (left_out || unselected).then(|| Refused::unvalued(program, used, false, scope.constants))
+}
+
+/// GEN-3c, TYPE-8, OPS-2: whether `==` takes a constant of the type `other`
+/// beside a parameter of the type `ty` without assigning it to that type. It
+/// can box the parameter, or compare mixed numbers.
+fn equal_without_fit(ty: &Type, other: Option<&Type>) -> bool {
+    let number = |ty: &Type| {
+        matches!(
+            crate::constant::non_null(ty),
+            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
+        )
+    };
+    other.is_some_and(|other| other.is_any_box() || (number(ty) && number(other)))
+}
+
 fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
     for module in &program.modules {
@@ -584,7 +751,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let sibling = |at: Location| {
                 let generic = generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
-                    GenericKind::Value(ty) if !names_parameter(ty) && *ty != Type::Unknown => {
+                    GenericKind::Value(ty) if !names_parameter(ty) && !ty.is_untold() => {
                         Some(match ty {
                             Type::Nullable(payload) => (**payload).clone(),
                             ty => ty.clone(),
@@ -618,36 +785,36 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         return;
                     }
                 };
-                // GEN-3c, TYPE-8, OPS-2: equality can box the subject or
-                // compare mixed numbers without assigning the operand to it.
-                if comparison && let Some(other) = read.ty() {
-                    let number = |t: &Type| {
-                        matches!(
-                            crate::constant::non_null(t),
-                            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
-                        )
-                    };
-                    if other.is_any_box() || (number(ty) && number(other)) {
-                        return;
-                    }
+                if comparison && equal_without_fit(ty, read.ty()) {
+                    return;
                 }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
-                    Err(Fault::Mismatch(_)) => diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!(
-                            "this is {}, and {place} is `{ty}`",
-                            crate::constant::described(&read)
-                        ),
-                        "GEN-13",
-                    )),
+                    Err(Fault::Mismatch(_)) => {
+                        diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            at,
+                            format!(
+                                "this is {}, and {place} is `{ty}`",
+                                crate::constant::described(&read)
+                            ),
+                            "GEN-13",
+                        ));
+                    }
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {
                             diagnostics.emit(report);
                         }
                     }
-                    Ok(_) => {}
+                    Ok(value) => {
+                        let folded =
+                            crate::constant::fold_struct_argument(&value, ty, program, &constants);
+                        for repeated in folded.repeats {
+                            if !repeated.reported_in(diagnostics.as_slice(), repeated.again()) {
+                                diagnostics.emit(repeated.report_direct());
+                            }
+                        }
+                    }
                 }
             };
             for generic in generics {
@@ -741,25 +908,16 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 check((default, &siblings), ty, &place, false, diagnostics);
-                // LEX-12: one computed from a zoned datetime with no offset
-                // is no compile-time constant whatever a call gives. GEN-2d,
-                // item 7: one that reads a parameter is judged at the call.
-                // EXPR-6: a side that a call stands in is followed, so that one
-                // that `true ||` skips leaves the default its value.
-                let unknown = match crate::constant::computed((owner, default), Some(ty), &scope) {
-                    Ok(read) => crate::constant::fit(read, Some(ty), program)
-                        .is_ok_and(|value| !crate::constant::worked_out(&value)),
-                    Err(fault) => fault == Fault::NotConstant,
-                };
-                let reads_parameter =
-                    crate::constant_terms::names_generic_parameter(program, (owner, default));
-                if unknown
-                    && !reads_parameter
-                    && constants.reads_left_out(program, (owner, default))
-                {
-                    let why = Refused::NoConstant(crate::constant::LEFT_OUT);
+                if let Some(why) = no_constant((owner, default), ty, &scope) {
                     let at = Location::new(file, span(default));
-                    diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                    // ERR-9: a struct named bare may have it reported already.
+                    let reported = (diagnostics.as_slice().iter()).any(|earlier| {
+                        earlier.primary == at
+                            && earlier.code.as_str() == codes::GENERIC_ARGUMENT_CONSTANT
+                    });
+                    if !reported {
+                        diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                    }
                 }
             }
             // The requirement: the clause's condition, without what the
@@ -963,7 +1121,11 @@ pub(crate) fn generic_default(
 /// A generic parameter is a value by what `read` settled (GEN-13):
 /// written `const N: i64`, or plain and used as one, the `N` of
 /// `value: list<i64, N>`.
-fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
+///
+/// The candidates that tests declare are judged in a production build too:
+/// it checks the named tests, and selects none of their candidates (TST-1,
+/// TST-24).
+fn option_kinds(program: &Program, diagnostics: &mut Diagnostics) {
     // The candidates of the program, each with its operator, by the
     // operator's module and declaration.
     let candidates = || {
@@ -979,13 +1141,8 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
                     .filter_map(move |(position, declaration)| {
                         let (_, operator) = declaration.kind.candidate()?;
                         let operator = operator?;
-                        if declaration.test_owner.is_some() && !tests {
-                            return None;
-                        }
-                        // UNIT-14: an application's candidate is private
-                        // to it, as a test's is to its module's tests.
-                        let private = declaration.test_owner.is_some() || module.application;
-                        let scope = private.then_some(index);
+                        // TST-1: a test's candidate is its module's tests'.
+                        let scope = declaration.test_owner.is_some().then_some(index);
                         match module.details.get(position) {
                             Some(Detail::Callable(signature)) => {
                                 Some(((operator.module, operator.declaration), scope, signature))
@@ -997,13 +1154,12 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
     };
     struct OptionDeclaration {
         /// The module whose tests see this candidate, when private to
-        /// testing, or the application that declares it.
+        /// testing.
         scope: Option<usize>,
         at: Location,
     }
     // For each operator: the options declared as generic value parameters
-    // and the scopes where their candidates are visible (GEN-6, TST-1,
-    // UNIT-14).
+    // and the scopes where their candidates are visible (GEN-6, TST-1).
     let mut selecting: HashMap<(usize, usize), HashMap<&str, Vec<OptionDeclaration>>> =
         HashMap::new();
     for (operator, scope, signature) in candidates() {

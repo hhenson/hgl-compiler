@@ -43,7 +43,7 @@ pub(crate) fn holds_or_report(
                         == hgl_diagnostics::Code::Catalogued(crate::codes::INSTANCE_LIMIT)
             }) {
                 diagnostics.emit(crate::error(Category::Type, crate::codes::INSTANCE_LIMIT, at,
-                    format!("checking stored generic types exceeds the compiler's {}-instance or type-size bound", crate::INSTANCES), "GEN-13"));
+                    "checking stored generic types exceeds the compiler's instance or type-size bound".to_string(), "GEN-13"));
             }
             false
         }
@@ -100,7 +100,7 @@ pub(crate) fn instance_parameter_names(
         .filter(|(generic, argument)| {
             generic.name == "Type"
                 && generic.kind == GenericKind::Plain
-                && (matches!(argument, Argument::Type(ty) if !matches!(ty, Type::Unknown))
+                && (matches!(argument, Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole))
                     || matches!(argument, Argument::NoResult))
         })
         .map(|(generic, _)| {
@@ -192,11 +192,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                 &|part| matches!(part, Type::Delta(payload) if holds_or_report(program, payload, written.at, &mut limits.borrow_mut())),
                 &|_| false,
             );
-            for report in limits.into_inner().as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(limits.into_inner().as_slice().iter().cloned());
             if !forbidden {
                 continue;
             }
@@ -301,7 +297,7 @@ pub(crate) fn instance_deltas(
 pub(crate) fn written_deltas(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -440,7 +436,7 @@ impl<U: Eq + std::hash::Hash> StorageVisits<U> {
         let state = selecting_state(read, &arguments, widths.as_deref(), keys);
         // Reuse the existing GEN-13 depth and written-size guard before
         // computing or following another state.
-        let key = crate::instance_set::bounded_instance_key(id, &state, &[], &[]);
+        let key = crate::instance_set::bounded_instance_key(&program.limits, id, &state, &[], &[]);
         let state = Type::Named {
             widths: widths.clone(),
             name,
@@ -588,7 +584,8 @@ impl StoredTypes {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
         result
     }

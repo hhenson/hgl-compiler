@@ -145,19 +145,26 @@ pub struct DefaultInputs<'a> {
     pub generics: &'a [Argument],
     /// The types of its packs (GEN-10).
     pub type_packs: &'a [TypePackArgument],
-    /// The view of the program's candidates that the call has. A default is
-    /// part of the function a test calls, so its calls select among the
-    /// candidates of the module's tests too (TST-1).
+    /// The view of the program's candidates that the call has. Only a default
+    /// that a test writes is read in it (TST-26).
     pub test_candidates: Option<crate::TestCandidateScope>,
 }
 
 impl DefaultInputs<'_> {
-    /// TST-1: the tests' view in which `default` is read again: it may select
-    /// another candidate there. An application's view gives none. Its
-    /// defaults have one value for the whole program (UNIT-14,
-    /// `values/application_views.rs`).
-    pub(crate) fn tests_view(&self, default: &DefaultExpr) -> Option<crate::TestCandidateScope> {
-        self.test_candidates
+    /// TST-1: the tests' view in which `default`, which `owner` writes, is read
+    /// again: it may select another candidate there. TST-26: `None` for the
+    /// default of a module, which "has the value it has without the candidates
+    /// of tests". An application declares no candidate (UNIT-14, UNIT-16), so a
+    /// default selects in its view as in the ordinary one.
+    pub(crate) fn tests_view(
+        &self,
+        program: &Program,
+        (module, declaration): (usize, usize),
+        default: &DefaultExpr,
+    ) -> Option<crate::TestCandidateScope> {
+        let unit = &program.modules[module];
+        let declared = &unit.declarations[declaration];
+        crate::TestCandidateScope::of_writer(program, self.test_candidates, unit, declared)
             .filter(|view| view.is_tests() && default.may_select())
     }
 }
@@ -262,8 +269,8 @@ impl Program {
     /// Places a default in its defining callable's scope and fits it
     /// against the selected parameter type (UNIT-7, UNIT-8). A cold type
     /// query or pack-key guard receives the call's bound type packs
-    /// (GEN-10, TYPE-18, CTRL-16). In a test's view the default is read
-    /// again with the candidates of the module's tests (TST-1).
+    /// (GEN-10, TYPE-18, CTRL-16). In a test's view a default that a test
+    /// writes is read again with the candidates of the module's tests (TST-1).
     pub fn specialize_parameter_default(
         &self,
         default: &DefaultExpr,
@@ -272,7 +279,7 @@ impl Program {
         parameter: &Parameter,
         diagnostics: &mut Diagnostics,
     ) -> DefaultExpr {
-        let tests = given.tests_view(default);
+        let tests = given.tests_view(self, operator, default);
         let DefaultInputs {
             generics,
             type_packs,
@@ -398,11 +405,7 @@ impl Program {
         crate::values::record(self, &mut body, false);
         let mut default = DefaultExpr::from_body(body);
         let reports = reports.into_inner();
-        for report in reports.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(reports.as_slice().iter().cloned());
         if !reports.has_errors() {
             default.value = crate::values::fit_operator_default(
                 self,
@@ -527,20 +530,32 @@ impl Program {
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
-            recheck.then(|| {
-                let mut sources = sources
-                    .or_else(|| {
-                        self.graph_sources
-                            .get(&declared.declarations[declaration].typing_owner())
-                            .cloned()
-                    })
-                    .unwrap_or_default();
+            if !graph {
+                return None;
+            }
+            let sources = sources.or_else(|| {
+                self.graph_sources
+                    .get(&declared.declarations[declaration].typing_owner())
+                    .cloned()
+            });
+            // EXPR-18: a deferred first assignment needs its own check
+            // even when no other destination waits for this instance.
+            let compound = sources
+                .as_ref()
+                .and_then(|sources| sources.records.as_ref())
+                .is_some_and(|records| {
+                    records
+                        .keys()
+                        .any(|(_, role, _)| *role == crate::program_tables::Read::UnassignedPlace)
+                });
+            (recheck || compound).then(|| {
+                let mut sources = sources.unwrap_or_default();
                 // GEN-7: what a kept entry relies on names the parameters too.
                 if let Some(entries) = &mut sources.entries {
                     let entries = std::sync::Arc::make_mut(entries);
                     arguments.project_facts(entries.values_mut().flatten());
                 }
-                crate::values::GraphDestinations::pending(body, sources)
+                crate::values::GraphDestinations::pending(body, sources, compound)
             })
         };
         let mut destinations = pending(&body, reread_sources);
@@ -576,7 +591,7 @@ impl Program {
             // reading reported, whatever the selected result is.
             let mut changed = Diagnostics::new();
             for report in reports.as_slice() {
-                if !body_diagnostics.as_slice().contains(report) {
+                if !body_diagnostics.contains(report) {
                     changed.emit(report.clone());
                 }
             }
@@ -727,11 +742,13 @@ impl Program {
             if let ExprKind::Index { base, index } = &mut expression.kind {
                 self.place_tuple_index(base, index);
             }
-            if let ExprKind::Narrowed(local) = expression.kind
-                && crate::values::non_null_read(&locals[local].ty).as_deref()
-                    != Some(&expression.ty)
-            {
-                expression.kind = ExprKind::Local(local);
+            // TYPE-12, TYPE-14: nor is there a null to rule out where the
+            // `?` only marks omission, as a struct's fields can say.
+            if let ExprKind::Narrowed(local) = expression.kind {
+                let published = crate::values::omission_removed(self, &locals[local].ty);
+                if crate::values::non_null_read(published).as_deref() != Some(&expression.ty) {
+                    expression.kind = ExprKind::Local(local);
+                }
             }
             if node {
                 place_hook_read(self, locals, expression);
@@ -872,8 +889,11 @@ impl Program {
                 };
                 let callback = matches!(callee, Callee::Parameter { .. });
                 self.place_target(callee, instance, functions);
-                if callback {
-                    self.place_callback_slots(callee, arguments);
+                if callback
+                    && let Some(signature) =
+                        crate::known_constants::configured_callback(self, callee)
+                {
+                    crate::known_constants::place_callback_slots(signature, callee, arguments);
                 }
                 // GEN-7: "In the instance the call is of the type its
                 // selected candidate gives". A required call was typed by
@@ -915,41 +935,6 @@ impl Program {
             }
             _ => {}
         }
-    }
-
-    /// FN-18: template slots omit a callback's defaulted configuration,
-    /// which still occupies declaration slots once its target is known.
-    pub(crate) fn place_callback_slots(
-        &self,
-        callee: &mut Callee,
-        arguments: &mut Vec<crate::hir::Argument>,
-    ) {
-        let Some((module, declaration)) = callee.declaration() else {
-            return;
-        };
-        let Detail::Callable(signature) = &self.modules[module].details[declaration] else {
-            return;
-        };
-        if !signature
-            .parameters
-            .iter()
-            .any(|parameter| parameter.configuration)
-        {
-            return;
-        }
-        let ordinary = signature
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| !parameter.configuration);
-        for argument in arguments.iter_mut() {
-            argument.parameter = argument
-                .parameter
-                .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
-        }
-        // SVC-3a items 2 and 3: each call of a service given
-        // with options is a call that writes them.
-        arguments.extend(callee.take_service_options(signature));
     }
 
     /// EXPR-7: normalize a negative constant tuple index once specialization
@@ -1005,7 +990,7 @@ impl Program {
             &|part| {
                 matches!(
                     part,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
                 )
             },
             &|constant| constant.value.key().is_none(),
@@ -1444,7 +1429,7 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     let generic = expression.ty.any_part(
         &|part| match part {
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !no_value,
+            Type::Unknown | Type::Hole => !no_value,
             _ => false,
         },
         &|constant| constant.value.key().is_none(),
@@ -1512,6 +1497,18 @@ fn hidden_captures(
 ) -> (Vec<(usize, Callee)>, Option<Vec<PackInput>>) {
     let mut functions = inputs.functions.to_vec();
     let mut entries = inputs.pack_inputs.map(<[PackInput]>::to_vec);
+    // FN-17e.1: an entry that is a function parameter of the caller is not
+    // known before the caller is given it. Its slot is the caller's, and would
+    // name another parameter here, so only its kind is kept.
+    for function in (entries.iter_mut().flatten()).filter_map(|entry| entry.function.as_mut()) {
+        if let Callee::Parameter { temporal, .. } = **function {
+            *function = std::sync::Arc::new(if temporal {
+                Callee::UnreadWithConnection
+            } else {
+                Callee::Unread
+            });
+        }
+    }
     // `Arc::make_mut` copies a function that something else holds too.
     let packed = (entries.iter_mut().flatten()).filter_map(|entry| {
         let function = std::sync::Arc::make_mut(entry.function.as_mut()?);
@@ -1677,6 +1674,20 @@ fn place_callee(
             instance.project(ty)
         }
     };
+    // TST-26, UNIT-14: the declaration that writes the arguments says which
+    // comparison candidates count.
+    let constants = std::cell::LazyCell::new(|| {
+        let (program, (module, declaration)) = (instance.program, instance.declaration);
+        let unit = &program.modules[module];
+        let constants = crate::constant::Constants::default();
+        constants.see(crate::TestCandidateScope::of_writer(
+            program,
+            instance.test_candidates,
+            unit,
+            &unit.declarations[declaration],
+        ));
+        constants
+    });
     let place = |argument: &Argument| match argument {
         Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
@@ -1684,9 +1695,12 @@ fn place_callee(
         }
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
-            value: instance
-                .program
-                .specialize_constant(&c.value, instance.types),
+            value: instance.program.specialize_constant(
+                Some(crate::values::part_equalities::compare_constants),
+                &constants,
+                &c.value,
+                instance.types,
+            ),
         }),
         Argument::NoResult => Argument::NoResult,
     };

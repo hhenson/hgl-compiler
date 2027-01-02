@@ -8,6 +8,7 @@
 
 use super::Written;
 use crate::body::TokenSite;
+use crate::near_names::among_members;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
@@ -170,13 +171,20 @@ impl<'a> Typer<'a> {
             // payload even while the binding's type is unknown. Let
             // DeferredMember keep the fact and check its category later.
             let guarded = matches!(&read, MemberName::Field(field)
-                if base.ty == Type::Unknown && self.payload_proven(&base, field));
+                if base.ty.is_untold() && self.payload_proven(&base, field));
             let unsettled = self.modes.graph()
-                && base.ty == Type::Unknown
+                && base.ty.is_untold()
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));
+            // GEN-19b, TIME-9: a constant selector naming a dependent
+            // endpoint follows the same child path as a dot.
+            let endpoint = self.modes.naming().is_some()
+                && matches!(read, MemberName::Field(_))
+                && (matches!(base.ty, Type::Parameter { .. } | Type::PackMember { .. })
+                    || super::children::dependent_projection(&base));
             if !guarded
+                && !endpoint
                 && !unsettled
                 // GEN-7, TIME-9: a hook's child of a pack entry waits for the
                 // entry's type, as the dot form does.
@@ -295,7 +303,11 @@ impl<'a> Typer<'a> {
             (key, None)
         };
         let base = self.projection_base_with_hint(container, owner);
-        if !indexes(&base.ty) {
+        // GEN-19d, TIME-9: preserve brackets on a dependent child
+        // when naming an endpoint. Its instance checks the actual key.
+        let endpoint =
+            self.modes.naming().is_some() && super::children::dependent_projection(&base);
+        if !indexes(&base.ty) && !endpoint {
             self.take_back(mark, false);
             // GEN-7b, GEN-7e, GEN-19d: leave admission to the operator.
             // Each instance must classify the read again before selecting
@@ -388,7 +400,7 @@ impl<'a> Typer<'a> {
         if !self.check_index_types(&base, container.as_ref(), index.as_ref(), key.at()) {
             return unread;
         }
-        let (kind, ty) = self.index_of(base, key, value);
+        let (kind, ty) = self.index_of(base, key, value, None);
         // GEN-7 D1, IDX-3: the tuple type can settle V before its
         // element fits. Defer only a comparison still undecided.
         let (kind, ty) = if self.modes.graph()
@@ -591,13 +603,16 @@ impl<'a> Typer<'a> {
             && self.struct_member(read, name)
             && !self.struct_member(shape, name)
         {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{shape}` has no field `{field}`"),
-                "EXPR-7",
-            ));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{shape}` has no field `{field}`"),
+                    "EXPR-7",
+                )
+                .seeking(field, among_members(shape)),
+            );
             return false;
         }
         true

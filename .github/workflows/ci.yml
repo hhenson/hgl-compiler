@@ -117,7 +117,6 @@ jobs:
       - name: Run workspace tests or prepare shards
         env:
           SHARDS: ${{ vars.HGL_TEST_SHARDS }}
-          CARGO_PROFILE_DEV_OPT_LEVEL: 1
         shell: bash
         run: |
           case "$SHARDS" in

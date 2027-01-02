@@ -393,3 +393,130 @@ fn each_comparison_is_told_what_a_field_candidate_rejects() {
         "{reported:#?}"
     );
 }
+
+/// OPS-2, OPS-12, OPS-14: the tuple comparison alone must request the
+/// parent's default equality and the order of its held fields (#4630).
+#[test]
+fn a_tuple_requests_the_parent_order_without_a_direct_comparison() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/audit.parent_equality.hgl");
+    let paired = source.split_once("const fn same(").unwrap().0;
+    for (text, has_list) in [(paired, false), (source, true)] {
+        let output = emitted("audit.parent_equality.hgl", text);
+        let orders = tables(&output);
+        assert!(
+            orders.iter().any(|table| table.contains("Money_hgl>([](")),
+            "{orders:#?}"
+        );
+        // OPS-12, OPS-14: core's tuple compare_ reads each position (EXPR-7).
+        output.writes(&[
+            "::hglrt::tuple_position<0>(lhs_hgl)",
+            "::hglrt::tuple_position<0>(rhs_hgl)",
+        ]);
+        if has_list {
+            // GEN-2: the list also needs the field's generic equality.
+            assert!(
+                orders
+                    .iter()
+                    .any(|table| table.contains("::eq_1_1Label_1T_1_1Label_1T_")),
+                "{orders:#?}"
+            );
+        }
+    }
+}
+
+/// OPS-2, OPS-14, TYPE-6: requesting core's equality for the payload of
+/// Chain? does not by itself require a helper for the recursive Link.
+#[test]
+fn a_cycle_of_core_equalities_needs_no_declared_order() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+abstract struct Chain { next: Chain? = null }
+struct Ended : Chain {}
+struct Link {
+    tail: Link? = null
+    chain: Chain
+}
+const fn same(a: Link, b: Link) -> bool => a == b
+test recursive_links {
+    let link = Link(chain: Ended())
+    assert same(link, link)
+}
+"#,
+    );
+    assert_eq!(output.blocked("recursive_links"), None);
+    assert!(tables(&output).is_empty());
+    assert!(!output.module_cpp("m").contains("const auto equal_0 ="));
+}
+
+/// OPS-2, OPS-14: a nullable field can be the only path to another
+/// parent whose held value does need a declared comparison.
+#[test]
+fn a_nullable_parent_field_propagates_its_held_candidate() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+struct Money { amount: i64 }
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+abstract struct Entry { leg: Leg? }
+struct Line : Entry {}
+const fn paired(a: Entry, b: Entry) -> bool => (a, 1) == (b, 1)
+"#,
+    );
+    let orders = tables(&output);
+    assert!(
+        orders.iter().any(|table| table.contains("Money_hgl>([](")),
+        "{orders:#?}"
+    );
+    assert!(
+        orders
+            .iter()
+            .any(|table| table.contains("::hglrt::equal_by<") && table.contains("Leg_hgl")),
+        "{orders:#?}"
+    );
+}
+
+/// OPS-14, COLL-1 to COLL-5: only core's `compare_` receives `declared_order`,
+/// not other 1-type-argument native candidates such as `len`, `has`, or `remove`.
+#[test]
+fn non_comparison_native_candidates_skip_parent_order() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+struct Grade { rank: i64 }
+impl const fn compare_(a: Grade, b: Grade) -> CmpResult => a.rank <=> b.rank
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { g: Grade }
+const fn count_if_same(a: Shape, b: Shape, xs: list<Shape>, s: set<Shape>) -> i64 {
+    var copy = s
+    if has(copy, a) {
+        remove(copy, a)
+    }
+    return if a == b { len(xs) + len(copy) } else { 0 }
+}
+"#,
+    );
+    let orders = tables(&output);
+    assert!(
+        orders.iter().any(|table| table.contains("Grade_hgl")),
+        "{orders:#?}"
+    );
+    let unit = output.module_cpp("m");
+    for native in [
+        "::hglrt::len_list_T_<",
+        "::hglrt::len_set_T_<",
+        "::hglrt::has_set_T__T<",
+        "::hglrt::remove_set_T__T<",
+    ] {
+        assert!(unit.contains(native), "`{native}` in {unit}");
+        assert!(
+            !unit
+                .lines()
+                .any(|line| line.contains(native) && line.contains(", declared)")),
+            "`{native}` wrapped in parent_order in {unit}"
+        );
+    }
+}

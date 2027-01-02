@@ -422,10 +422,19 @@ fn partial_pack_reports_an_entry_inside_a_block_or_an_if() {
     for (call, codes) in [
         ("f((chosen, { let k = 1\n null }))", 1),
         ("f((chosen, if true { null } else { null }))", 2),
-        ("f(if true { (chosen, null) } else { (2, 3) })", 1),
     ] {
         check_both_codes(ONE_TUPLE, &[("1", call, &vec![NULL; codes])]);
     }
+    // GEN-2b, CTRL-10, TYPE-14: the other branch supplies a whole
+    // tuple, whose second position cannot take null.
+    check_both_codes(
+        ONE_TUPLE,
+        &[(
+            "1",
+            "f(if true { (chosen, null) } else { (2, 3) })",
+            &[MISMATCH],
+        )],
+    );
 }
 
 /// TYPE-5: a constructor's field that captures a pack does the same.
@@ -801,6 +810,11 @@ fn undecided_pack_keeps_the_fixed_types_beside_it() {
         "f((1,), beside, (1,))",
         "f((1,), fn(u) => ([], 1.5), (1,))",
         "f((1,), fn(u) { return ([], 1.5) }, (1,))",
+        // CTRL-10, FN-17c: the list needs its place in both branches.
+        "f((1,), fn(u) => if u[0] == 1 { ([], 1.5) } else { ([], 2.5) }, (1,))",
+        "f((1,), fn(u) { if u[0] == 1 { return if chosen == 1 { ([], 1.5) } else { ([], 2.5) } }\nreturn ([], 3.5) }, (1,))",
+        // CTRL-6: switch cases contain separate returns.
+        "f((1,), fn(u) { switch u[0] { case 1: return ([], 1.5)\ndefault: return ([], 2.5) } }, (1,))",
         "g((1,), taken, (1,))",
     ] {
         let early = early_pack_call(declaration, "1", call);
@@ -1040,7 +1054,10 @@ fn partial_pack_reports_where_it_is_declared() {
             &[NULL, NULL],
         ),
         (list, "f([(chosen, 1)])", &[]),
-        (list, "f([(chosen, null), (chosen, 1)])", &[]),
+        (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
+        (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+        // GEN-7: an instance can make the first position nullable.
+        (list, "f([(null, 1), (chosen, 1)])", &[]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -1051,7 +1068,7 @@ fn partial_pack_reports_where_it_is_declared() {
         (set, "f({(chosen, 1),})", &[]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
-        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
+        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[MISMATCH]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
         (sides, "f({(chosen, null): (chosen, null)})", &[NULL, NULL]),
         (fields, &sided, &[NULL, NULL]),
@@ -1551,6 +1568,30 @@ fn a_late_value_decides_the_pack() {
             ("1", "f((1, []), 1, [])", &[EMPTY, EMPTY]),
         ],
     );
+}
+
+/// EXPR-9, CTRL-10, CTRL-13: branches must agree before a conditional
+/// can supply an inferred value pack entry, including beside a partial tuple.
+#[test]
+fn value_pack_rejects_conditional_branches_of_two_types() {
+    for (declaration, prefix) in [
+        ("const fn f<...Ps>(xs: ...Ps) -> bool => true", "1"),
+        (TUPLE_AND_VALUES, "(1, []), 1"),
+    ] {
+        let good = format!("f({prefix}, if true {{ [1] }} else {{ chosen }})");
+        let bad = "if true { [1.5] } else { [chosen] }";
+        let bare = format!("f({prefix}, {bad})");
+        let block = format!("f({prefix}, {{ {bad} }})");
+        check_both_codes(
+            declaration,
+            &[
+                // In the graph only the first branch has a type at first (#5218).
+                ("1", &bare, &[MISMATCH]),
+                ("1", &block, &[MISMATCH]),
+                ("[1]", &good, &[]),
+            ],
+        );
+    }
 }
 
 /// EXPR-9, GEN-2b, TYPE-10: a connected entry fixes the length when
@@ -2068,8 +2109,8 @@ fn a_list_field_gives_the_construction_its_type() {
     }
 }
 
-/// EXPR-9, GEN-2b: the first entry with a type gives it to those after it, and
-/// not to those before it. Entries of two types reject.
+/// EXPR-9, GEN-2b: entries share one element type. A whole tuple
+/// supplies the missing context on either side.
 #[test]
 fn a_list_entry_gives_those_after_it_their_type() {
     for (chosen, pattern, argument, codes) in [
@@ -2111,12 +2152,7 @@ fn a_list_entry_gives_those_after_it_their_type() {
             "([], (chosen, []))",
             &[EMPTY],
         ),
-        (
-            "1",
-            "list<tuple<...Ps>>",
-            "[(chosen, []), (1, [2])]",
-            &[EMPTY],
-        ),
+        ("1", "list<tuple<...Ps>>", "[(chosen, []), (1, [2])]", &[]),
         (
             "1",
             "list<tuple<...Ps>>",
@@ -2291,9 +2327,31 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
+            // EXPR-9, TYPE-14 (#2102): the sibling's `i64` is no place for a null.
             ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
-            ("1", "f([(1, { [] }), (1, [1])])", &[EMPTY]),
+            // GEN-7: a sibling that waits gives the null no place either.
+            ("1", "f([(chosen, null), (chosen, 1)])", &[NULL]),
+            ("1", "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+            ("1", "f([(1, 1), (chosen, if true { null })])", &[NULL]),
+            ("1", "f([(chosen, (1, null)), (chosen, (1, 1))])", &[NULL]),
+            // The instance settles the position before it judges this null.
+            ("1", "f([(null, 1), (chosen, 1)])", &[NULL]),
+            ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
+        ],
+    );
+    // TYPE-14: a nullable one gives the same null its place.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true",
+        &[("maybe()", "f([(null, 1), (chosen, 1)])", &[])],
+    );
+    // GEN-2b (item 4, #5380): a later tuple still decides the pack, and with it
+    // the place of the null. So the null is not reported before that is read.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>, b: tuple<...Ps>) -> bool => true",
+        &[
+            ("1", "f([(1, 1), (chosen, null)], (1, maybe()))", &[]),
+            ("1", "f([(1, 1), (chosen, null)], (1, 1))", &[MISMATCH]),
         ],
     );
 }
@@ -2820,4 +2878,34 @@ fn a_late_tuple_pack_reports_the_excess_key() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-5d, GEN-10, FN-17d. The held tuple fixes the width of the result.
+#[test]
+fn a_lifted_callback_infers_its_pack_from_the_held_input() {
+    let checked = module(
+        r#"native const fn after<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, ...Us>
+fn split_with<...Ps, ...Qs>(a: atomic<tuple<...Qs>>, cb: fn(atomic<tuple<...Qs>>) -> tuple<list<i64>, ...Ps>) -> tuple<list<i64>, ...Ps> => cb(a)
+fn lifted(a: atomic<tuple<i64>>) -> tuple<list<i64>, i64> => split_with(a, after)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-10, FN-17c, CTRL-10. A name and a literal can have the same
+/// tuple type. Their different spellings leave the outer width intact.
+#[test]
+fn callback_arms_share_the_outer_width_beside_a_nested_tuple() {
+    let declaration = "const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> bool => true";
+    for (left, right) in [("row", "(0,)"), ("(0,)", "row")] {
+        let call = format!(
+            "review((3,), fn(row) => if row[0] > 0 {{ ([], {left}) }} else {{ ([], {right}) }})"
+        );
+        let checked = early_pack_call(declaration, "1", &call);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            pack_types(body(&checked, "run_it")),
+            [["i64"], ["tuple<i64>"]]
+        );
+    }
 }

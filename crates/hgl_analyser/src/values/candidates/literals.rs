@@ -539,6 +539,27 @@ fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '
         .map(|generic| generic.at)
 }
 
+/// GEN-5j: a constant in a parent type (T is Sized<K>) belongs to
+/// the type test. A separate guard on K still counts, even under !.
+fn guards_option(program: &Program, condition: &SourceUse, options: &[Location]) -> bool {
+    if options.is_empty() {
+        return false;
+    }
+    let term = condition.condition_term();
+    match term.predicate() {
+        Some(Predicate::Is) => false,
+        Some(Predicate::Not) => term
+            .operand(Operand::Sole)
+            .is_some_and(|side| guards_option(program, &side, options)),
+        Some(Predicate::And | Predicate::Or) => {
+            term.predicate_pair().is_some_and(|(left, right)| {
+                guards_option(program, &left, options) || guards_option(program, &right, options)
+            })
+        }
+        _ => term.generic_reads(program).any(|at| options.contains(&at)),
+    }
+}
+
 impl Admissions<'_> {
     /// What R1 and R3 leave of `self`, admitted with every integer literal
     /// an `i64`, and `widened`, admitted with one taken as an `f64`, and
@@ -628,11 +649,8 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
         has_packs: bool,
     ) -> bool {
-        let option_guard = option_locations(signature).any(|option| {
-            condition
-                .generic_reads(self.env.program)
-                .any(|at| at == option)
-        });
+        let options: Vec<_> = option_locations(signature).collect();
+        let option_guard = guards_option(self.env.program, condition, &options);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -676,10 +694,37 @@ impl<'a> Typer<'a> {
     /// `selected` is the tied candidates, and is left as it is where
     /// they differ in anything else, or no one of them widens every
     /// literal.
-    pub(super) fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+    pub(super) fn prefer_widened(
+        &self,
+        public: &Signature,
+        selected: &mut Vec<Chosen<'a>>,
+        given: &[Given],
+    ) {
         if selected
             .iter()
             .any(|chosen| chosen.taken.result != selected[0].taken.result)
+        {
+            return;
+        }
+        // GEN-5h.4, GEN-6g: omitted public slots have no literal to
+        // distinguish them. Configuration parameters map by name.
+        fn omitted<'s>(public: &Signature, chosen: &'s Chosen<'_>) -> Vec<Option<&'s Type>> {
+            let mut supplied = vec![false; chosen.taken.parameters.len()];
+            for slot in chosen.bound.iter().filter_map(|place| place.parameter()) {
+                supplied[slot] = true;
+            }
+            public
+                .candidate_parameters(&chosen.taken)
+                .map(|slot| {
+                    let slot = slot?;
+                    (!supplied[slot]).then_some(&chosen.taken.parameters[slot].ty)
+                })
+                .collect()
+        }
+        let first = omitted(public, &selected[0]);
+        if selected[1..]
+            .iter()
+            .any(|chosen| omitted(public, chosen) != first)
         {
             return;
         }
@@ -773,7 +818,7 @@ impl<'a> Typer<'a> {
         taken: &TakenCandidate<'_>,
     ) -> bool {
         let program = self.env.program;
-        let (given, bound, packs) = (&*tried.given, &tried.bound[..], &taken.type_packs[..]);
+        let (given, bound, packs) = (&*tried.given, &taken.bound[..], &taken.type_packs[..]);
         let alike = given.iter().zip(bound).all(|(argument, &place)| {
             let ty = parameter_type(&taken.signature, packs, place);
             !argument.by_place || reading.group.reads_alike(program, argument, ty)
@@ -789,7 +834,8 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
+        let laws = self.public_laws(reading, tried);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &laws);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -818,7 +864,7 @@ impl<'a> Typer<'a> {
         let shown = told != TypeCondition::Untold
             && search.literals.iter().zip(reading).all(|(literal, ty)| {
                 let argument = &search.given[literal.position];
-                group.reads_alike(self.env.program, argument, Some(ty))
+                !group.requires_reading() || group.reads_alike(self.env.program, argument, Some(ty))
             });
         found.unproven |= !shown;
         shown
@@ -834,7 +880,7 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
-            &[],
+            &search.laws,
         )
     }
 
@@ -856,7 +902,22 @@ impl<'a> Typer<'a> {
         };
         let options: Vec<_> = option_locations(signature).collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
+        // GEN-5i, GEN-18b: keep each assignment through the whole Boolean
+        // expression, even where options split the two sites of a law.
+        let told = self
+            .consistent_laws(
+                callee,
+                laws,
+                |typer, answers| {
+                    Some(typer.type_condition_part(callee, generics, &condition, &options, answers))
+                },
+                |result| match result {
+                    TypeCondition::Fails => Some(false),
+                    TypeCondition::Untold => None,
+                    TypeCondition::Open | TypeCondition::Holds => Some(true),
+                },
+            )
+            .unwrap_or(TypeCondition::Untold);
         self.take_back(mark, false);
         told
     }
@@ -874,7 +935,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let part = part.condition_term();
         if part.operations().all(|node| node.quantifier().is_none())
-            && !part.generic_reads(program).any(|at| options.contains(&at))
+            && !guards_option(program, &part, options)
         {
             return match self.condition_part_holds(callee, generics, (laws, &[]), &part) {
                 Some(true) => Holds,

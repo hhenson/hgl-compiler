@@ -92,7 +92,7 @@ impl Parser<'_> {
     /// or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
     /// ...
     /// comparison_expr = additive_expr,
-    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" ), [ operator_configuration ], additive_expr
+    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" | "in" ), [ operator_configuration ], additive_expr
     ///     | "is", type } ;
     /// ...
     /// multiplicative_expr = unary_expr,
@@ -128,7 +128,14 @@ impl Parser<'_> {
     fn binary_tail(&mut self, mark: Mark, lowest: u8, mut bare_fn: bool, membership: bool) -> bool {
         while self.comparison_end != Some(self.position) {
             let operator = self.current();
-            let Some(tier) = binary_tier(operator) else {
+            // EXPR-21, LEX-10: only after an operand can a name be
+            // the membership operator. As an Ident it still begins a
+            // statement across a logical line break (LEX-5 below).
+            let tier = if self.at_word("in") {
+                COMPARISON
+            } else if let Some(tier) = binary_tier(operator) {
+                tier
+            } else {
                 break;
             };
             // GEN-14: inside generic arguments `>` closes the list.
@@ -142,9 +149,7 @@ impl Parser<'_> {
             {
                 break;
             }
-            // LEX-5, LEX-14: a binary operator at the start of a line
-            // continues the line before, `-` among them. Only a blank
-            // line stops it.
+            // LEX-5, LEX-14: symbols such as `-` continue across one break.
             if self.nl() || self.field_after_default() {
                 break;
             }
@@ -205,7 +210,12 @@ impl Parser<'_> {
             && self.nth_word(1, "in")
             && !self.nl_at(1)
             && !self.cut_at(2)
+            // LEX-10: only the complete single-name form denotes pack keys.
             && self.nth_word(2, "arg_keys")
+            && self.nth(3) == LParen
+            && !self.nl_at(3)
+            && self.nth(4) == Ident
+            && self.nth(5) == RParen
     }
 
     fn pack_key_membership(&mut self) {
@@ -213,20 +223,10 @@ impl Parser<'_> {
         self.leaf(NameExpr);
         self.bump(); // `in`
         self.bump(); // `arg_keys`
-        if self.at(LParen) && !self.nl() {
-            self.attached(Bracket::Call);
-            self.bump();
-            self.nested(Context::PLAIN, |parser| {
-                if parser.at(Ident) {
-                    parser.leaf(NameExpr);
-                } else {
-                    parser.expected("a pack name");
-                }
-                parser.close(RParen);
-            });
-        } else {
-            self.expected("`(`");
-        }
+        self.attached(Bracket::Call);
+        self.bump(); // `(`
+        self.leaf(NameExpr);
+        self.bump(); // `)`
         self.finish();
     }
 
@@ -268,7 +268,7 @@ impl Parser<'_> {
     /// configuration, not a block that is the operand. The cursor is just
     /// after the operator; nothing is parsed when no configuration is
     /// there.
-    fn operator_config(&mut self) {
+    pub(super) fn operator_config(&mut self) {
         if !self.at(LBrace) || self.cut() {
             return;
         }
@@ -408,11 +408,16 @@ impl Parser<'_> {
         let mark = self.mark();
         let start = self.position;
         let capture = self.at_word("capture");
-        let mut bare_fn = self.primary_expr();
+        let bare_fn = self.primary_expr();
         if self.position == start {
             // No operand, so nothing for a suffix to apply to.
             return false;
         }
+        self.postfix_tail(mark, bare_fn, capture.then_some(start + 1))
+    }
+
+    /// EXPR-1: continue a primary or a shorter generic call with its suffixes.
+    fn postfix_tail(&mut self, mark: Mark, mut bare_fn: bool, capture_at: Option<usize>) -> bool {
         while self.comparison_end != Some(self.position) {
             let Some(mut kind) = self.postfix_kind_at(0) else {
                 break;
@@ -423,7 +428,7 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             match kind {
-                CallExpr => self.configured_suffix(capture && self.position == start + 1),
+                CallExpr => self.configured_suffix(capture_at == Some(self.position)),
                 IndexExpr => {
                     self.attached(Bracket::Index);
                     if self.index_suffix().is_some() {
@@ -960,6 +965,7 @@ impl Parser<'_> {
         if self.context.no_gt && !attached {
             return Verdict::No;
         }
+        let open = self.position;
         let shape = self.generic_args_unchecked(true);
         if self.errors != errors || !shape.closed {
             return Verdict::No;
@@ -973,8 +979,40 @@ impl Parser<'_> {
             return Verdict::No;
         }
         attached &= self.adjacent_at(0);
+        let outer = self.position - 1;
         self.arg_list(ArgMode::Call);
         let end = self.position;
+
+        // GEN-14.2, GEN-14c, LEX-27: the second `>(...)` can compare
+        // the result of a shorter call. Keep both until the inner name
+        // resolves. The outer name has its own comparison trial below.
+        if attached && let Some((name, closer)) = self.shorter_call(open, outer) {
+            self.rollback(&snapshot);
+            let applications = self.applications.len();
+            let stop = self.comparison_end.replace(end);
+            let expression = self.mark();
+            let primary = self.mark();
+            let call = self.mark();
+            self.name();
+            self.start(GenericArgs);
+            self.arguments_up_to(closer, Self::generic_entry);
+            self.finish();
+            self.call_suffix();
+            self.wrap(call, TypedConstructor);
+            let after_call = self.position;
+            if after_call <= outer && self.errors == errors {
+                // EXPR-1: keep the intervening operators on the call
+                // result. Only the nested call itself guards the choice.
+                self.postfix_tail(primary, false, None);
+                self.binary_tail(expression, 1, false, false);
+                if self.position == end && self.errors == errors {
+                    self.retain_comparison(&snapshot, false, Some((name, after_call)));
+                }
+            }
+            self.comparison_end = stop;
+            self.applications.truncate(applications);
+            self.rollback(&snapshot);
+        }
 
         // The comparison reading of the same tokens, up to `end`. With one
         // generic argument it is one expression, `a<b>(c)` as `a < b >
@@ -1024,7 +1062,7 @@ impl Parser<'_> {
             // generic index targets still parse as `Place::Local`.
             (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
-                self.retain_comparison(&snapshot, split || slice_split);
+                self.retain_comparison(&snapshot, split || slice_split, None);
                 Verdict::Both
             }
             (false, true) => Verdict::No,
@@ -1040,15 +1078,16 @@ impl Parser<'_> {
         self.name();
         self.called_generic_args();
         self.note_application(start);
-        let kind = if verdict == Verdict::Both {
+        self.call_suffix();
+        let shorter = self.shorter_run(start);
+        if verdict == Verdict::Both {
+            self.undecided(start);
+        }
+        let kind = if verdict == Verdict::Both || shorter {
             UndecidedConstructor
         } else {
             TypedConstructor
         };
-        self.call_suffix();
-        if verdict == Verdict::Both {
-            self.undecided(start);
-        }
         self.wrap(mark, kind);
     }
 

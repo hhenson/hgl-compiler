@@ -1,0 +1,94 @@
+target hgraph
+test demo.map_forms::over_a_set
+eval 15
+cell 0 delta<dict<i64, i64>>(updated: {1: 1, 2: 4}), holding {1: 1, 2: 4}
+cell 1 delta<dict<i64, i64>>(updated: {3: 9}, removed: {1,}), holding {2: 4, 3: 9}
+cell 2 delta<dict<i64, i64>>(removed: {2,}), holding {3: 9}
+ended
+passed
+test demo.map_forms::explicit_keys
+eval 30
+cell 1 delta<dict<str, i64>>(updated: {"a": 101, "b": 102}), holding {"a": 101, "b": 102}
+cell 2 delta<dict<str, i64>>(removed: {"a",}), holding {"b": 102}
+cell 3 delta<dict<str, i64>>(updated: {"b": 205}), holding {"b": 205}
+cell 4 delta<dict<str, i64>>(updated: {"z": 100}), holding {"b": 205, "z": 100}
+cell 5 delta<dict<str, i64>>(updated: {"z": 207}), holding {"b": 205, "z": 207}
+ended
+passed
+test demo.map_forms::joins
+eval 48
+cell 0 delta<dict<str, i64>>(updated: {"a": 11, "b": 2}), holding {"a": 11, "b": 2}
+cell 1 delta<dict<str, i64>>(updated: {"a": 1, "b": 22}), holding {"a": 1, "b": 22}
+cell 2 delta<dict<str, i64>>(removed: {"b",}), holding {"a": 1}
+ended
+eval 50
+cell 0 delta<dict<str, i64>>(updated: {"a": 111}), holding {"a": 111}
+cell 1 delta<dict<str, i64>>(updated: {"b": 222}), holding {"a": 111, "b": 222}
+ended
+passed
+test demo.map_forms::structs
+eval 68
+cell 0 delta<dict<str, f64>>(updated: {"V": 2.0}), holding {"V": 2.0}
+cell 1 delta<dict<str, f64>>(updated: {"V": 2.5}), holding {"V": 2.5}
+ended
+eval 70
+cell 0 delta<dict<str, demo.map_forms::Quote>>(updated: {"V": delta<demo.map_forms::Quote>(bid: 0.5, ask: 3.5)}), holding {"V": demo.map_forms::Quote(bid: 0.5, ask: 3.5)}
+cell 1 delta<dict<str, demo.map_forms::Quote>>(updated: {"V": delta<demo.map_forms::Quote>(bid: 0.0, ask: 4.0)}), holding {"V": demo.map_forms::Quote(bid: 0.0, ask: 4.0)}
+ended
+eval 72
+cell 0 delta<dict<str, demo.map_forms::Quote>>(updated: {"V": delta<demo.map_forms::Quote>(bid: 3.0, ask: 1.0)}), holding {"V": demo.map_forms::Quote(bid: 3.0, ask: 1.0)}
+cell 1 delta<dict<str, demo.map_forms::Quote>>(updated: {"V": delta<demo.map_forms::Quote>(ask: 2.0)}), holding {"V": demo.map_forms::Quote(bid: 3.0, ask: 2.0)}
+ended
+eval 74
+cell 0 delta<dict<str, f64>>(updated: {"a": 4.0}), holding {"a": 4.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 3.0}), holding {"a": 3.0}
+ended
+passed
+test demo.map_forms::lists_and_tuples
+eval 86
+cell 0 delta<dict<str, f64>>(updated: {"a": 2.0}), holding {"a": 2.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 8.0}), holding {"a": 8.0}
+ended
+eval 87
+cell 0 delta<dict<str, f64>>(updated: {"b": 5.0}), holding {"b": 5.0}
+ended
+passed
+test demo.map_forms::collections
+eval 114
+cell 0 delta<dict<str, i64>>(updated: {"a": 10}), holding {"a": 10}
+cell 1 delta<dict<str, i64>>(updated: {"a": 30}), holding {"a": 30}
+ended
+eval 115
+cell 0 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
+cell 1 delta<dict<str, i64>>(updated: {"a": 2}), holding {"a": 2}
+ended
+eval 116
+cell 0 delta<dict<str, f64>>(updated: {"a": 20.0}), holding {"a": 20.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 20.0, "b": 300.0}), holding {"a": 20.0, "b": 300.0}
+ended
+passed
+test demo.map_forms::no_result
+eval 126
+ended
+eval 127
+broke numeric.division_by_zero
+passed
+test demo.map_forms::shared_parts
+eval 145
+cell 0 delta<dict<str, f64>>(updated: {"a": 6.0}), holding {"a": 6.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 2.0}), holding {"a": 2.0}
+ended
+eval 146
+cell 0 delta<dict<str, f64>>(updated: {"a": 6.0}), holding {"a": 6.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 8.0}), holding {"a": 8.0}
+ended
+passed
+test demo.map_forms::four_at_once
+eval 156
+cell 0 delta<dict<str, i64>>(updated: {"a": 1111}), holding {"a": 1111}
+cell 1 delta<dict<str, i64>>(updated: {"a": 2111}), holding {"a": 2111}
+ended
+eval 157
+cell 0 delta<dict<str, i64>>(updated: {"a": 111}), holding {"a": 111}
+ended
+passed

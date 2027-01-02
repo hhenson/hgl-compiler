@@ -231,6 +231,80 @@ f64 detail::divide_by_zero_ieee(f64 lhs, f64 rhs) {
                          std::copysign(1.0, lhs) * std::copysign(1.0, rhs));
 }
 
+namespace {
+/// NUM-2: round a magnitude to 53 bits or units of 2^-1074, whichever
+/// is coarser. The conversion is then exact, even if rounding carried
+/// into bit 54. Scaling can overflow but cannot round a second time.
+f64 rounded_magnitude(u128 value, int exponent) noexcept {
+    const int shift = std::max({0, detail::width_of(value) - 53, -1074 - exponent});
+    const u128 units = detail::rounded_shift(value, static_cast<std::size_t>(shift));
+    return std::ldexp(static_cast<f64>(units), exponent + shift);
+}
+} // namespace
+
+// NUM-2. As in hgl_value_rules::mixed, align signed integers before
+// adding. For |n| > 2^53 a nonzero term smaller than a quarter can only
+// break a tie. Above exponent 65 half the smaller spacing exceeds 2^63.
+f64 detail::mixed_sum(i64 n, f64 x, bool negate) noexcept {
+    const i128 integer = negate ? -static_cast<i128>(n) : static_cast<i128>(n);
+    if (!std::isfinite(x)) {
+        return x;
+    }
+    auto [mantissa, exponent] = number_of(x).magnitude;
+    if (exponent > 65) {
+        return x;
+    }
+    if (exponent < -54) {
+        mantissa = 1;
+        exponent = -2;
+    }
+    // Each term fits in 118 bits. The scale after rounding is exact.
+    const int shift = std::max(-exponent, 0);
+    const i128 term = static_cast<i128>(mantissa) << std::max(exponent, 0);
+    const i128 sum = integer * (i128{1} << shift) + (x < 0 ? -term : term);
+    const f64 magnitude = rounded_magnitude(static_cast<u128>(sum < 0 ? -sum : sum), -shift);
+    return sum < 0 ? -magnitude : magnitude;
+}
+
+f64 detail::mixed_product(i64 n, f64 x) noexcept {
+    if (!std::isfinite(x) || x == 0.0) {
+        return static_cast<f64>(n) * x;
+    }
+    const auto [mantissa, exponent] = number_of(x).magnitude;
+    // At most 117 bits. Even the least subnormal times |n| is normal,
+    // so scaling after rounding can only overflow, never round again.
+    const u128 product = static_cast<u128>(number_of(n).magnitude.mantissa) * mantissa;
+    const f64 magnitude = rounded_magnitude(product, exponent);
+    return (n < 0) != (x < 0) ? -magnitude : magnitude;
+}
+
+namespace {
+/// NUM-2: round a positive quotient times 2^exponent once.
+f64 scaled_quotient(std::uint64_t numerator, std::uint64_t denominator, int exponent) noexcept {
+    // The quotient scaled by 2^scale has 55 or 56 bits before the point:
+    // two or three more than an f64 holds. With the remainder's being
+    // nonzero folded into the last of them, rounded_magnitude rounds once, to
+    // the nearest f64 of the exact quotient, ties to even.
+    const int scale = 55 - std::bit_width(numerator) + std::bit_width(denominator);
+    const u128 scaled = static_cast<u128>(numerator) << (scale > 0 ? scale : 0);
+    const u128 divisor = static_cast<u128>(denominator) << (scale < 0 ? -scale : 0);
+    const u128 whole = scaled / divisor;
+    const u128 sticky = scaled % divisor != 0 ? 1 : 0;
+    return rounded_magnitude(whole | sticky, exponent - scale);
+}
+} // namespace
+
+f64 detail::mixed_quotient(i64 n, f64 x, bool reverse) noexcept {
+    if (!std::isfinite(x) || x == 0.0) {
+        return reverse ? x / static_cast<f64>(n) : static_cast<f64>(n) / x;
+    }
+    const auto integer = number_of(n).magnitude.mantissa;
+    const auto [mantissa, exponent] = number_of(x).magnitude;
+    const f64 magnitude = reverse ? scaled_quotient(mantissa, integer, exponent)
+                                  : scaled_quotient(integer, mantissa, -exponent);
+    return (n < 0) != (x < 0) ? -magnitude : magnitude;
+}
+
 f64 detail::quotient(i64 lhs, i64 rhs) {
     const bool negative = (lhs < 0) != (rhs < 0);
     const std::uint64_t numerator = number_of(lhs).magnitude.mantissa;
@@ -238,16 +312,7 @@ f64 detail::quotient(i64 lhs, i64 rhs) {
     if (numerator == 0) {
         return negative ? -0.0 : 0.0;
     }
-    // The quotient scaled by 2^scale has 55 or 56 bits before the point:
-    // two or three more than an f64 holds. With the remainder's being
-    // nonzero folded into the last of them, converting it rounds once, to
-    // the nearest f64 of the exact quotient, ties to even.
-    const int scale = 55 - std::bit_width(numerator) + std::bit_width(denominator);
-    const u128 scaled = static_cast<u128>(numerator) << (scale > 0 ? scale : 0);
-    const u128 divisor = static_cast<u128>(denominator) << (scale < 0 ? -scale : 0);
-    const u128 whole = scaled / divisor;
-    const u128 sticky = scaled % divisor != 0 ? 1 : 0;
-    const f64 magnitude = std::ldexp(static_cast<f64>(whole | sticky), -scale);
+    const f64 magnitude = scaled_quotient(numerator, denominator, 0);
     return negative ? -magnitude : magnitude;
 }
 

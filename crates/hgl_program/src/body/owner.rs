@@ -205,6 +205,17 @@ impl ComparisonOrder {
     }
 }
 
+/// CTRL-6: a `return` that takes a name, with a label behind it on its line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelReturn {
+    /// Where the name is.
+    pub at: Span,
+    /// The name it returns, as written.
+    pub name: String,
+    /// The label that follows, as it stands: `case -1:`.
+    pub label: String,
+}
+
 /// One owner's body: its descriptor, roots, terms and origins.
 #[derive(Debug, Clone)]
 pub struct OwnerBody {
@@ -224,6 +235,8 @@ pub struct OwnerBody {
     pub(super) comparisons: Vec<(super::TermId, ComparisonOrder)>,
     /// GEN-14 choices whose expansion exhausted the enclosing expression's allowance.
     pub(crate) limited_choices: Vec<super::TermId>,
+    /// CTRL-6: its `return`s of a name before a label, nested owners' left out.
+    pub label_returns: Vec<LabelReturn>,
     /// Written preorder after resolution when a comparison was selected.
     pub(super) order: Vec<OriginId>,
     /// The terms. A parent's ID is reserved before its children's.
@@ -407,6 +420,8 @@ pub struct Descriptor {
     pub generic_list: Option<OriginId>,
     /// Its configuration parameters (FN-18).
     pub configuration: Vec<Binder>,
+    /// GEN-45 order statements, by their written `ordered` token.
+    pub order_statements: Vec<TokenSite>,
     /// The entries of its configuration list that the grammar has no
     /// parameter for, in written order (FN-18, ERR-9).
     pub recovered_configuration: Vec<RecoveredEntry>,
@@ -427,7 +442,7 @@ pub struct Descriptor {
     /// (FN-16), when one is.
     pub result_at: Option<OriginId>,
     /// True when the caller left the owner out (`ParsedFile::omit`).
-    pub(crate) omitted: bool,
+    pub omitted: bool,
 }
 
 /// A configuration list entry the parser could not read as a parameter,
@@ -556,6 +571,8 @@ pub enum Slot {
     /// Interface `n` of an adaptor's `serves` (SVC-10), lowered as an
     /// instantiation is: a name and the generic arguments after it.
     Served(u32),
+    /// The condition in a GEN-45 order statement.
+    OrderCondition,
     /// The `requires` clause.
     Requires,
     /// The condition of `expect` line `n` (FN-20).
@@ -601,6 +618,7 @@ impl Slot {
             Slot::ParamDefault(n) => format!("param_default[{n}]"),
             Slot::Result => "result".to_string(),
             Slot::Served(n) => format!("served[{n}]"),
+            Slot::OrderCondition => "order_condition".to_string(),
             Slot::Requires => "requires".to_string(),
             Slot::Expect(n) => format!("expect[{n}]"),
             Slot::ExpectCode(n) => format!("expect_code[{n}]"),

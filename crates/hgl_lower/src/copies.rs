@@ -602,7 +602,7 @@ pub fn is_place(locals: &[Local], local: usize) -> bool {
 
 /// The place a written place is inside: `rows` for `rows[0].orders`.
 pub fn place_of(locals: &[Local], place: &Expr) -> Option<usize> {
-    match place.place_root().kind {
+    match place.assigned_root().kind {
         ExprKind::Local(local) | ExprKind::Narrowed(local) if is_place(locals, local) => {
             Some(local)
         }
@@ -750,9 +750,18 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::Index {
             base: left,
             index: right,
-        }
-        | ExprKind::TraceCompare { left, right, .. } => {
+        } => {
             into.push(left);
+            into.push(right);
+        }
+        ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            ..
+        } => {
+            into.push(left);
+            into.extend(within.iter().map(|entry| &entry.value));
             into.push(right);
         }
         ExprKind::DeferredNegation {

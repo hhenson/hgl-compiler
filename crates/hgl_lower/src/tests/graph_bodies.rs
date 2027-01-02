@@ -1,16 +1,17 @@
 //! The body of each graph, whole (`body`, #1657).
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::Callee;
 use hgl_diagnostics::Diagnostics;
 
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, program, two_applications};
 use crate::Lowered;
 use crate::body::Lowering;
 use crate::instances::CallableLimits;
 use crate::reasons;
 use crate::selection::{Output, Step};
 use crate::services::BodyId;
-use crate::wire::Wired;
+use crate::wire::{Parts, Position, Wired};
 
 mod omitted;
 
@@ -34,6 +35,11 @@ fn placed(p: f64) -> f64 {
 }
 fn called(p: f64, xs: list<f64, 2>, f: fn(f64) -> f64) -> f64 => f(p)
 fn given(p: f64, xs: list<f64, 2>) -> f64 => called(p, xs, fn(x: f64) => x)
+fn offset(p: f64, xs: list<f64, 2>, c: bool, y: f64) -> f64 {
+    let k = y + 1.0
+    let low = 5.0
+    return called(p, xs, fn(x: f64) => if c { x + low } else { x + k })
+}
 fn generic<T>(x: T) -> T => x
 fn node(x: f64) -> f64 {
     when { return x }
@@ -132,21 +138,39 @@ fn nan(p: f64, q: bool) -> f64 => tagged<0.0 / 0.0>(p, q)
     }
 }
 
-/// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.
+/// EXPR-15, GEN-21c.7: a place in a connection of a `T?` is one in its T, which
+/// is selected and written back as a level of the path.
 #[test]
-fn a_place_in_a_nullable_connection_is_refused() {
+fn a_place_in_a_nullable_connection_goes_through_its_payload() {
     let program = program(&[("m.hgl", SOURCE)]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let placed = graph(&lowered, "placed").expect("a graph");
     let placed = placed.as_ref().expect("no loop");
-    let [Step::Refused { error, .. }] = placed.graph.body[1].steps.as_slice() else {
-        panic!("a refusal, not {:?}", placed.graph.body[1])
-    };
-    assert_eq!(error.reason, &reasons::PLACE_ASSIGNMENT);
+    let replaced = placed.graph.body[1].steps.iter().find_map(|step| {
+        let Step::Wire(wire) = step else { return None };
+        let Wired::Made { parts, .. } = &wire.what else {
+            return None;
+        };
+        match &**parts {
+            Parts::Replaced {
+                place: Ok(place), ..
+            } => Some(place),
+            _ => None,
+        }
+    });
+    let place = replaced.expect("a write of the place");
+    assert!(matches!(
+        place.path.as_slice(),
+        [(Position::Payload, Type::Named { .. })]
+    ));
+    assert!(matches!(place.member, Position::Member(0)));
 }
 
 /// FN-17, GEN-2: an anonymous function's graph is its one call's. A generic
 /// declaration has no graph but its instances', and a node has none.
+///
+/// FN-14, CTRL-7: a captured `let` is a parameter of that graph, whatever the
+/// kind of its local, so a branch there takes it.
 #[test]
 fn each_graph_has_one_place() {
     let program = program(&[("m.hgl", SOURCE)]);
@@ -154,7 +178,7 @@ fn each_graph_has_one_place() {
     for name in ["generic", "node", "called"] {
         assert!(graph(&lowered, name).is_none(), "{name}");
     }
-    let mut anonymous = 0;
+    let (mut plain, mut capturing) = (0, 0);
     for (id, body) in lowered.graphs.bodies() {
         let BodyId::Instance(position) = id else {
             continue;
@@ -168,17 +192,37 @@ fn each_graph_has_one_place() {
                 if let Step::Wire(wire) = step
                     && let Wired::Call { call } = &wire.what
                 {
-                    assert!(matches!(call.callee, Callee::Anonymous(_)));
+                    let Callee::Anonymous(function) = &call.callee else {
+                        panic!("an anonymous function, not {:?}", call.callee)
+                    };
                     let graph = call.graph.as_deref().expect("the call's graph");
                     let graph = &graph.as_ref().expect("no loop").graph;
-                    assert_eq!(graph.captures.inputs, [0]);
                     assert_eq!(graph.body.len(), 1);
-                    anonymous += 1;
+                    if function.captures.is_empty() {
+                        assert_eq!(graph.captures.inputs, [0]);
+                        plain += 1;
+                        continue;
+                    }
+                    let local = |name: &str| {
+                        let mut locals = function.body.locals.iter();
+                        locals.position(|local| local.name == name).expect(name)
+                    };
+                    let mut steps = graph.body[0].steps.iter();
+                    let selection = steps.find_map(|step| match step {
+                        Step::Selection(selection) => Some(selection),
+                        _ => None,
+                    });
+                    let branches = &selection.expect("the `if`").captures;
+                    for captures in [&graph.captures, branches] {
+                        assert!(captures.inputs.contains(&local("k")));
+                        assert_eq!(captures.configured, [local("low")]);
+                    }
+                    capturing += 1;
                 }
             }
         }
     }
-    assert_eq!(anonymous, 1);
+    assert_eq!((plain, capturing), (1, 1));
 }
 
 /// ERR-12, END-4, CTRL-5 (#3733): the reader belongs to the consumer
@@ -307,4 +351,73 @@ fn pick(b: bool, c: bool, x: i64) -> i64 {{
         assert_eq!(error.reason, &reasons::CONTINUATION_LIMIT);
         assert!(graph(&lower(1), "pick").unwrap().is_ok());
     }
+}
+
+/// CTRL-6, CTRL-14: only a selectable arm can rebind a variable after the
+/// enclosing selection. The default's assignments still wire (#4988).
+#[test]
+fn nested_covered_default_writes_stay_in_the_default() {
+    for (arm, expected_outputs) in [("{}", 0), ("y = x", 1)] {
+        let source = format!(
+            "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    var y = x
+    var z = x
+    if a {{
+        switch b {{
+            case true: {arm}
+            case false: {{}}
+            default: {{
+                y = -x
+                z = -x
+            }}
+        }}
+    }}
+    return y + z
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let locals = &body(&program, "m", "pick").locals;
+        let local = |name| locals.iter().position(|local| local.name == name).unwrap();
+        let expected = vec![Output::Var(local("y")); expected_outputs];
+        let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
+        let body = &graph(&lowered, "pick")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .graph
+            .body;
+        let Some(Step::Selection(outer)) = body[2].steps.last() else {
+            panic!("expected a temporal if");
+        };
+        assert_eq!(outer.gives, expected);
+        let Some(Step::Selection(inner)) = outer.branches[0].body.body[0].steps.last() else {
+            panic!("expected a temporal switch");
+        };
+        assert_eq!(inner.gives, expected);
+        let default = inner.branches.last().unwrap();
+        // CTRL-10: the braces form one block. Silent outputs follow it (CTRL-3).
+        assert_eq!(default.body.body.len(), 1 + expected_outputs);
+        let [Step::Block(block)] = default.body.body[0].steps.as_slice() else {
+            panic!("expected the default's written block");
+        };
+        assert_eq!(block.body.len(), 2);
+        for (statement, name) in block.body.iter().zip(["y", "z"]) {
+            assert!(matches!(
+                statement.steps.last(),
+                Some(Step::Wire(wire)) if wire.gives == Some(Output::Var(local(name)))
+            ));
+        }
+    }
+}
+
+/// UNIT-14: a filter by the index of one application prints no graph of another.
+#[test]
+fn graph_filter_uses_the_source_module_index() {
+    let source = two_applications();
+    let lowered = crate::lower(&source, LIMITS, PASSES, &mut Diagnostics::new());
+    let printed = crate::print::graphs(&lowered, source.module_index("q"));
+    assert!(printed.contains("--- q graph `g` @"), "{printed}");
+    assert!(!printed.contains("--- p "), "{printed}");
 }

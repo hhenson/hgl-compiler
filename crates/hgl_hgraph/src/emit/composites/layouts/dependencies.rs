@@ -68,7 +68,7 @@ pub(super) fn recursive_delta(program: &Program, owner: Decl, arguments: &[Argum
     false
 }
 
-/// Mirror delta_type and delta_argument. A result or atomic publishes
+/// Mirror delta_type and type_argument. A result or atomic publishes
 /// whole. Sets and dictionary keys need only values. Lists and dictionary
 /// values can always use the library default in a declaration, even when
 /// member_delta first tries an explicit delta for a generic member.

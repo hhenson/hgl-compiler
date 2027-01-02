@@ -234,6 +234,33 @@ impl Parser<'_> {
         None
     }
 
+    /// GEN-14, GEN-14c: in `f<x<3>() >(y)`, the inner call can belong
+    /// to `f` even with operators before the outer closer. Return
+    /// the name deciding that reading and the earlier closer.
+    pub(super) fn shorter_call(&self, open: usize, outer: usize) -> Option<(usize, usize)> {
+        if self.context.no_gt {
+            return None;
+        }
+        let mut inner = Angles::get(&self.angles.next_closer, open);
+        while inner < outer {
+            let next = Angles::get(&self.angles.next_closer, inner);
+            if next == outer {
+                let less = Angles::get(&self.angles.pair, inner);
+                if less > open
+                    && less < inner
+                    && self.input.kind(less - 1) == Ident
+                    && self.input.kind(inner + 1) == LParen
+                    && self.input.adjacent(inner + 1)
+                {
+                    return Some((self.name_start(less), inner));
+                }
+                break;
+            }
+            inner = next;
+        }
+        None
+    }
+
     /// True when a call directly follows the `>` at `closer`: its `(`, or
     /// its configuration (EXPR-10).
     fn call_directly_follows(&self, closer: usize) -> bool {

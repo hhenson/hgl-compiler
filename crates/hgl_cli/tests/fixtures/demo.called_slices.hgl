@@ -109,7 +109,7 @@ const fn mark(var log: i64, digit: i64, n: i64) -> i64 {
 }
 const fn observed(s: str) -> tuple<str, i64> {
     var log = 0
-    let part = s[mark(log, 1, 0):mark(log, 2, 3):mark(log, 3, 2)]
-    return (part, log)
+    let sliced = s[mark(log, 1, 0):mark(log, 2, 3):mark(log, 3, 2)]
+    return (sliced, log)
 }
 test step_order { assert observed("abcd") == ("ac", 123) }

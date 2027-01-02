@@ -329,3 +329,111 @@ fn a_recursive_candidate_is_requires_keeps_substituted_compound_types() {
          }\n",
     );
 }
+
+/// GEN-2b, GEN-2e, GEN-7b, GEN-7d: a stated parent widens an earlier
+/// argument, but taking T itself is exact at R5.
+/// GEN-5e, GEN-5l, GEN-5n, GEN-6h: (Shape, i64) ties at R6 because
+/// each candidate has one concrete parameter. In ranked, T is a
+/// concrete child, so the exact match wins at R5.
+/// LEX-5: separate the two fields with a line break.
+#[test]
+fn a_stated_parent_widens_in_either_order() {
+    shapes(
+        "const fn same<U>(a: U, b: U) -> U => a
+struct Pair<U> { first: U
+    second: U }
+const fn child<T>(x: T, s: Shape) -> Shape requires T is Shape => same(x, s)
+const fn parent<T>(x: T, s: Shape) -> Shape requires T is Shape => same(s, x)
+const fn pair<T>(x: T, s: Shape) -> Pair<Shape> requires T is Shape {
+    let p = Pair(first: x, second: s)
+    return p
+}
+fn both_atomic<U>(a: atomic<U>, b: atomic<U>) -> i64 => 1
+fn wired<T>(x: atomic<T>, s: atomic<Shape>) -> i64 requires T is Shape => both_atomic(x, s)
+operator both<A, B>(a: A, b: B) -> str
+impl const fn both<U>(a: U, b: i64) -> str => \"exact\" #! warning/operator.candidates_tie GEN-6
+impl const fn both<V>(a: Shape, b: V) -> str => \"parent\" #! warning/operator.candidates_tie GEN-6
+const fn ranked<T>(x: T) -> str requires T is Shape && T in struct => both(x, 1)
+",
+    );
+}
+
+/// GEN-3e, GEN-7c, GEN-7d, GEN-5j: follow equalities through a parent
+/// and distinguish a type test from an option guard.
+#[test]
+fn stated_parents_use_equated_types_and_constants() {
+    shapes(
+        "const fn via_is<T, U>(x: T, y: U) -> T requires T is U && U is Shape => kept(x)
+const fn disjoint<T, U>(x: T, y: U) -> T requires T is U && U is Flat => not_round(x)
+const fn possible<T, U>(x: T, y: U) -> T requires T is U && U is Shape && U != Round => not_round(x) #! constraint/requires.unmet GEN-7
+const fn via_equal<T, U>(x: T, y: U) -> T requires T == U && U is Flat => not_round(x)
+abstract struct Sized<const K: i64> { v: i64 }
+const fn read_three(s: Sized<3>) -> i64 => s.v
+const fn equated<T, const N: i64>(x: T) -> i64 requires N == 3 && T is Sized<N> => read_three(x)
+operator dbl<T>(v: T) -> str
+impl const fn dbl<T, const K: i64 = 3>(v: T) -> str requires T is Sized<K> => \"sized\"
+impl const fn dbl(v: f64) -> str => \"float\"
+const fn retry() -> str => dbl(1)
+operator guarded<T>(v: T) -> str
+impl const fn guarded<T, const K: i64 = 3>(v: T) -> str requires T is Sized<K> && K == 3 => \"sized\"
+impl const fn guarded(v: f64) -> str => \"float\"
+const fn retry_guarded() -> str => guarded(1)
+operator negated<T>(v: T) -> str
+impl const fn negated<T, const K: i64 = 3>(v: T) -> str requires !(!(T is Sized<K>)) && K == 3 => \"sized\"
+impl const fn negated(v: f64) -> str => \"float\"
+const fn retry_negated() -> str => negated(1)
+",
+    );
+}
+
+/// GEN-3e, GEN-7d, TYPE-14: a concrete bound is exact in both
+/// directions and its graph value needs a nullable view.
+#[test]
+fn a_concrete_bound_retains_the_nullable_widening() {
+    use hgl_analyser::hir::walk_statements;
+    for bound in ["T is Round", "T == Round", "T in {Round}"] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "{SHAPES}\
+const fn back<T>(x: T) -> T requires {bound} => Round(name: \"r\", radius: 1.0)
+fn widen<T>(x: T) -> Round? requires {bound} => x
+fn graph(r: Round) -> Round? => widen(r)
+"
+            ),
+        )]);
+        assert!(!checked.rejected, "{bound}: {}", checked.report);
+        let mut widened = false;
+        walk_statements(&common::body(&checked, "widen").statements, &mut |value| {
+            widened |= value.widened;
+        });
+        assert!(widened, "{bound}");
+    }
+}
+
+/// GEN-3e.3, GEN-7d, TYPE-14: a concrete parent can name an open
+/// type or a constant fixed by the same requirement.
+#[test]
+fn a_dependent_concrete_bound_retains_the_nullable_widening() {
+    for source in [
+        "struct Box<U> { item: U }
+fn widen<T, U>(x: T, y: U) -> Box<U>? requires T is Box<U> => x
+fn graph(x: Box<i64>) -> Box<i64>? => widen(x, 1)
+",
+        "struct Box<const N: i64> { item: i64 }
+fn widen<T, const N: i64>(x: T) -> Box<N>? requires N == 3 && T is Box<N> => x
+fn graph(x: Box<3>) -> Box<3>? => widen<Box<3>, 3>(x)
+",
+    ] {
+        let checked = common::module(source);
+        assert!(!checked.rejected, "{}", checked.report);
+        let mut widened = false;
+        hgl_analyser::hir::walk_statements(
+            &common::body(&checked, "widen").statements,
+            &mut |value| {
+                widened |= value.widened;
+            },
+        );
+        assert!(widened, "{source}");
+    }
+}

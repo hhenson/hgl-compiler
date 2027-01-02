@@ -157,7 +157,7 @@ fn pair(cmd: i64) -> Pair? {
     }
 }
 fn sum_pair(x: Pair?) -> i64 {
-    when { if x != null { return x.a + x.b } }
+    when all_valid(x) && x != null { return x.a + x.b }
 }
 fn total(cmd: i64) -> i64 => sum_pair(pair(cmd))
 test nullable_delta { assert eval total([1, 2]) == [9, 10] }

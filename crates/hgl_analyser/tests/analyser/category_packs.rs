@@ -550,13 +550,13 @@ fn a_more_specific_nonbinding_alternative_does_not_supply_a_callback_type() {
     // result may still determine identity's input type (GEN-2, FN-17).
     let declarations = r#"module m
 fn identity<T>(value: T) -> T => value
-fn fixed<const N: i64 = 0>(value: i64) -> i64 => N
+fn fixed<const N: i64>(value: i64) -> i64 => N
 fn select<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], i64} } => 3
 fn select_i64<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], i64} } => 3
 fn result_known(value: i64) -> i64 => select_i64(identity, value)
-fn input_known(value: i64) -> i64 => select(fixed, value)
+fn input_known(value: i64) -> i64 => select(fixed<0>, value)
 "#;
     accepts(declarations);
     rejects(

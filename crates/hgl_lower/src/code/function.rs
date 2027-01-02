@@ -8,7 +8,8 @@
 //! publishes and leaves (FN-7).
 //!
 //! The body of a function written in place stays typed: its call holds it
-//! ([`super::Target::Anonymous`]).
+//! ([`super::Target::Anonymous`]). [`super::Call::anonymous`] lowers it for a target that
+//! reads no typed tree.
 
 use std::collections::HashSet;
 
@@ -75,6 +76,26 @@ pub struct Function {
     /// FN-12: per parameter, the calls that also receive the list.
     /// None for parameters needing ownership or of another type.
     pub list_calls: Vec<Option<Vec<ListCall>>>,
+    /// The statements in execution order.
+    pub body: Block,
+}
+
+/// The body of a value function written in place (FN-14, FN-17), lowered as that of a
+/// [`Function`] is. It has no `expect` lines (FN-20).
+#[derive(Debug, Clone)]
+pub struct Anonymous {
+    /// Where the function is written.
+    pub at: Location,
+    /// In the body's local numbering: the parameters, what it captures, and then the rest.
+    pub locals: Vec<Local>,
+    /// How many of `locals` the call gives, what it captures among them.
+    pub parameters: usize,
+    /// The type of what it gives, absent for a function that gives nothing.
+    pub result: Option<Type>,
+    /// As [`Function::raises`].
+    pub raises: Raises,
+    /// As [`Function::propagates`].
+    pub propagates: Propagation,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -154,34 +175,19 @@ impl Functions {
                 }
                 let at = constant.value.at;
                 let body = constant.clone().into_body();
-                let copies = Copies::of(program, &body);
+                let calls = (instances, operations, &pending);
                 // CTRL-10. The statements of a block in it are those of a value function.
-                let signature = Signature {
-                    generics: Vec::new(),
-                    parameters: Vec::new(),
-                    result: Some(ty.clone()),
-                    reference: false,
-                };
-                let plans = crate::optimise::Optimisations::of(&body);
-                let lower = Lower {
-                    program,
-                    signature: &signature,
-                    body: &body,
-                    returns: Returns::Gives,
-                    copies: &copies,
-                    optimisations: Some(&plans),
-                    selected_empty: false,
-                    reads: &[],
-                    calls: Calls::of(instances, operations, &copies, &pending),
-                };
-                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
+                let value = standing_alone(program, calls, &body, Some(ty), |lower| {
+                    lower.values().value(&constant.value)
+                });
+                let given = StatementKind::Give(Some(value));
                 constants.push(Function {
                     of: FunctionId {
                         declaration: (module, index),
                         instance: None,
                     },
                     at: unit.declarations[index].at,
-                    locals: locals(&body),
+                    locals: locals(program, &body),
                     parameters: 0,
                     result: Some(ty.clone()),
                     checks: Vec::new(),
@@ -219,12 +225,9 @@ impl Functions {
                     };
                     let copies = Copies::of(program, concrete.body);
                     let calls = Calls::of(instances, operations, &copies, &pending);
-                    let lower = Lower::of(program, &concrete, Returns::Gives, calls);
                     let plans = crate::optimise::Optimisations::of(concrete.body);
-                    let lower = Lower {
-                        optimisations: Some(&plans),
-                        ..lower
-                    };
+                    let typed = (concrete.signature, concrete.body);
+                    let lower = Lower::gives(program, typed, &plans, calls);
                     let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
                 }
@@ -256,34 +259,25 @@ impl Function {
         let mut checks = Vec::new();
         let mut checked = Vec::new();
         if let Some(lines) = expectations.filter(|lines| !lines.lines.is_empty()) {
-            // EXPR-3. The conditions' own bindings follow the copy rule, as
-            // the statements of a body do.
-            let body = lines.as_body();
-            let copies = Copies::of(lower.program, &body);
-            let plans = crate::optimise::Optimisations::of(&body);
-            let guard = Lower {
-                optimisations: Some(&plans),
-                body: &body,
-                copies: &copies,
-                ..*lower
-            };
-            // FN-20: guards share the parameters but have their own locals.
-            list_uses(&guard, &mut list_calls, &mut site);
-            for line in &lines.lines {
-                line.condition.walk(&mut |part| propagates.observe(part));
-                checks.push(Check {
-                    at: line.at,
-                    written: line.written.clone(),
-                    code: line.code.clone(),
-                    holds: guard.values().value(&line.condition),
-                });
-            }
-            checked = locals(&body);
+            within_checks(lower, lines, |guard| {
+                // FN-20: guards share the parameters but have their own locals.
+                list_uses(guard, &mut list_calls, &mut site);
+                for line in &lines.lines {
+                    line.condition.walk(&mut |part| propagates.observe(part));
+                    checks.push(Check {
+                        at: line.at,
+                        written: line.written.clone(),
+                        code: line.code.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                }
+                checked = locals(guard.program, guard.body);
+            });
         }
         Self {
             of,
             at,
-            locals: locals(lower.body),
+            locals: locals(lower.program, lower.body),
             parameters: lower.signature.parameters.len(),
             result: lower.signature.result.clone(),
             checks,
@@ -294,6 +288,80 @@ impl Function {
             body: lower.block(&lower.body.statements),
         }
     }
+}
+
+impl super::Call {
+    /// FN-14, FN-17. The function that this calls, where that is a value function written
+    /// in place. Its arguments are those of the call, which binds what it captures too.
+    pub fn anonymous(&self, lowered: &crate::Lowered) -> Option<Anonymous> {
+        let Ok(super::Target::Anonymous(function)) = &self.target else {
+            return None;
+        };
+        if !function.template.value {
+            return None;
+        }
+        let (program, body) = (lowered.program, &function.body);
+        let signature = crate::wire::anonymous_signature(function);
+        let copies = Copies::of(program, body);
+        let pending = Pending::default();
+        let plans = crate::optimise::Optimisations::of(body);
+        let (instances, operations) = (&lowered.instances, &lowered.operations);
+        let calls = Calls::of(instances, operations, &copies, &pending);
+        let lower = Lower::gives(program, (&signature, body), &plans, calls);
+        Some(Anonymous {
+            at: function.at,
+            locals: locals(program, body),
+            parameters: signature.parameters.len(),
+            result: signature.result.clone(),
+            raises: Raises::of(signature.result.as_ref()),
+            propagates: Propagation::of(&body.statements),
+            body: lower.block(&body.statements),
+        })
+    }
+}
+
+/// Gives `look` the context in which `body` is lowered as value code that is of no function: a
+/// constant, or a part of a graph (UNIT-13, FN-3). Its locals are its own and none is a
+/// parameter. `result` is the type of what it gives, where it gives something.
+pub(crate) fn standing_alone<T>(
+    program: &Program,
+    (instances, operations, pending): (&Instances, &Operations, &Pending),
+    body: &Body,
+    result: Option<&Type>,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let copies = Copies::of(program, body);
+    let plans = crate::optimise::Optimisations::of(body);
+    let signature = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: result.cloned(),
+        reference: false,
+    };
+    let calls = Calls::of(instances, operations, &copies, pending);
+    look(&Lower::gives(program, (&signature, body), &plans, calls))
+}
+
+/// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value
+/// code, where each parameter is an ordinary value, in a node too. They have locals of
+/// their own, and their bindings follow the copy rule as those of a body do (EXPR-3).
+pub(crate) fn within_checks<T>(
+    lower: &Lower,
+    lines: &Expectations,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let body = lines.as_body();
+    let copies = Copies::of(lower.program, &body);
+    let plans = crate::optimise::Optimisations::of(&body);
+    look(&Lower {
+        optimisations: Some(&plans),
+        body: &body,
+        copies: &copies,
+        returns: Returns::Gives,
+        selected_empty: false,
+        reads: &[],
+        ..*lower
+    })
 }
 
 /// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
@@ -334,7 +402,14 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                 if binding.kind != LocalKind::Let || binding.ty != value.ty {
                     return;
                 }
-                let bind = lower.bind(lower.program, lower.copies, *local, &binding.ty, value);
+                let bind = lower.bind(
+                    lower.program,
+                    &lower.body.locals,
+                    lower.copies,
+                    *local,
+                    &binding.ty,
+                    value,
+                );
                 if bind == Bind::Refer {
                     roots[*local] = Some(slot);
                     supported[slot] += 1;
@@ -513,17 +588,16 @@ fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-pub(crate) fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(program: &Program, body: &Body) -> Vec<Local> {
     body.locals
         .iter()
-        .map(|local| Local {
-            name: local.name.clone(),
-            ty: local.ty.clone(),
-            role: if matches!(local.ty, Type::Endpoint(_)) {
+        .map(|local| {
+            let role = if matches!(local.ty, Type::Endpoint(_)) {
                 Role::Held
             } else {
                 Role::Plain
-            },
+            };
+            Local::of(program, local, role)
         })
         .collect()
 }

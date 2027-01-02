@@ -141,6 +141,15 @@ fn conjuncts_reached(
     declared: Declared,
     own: &[Location],
 ) -> Vec<Fault> {
+    // TST-1, UNIT-14: follow calls in the same scope as the membership
+    // trial, before building its typing tables.
+    let module = &program.modules[declared.0];
+    let constants = crate::constant::Constants::default();
+    constants.see(crate::TestCandidateScope::of(
+        program,
+        module,
+        module.declarations[declared.1].test_only,
+    ));
     let mut faults = Vec::new();
     let mut seen: Vec<Reached> = Vec::new();
     let mut waiting: VecDeque<(Reached, Vec<Declared>)> = asked
@@ -183,7 +192,7 @@ fn conjuncts_reached(
         for next in asked.of(program, made.callee).iter() {
             let mut next = next.clone();
             for given in &mut next.generics {
-                *given = given_in(program, given, &map, &parameters);
+                *given = given_in((program, &constants), given, &map, &parameters);
             }
             // One that passes on nothing of the body's asks nothing of its
             // parameters, nor does what it calls in turn.
@@ -483,7 +492,7 @@ impl Typer<'_> {
             .made
             .generics
             .iter()
-            .map(|given| given_in(program, given, &map, own))
+            .map(|given| given_in((program, self.own_constants()), given, &map, own))
             .collect();
         self.requires_for_trial(
             fault.made.callee,

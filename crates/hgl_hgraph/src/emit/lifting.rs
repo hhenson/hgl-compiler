@@ -19,7 +19,7 @@
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
-//! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
+//! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by the library's capture boundary, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
 //! | A call whose only designations are those of its arguments, `capture(same, price)` (ERR-8, FN-16) | `passes_designation` in its graph says which: the runtime keeps the designation apart only where one of them is given a reference, so `.value` of an ordinary argument is the boundary's own output |
@@ -28,6 +28,7 @@
 //! | A result read as its value in a `when` (ERR-5, ERR-8) | the result read as its success, and the node failed with its original error on failure, which keeps the context a retained error has |
 //! | `failure.context`, and its `.node`, `.phase`, `.evaluation_time` (ERR-4) | `(failure).context`, a `std::optional` of hgraph's `ErrorContext`; its members of those names |
 //! | `failure.message`, `failure.code`, `failure.context.phase` on a connection (ERR-4, FN-6) | a read node, as a lifted value read is: its input the error connection, its eval reads the payload and applies the parts, failing the node on a read of a null context (ERR-12) |
+//! | A read that cannot fail: `trade.month` of a scalar (IDX-8), `is_ok(r)` (ERR-3), `failure.message` (ERR-4) | its read node, wired with `::hglrt::shared_node<read_00_>`: equal reads of one connection are one node in a graph (FN-3) |
 //!
 //! Native positional packs give each packed argument its own runtime
 //! slot (FN-8), including Boolean chains (OPS-5).
@@ -46,8 +47,8 @@ use crate::runtime;
 use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
 use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::Demand;
 use hgl_lower::reasons as lower;
-use hgl_lower::references::Demand;
 use hgl_lower::selection::Output;
 use hgl_lower::types::may_hold_back;
 use hgl_lower::wire::{self, Admits, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
@@ -60,6 +61,23 @@ const WHOLE: &str = "whole_";
 /// cannot fail, so no place of a failure tells two of them apart.
 fn is_shared_nullable(reads: &[Read]) -> bool {
     matches!(reads, [read] if read.kind == ReadKind::OrNull)
+}
+
+/// FN-3, FN-6: reads that cannot fail, so that no place of a failure tells two
+/// equal ones apart (ERR-17): a property of a scalar (IDX-8), a tag test
+/// (ERR-3) and a part of an error (ERR-4). The provider of a native type's
+/// property can fail (NATIVE-6), and so does a read of a null context (ERR-12).
+fn cannot_fail(reads: &[Read]) -> bool {
+    reads.iter().all(|read| match read.kind {
+        ReadKind::Property(_) => !read.input.scalar_properties().is_empty(),
+        ReadKind::TagTest(_) | ReadKind::Part(_) => true,
+        ReadKind::Raised(_)
+        | ReadKind::OrNull
+        | ReadKind::NullRead(_)
+        | ReadKind::Tagged
+        | ReadKind::Present
+        | ReadKind::Compare(_) => false,
+    })
 }
 
 impl Emitter<'_> {
@@ -89,7 +107,10 @@ impl Emitter<'_> {
         let last = reads.last()?;
         let library = runtime::NAMESPACE;
         if let ReadKind::Compare(equal) = first.kind {
-            let Some(schema) = self.temporal_schema_of(&first.input) else {
+            // TIME-9a.2: two values are compared whole. A null test asks the mark.
+            let whole = other.and_then(|_| self.whole_nullable(&first.input));
+            let compared = whole.as_ref().unwrap_or(&first.input);
+            let Some(schema) = self.temporal_schema_of(compared) else {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
             let mut port = printer.supply(self, scope, of);
@@ -112,6 +133,12 @@ impl Emitter<'_> {
                     Err(stand_in) => return Some(stand_in),
                 };
                 let right = printer.supply(self, scope, other);
+                if whole.is_some() {
+                    let site = self.source_location(first.at);
+                    return Some(format!(
+                        "::{library}::compare_given<{schema}, {equal}{same}>({WIRING}, {port}, {right}, {site})"
+                    ));
+                }
                 format!(
                     "::hglrt::shared_node<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
                 )
@@ -185,18 +212,35 @@ impl Emitter<'_> {
     fn read_port(&mut self, reads: &[Read], port: &str) -> Option<String> {
         let first = &reads[0];
         let last = reads.last()?;
-        let input_schema = self.temporal_schema(&first.input, first.input_at)?;
+        // TIME-9a.2: the node reads the whole value of what was given.
+        let whole = self.whole_nullable(&first.input);
+        let port = match &whole {
+            Some(_) => self.whole_nullable_port(port, first.input_at),
+            None => port.to_string(),
+        };
+        let read = whole.as_ref().unwrap_or(&first.input);
+        let input_schema = self.temporal_schema(read, first.input_at)?;
         let output_schema = self.temporal_schema(&last.ty, last.at)?;
         // Asked for a success too: it reports a type that no family reads.
-        let mut input = self.temporal_read(&first.input, "input_", first.input_at);
+        let mut input = self.temporal_read(read, "input_", first.input_at);
         if first.kind == ReadKind::Tagged {
             // ERR-15: `read_node` has read the whole value it asked for.
             input = format!("*::std::move({WHOLE})");
         }
         let value = self.apply_reader_chain(reads, &input);
-        // FN-3: two uses of one result as its nullable are one endpoint.
-        let shared = is_shared_nullable(reads);
-        Some(self.read_node(last, port, input_schema, output_schema, &value, shared))
+        // FN-3: two uses of one result as its nullable are one endpoint, and so
+        // are two equal reads that cannot fail. What such a read publishes, as
+        // written, tells it from another read of the same input.
+        let shared = if is_shared_nullable(reads) {
+            Some(format!(
+                "nullable of a result {input_schema} {output_schema}"
+            ))
+        } else if cannot_fail(reads) {
+            Some(format!("read {input_schema} {output_schema} {value}"))
+        } else {
+            None
+        };
+        Some(self.read_node(last, &port, input_schema, output_schema, &value, shared))
     }
 
     /// The node that reads the connection on `port` and publishes what
@@ -214,10 +258,11 @@ impl Emitter<'_> {
     /// does the same while its input is not whole. It reads the T once, and
     /// publishes what that read gave (`whole_if_held`).
     ///
-    /// Where the read is `shared`, two of these nodes with one input and the
-    /// same schemas are one, wherever each is written (FN-3). Where the call
-    /// that gives the result publishes its nullable too, the read is that
-    /// connection, and this node is only for a result from elsewhere.
+    /// Where the read has a key, `shared`, two of these nodes with one input and
+    /// the same key are one in a graph, wherever each is written (FN-3). Where
+    /// the call that gives a result publishes its nullable too, the read of that
+    /// nullable is the connection published, and this node is only for a result
+    /// from elsewhere.
     fn read_node(
         &mut self,
         form: &Read,
@@ -225,7 +270,7 @@ impl Emitter<'_> {
         input_schema: String,
         output_schema: String,
         value: &str,
-        shared: bool,
+        shared: Option<String>,
     ) -> String {
         let publish = self.temporal_publish(&form.ty, OUT, value, form.at);
         let name = if self.kind() == Some(Kind::Entry) {
@@ -265,7 +310,7 @@ impl Emitter<'_> {
             ("", String::new())
         };
         let mut published = Vec::new();
-        if shared {
+        if shared.is_some() && form.kind == ReadKind::OrNull {
             // A declared node or a source has one bundle, a lifted call another.
             let forms = [
                 ResultForms::of(self, &form.input),
@@ -280,8 +325,7 @@ impl Emitter<'_> {
             );
             published.dedup();
         }
-        let (wire, specialization) = if shared {
-            let key = format!("nullable of a result {input_schema} {output_schema}");
+        let (wire, specialization) = if let Some(key) = shared {
             let next = self.lifts.len();
             let number = names::string(&self.lifts.entry(key).or_insert(next).to_string());
             (
@@ -361,13 +405,18 @@ impl Emitter<'_> {
     /// published by the result's call. The lifted node is then the one given
     /// the nullable by a call. `None` keeps the read in the lifted node: one
     /// that can fail, whose place its failure names (ERR-17), and one of a
-    /// nullable that has no connection here, as a list's.
+    /// nullable that has no connection here, as that of a tuple holding a list.
     fn nullable_apart<'a>(&mut self, input: &'a wire::Input, admit: &Admits) -> Option<&'a Type> {
         // An input with no fallback applies its read in the lifted body.
         if !is_shared_nullable(&input.reads) || admit.fallback.is_none() {
             return None;
         }
         let ty = &input.reads[0].ty;
+        // TIME-9a: a node's result has the declared fields alone, and so no whole
+        // value of an abstract struct for the lifted node.
+        if self.keeps_given(ty) {
+            return None;
+        }
         self.temporal_schema_of(ty).map(|_| ty)
     }
 
@@ -444,6 +493,7 @@ impl Emitter<'_> {
             }
             let argument = match admit {
                 Some(admit) => {
+                    let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
                     let ty = nullable.unwrap_or(&admit.input);
                     let schema = self.temporal_schema(ty, at)?;
                     let whole = nullable.map_or(admit.holds_back, |ty| may_hold_back(program, ty));
@@ -462,11 +512,11 @@ impl Emitter<'_> {
                             // END-7: hgraph calls a dictionary valid that has
                             // only entries with a size and no value.
                             wakes.push(format!("{ticked}({name})"));
-                            if !whole && (observes_failures || sized) {
+                            if form != Given::Composite && !whole && (observes_failures || sized) {
                                 admission
                                     .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
                             }
-                            let policy = if observes_failures {
+                            let policy = if observes_failures || form == Given::Composite {
                                 // ERR-12 and ERR-15: observe failures even
                                 // while another input is still invalid.
                                 ", ::hgraph::InputValidity::Unchecked"
@@ -553,13 +603,23 @@ impl Emitter<'_> {
                     }
                     // TIME-9a.3: a structure query waits for concrete fields
                     // only where the graph knows a whole collection.
-                    let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
-                    if form == Given::Structure
-                        || (form == Given::Whole && admit.fallback.is_some())
+                    if matches!(form, Given::Structure | Given::Composite)
+                        || (matches!(form, Given::Whole | Given::Nullable)
+                            && admit.fallback.is_some())
                     {
                         port = Printer::hold(self, scope, "whole", "auto", port);
                         let held = HeldBack::of(self, id, &port, at, &indent, form);
                         admission.push_str(&held.admission);
+                        if form == Given::Composite {
+                            // FN-11, FN-12: the whole port is silent both for a gap
+                            // and for an absent argument. Only the gap needs a read
+                            // error after every other argument has been admitted.
+                            let guard = &held.name;
+                            let lib = runtime::NAMESPACE;
+                            admission.push_str(&format!(
+                                "{indent}if (!{valid}({name}) && ::{lib}::detail::guard_state({guard}) != ::{lib}::detail::unreadable) return;\n"
+                            ));
+                        }
                         bindings.push_str(&held.read);
                         held_back.push((slot, held));
                     }
@@ -726,8 +786,8 @@ impl Emitter<'_> {
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In
     /// composition, `capture(callable, args...)` creates a temporal error
     /// boundary"), wired: a graph written for the call, a struct
-    /// `captured_00_` in the context's `lifted`, which hgraph's
-    /// `try_except_` evaluates as a child graph with canonical errors
+    /// `captured_00_` in the context's `lifted`, which the
+    /// library's boundary evaluates as a child graph with canonical errors
     /// (`::hglrt::capture`). Each argument that is a connection is a port
     /// of the child graph, and each other an `hgraph::Scalar` of it, in
     /// the order written; the child calls the callable with them. What an
@@ -738,7 +798,7 @@ impl Emitter<'_> {
     /// covers failures that leave that subgraph. Each evaluation failure
     /// ticks its canonical error; before failure the stream is invalid,
     /// and later success leaves its retained error valid but unmodified."
-    /// ERR-8: "Start/stop failures escape": hgraph's `try_except_` gives
+    /// ERR-8: "Start/stop failures escape": the library's boundary gives
     /// an evaluation's failure to its error output and lets a start's and
     /// a stop's through.
     pub(super) fn capture_step(
@@ -778,8 +838,29 @@ impl Emitter<'_> {
         // ERR-7, TIME-10, FN-16: an input the call may give to a reference
         // input crosses as `REF<S>`, keeping the designation it arrives
         // with. One the call also projects crosses on both routes.
-        let routes =
-            hgl_lower::references::capture_references(program, self.instances, scope.body, capture);
+        let routes = hgl_hgraph_plan::references::capture_references(
+            program,
+            self.instances,
+            scope.body,
+            capture,
+        );
+        // ERR-7, TIME-9a.1: a single compilation is shared by the
+        // initial and restart hosts. Pass concrete fields in the input slots.
+        let mut carried = false;
+        for ty in capture.inputs.iter().map(|input| &input.ty).chain(
+            capture
+                .child
+                .gives
+                .iter()
+                .map(|output| output.ty(&scope.body.locals)),
+        ) {
+            if self.keeps_given(ty) {
+                if !self.crosses_given(ty) {
+                    return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+                }
+                carried = true;
+            }
+        }
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
@@ -903,6 +984,16 @@ impl Emitter<'_> {
             [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
             _ => None,
         };
+        // ERR-7, FN-16: the sample slot cannot carry a designation made
+        // inside the child. Forwarded arguments are checked at wiring time.
+        if routes.returned
+            && routes.passed.is_empty()
+            && returned
+                .as_ref()
+                .is_some_and(|(ty, _)| self.crosses_given(ty))
+        {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         let result = match &returned {
             Some((_, schema)) => format!("::hgraph::Port<{schema}>"),
             None => "void".to_string(),
@@ -954,8 +1045,8 @@ impl Emitter<'_> {
             String::new()
         };
         let text = format!(
-            "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
-             // `try_except_` evaluates as its child.\n\
+            "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph the\n\
+             // library's boundary evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
              {watches}{designates}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",
@@ -966,7 +1057,12 @@ impl Emitter<'_> {
             context.lifted.push(text);
         }
         self.piece.capture = true;
-        let boundary = if capture.restart.is_some() {
+        let boundary = if carried {
+            if capture.restart.is_none() {
+                outer.insert(1, "true".to_string());
+            }
+            "given_capture"
+        } else if capture.restart.is_some() {
             "capture_with_restart"
         } else {
             "capture"
@@ -987,7 +1083,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         printer: &mut Printer,
-        routes: &hgl_lower::references::CaptureReferences,
+        routes: &hgl_hgraph_plan::references::CaptureReferences,
         index: usize,
         input: &wire::CaptureInput,
         name: &str,

@@ -721,10 +721,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `configuration_parameters = "{", parameter, { ",", parameter }, [ "," ], "}" ;`
-    ///
-    /// FN-18: a declaration's braced configuration parameters. The
-    /// cursor is on the `{`.
+    /// FN-18, GEN-45: read configuration parameters and order statements
+    /// from the declaration's opening `{`.
     pub(super) fn configuration_params(&mut self) {
         self.start(ConfigParamList);
         self.bump();
@@ -733,7 +731,23 @@ impl Parser<'_> {
                 parser.expected_rule("a configuration parameter", "FN-18");
             }
             parser.list(RBrace, "a configuration parameter", true, |parser| {
-                parser.parameter(false);
+                // GEN-45: declaration metadata, separate from options.
+                if parser.at_word("ordered")
+                    && parser.nth(1) == Colon
+                    && matches!(parser.nth(2), KwFalse | KwTrue | KwRequires)
+                {
+                    parser.start(OrderStatement);
+                    parser.bump();
+                    parser.bump();
+                    if parser.at(KwRequires) {
+                        parser.requires_clause();
+                    } else {
+                        parser.expect(KwFalse);
+                    }
+                    parser.finish();
+                } else {
+                    parser.parameter(false);
+                }
             });
         });
         self.finish();
@@ -1425,7 +1439,8 @@ impl Parser<'_> {
             let errors = self.errors;
             self.test_declaration(item);
             if self.errors != errors {
-                self.skip_line(false);
+                // TST-13, ERR-9: keep the offending token in the declaration.
+                self.recover_item_tail(true);
             } else if !self.at_line_start() {
                 let expected = if item == Item::Function {
                     "a line break after a test helper"

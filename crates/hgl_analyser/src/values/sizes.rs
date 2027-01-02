@@ -191,7 +191,9 @@ impl<'a> Typer<'a> {
         if !call.arguments.is_empty() {
             self.retain_read(Read::Generics, written.at(), written);
         }
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
+        // TYPE-10, TYPE-11: check explicit generic type arguments in instances
+        // too so a live window size in a selected branch is judged there (#5719).
+        if !self.modes.lexical_default_dependencies() {
             // GEN-8, ERR-9: the entries pair with the arguments in order.
             let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
             for (_, argument) in &call.arguments {
@@ -293,14 +295,8 @@ impl<'a> Typer<'a> {
         else {
             return;
         };
-        if let Some(wrong) = resolved_size_mismatch(&ty, &[Scalar::I64]) {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::LIST_SIZE,
-                size.at(),
-                format!("a list's size is a count, and this is {wrong}"),
-                "TYPE-10",
-            ));
+        if let Some(report) = list_kind_fault(size.at(), &ty) {
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -322,29 +318,18 @@ impl<'a> Typer<'a> {
                           resolved: Option<&ResolvedSize>|
          -> Option<WindowSizeKind> {
             let resolved = resolved?;
-            let ty = resolved.ty();
-            if let Some(wrong) = resolved_size_mismatch(ty, &[Scalar::I64, Scalar::Duration]) {
-                // The constant reader has already reported a size it could
-                // value. One this pass resolved, as a constant expression
-                // or a live connection, says something new here.
-                if !matches!(resolved, ResolvedSize::Constant(_)) {
-                    this.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::ROLLING_WINDOW_SIZE_KIND,
-                        size_node.at(),
-                        format!(
-                            "a window's size is a tick count or a duration, and this is {wrong}"
-                        ),
-                        "TYPE-11",
-                    ));
+            match window_kind(size_node.at(), resolved.ty()) {
+                Ok(kind) => Some(kind),
+                Err(report) => {
+                    // The constant reader has already reported a size it could
+                    // value. One this pass resolved, as a constant expression
+                    // or a live connection, says something new here.
+                    if !matches!(resolved, ResolvedSize::Constant(_)) {
+                        this.results.diagnostics.emit(*report);
+                    }
+                    None
                 }
-                return None;
             }
-            Some(match ty {
-                Type::Scalar(Scalar::I64) => WindowSizeKind::Ticks,
-                Type::Scalar(Scalar::Duration) => WindowSizeKind::Time,
-                _ => WindowSizeKind::Unknown,
-            })
         };
 
         let max_kind = max_node.and_then(|max| check_kind(self, max, max_resolved.as_ref()));
@@ -365,22 +350,14 @@ impl<'a> Typer<'a> {
         if newly_resolved
             && let Some(max_node) = max_node
             && let (Some(max_kind), Some(min_kind)) = (max_kind, min_kind)
-            && matches!(
-                (max_kind, min_kind),
-                (WindowSizeKind::Ticks, WindowSizeKind::Time)
-                    | (WindowSizeKind::Time, WindowSizeKind::Ticks)
-            )
+            && let Some(problem) = mixed_kinds(max_kind, min_kind)
         {
             self.results.diagnostics.emit(
                 error(
                     Category::Type,
                     codes::ROLLING_WINDOW_SIZE_KIND,
                     min_node.at(),
-                    format!(
-                        "a window's sizes are of one kind: the maximum is {} and the minimum is {}",
-                        max_kind.describe(),
-                        min_kind.describe()
-                    ),
+                    problem,
                     "TYPE-11",
                 )
                 .with_related(max_node.at(), "the maximum"),
@@ -496,6 +473,51 @@ impl<'a> Typer<'a> {
         Some(ResolvedSize::Evaluated(expr.ty))
     }
 
+    /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
+    /// in this pass: the size of a list where `listed`, else of a window.
+    /// What reading it reports is left to the check of the written type and
+    /// to the constant reader.
+    pub(super) fn pass_size(&mut self, size: Written<'_>, listed: bool) -> PassSize {
+        let count = Type::Scalar(Scalar::I64);
+        let mark = self.mark();
+        let resolved = self.resolve_size_expression(size, listed.then_some(&count), false);
+        self.take_back(mark, false);
+        let Some(resolved) = resolved else {
+            return PassSize::Constant;
+        };
+        let live = matches!(resolved, ResolvedSize::Connection(_));
+        if listed {
+            let report = if live {
+                Some(live_list_size(size.at()))
+            } else {
+                list_kind_fault(size.at(), resolved.ty())
+            };
+            return report.map_or(PassSize::Constant, |report| {
+                PassSize::Refused(Box::new(report))
+            });
+        }
+        match window_kind(size.at(), resolved.ty()) {
+            Err(report) => PassSize::Refused(report),
+            Ok(_) if live => PassSize::Live,
+            Ok(_) => PassSize::Constant,
+        }
+    }
+
+    /// TYPE-11: the kind of the window's size `size` by the type of the
+    /// constant it is, known also where its value is not worked out (UNIT-13).
+    /// `None` where it is no constant of either kind, where its evaluation
+    /// fails, and where `read` has reported its form.
+    pub(super) fn constant_size_kind(&self, size: Written<'_>) -> Option<WindowSizeKind> {
+        if crate::read::no_size_form(size.body(), size.used) {
+            return None;
+        }
+        let read = self.typed_value(size, None).ok()?;
+        if read.evaluation_failed() {
+            return None;
+        }
+        window_kind(size.at(), read.ty()?).ok()
+    }
+
     /// TYPE-10 and TIME-2: an annotation in a graph cannot take a
     /// connection as its fixed list size. The type pass cannot classify
     /// the expression until the body has assigned categories to locals.
@@ -542,13 +564,9 @@ impl<'a> Typer<'a> {
                 self.results.defer_list_size();
             }
             if category == ValueCategory::Connection {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::LIST_SIZE,
-                    size.at(),
-                    "a list's size is a compile-time count, and this is a connection".to_string(),
-                    "TYPE-10",
-                ));
+                // ERR-9: a size that reads a range's name has it already
+                // ([`Typer::pass_size`]), and `emit` drops an equal report.
+                self.results.diagnostics.emit(live_list_size(size.at()));
                 return true;
             }
         }
@@ -644,6 +662,93 @@ pub(super) fn applied_faults(program: &Program, written: &WrittenType) -> Vec<Di
     faults.collect()
 }
 
+/// The written sizes of the list or the window around the open size `open`:
+/// a list's size, or a window's maximum and minimum.
+pub(super) fn written_sizes<'a>(
+    program: &'a Program,
+    open: &super::SourceUse,
+) -> Option<[Option<Written<'a>>; 2]> {
+    let size = program.operand_use(open.owner, open.used).own();
+    let holder = (size.body().parents.ancestors(size.used.term))
+        .map(|around| size.to(around))
+        .find(|around| {
+            matches!(
+                around.constructor(),
+                Some(TypeConstructor::List | TypeConstructor::RollingWindow)
+            )
+        })?;
+    let mut sizes = holder.extent_slots().into_iter();
+    Some([sizes.next().flatten(), sizes.next().flatten()])
+}
+
+/// The sizes of a list or a window in a loop's pass: a list's size in the
+/// first slot, or a window's maximum and minimum.
+pub(super) struct GivenSizes {
+    /// Which of them the pass gives.
+    pub(super) given: [bool; 2],
+    /// The kind of one whose value does not tell it: one that stays live in
+    /// the pass, or a constant that is not worked out.
+    pub(super) kinds: [Option<WindowSizeKind>; 2],
+    /// Where each is written.
+    pub(super) places: [Location; 2],
+}
+
+/// CTRL-16, TYPE-10, TYPE-11: the fault in the own sizes of `holder`, a list
+/// or a window, that `sizes` tells of this pass. It is reported at the size, as
+/// one written as a constant is where it is read (`read`).
+pub(super) fn pass_fault(holder: &Type, sizes: &GivenSizes) -> Option<Diagnostic> {
+    let [first, second] = sizes.places;
+    let mut related = None;
+    let (at, (code, rule, problem)) = match holder {
+        Type::List {
+            size: Some(size), ..
+        } if sizes.given[0] => {
+            let problem = list_size_problem(&size.value)?;
+            (first, (codes::LIST_SIZE, "TYPE-10", problem))
+        }
+        Type::RollingWindow {
+            maximum, minimum, ..
+        } if sizes.given[0] || sizes.given[1] => {
+            let kind = |slot: usize, size: &Constant| match WindowSizeKind::of(&size.value) {
+                WindowSizeKind::Unknown => sizes.kinds[slot].unwrap_or(WindowSizeKind::Unknown),
+                known => known,
+            };
+            let mixed = minimum
+                .as_ref()
+                .and_then(|minimum| mixed_kinds(kind(0, maximum), kind(1, minimum)));
+            if let Some(problem) = mixed {
+                related = Some(first);
+                let code = codes::ROLLING_WINDOW_SIZE_KIND;
+                (second, (code, "TYPE-11", problem))
+            } else {
+                let given = (sizes.given[0], sizes.given[1]);
+                let problem = window_problem((maximum, minimum.as_ref()), given)?;
+                // What is wrong without the minimum too is the maximum's fault.
+                let alone = window_problem((maximum, None), given);
+                let at = if alone.as_ref() == Some(&problem) {
+                    first
+                } else {
+                    second
+                };
+                (at, problem)
+            }
+        }
+        _ => return None,
+    };
+    let fault = Fault {
+        path: Vec::new(),
+        holder: Some(holder.clone()),
+        code,
+        rule,
+        problem,
+    };
+    let report = fault.report(at, "this pass of the loop", Some("this type"));
+    Some(match related {
+        Some(maximum) => report.with_related(maximum, "the maximum"),
+        None => report,
+    })
+}
+
 /// The first fault in the sizes `declared` has once `given` is put in
 /// place of the generic parameters declared at `own`, at any depth.
 /// `declared` is a type of a callee's signature, written in its own
@@ -714,6 +819,36 @@ pub(super) fn call_sizes(
     }
 }
 
+/// GEN-7l, TYPE-10, TYPE-11: a call that forwards a constant can
+/// settle a signature size even if the callee has no body to check.
+pub(super) fn forwarded_size(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    at: Location,
+    given: &[Argument],
+    packs: &[crate::hir::TypePackArgument],
+) -> Option<Diagnostic> {
+    if !given
+        .iter()
+        .any(|argument| matches!(argument, Argument::Constant(_)))
+    {
+        return None;
+    }
+    let unit = &program.modules[module];
+    let Detail::Callable(signature) = unit.details.get(declaration)? else {
+        return None;
+    };
+    let mut diagnostics = Diagnostics::new();
+    call_sizes(
+        program,
+        (at, &unit.declarations[declaration].name),
+        signature,
+        (&generic_places(signature), given, packs),
+        &mut diagnostics,
+    );
+    diagnostics.as_slice().first().cloned()
+}
+
 /// Where each generic parameter of `signature` is declared. An instance's
 /// generic arguments are aligned with every generic of the signature, a pack
 /// keeping a placeholder, so a value parameter declared after a pack, given by
@@ -770,6 +905,22 @@ pub(super) fn branch_size(
     )?;
     let what = format!("this instance of `{name}`");
     Some(fault.report(written.at, &what, Some("this type")))
+}
+
+/// GEN-7l, ERR-9: the first fault in `written`, a type that a call of the
+/// operator `name` at `at` gives as a generic argument, with what `given` gives
+/// the generic parameters of the declaration that the call is written in.
+pub(super) fn argument_size(
+    program: &Program,
+    written: &Type,
+    given: &[(Location, &Argument)],
+    (at, name): (Location, &str),
+) -> Option<Diagnostic> {
+    let own: Vec<Location> = given.iter().map(|(at, _)| *at).collect();
+    let mut seen = Vec::new();
+    let fault = fault_in(program, written, (given, &own), (&[], 0), &mut seen, None)?;
+    let what = format!("this call of `{name}`");
+    Some(fault.report(at, &what, Some("a generic argument")))
 }
 
 /// Generic callables with a type written in the body whose list or
@@ -876,6 +1027,11 @@ fn applications_in<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
 /// arguments, a tuple's elements.
 pub(super) fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-10, TYPE-11, GEN-10c: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -904,7 +1060,8 @@ pub(super) fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => Vec::new(),
+        | Type::Unknown
+        | Type::Hole => Vec::new(),
         Type::Function(function) => function.types().collect(),
     }
 }
@@ -1086,7 +1243,9 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        // OPS-12: a guard in it may compare by a candidate of the program.
+        let select = program.comparisons.compare;
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, select);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,
@@ -1278,20 +1437,13 @@ fn window_problem(
             ));
         }
     }
-    let described = |value: &ConstantValue| match value {
-        ConstantValue::Int(_) => Some("a tick count"),
-        ConstantValue::Duration(_) => Some("a duration"),
-        _ => None,
-    };
     if let Some(minimum) = minimum
-        && let (Some(of_maximum), Some(of_minimum)) =
-            (described(&maximum.value), described(&minimum.value))
-        && of_maximum != of_minimum
+        && let Some(problem) = mixed_kinds(
+            WindowSizeKind::of(&maximum.value),
+            WindowSizeKind::of(&minimum.value),
+        )
     {
-        return kind(format!(
-            "a window's sizes are of one kind: the maximum is {of_maximum} and the minimum is \
-             {of_minimum}"
-        ));
+        return kind(problem);
     }
     if maximum_named {
         match maximum.value {
@@ -1327,6 +1479,75 @@ fn window_problem(
     }
 }
 
+/// The report of a list's size at `at` that is a connection (TYPE-10).
+fn live_list_size(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::LIST_SIZE,
+        at,
+        "a list's size is a compile-time count, and this is a connection".to_string(),
+        "TYPE-10",
+    )
+}
+
+/// The report of a list's size at `at` whose type `ty` is no count's (TYPE-10).
+fn list_kind_fault(at: Location, ty: &Type) -> Option<Diagnostic> {
+    let wrong = resolved_size_mismatch(ty, &[Scalar::I64])?;
+    Some(error(
+        Category::Type,
+        codes::LIST_SIZE,
+        at,
+        format!("a list's size is a count, and this is {wrong}"),
+        "TYPE-10",
+    ))
+}
+
+/// The kind of a window's size at `at` of type `ty`, or the report of one that
+/// is neither a tick count nor a duration (TYPE-11).
+fn window_kind(at: Location, ty: &Type) -> Result<WindowSizeKind, Box<Diagnostic>> {
+    if let Some(wrong) = resolved_size_mismatch(ty, &[Scalar::I64, Scalar::Duration]) {
+        return Err(Box::new(error(
+            Category::Type,
+            codes::ROLLING_WINDOW_SIZE_KIND,
+            at,
+            format!("a window's size is a tick count or a duration, and this is {wrong}"),
+            "TYPE-11",
+        )));
+    }
+    Ok(match ty {
+        Type::Scalar(Scalar::I64) => WindowSizeKind::Ticks,
+        Type::Scalar(Scalar::Duration) => WindowSizeKind::Time,
+        _ => WindowSizeKind::Unknown,
+    })
+}
+
+/// What is wrong with a window whose maximum and minimum are of these kinds
+/// (TYPE-11). `None` where they agree, and where one is not known.
+fn mixed_kinds(maximum: WindowSizeKind, minimum: WindowSizeKind) -> Option<String> {
+    matches!(
+        (maximum, minimum),
+        (WindowSizeKind::Ticks, WindowSizeKind::Time)
+            | (WindowSizeKind::Time, WindowSizeKind::Ticks)
+    )
+    .then(|| {
+        format!(
+            "a window's sizes are of one kind: the maximum is {} and the minimum is {}",
+            maximum.describe(),
+            minimum.describe()
+        )
+    })
+}
+
+/// What a size that reads a range's name is in one pass (CTRL-16).
+pub(super) enum PassSize {
+    /// To be read as a constant, which can still find that it is none.
+    Constant,
+    /// A window's size that stays a live connection (TYPE-11).
+    Live,
+    /// No size of a list or a window, for this reason.
+    Refused(Box<Diagnostic>),
+}
+
 /// The type resolved for a `list` or `rolling_window` size expression.
 enum ResolvedSize {
     /// Already typed by `crate::constant` and checked in `read`.
@@ -1348,13 +1569,22 @@ impl ResolvedSize {
 
 /// The two kinds a window's size may be (TYPE-11), or unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WindowSizeKind {
+pub(super) enum WindowSizeKind {
     Ticks,
     Time,
     Unknown,
 }
 
 impl WindowSizeKind {
+    /// The kind of a size of this value.
+    fn of(value: &ConstantValue) -> Self {
+        match value {
+            ConstantValue::Int(_) => Self::Ticks,
+            ConstantValue::Duration(_) => Self::Time,
+            _ => Self::Unknown,
+        }
+    }
+
     fn describe(self) -> &'static str {
         match self {
             Self::Ticks => "a tick count",
@@ -1369,7 +1599,7 @@ impl WindowSizeKind {
 fn resolved_size_mismatch(ty: &Type, kinds: &[Scalar]) -> Option<String> {
     match ty {
         Type::Scalar(scalar) if kinds.contains(scalar) => None,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
         other => Some(crate::constant::kind_of(&ConstantValue::Unevaluated, other)),
     }
 }

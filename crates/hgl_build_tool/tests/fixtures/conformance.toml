@@ -1,0 +1,54 @@
+# Paths relative to the supplied checkout. Chapter order determines map order.
+chapters = ["spec/hgl_spec/spec/language", "spec"]
+revision_root = "spec/hgl_spec"
+sources = ["tests/conformance", "tests/core_conformance"]
+former_map = "tests/conformance/rule-map.json"
+programs = "programs"
+
+[suites.language_accepted]
+directory = "tests/conformance/language/accepted"
+modules = [
+    "conformance.language.accepted"
+]
+
+[suites.language_rejected]
+directory = "tests/conformance/language/rejected"
+modules = [
+    "conformance.language.rejected"
+]
+
+[suites.runtime]
+directory = "tests/conformance/runtime"
+modules = [
+    "conformance.runtime"
+]
+
+[suites.runtime_realtime]
+directory = "tests/conformance/runtime/realtime"
+modules = [
+    "conformance.runtime.realtime"
+]
+
+[suites.core_conformance]
+directory = "tests/core_conformance"
+modules = [
+    "core_conformance",
+    "core_conformance.business_days_always_less",
+    "core_conformance.business_days_never_greater",
+    "core_conformance.cmp_result_always_equal",
+    "core_conformance.cmp_result_constant_conversion",
+    "core_conformance.cmp_result_name_conversion",
+    "core_conformance.cmp_result_ordering",
+    "core_conformance.collection_arithmetic",
+    "core_conformance.tuple_arithmetic",
+    "core_conformance.debug_print_format_candidate",
+    "core_conformance.dictionary_get_always_present",
+    "core_conformance.format_value_candidate_delta_text",
+    "core_conformance.format_value_candidate_text",
+    "core_conformance.keys_always_empty",
+    "core_conformance.logging_names",
+    "core_conformance.nullable_reduce_never_unequal",
+    "core_conformance.rolling_always_equal",
+    "core_conformance.set_has_always_absent",
+    "core_conformance.store_put_does_nothing"
+]

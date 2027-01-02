@@ -76,7 +76,7 @@ export fn sized(order: atomic<Order>) -> i64 => lots_in(order)
 export const fn at_least<T>(value: T, least: T) -> T
     requires T in {i64, f64}
     expect value >= least raises "order.minimum"
-=> value
+    => value
 
 /** An order's size and price, each at least the desk's minimum: a round lot of 100 and 0.5. */
 export const fn ticket(order: Order) -> str =>
@@ -88,6 +88,20 @@ export fn tickets(order: atomic<Order>) -> str => ticket(order)
 # expect-error(constraint, "order.minimum")
 const fn trial_size() -> i64 => at_least(50, 100)
 
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+    => book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+
 /** Both checks must pass, or one is enough where `lenient` is set. */
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
     if lenient { lhs || rhs } else { lhs && rhs }
@@ -95,6 +109,16 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 /** Whether an order is worth the desk's time: its size and its price, by the desk's policy. */
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
+
+# CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
+const ONE_CHECK: bool = true &&{lenient: true} false
+
+const fn decision(passed: bool) -> str {
+    switch passed {
+        case ONE_CHECK: return "accept"
+        case false: return "review"
+    }
+}
 
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
 export fn fills_batch(count: i64?) -> bool => count != null && ({
@@ -123,12 +147,17 @@ const fn booked_lots(order: Order, previous: i64?) -> i64 {
     let outcome = checked(order)
     if previous == null {
         if is_err(outcome) { return 0 }
-    } else if is_err(outcome) { return previous }
+    } else if is_err(outcome) {
+        return previous
+    }
     return outcome.value
 }
 
 /** Each order's outcome formatted as a line of text. */
 export fn described(order: atomic<Order>) -> str => describe(order, outcomes(order))
+
+/** The lots held of each instrument, as one line of the desk's log. */
+export fn position_line(lots_held: dict<str, i64>) -> str => format("lots held: {}", lots_held)
 
 /** The lots of each accepted order, with refusals stopped at a capture boundary. */
 export fn accepted_lots(order: atomic<Order>) -> i64 {
@@ -205,6 +234,17 @@ export fn shown_refusals(show: bool, order: atomic<Order>) -> str {
     return if show { code_of(gate.error) } else { "hidden" }
 }
 
+/** The larger of two order sizes. */
+const fn larger(a: i64, b: i64) -> i64 => if a > b { a } else { b }
+
+/** The larger of the last orders that two desks had accepted. Each desk has a
+    capture of its own, so a refusal at one leaves the other running. */
+export fn largest_accepted(first: atomic<Order>, second: atomic<Order>) -> i64 {
+    let first_gate = capture(accepted, first)
+    let second_gate = capture(accepted, second)
+    return reduce(larger, [first_gate.value, second_gate.value], 0)
+}
+
 /** Each of `orders` in turn, `every` apart. */
 export fn feed(const orders: list<Order>, const every: duration = 1s) -> atomic<Order> {
     for order in orders {
@@ -215,6 +255,37 @@ export fn feed(const orders: list<Order>, const every: duration = 1s) -> atomic<
 /** A replayed intake stream through the capture boundary. */
 export fn intake(const orders: list<Order>, const every: duration = 1s) -> str =>
     gated(feed(orders, every))
+
+/** The most lots and the highest price that a desk takes in one order. */
+struct DeskLimit {
+    lots: i64
+    price: f64
+}
+
+/** An order passed under a desk's limit, or under none. */
+struct Passed<const limit: DeskLimit?> { order: Order }
+
+const RETAIL: DeskLimit = DeskLimit(lots: 10, price: 500.0)
+
+/** Checks an order against `RETAIL` before stamping it with that limit. */
+const fn retail(order: Order) -> Passed<RETAIL>? {
+    let count: i64? = checked(order)
+    if count == null { return null }
+    if count > RETAIL.lots || order.limit > RETAIL.price { return null }
+    return Passed<RETAIL>(order: order)
+}
+
+/** Books only what passed the limit written here, which `RETAIL` names. */
+const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str => passed.order.id
+
+test a_named_limit_is_its_value {
+    let order = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let too_big = Order(id: "a2", instrument: "AAPL", quantity: 1100, limit: 2.5)
+    let passed = retail(order)
+    assert passed != null && book_retail(passed) == "a1"
+    assert retail(too_big) == null
+    assert Passed<null>(order: order).order.id == "a1"
+}
 
 test a_refusal_is_a_value {
     let good = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
@@ -255,6 +326,10 @@ test outcomes_are_published_as_data {
     ]
 }
 
+test positions_are_one_line {
+    assert eval position_line(lots_held: [{"AAPL": 3}]) == ["lots held: {\"AAPL\": 3}"]
+}
+
 test a_nullable_read_publishes_null {
     assert eval lots_or_null(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
@@ -284,14 +359,36 @@ test a_filter_keeps_one_side {
     assert eval refused_only(order: [good, odd, other]) == [_, "order.lot", _]
     assert eval lots_without_null(order: [good, odd, other]) == [3, _, 2]
     # ERR-12, TYPE-9: a present order is passed whole to sized.
-    assert eval updated_lots(update: [OrderUpdate(order: good), OrderUpdate(), OrderUpdate(order: other)]) ==
-        [3, 0, 2]
+    assert eval updated_lots(update: [OrderUpdate(order: good), OrderUpdate(), OrderUpdate(order: other)]) == [3, 0, 2]
 }
 
 test an_unknown_instrument_fails_the_run {
     assert raises("value.missing_key") {
         eval accepted(order: [Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5)])
     }
+}
+
+# FN-18, FN-20, UNIT-8. An optional desk limit can be absent. A desk that
+# supplies one must supply a number.
+fn capped{cap: i64?}(count: i64) -> i64
+    expect cap != null raises "order.limit"
+{
+    when modified(count) && valid(count) {
+        if valid(cap) {
+            if cap != null {
+                if count > cap { return cap }
+            }
+        }
+        return count
+    }
+}
+
+fn uncapped(count: i64) -> i64 => capped(count)
+fn capped_at_two(count: i64) -> i64 => capped{cap: 2}(count)
+
+test an_optional_desk_limit {
+    assert eval uncapped([3, 2]) == [3, 2]
+    assert eval capped_at_two([3, 2]) == [2, 2]
 }
 
 test an_expect_line_fails_the_call {
@@ -319,6 +416,8 @@ test each_instance_checks_its_line {
 test a_policy_combines_two_checks {
     let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
     let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert decision(worthwhile(small)) == "review"
+    assert decision(worthwhile{lenient: true}(small)) == "accept"
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
@@ -331,11 +430,14 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
-    assert eval watched_market(order: [
-        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
-        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
-        _,
-    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
+    assert eval watched_market(
+        order: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            _,
+        ],
+        market: [2.0, _, 2.2],
+    ) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
@@ -366,9 +468,27 @@ test a_capture_reads_both_sides_together {
     ]
 }
 
+test a_refusal_at_one_desk_leaves_the_other {
+    assert eval largest_accepted(
+        first: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            Order(id: "a3", instrument: "AAPL", quantity: 500, limit: 2.5),
+        ],
+        second: [
+            Order(id: "b1", instrument: "MSFT", quantity: 100, limit: 1.0),
+            Order(id: "b2", instrument: "MSFT", quantity: 200, limit: 1.0),
+            _,
+        ],
+    ) == [3, 4, 5]
+}
+
 test a_branch_reads_a_refusal_from_before {
-    assert eval shown_refusals(show: [false, _, true], order: [
-        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
-        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
-    ]) == ["hidden", _, "order.lot"]
+    assert eval shown_refusals(
+        show: [false, _, true],
+        order: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        ],
+    ) == ["hidden", _, "order.lot"]
 }

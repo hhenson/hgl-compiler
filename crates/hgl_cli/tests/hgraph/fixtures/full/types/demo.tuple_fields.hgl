@@ -44,6 +44,32 @@ struct Bounds {
     literal: ConcreteBook
 }
 
+# GEN-17: a field names one member of the pack by a constant index. TYPE-16,
+# GEN-1a: a window that stands only under `delta` is its arrival, so the struct
+# is an ordinary value. Beside it, `value: T` holds the samples.
+const FIRST: i64 = 0
+const LAST: i64 = -1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[LAST]>
+}
+struct Passed<T> { changes: Changes<i64, T> }
+struct Beside<T> {
+    value: T
+    change: delta<T>
+}
+const fn change_of<T>(x: Changes<i64, T>) -> delta<T> => x.change
+const fn beside_value(change: delta<Beside<rolling_window<i64, 3>>>) -> i64? => change.value
+
+# TYPE-11: a set arrives whole, and the delta of the field that holds the
+# arrival is the set's own.
+struct Stored<T> { change: delta<T> }
+const fn beside_sets(change: delta<Beside<rolling_window<set<i64>, 3>>>) -> delta<set<i64>>? => change.change
+
+fn indexed(price: f64) -> Changes<i64, f64> {
+    when { return Changes<i64, f64>(first: 1, change: price) }
+}
+
 fn plain(size: i64) -> Plain {
     when { return Plain(cells: ("AAPL", size)) }
 }
@@ -251,10 +277,41 @@ test a_window_holds_structs_with_tuple_fields {
     assert eval windowed(reading: [Plain(cells: ("A", 1)), Plain(cells: ("B", 2))]) == [_, 2]
 }
 
+test a_window_under_delta_is_its_arrival {
+    let changes = Changes<i64, rolling_window<f64, 3>>(first: 1, change: 2.5)
+    assert changes.first == 1
+    assert change_of<rolling_window<f64, 3>>(changes) == 2.5
+    assert changes != Changes<i64, rolling_window<f64, 3>>(first: 1, change: 3.5)
+}
+
+test a_window_is_passed_on_to_a_field_s_struct {
+    let passed = Passed<rolling_window<f64, 3>>(changes: Changes<i64, rolling_window<f64, 3>>(first: 1, change: 2.5))
+    assert passed.changes.change == 2.5
+}
+
+test a_window_beside_its_arrival {
+    assert beside_value(delta<Beside<rolling_window<i64, 3>>>(value: 4, change: 5)) == 4
+}
+
+test a_collection_arrives_whole_and_changes_by_its_parts {
+    let stored = Stored<rolling_window<set<i64>, 3>>(change: {1, 2})
+    assert stored.change == {1, 2}
+    let rows = Stored<rolling_window<list<i64>, 3>>(change: [1, 2])
+    assert rows.change == [1, 2]
+    let inner = Stored<rolling_window<Inner, 3>>(change: Inner(a: 1, b: null))
+    assert inner.change.a == 1
+    let added = delta<set<i64>>(added: {2,})
+    assert beside_sets(delta<Beside<rolling_window<set<i64>, 3>>>(value: {1,}, change: added)) == added
+}
+
+test an_indexed_member_is_published {
+    assert eval indexed(price: [1.5]) == [Changes<i64, f64>(first: 1, change: 1.5)]
+}
+
 test ordinary_values_are_unchanged {
     let p = Plain(cells: ("C", 6))
     assert p.cells[1] == 6
     let t = Tick<f64, i64>(cells: ("C", 1.0, 7))
     assert t.cells == ("C", 1.0, 7)
 }
-# eval-run: compiler, 15 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815)
+# eval-run: compiler, 20 tests: Hgraph nominal bundles of tuple fields and pack structs as temporal values (TYPE-9, GEN-10, #1815), and a window argument under `delta` (TYPE-16, GEN-17, #5241)

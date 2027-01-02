@@ -1,6 +1,7 @@
 //! Run Cargo's harnesses in place or pack them for a tester without Cargo.
 //! Both use the same queue of programs and leave test scheduling to libtest.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -11,6 +12,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -19,16 +21,24 @@ use serde_json::Value;
 use crate::{
     Result, list_checks,
     packed::{self, children, programs::Report},
+    workspace::Workspace,
 };
 
 const MANIFEST: &str = "target/debug/programs.json";
 
-mod changed;
+pub(crate) mod changed;
+mod doc_tests;
+mod documents;
 mod fixtures;
 mod kept;
 mod order;
 mod sdk_fixtures;
-mod selection;
+pub(crate) mod selection;
+mod times;
+use times::{Results, Times, Used};
+
+#[cfg(test)]
+pub(crate) use sdk_fixtures::DOCUMENTS;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -93,6 +103,8 @@ impl Program {
 #[serde(rename_all = "kebab-case")]
 enum Kind {
     Full,
+    /// It lacks programs or documentation tests, so only a pull request's
+    /// checks take it.
     PullRequest,
 }
 
@@ -103,12 +115,14 @@ impl Kind {
             | PackCommand::CheckFixtures
             | PackCommand::SdkFixtures { landing: false, .. } => true,
             PackCommand::Run { command } => {
-                command
-                    .first()
-                    .is_some_and(|exe| exe == "target/debug/hgl_build_tool")
-                    && command
-                        .get(1)
-                        .is_some_and(|arg| arg == "check-lists" || arg == "check-analyser-layers")
+                let word = |index: usize| command.get(index).and_then(|word| word.to_str());
+                matches!(
+                    (word(0), word(1)),
+                    (
+                        Some("target/debug/hgl_build_tool"),
+                        Some("check-lists" | "check-analyser-layers")
+                    ) | (Some("target/debug/hgl"), Some("format"))
+                )
             }
             _ => false,
         };
@@ -235,13 +249,23 @@ fn harness(message: &Value, source: &Path) -> Result<Program> {
     })
 }
 
+/// Pack the documentation tests of `packages`, or of the whole workspace.
 fn docs(
     stage: &tempfile::TempDir,
     source: &Path,
     tree: &Path,
     pack: &mut Pack,
     args: &[OsString],
+    packages: Option<&[String]>,
 ) -> Result<()> {
+    let scope: Vec<&str> = match packages {
+        Some([]) => return Ok(()),
+        Some(names) => names
+            .iter()
+            .flat_map(|name| ["-p", name.as_str()])
+            .collect(),
+        None => vec!["--workspace"],
+    };
     let doc = stage.path().join("doc");
     fs::create_dir(&doc)?;
     let runner = source.join("scripts/pack/keep-doc-test");
@@ -250,8 +274,7 @@ fn docs(
         "target.'cfg(all())'.runner={}",
         serde_json::to_string(&[runner])?
     );
-    checked(cargo(stage, source, args).args([
-        "--workspace",
+    checked(cargo(stage, source, args).args(scope).args([
         "--doc",
         "--no-fail-fast",
         "--config",
@@ -311,43 +334,50 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
         programs: Vec::new(),
     };
     let command = || cargo(&stage, &source, cargo_options);
-    let selection = if pull_request && let Some(base) = base.as_deref() {
-        match selection::plan(&source, base) {
-            Ok(plan) => Some(plan),
-            Err(error) => {
-                eprintln!("Using full test pack: {error}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if let Some(plan) = selection {
-        for args in plan.commands {
-            artifacts(command().args(args), &source, &tree, &mut pack)?;
-        }
-        let actual = pack
-            .programs
-            .iter()
-            .map(Program::id)
-            .collect::<std::collections::BTreeSet<_>>();
-        if plan.expected == actual
-            && tree.join("target/debug/hgl").is_file()
-            && tree.join("target/debug/hgl_build_tool").is_file()
-        {
+    // A full pack needs this as much as a small one: the tester's list checks read
+    // it and have no Cargo to ask. So its failure ends the step here, and not there.
+    let workspace = Workspace::of_cargo(&source)
+        .and_then(|workspace| workspace.pack(&source, &tree).map(|()| workspace))
+        .map_err(|error| one_line(&format!("no test pack without Cargo's metadata: {error}")))?;
+    // Why a pull request gets the programs of the whole workspace.
+    let mut reason = None;
+    let mut documented = None;
+    if pull_request {
+        let choice = match base.as_deref() {
+            None => selection::Choice::whole("no comparison base"),
+            Some(base) => selection::choose(&source, base, &workspace),
+        };
+        if choice.docs.is_some() {
             pack.kind = Kind::PullRequest;
-        } else {
-            eprintln!("Using full test pack: Cargo artifacts differ from the selection");
-            pack.programs.clear();
+        }
+        documented = choice.docs;
+        match choice.programs {
+            Ok(plan) => {
+                for args in plan.commands {
+                    artifacts(command().args(args), &source, &tree, &mut pack)?;
+                }
+                reason = difference(&plan.expected, &pack, &tree);
+            }
+            Err(error) => reason = Some(error.to_string()),
         }
     }
-    if pack.kind == Kind::Full {
+    // The step's last line, by which the full packs are counted (#5379).
+    let reason = reason.map(|reason| one_line(&format!("Full test pack: {reason}")));
+    if !pull_request || reason.is_some() {
+        pack.programs.clear();
         artifacts(command().arg("--workspace"), &source, &tree, &mut pack)?;
         if pack.programs.is_empty() {
             return Err("Cargo built no test programs".into());
         }
-        docs(&stage, &source, &tree, &mut pack, cargo_options)?;
     }
+    docs(
+        &stage,
+        &source,
+        &tree,
+        &mut pack,
+        cargo_options,
+        documented.as_deref(),
+    )?;
     pack.programs.sort_by(|a, b| {
         let key = |p: &Program| (p.kind == "doc", p.kind == "test");
         (key(a).0, &a.crate_dir, key(a).1, &a.label, &a.path).cmp(&(
@@ -358,7 +388,12 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             &b.path,
         ))
     });
-    changed::pack_cases(&tree, &source, &pack, base.as_deref())?;
+    // The changed tests are found with the same Git. Where that fails too, a pack
+    // would pass without them, so the step fails and still ends with the first cause.
+    changed::pack_cases(&tree, &source, &pack, base.as_deref()).map_err(|error| match &reason {
+        None => error,
+        Some(reason) => format!("{error}\n{reason}").into(),
+    })?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -369,7 +404,32 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             .current_dir(stage.path()),
     )?;
     fs::rename(staged_archive, archive)?;
+    if let Some(reason) = reason {
+        eprintln!("{reason}");
+    }
     Ok(())
+}
+
+/// A message without its line ends, such as one that has what Git wrote.
+fn one_line(message: &str) -> String {
+    message.lines().collect::<Vec<_>>().join(" ")
+}
+
+/// How what Cargo built differs from the programs selected, if it does.
+fn difference(expected: &BTreeSet<String>, pack: &Pack, tree: &Path) -> Option<String> {
+    let actual: BTreeSet<_> = pack.programs.iter().map(Program::id).collect();
+    let mut wrong: Vec<_> = expected.symmetric_difference(&actual).cloned().collect();
+    for program in ["target/debug/hgl", "target/debug/hgl_build_tool"] {
+        if !tree.join(program).is_file() {
+            wrong.push(program.to_owned());
+        }
+    }
+    (!wrong.is_empty()).then(|| {
+        format!(
+            "Cargo's programs differ from the selection: {}",
+            wrong.join(", ")
+        )
+    })
 }
 
 /// A later step may unpack another tree beside this one (#3954).
@@ -399,11 +459,16 @@ fn test(
     threads: usize,
     lists_passed: bool,
     report: &Report,
+    times: &Times,
 ) -> HarnessResult<u8> {
+    let results = Results::of(program);
     let configure = |command: &mut Command| {
         command
             .env("RUST_TEST_THREADS", threads.to_string())
             .env("CARGO_BUILD_JOBS", threads.to_string());
+        if let Some(results) = &results {
+            command.env("RUSTC_BOOTSTRAP", "1").args(results.options());
+        }
         if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
             let passed = list_checks::static_tests(name);
             if !passed.is_empty() {
@@ -413,8 +478,23 @@ fn test(
             }
         }
     };
-    let ended = Harness::start(tree, program, None, configure)?
-        .wait(|child| children::wait(child).map(Some));
+    let started = Instant::now();
+    let mut cpu = None;
+    let mut ended = Harness::start(tree, program, None, configure)?.wait(|child| {
+        let (status, used) = children::wait_timed(child);
+        cpu = used;
+        status.map(Some)
+    });
+    // Also for a program that a stop ended: its time is then of most interest.
+    if let Some(cpu) = cpu {
+        let wall = started.elapsed();
+        let used = Used { threads, cpu, wall };
+        let code = match &ended.state {
+            Ok(Ok(Some(status))) => status.code(),
+            _ => None,
+        };
+        ended.log = times.add(program, used, code, ended.log, results);
+    }
     // Take the lock only once the child has ended.
     ended
         .record(report, io::stdout().lock())?
@@ -494,7 +574,17 @@ impl<'a, S> Harness<'a, S> {
 
 impl Harness<'_, Result<Option<ExitStatus>>> {
     /// Write the transcript and the result, and give the exit code.
-    fn record(self, report: &Report, mut output: impl Write) -> HarnessResult<Option<u8>> {
+    fn record(self, report: &Report, output: impl Write) -> HarnessResult<Option<u8>> {
+        self.record_with(report, children::stopped(), output)
+    }
+
+    /// [`Self::record`], with whether the run was `stopped` as a value.
+    fn record_with(
+        self,
+        report: &Report,
+        stopped: bool,
+        mut output: impl Write,
+    ) -> HarnessResult<Option<u8>> {
         let Self {
             program,
             path,
@@ -511,6 +601,11 @@ impl Harness<'_, Result<Option<ExitStatus>>> {
                     "error: could not start {}{case}: {error}",
                     path.display()
                 )?;
+                if stopped {
+                    writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
+                    output.flush()?;
+                    return Err("the run was stopped: tests interrupted".into());
+                }
                 report.result(output, &program.id(), false)?;
                 return Ok(Some(1));
             }
@@ -518,10 +613,10 @@ impl Harness<'_, Result<Option<ExitStatus>>> {
         writeln!(output, "{header}")?;
         log.rewind()?;
         report.replay(BufReader::new(log), &mut output)?;
-        if children::stopped() {
+        if stopped {
             writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
             output.flush()?;
-            return Err("tests interrupted".into());
+            return Err("the run was stopped: tests interrupted".into());
         }
         let Some(status) = status.map_err(|e| e.to_string())? else {
             return Ok(None);
@@ -555,26 +650,36 @@ fn step_jobs() -> Result<usize> {
     Ok(jobs)
 }
 
+/// Run the programs, then print what each took. `whole` says that these are
+/// all the programs of the workspace, so that their shares mean something. They
+/// do not where one of them has no time.
 fn run_programs(
     tree: &Path,
     programs: Vec<&Program>,
     lists_passed: bool,
     report: Report,
+    whole: bool,
 ) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
     children::watch()?;
     let jobs = step_jobs()?;
-    let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
+    let times = Times::default();
+    let run =
+        |program: &Program, threads| test(tree, program, threads, lists_passed, &report, &times);
     let error = |e| e as Box<dyn std::error::Error>;
-    report.run(
+    let result = report.run(
         io::stdout(),
         &programs,
         Program::id,
         || queue(programs.clone(), jobs, run).map_err(error),
         |program| run(program, jobs).map_err(error),
-    )
+    );
+    let measured = times.count() == programs.len();
+    let whole = whole && measured && result.is_ok() && !report.is_retry();
+    times.print(whole, io::stdout().lock())?;
+    result
 }
 
 /// The most programs that run at the same time.
@@ -588,34 +693,26 @@ fn lanes(jobs: usize) -> impl Iterator<Item = usize> {
 }
 
 /// #4677: a lane that is done takes the next program, the longest first, so
-/// that no thread stands idle while programs wait. Keep the deadline checks in
-/// analyser_declarations alone, with all the step's threads (#3220, #3298).
+/// that no thread stands idle while programs wait.
 fn queue(
-    programs: Vec<&Program>,
+    mut programs: Vec<&Program>,
     jobs: usize,
     run: impl Fn(&Program, usize) -> HarnessResult<u8> + Sync,
 ) -> HarnessResult<u8> {
-    let (exclusive, mut shared): (Vec<_>, Vec<_>) = programs
-        .into_iter()
-        .partition(|program| program.label == "tests/analyser/analyser_declarations.rs");
     // The sort is stable: programs without a place keep the pack's order.
-    shared.sort_by_key(|program| order::place(program));
+    programs.sort_by_key(|program| order::place(program));
     // Keep the first failure reported by any lane while finishing the queue.
     let first = OnceLock::new();
-    let one = |program: &Program, threads| -> HarnessResult<()> {
-        let code = run(program, threads)?;
-        if code != 0 {
-            let _ = first.set(code);
-        }
-        Ok(())
-    };
-    let waiting = Mutex::new(shared.into_iter());
+    let waiting = Mutex::new(programs.into_iter());
     let lane = |threads| -> HarnessResult<()> {
         loop {
             // The lock ends with this statement, before the program runs.
             let next = waiting.lock().unwrap().next();
             let Some(program) = next else { return Ok(()) };
-            one(program, threads)?;
+            let code = run(program, threads)?;
+            if code != 0 {
+                let _ = first.set(code);
+            }
         }
     };
     std::thread::scope(|scope| {
@@ -628,9 +725,6 @@ fn queue(
             .into_iter()
             .try_for_each(|lane| lane.join().expect("test lane panicked"))
     })?;
-    for program in exclusive {
-        one(program, jobs)?;
-    }
     Ok(first.into_inner().unwrap_or(0))
 }
 
@@ -654,7 +748,13 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect(), false, Report::default())?;
+    let code = run_programs(
+        &source,
+        programs.iter().collect(),
+        false,
+        Report::default(),
+        true,
+    )?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -788,6 +888,7 @@ pub(crate) fn run(mode: PackCommand, pull_request: bool) -> Result<u8> {
         }
     );
     let mut report = Report::default();
+    let whole = matches!(mode, PackCommand::All { shards: 1, .. });
     let programs = match mode {
         PackCommand::Changed => unreachable!(),
         PackCommand::CheckFixtures => return fixtures::run(&tree),
@@ -831,7 +932,7 @@ pub(crate) fn run(mode: PackCommand, pull_request: bool) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs, lists_passed, report)
+    run_programs(&tree, programs, lists_passed, report, whole)
 }
 
 /// #3954: a step starts with what the step it needs left. Its own tree goes
@@ -863,12 +964,12 @@ fn named(krate: &str, label: &str) -> Program {
 }
 
 /// #4677: every program runs even after a failure, the longest first. The
-/// lanes share all the step's threads, and the deadline checks start last.
+/// lanes share all the step's threads, and no program waits for all the others.
 #[test]
 fn the_queue_shares_the_budget_and_keeps_failures() {
-    let deadline = "tests/analyser/analyser_declarations.rs";
+    let declarations = "tests/analyser/analyser_declarations.rs";
     let programs = [
-        named("hgl_analyser", deadline),
+        named("hgl_analyser", declarations),
         named("hgl_cli", "short"),
         named("hgl_cli", "shorter"),
         named("hgl_hgraph", "tests/emit.rs"),
@@ -881,9 +982,8 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         })
         .unwrap();
         assert_eq!(code, 101);
-        let mut calls = calls.into_inner().unwrap();
-        assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
-        assert_eq!(calls.len(), 3);
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 4);
         assert_eq!(lanes(jobs).sum::<usize>(), jobs);
         assert!(
             calls
@@ -892,7 +992,7 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         );
         if lanes(jobs).count() == 1 {
             let names: Vec<_> = calls.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(names, ["tests/emit.rs", "short", "shorter"]);
+            assert_eq!(names, [declarations, "tests/emit.rs", "short", "shorter"]);
         }
     }
     assert_eq!(lanes(5).collect::<Vec<_>>(), [3, 2]);

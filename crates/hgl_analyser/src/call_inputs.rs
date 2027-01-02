@@ -6,12 +6,15 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::const_inputs::{collection_callback, map_bindings};
 use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
-use crate::layout_queries::LayoutChecks;
+pub use crate::layout_queries::fields_of;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
 use crate::values::omission_removed;
+use crate::values::{
+    collection_callback, fixed_map_bindings, map_bindings, native_collection_callback, set_member,
+    takes,
+};
 use std::borrow::Cow;
 use std::ops::Deref;
 
@@ -19,8 +22,8 @@ use crate::hir::{
     Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, Value, ValueCategory,
 };
 use crate::{
-    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
-    Parameter, Program, Role, Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef,
+    FunctionParameter, LocalKind, Parameter, Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -77,30 +80,14 @@ pub fn result_steps<'a>(
     (promised, steps)
 }
 
-/// Find the checked static callback of a native core map or reduce (CTRL-7).
-pub(crate) fn native_collection_callback<'p, 'a>(
-    program: &'p Program,
-    callee: &Callee,
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    let (module, declaration) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[declaration].kind,
-        DeclarationKind::NativeCandidate(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    collection_callback(program, (module, declaration), arguments, name)
-}
-
-/// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
+/// A reduction and its combiner (RED-2 through RED-5). One over a list or a set is
+/// grouped from the left. One over a dictionary is a tree in any grouping.
 pub struct OrderedReduction {
-    /// Source position of the list.
+    /// Source position of the collection.
     pub items: usize,
     /// Source position of the required ordered seed or optional tree identity.
     pub zero: Option<usize>,
-    /// A nullable tree starts from the first position, including a gap.
+    /// A tree starts from the first member, including a nullable list gap.
     pub tree: bool,
     /// Only a nullable parameter over a nonnullable element receives gaps.
     pub gaps_as_null: bool,
@@ -111,7 +98,8 @@ pub struct OrderedReduction {
     pub combiner: Expr,
 }
 
-/// Bind the native list candidates whose combiner can run as a left fold.
+/// Bind the native list and set candidates whose combiner can run as a left fold, and
+/// that of a dictionary's values.
 pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -119,8 +107,67 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     else {
         return None;
     };
-    let (signature, callback, target) =
-        native_collection_callback(program, callee, arguments, "reduce")?;
+    let found = native_collection_callback(program, callee, arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters: [accumulator, member],
+    } = folded(found, arguments)?;
+    // RED-2: inspect the actual collection. The nullable tree may bind its
+    // collection as C to preserve fixed extents during selection (RED-3).
+    let collection = arguments[items].value.ty.omission_removed();
+    let lifted = takes_values(program, target)?;
+    let gaps_as_null = match collection {
+        Type::List {
+            element,
+            size: None,
+        } => {
+            let gaps = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
+            // The exact-member list tree needs a different rule for absent subtrees.
+            if (tree && !gaps) || (!tree && zero.is_none()) {
+                return None;
+            }
+            gaps
+        }
+        // RED-4, RED-7: selection already required both laws. A set has
+        // no gaps. Regroup only value callbacks, which have no step state.
+        Type::Set(element) if tree && lifted && matches!(**element, Type::Scalar(_)) => false,
+        // A key without a value is passed over, as is any member that is not valid (RED-2).
+        Type::Dict { .. } if tree => false,
+        _ => return None,
+    };
+    Some(OrderedReduction {
+        items,
+        zero,
+        tree,
+        gaps_as_null,
+        seed_widened: zero.is_some_and(|index| widens(&arguments[index].value.ty, accumulator)),
+        combiner: combiner(value, callback, (target, lifted), [accumulator, member]),
+    })
+}
+
+/// What a call of any candidate of `reduce` gives it.
+struct Folded<'a> {
+    /// See [`OrderedReduction`] for these three.
+    items: usize,
+    zero: Option<usize>,
+    tree: bool,
+    /// The argument that gives the function, and the function.
+    callback: &'a Expr,
+    target: &'a Callee,
+    /// What is accumulated, and a member, as the function takes them.
+    parameters: [&'a FunctionParameter; 2],
+}
+
+/// Reads a call with `arguments` by the signature, the callback and its target that
+/// [`collection_callback`] found.
+fn folded<'a>(
+    (signature, callback, target): (&Signature, &'a Expr, &'a Callee),
+    arguments: &[Argument],
+) -> Option<Folded<'a>> {
     let [_, _, zero] = signature.parameters.as_slice() else {
         return None;
     };
@@ -135,34 +182,31 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
-    // RED-2: inspect the actual list. The nullable tree may bind its
-    // collection as C to preserve fixed extents during selection (RED-3).
-    let items = argument(1)?;
-    let Type::List {
-        element,
-        size: None,
-    } = arguments[items].value.ty.omission_removed()
-    else {
-        return None;
-    };
-    let gaps_as_null = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
-    let tree = matches!(zero.ty, Type::Nullable(_));
-    // The exact-member tree needs a different rule for absent subtrees.
-    let zero = argument(2);
-    if (tree && !gaps_as_null) || (!tree && zero.is_none()) {
-        return None;
-    }
-    let lifted = match target {
-        Callee::Anonymous(function) => function.template.value,
-        _ => {
-            let (module, declaration) = target.declaration()?;
-            program.modules[module].declarations[declaration]
-                .kind
-                .role()
-                == Some(Role::Value)
-        }
-    };
-    let parameters = [accumulator, member]
+    Some(Folded {
+        items: argument(1)?,
+        zero: argument(2),
+        tree: matches!(zero.ty, Type::Nullable(_)),
+        callback,
+        target,
+        parameters: [accumulator, member],
+    })
+}
+
+/// TYPE-14: whether a seed of `seed` is a `T` where the accumulator is a `T?`.
+fn widens(seed: &Type, accumulator: &FunctionParameter) -> bool {
+    !matches!(seed, Type::Nullable(_))
+        && matches!(accumulator.ty().omission_removed(), Type::Nullable(t) if t.as_ref() == seed)
+}
+
+/// The call of `target`, the function that `callback` gives to the reduction `value`, with
+/// the accumulator and a member as connections.
+fn combiner(
+    value: &Expr,
+    callback: &Expr,
+    (target, lifted): (&Callee, bool),
+    parameters: [&FunctionParameter; 2],
+) -> Expr {
+    let parameters = parameters
         .into_iter()
         .enumerate()
         .map(|(position, parameter)| Argument {
@@ -177,7 +221,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
             },
         })
         .collect();
-    let combiner = Expr {
+    Expr {
         kind: ExprKind::Call {
             callee: target.clone(),
             arguments: parameters,
@@ -190,24 +234,73 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         at: callback.at,
         category: ValueCategory::Connection,
         widened: false,
+    }
+}
+
+/// RED-3, RED-5: a call of core's own fold over a list of a fixed size, whose function
+/// takes the members as they are. Core writes these in HGL, so a target can run that body.
+/// One that does not write all of it finds here what the body folds with. `None` for a
+/// function that takes every position, one without a value as null (RED-2).
+pub fn fixed_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
     };
-    let seed_widened = zero.is_some_and(|index| {
-        let seed = &arguments[index].value.ty;
-        !matches!(seed, Type::Nullable(_))
-            && matches!(accumulator.ty().omission_removed(), Type::Nullable(t) if t.as_ref() == seed)
-    });
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let found = collection_callback(program, (module, declaration), arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters,
+    } = folded(found, arguments)?;
+    let Type::List {
+        element,
+        size: Some(_),
+    } = &arguments[items].value.ty
+    else {
+        return None;
+    };
+    if parameters[1].ty() != &**element {
+        return None;
+    }
     Some(OrderedReduction {
         items,
         zero,
         tree,
-        gaps_as_null,
-        seed_widened,
-        combiner,
+        gaps_as_null: false,
+        seed_widened: false,
+        combiner: combiner(
+            value,
+            callback,
+            (target, takes_values(program, target)?),
+            parameters,
+        ),
     })
 }
 
-/// A checked map over split dictionaries and sets, or over one split growing
-/// list (MAP-1, MAP-2).
+/// FN-6: whether `target`, the function of a reduction, is one of ordinary values, which a
+/// step lifts.
+fn takes_values(program: &Program, target: &Callee) -> Option<bool> {
+    if let Callee::Anonymous(function) = target {
+        return Some(function.template.value);
+    }
+    let (module, declaration) = target.declaration()?;
+    let kind = program.modules[module].declarations[declaration].kind;
+    Some(kind.role() == Some(Role::Value))
+}
+
+/// A checked map over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
     /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
     /// `map` gives none".
@@ -228,6 +321,8 @@ pub struct KeyedMap<'e> {
     /// Each bound argument's source, in the callback call's argument order. The
     /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
+    /// MAP-2, TIME-10: written positions passed whole to a ref parameter.
+    pub whole_refs: Vec<usize>,
 }
 
 /// How a checked map argument is delivered to one child.
@@ -289,66 +384,48 @@ fn deferred_map_splits_dictionary(
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
 }
 
-/// MAP-2: whether a callback's parameter takes the given connection.
-/// TYPE-14: remove omission markers before checking for ordinary widening.
-fn takes(ty: &Type, given: &Type) -> bool {
-    let (ty, given) = (ty.omission_removed(), given.omission_removed());
-    ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
-}
-
-/// MAP-2: "A `set<K>` for a parameter that is a K or an `atomic<K>` is split
-/// too". The type that a child reads its member as, where `ty` is one of these
-/// or the `T?` of one. TYPE-25: the member has none of the parts of its key.
-fn set_member(ty: &Type, key: &Type) -> Option<Type> {
-    let member = key.without_key_parts();
-    let whole = Type::atomic(member.clone());
-    [member, whole].into_iter().find(|given| takes(ty, given))
-}
-
-/// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
-pub(crate) struct FixedSplits<'a> {
+/// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
+pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
     pub function: &'a crate::hir::AnonymousFunction,
-    /// Each child parameter and the list supplying its position.
-    pub inputs: Vec<(usize, &'a Expr)>,
+    /// Each child parameter and how its argument reaches the child.
+    pub inputs: Vec<(usize, KeyedMapInput)>,
 }
 
 /// GEN-39g.1: fixed-size map is written in HGL. Follow the choice made by
-/// core's at_position, leaving whole arguments and the position key alone.
-pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<FixedSplits<'a>> {
+/// core's at_position. The position key has no source argument.
+pub(crate) fn fixed_map_inputs<'a>(program: &Program, expr: &'a Expr) -> Option<FixedInputs<'a>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &expr.kind
     else {
         return None;
     };
-    let (module, index) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[index].kind,
-        DeclarationKind::Implementation(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    let (signature, _, Callee::Anonymous(function)) =
-        collection_callback(program, (module, index), arguments, "map")?
+    let (Callee::Anonymous(function), bindings) = fixed_map_bindings(program, callee, arguments)?
     else {
         return None;
     };
     let mut inputs = Vec::new();
-    for binding in map_bindings(signature, &function.template.parameters, arguments)? {
+    for binding in bindings {
         let item = binding.item;
-        if let Some((_, arg)) = binding.given
-            && let Type::List {
-                element,
-                size: Some(_),
-            } = &arg.value.ty
-            && !takes(item.ty(), &arg.value.ty)
+        let Some((source, arg)) = binding.given else {
+            continue;
+        };
+        let input = if takes(item.ty(), &arg.value.ty) {
+            KeyedMapInput::Whole(source)
+        } else if let Type::List {
+            element,
+            size: Some(_),
+        } = &arg.value.ty
             && takes(item.ty(), element)
         {
-            inputs.push((binding.parameter, &arg.value));
-        }
+            KeyedMapInput::Split(source)
+        } else {
+            continue;
+        };
+        inputs.push((binding.parameter, input));
     }
-    Some(FixedSplits { function, inputs })
+    Some(FixedInputs { function, inputs })
 }
 
 /// Bind the checked dependent pack to the selected callback's own slots.
@@ -381,15 +458,54 @@ pub fn keyed_map_call<'e>(
                 .then_some((argument, function))
         })
         && (matches!(call.expected, Some(Type::Dict { .. }))
-            || matches!(call.expected, None | Some(Type::Unknown))
+            || matches!(call.expected, None | Some(Type::Unknown | Type::Hole))
                 && deferred_map_splits_dictionary(arguments, &function.parameters))
     {
         // The checker can defer a forwarded function argument before the
         // native candidate and its dependent pack slots are recorded.
         return Some(Err(KeyedMapProblem::DeferredFunction(callback.value.at)));
     }
-    let (signature, callback, target) =
-        native_collection_callback(program, callee, arguments, "map")?;
+    let found = native_collection_callback(program, callee, arguments, "map")?;
+    bound_map(program, value, found, false)
+}
+
+/// MAP-2, MAP-7: the same for a call of core's own map over lists of a fixed size. Core
+/// writes that in HGL, so a target can run its body. One that does not write all of it
+/// finds here what the body gives each position. `None` too where the callback cannot be
+/// bound here: the body says so.
+pub fn fixed_map_call<'e>(program: &Program, value: &'e Expr) -> Option<KeyedMap<'e>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let found = collection_callback(program, (module, declaration), arguments, "map")?;
+    bound_map(program, value, found, true)?.ok()
+}
+
+/// Binds the call `value` of a candidate of `map`, whose signature, callback and callback's
+/// target are `found`. `fixed` says whether it splits lists of a fixed size, or what comes
+/// and goes.
+fn bound_map<'e>(
+    program: &Program,
+    value: &'e Expr,
+    (signature, callback, target): (&Signature, &'e Expr, &'e Callee),
+    fixed: bool,
+) -> Option<Result<KeyedMap<'e>, KeyedMapProblem>> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
+    };
     let position = |name: &str| {
         signature
             .parameters
@@ -456,13 +572,9 @@ pub fn keyed_map_call<'e>(
     let has_result = signature.result.is_some();
     let (key, result) = match (&value.ty, keys_parameter) {
         (Type::Dict { key, value }, Some(_)) if has_result => (Some(key.as_ref()), value.as_ref()),
-        (
-            Type::List {
-                element,
-                size: None,
-            },
-            None,
-        ) if has_result => (None, element.as_ref()),
+        (Type::List { element, size }, None) if has_result && size.is_some() == fixed => {
+            (None, element.as_ref())
+        }
         (none, Some(_)) if !has_result => {
             let key = bindings.iter().find_map(|binding| {
                 let item = binding.item;
@@ -495,6 +607,7 @@ pub fn keyed_map_call<'e>(
     let mut functions: Vec<(usize, usize)> = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
+    let mut whole_refs = Vec::new();
     for binding in bindings {
         let item = binding.item;
         // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
@@ -529,14 +642,10 @@ pub fn keyed_map_call<'e>(
                     of_set = set_member(ty, key);
                     of_set.as_ref()
                 }
-                // MAP-6: a growing list is split by position.
-                (
-                    Type::List {
-                        element,
-                        size: None,
-                    },
-                    None,
-                ) => Some(element.as_ref()),
+                // MAP-6, MAP-7: a list is split by position.
+                (Type::List { element, size }, None) if size.is_some() == fixed => {
+                    Some(element.as_ref())
+                }
                 _ => None,
             };
             // MAP-2: "A parameter of `T?` also takes a `T` whole, and
@@ -559,6 +668,11 @@ pub fn keyed_map_call<'e>(
                 KeyedMapInput::Split(source)
             }
         };
+        if let KeyedMapInput::Whole(source) = input
+            && item.declared().is_some_and(|parameter| parameter.reference)
+        {
+            whole_refs.push(source);
+        }
         let local = inputs.len();
         inputs.push(input);
         bound.push(Argument {
@@ -635,8 +749,8 @@ pub fn keyed_map_call<'e>(
         pack: None,
         value: arguments[source].value.clone(),
     }));
-    // MAP-6: the join of several growing lists' lengths awaits #370.
-    if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
+    // MAP-3, MAP-6: keep every split in parameter order for the length join.
+    if splits == 0 || supplied.len() != matched {
         return None;
     }
     let callback = Expr {
@@ -661,6 +775,7 @@ pub fn keyed_map_call<'e>(
         target,
         callback,
         inputs,
+        whole_refs,
     }))
 }
 
@@ -828,6 +943,28 @@ pub fn left_out_with_parameter<'p, 'a>(
     (parameter, omitted)
 }
 
+/// The default that the callable `owner` declares for parameter `index`.
+fn declared_default(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    index: usize,
+) -> Option<&DefaultExpr> {
+    let defaults = program.modules[module].defaults.get(declaration)?;
+    defaults.get(index)?.as_ref()
+}
+
+/// True where the default that the callable `owner` declares for parameter
+/// `index` names a generic parameter of `owner` (UNIT-8, GEN-2). It has a
+/// value only with the generic arguments of a call in place.
+pub fn default_names_generics(program: &Program, owner: (usize, usize), index: usize) -> bool {
+    let Some(Detail::Callable(signature)) = program.modules[owner.0].details.get(owner.1) else {
+        return false;
+    };
+    let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
+    declared_default(program, owner, index)
+        .is_some_and(|default| default.names_generic_parameter(&own))
+}
+
 /// UNIT-8: select the default against the parameter as taken at this call.
 fn default_for_parameter<'p>(
     program: &'p Program,
@@ -861,13 +998,9 @@ fn default_for_parameter<'p>(
             .then(|| DefaultValue::Specialized(Box::new(default)).taken_by(parameter))
             .map(LeftOut::Default);
     }
-    let default = callee.declaration().and_then(|(module, declaration)| {
-        program.modules[module]
-            .defaults
-            .get(declaration)
-            .and_then(|defaults| defaults.get(index))
-            .and_then(Option::as_ref)
-    });
+    let default = callee
+        .declaration()
+        .and_then(|owner| declared_default(program, owner, index));
     if let Some(default) = default {
         // UNIT-8, GEN-2: a default that names the owner's generic
         // parameters, `helper<T>()` or `Skip || x`, is taken with this
@@ -875,24 +1008,19 @@ fn default_for_parameter<'p>(
         // (`specialize_parameter_default`) is placed without type packs, as
         // an operator default is; a pack type left open is still declined.
         let names_generics = || {
-            callee.declaration().is_some_and(|(module, declaration)| {
-                let Some(Detail::Callable(signature)) =
-                    program.modules[module].details.get(declaration)
-                else {
-                    return false;
-                };
-                let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
-                default.names_generic_parameter(&own)
-            })
+            callee
+                .declaration()
+                .is_some_and(|owner| default_names_generics(program, owner, index))
         };
         let given = DefaultInputs {
             generics: callee.generics(),
             type_packs: callee.type_packs(),
             test_candidates: callee.test_candidates(),
         };
-        // TST-1: the default is part of the function a test calls, so its
-        // calls select among the candidates of the module's tests too.
-        if (given.tests_view(default).is_some()
+        // TST-1: the calls of a default that a test writes select among the
+        // candidates of the module's tests.
+        let in_tests = |owner| given.tests_view(program, owner, default).is_some();
+        if (callee.declaration().is_some_and(in_tests)
             || !callee.generics().is_empty()
                 && (default.needs_contextual_specialization(&parameter.ty) || names_generics()))
             && let Some(owner) = callee.declaration()
@@ -1012,28 +1140,9 @@ fn may_hold_dynamic_key(ty: &Type) -> bool {
                     | Type::Parameter { .. }
                     | Type::PackMember { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|_| false,
     )
-}
-
-/// The fields of the struct `ty`, each its member and its type with
-/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
-/// is an `i64`), a parent's first. `None` where `ty` is no struct of
-/// the program.
-pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p crate::Member, Type)>> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: crate::NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return None;
-    };
-    Some(read.members.iter().zip(program.field_types(ty)?).collect())
 }

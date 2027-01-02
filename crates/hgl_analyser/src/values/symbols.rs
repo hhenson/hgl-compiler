@@ -5,7 +5,9 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
-use super::braces::AsWritten;
+use super::braces::{
+    AsWritten, contains_braced_literal, contains_field_literal, supplies_field_schema,
+};
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -14,11 +16,12 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Policy, Primitive},
 };
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Code, Location};
+use hgl_diagnostics::{Category, Code, Location, Section};
 use hgl_source::Span;
 use std::collections::HashSet;
 
@@ -31,8 +34,8 @@ use super::read_state::ExpressionFit;
 use super::requests::{from_place, public_inputs};
 use super::{BOOL, Typer};
 use crate::hir::{
-    Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
-    UnaryOperator, Value, ValueCategory,
+    Argument, BinaryOperator, Callee, ConfigEntry, DeferredOperator, DeferredOption, Expr,
+    ExprKind, Form, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Binding, OperatorRef};
 
@@ -189,7 +192,8 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && (matches!(only.value.ty, Type::Unknown) && self.listed_value(&only.value).is_none()
+            && (matches!(only.value.ty, Type::Unknown | Type::Hole)
+                && self.listed_value(&only.value).is_none()
                 || self.pending_brace(&only.value))
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
@@ -455,10 +459,9 @@ impl<'a> Typer<'a> {
         // the right one gives a trace, what it is of is learned from a
         // reading that is taken back, and the left is then read as a
         // trace of that before the right is read where it stands.
-        let reported = self.results.diagnostics.len();
-        let (left, right) = if left_leads {
+        let (left, within, right) = if left_leads {
             let left = self.read_source(left, None);
-            self.read_trace_options(operator, config);
+            let within = self.read_trace_options(operator, config);
             // An eval of a target with no result has been reported,
             // and what it is compared with is not judged (ERR-9).
             let expected = match &left.ty {
@@ -467,7 +470,7 @@ impl<'a> Typer<'a> {
             };
             let right = self.read_source(right, Some(&expected));
             let right = self.fit(right, &expected, "the trace it is compared with");
-            (left, right)
+            (left, within, right)
         } else {
             let expected = if self.may_reread() {
                 let mark = self.mark();
@@ -481,7 +484,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown
             };
             let left = self.read_source(left, Some(&expected));
-            self.read_trace_options(operator, config);
+            let within = self.read_trace_options(operator, config);
             let right = self.read_source(right, None);
             // The right says what the left is to be, now that it is
             // read where it stands.
@@ -490,31 +493,13 @@ impl<'a> Typer<'a> {
                 _ => Type::Unknown,
             };
             let left = self.fit(left, &expected, "the trace it is compared with");
-            (left, right)
+            (left, within, right)
         };
         self.trace_expectation(&left, &right, true);
         self.trace_expectation(&right, &left, false);
-        if let Some(config) = config {
-            if self.results.diagnostics.len() == reported
-                && matches!(
-                    (&left.ty, &right.ty),
-                    (Type::Trace { .. }, Type::Trace { .. })
-                )
-            {
-                self.results.diagnostics.emit(
-                    hgl_diagnostics::Diagnostic::error(
-                        Category::Operator,
-                        Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
-                        config.at(),
-                        "trace comparison tolerances are not supported yet",
-                    )
-                    .with_rule("TST-4"),
-                );
-            }
-            return (ExprKind::Unread, BOOL);
-        }
         let kind = ExprKind::TraceCompare {
             left: Box::new(left),
+            within,
             right: Box::new(right),
             negated: operator == BinaryOperator::NotEqual,
         };
@@ -650,25 +635,36 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// TST-4: configured trace comparisons use only the harness's options.
-    fn read_trace_options(&mut self, operator: BinaryOperator, config: Option<&SourceUse>) {
+    /// TST-4: configured trace comparisons use only the harness's options,
+    /// given back in the order written.
+    fn read_trace_options(
+        &mut self,
+        operator: BinaryOperator,
+        config: Option<&SourceUse>,
+    ) -> Vec<ConfigEntry> {
+        let mut within = Vec::new();
         let Some(config) = config else {
-            return;
+            return within;
         };
         let mut names = HashSet::new();
         for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    Location::new(self.env.file, name.span),
-                    format!(
-                        "`{}` has no trace comparison option `{text}`",
-                        operator.symbol()
-                    ),
-                    "TST-4",
-                ));
+                let of = format!("`{}`", operator.symbol());
+                let call = (config.owner, config.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        Location::new(self.env.file, name.span),
+                        format!(
+                            "`{}` has no trace comparison option `{text}`",
+                            operator.symbol()
+                        ),
+                        "TST-4",
+                    )
+                    .seeking(text, among_unwritten(of, "an option", ["abs", "rel"], call)),
+                );
             } else if !names.insert(name.text.clone()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -681,13 +677,16 @@ impl<'a> Typer<'a> {
             let expected = matches!(text, "abs" | "rel").then_some(Type::Scalar(Scalar::F64));
             let read = self.read_source(&value, expected.as_ref());
             if let Some(expected) = expected {
-                self.fit(
+                let value = self.fit(
                     read,
                     &expected,
                     &format!("the trace comparison option `{text}`"),
                 );
+                let field = text.to_owned();
+                within.push(ConfigEntry { field, value });
             }
         }
+        within
     }
 
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
@@ -745,8 +744,9 @@ impl<'a> Typer<'a> {
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
         let braced_left = if read.is_none()
-            && super::braces::contains_braced_literal(left.view())
-            && !super::braces::contains_braced_literal(right.view())
+            && contains_braced_literal(left.view())
+            // EXPR-19, TYPE-5: a set or dictionary can itself give evidence.
+            && (!contains_braced_literal(right.view()) || contains_field_literal(left.view()))
             && let Some(identity) = identity
         {
             // The configuration and the right operand are evidence alone here,
@@ -861,7 +861,7 @@ impl<'a> Typer<'a> {
         entries: &[Given],
         place: Option<&Type>,
     ) -> Given {
-        if super::braces::contains_braced_literal(right.view())
+        if contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
         {
             let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
@@ -925,6 +925,9 @@ impl<'a> Typer<'a> {
     ) -> Option<Type> {
         let mark = self.mark();
         let (mut given, other) = evidence(self);
+        // EXPR-13: the left operand may assign a local before the real
+        // right read. Its declared type is evidence even if this trial
+        // reports it unassigned. Roll back the trial before reading in order.
         let schema = if whole(other.ty()) && !open(other.ty()) {
             let target = given.len() + position;
             given.push(other);
@@ -935,7 +938,12 @@ impl<'a> Typer<'a> {
             None
         };
         self.take_back(mark, false);
-        schema
+        // TYPE-5, EXPR-9: only field names take a struct schema. Keep
+        // concrete collection places for a single reading of their entries.
+        schema.filter(|ty| {
+            !ty.any_part(&super::held::plain_struct, &|_| false)
+                || supplies_field_schema(node.view(), ty)
+        })
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
@@ -1132,7 +1140,7 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         }
@@ -1343,7 +1351,7 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         };
@@ -1382,7 +1390,7 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named | Form::Slice => {
+                Form::Named | Form::Slice | Form::Written => {
                     unreachable!("a Boolean symbol has an operator token")
                 }
             };
@@ -1446,7 +1454,9 @@ impl<'a> Typer<'a> {
             form: Form::Binary(operator),
             text: operator.symbol(),
             at,
-            rule: if comparison || matches!(operator, Op::Compare) {
+            rule: if operator == Op::Membership {
+                "EXPR-21"
+            } else if comparison || matches!(operator, Op::Compare) {
                 "OPS-2"
             } else if logic {
                 "OPS-5"
@@ -1456,7 +1466,7 @@ impl<'a> Typer<'a> {
             // What the symbol gives when no candidate is selected: a
             // comparison is a bool whichever candidate it is, and so is a
             // Boolean form.
-            unjudged: if comparison || logic {
+            unjudged: if comparison || logic || operator == Op::Membership {
                 BOOL
             } else {
                 Type::Unknown
@@ -2057,7 +2067,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if !self.env.instance().is_empty() {
-            return never_null(&operand.ty);
+            return never_null(&operand.ty) && !self.declared_optional_input(operand);
         }
         // GEN-7: what an operator gives is each instance's to select, and
         // one may select a candidate that gives a `T?` or a result.
@@ -2126,7 +2136,7 @@ impl<'a> Typer<'a> {
             let inner = operand.source().ungrouped();
             if null_beside
                 && (inner.projection()
-                    || operand.value.ty == Type::Unknown && (inner.block() || inner.conditional()))
+                    || operand.value.ty.is_untold() && (inner.block() || inner.conditional()))
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
             } else if inner.result_tag().is_some() {
@@ -2276,10 +2286,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-19: select the call of core's `getattr_` that a dot denotes.
-    pub(super) fn call_member(
+    /// GEN-19: select the call of core's `identity` that a dot or brackets
+    /// denote.
+    pub(super) fn call_part(
         &mut self,
-        operator: OperatorRef,
+        (operator, identity): (OperatorRef, &'static str),
         given: Vec<Given>,
         at: Location,
         expected: Option<&Type>,
@@ -2294,7 +2305,7 @@ impl<'a> Typer<'a> {
         );
         let symbol = Symbol {
             form: Form::Named,
-            text: CoreName::GetAttr.identity(),
+            text: identity,
             at,
             rule: "GEN-19",
             unjudged: Type::Unknown,
@@ -2316,7 +2327,7 @@ impl<'a> Typer<'a> {
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Written,
             text: name,
             at,
             rule: "EXPR-33",
@@ -2390,7 +2401,7 @@ impl<'a> Typer<'a> {
     /// named arguments of a call of it: to the operator's parameters
     /// and the options its candidates declare (GEN-6), with their
     /// roles, defaults, and ordinary argument checks."
-    fn configuration(
+    pub(super) fn configuration(
         &mut self,
         symbol: &str,
         config: &SourceUse,
@@ -2418,13 +2429,19 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{symbol}` has no option `{text}`"),
-                    "EXPR-10",
-                ));
+                let callee = (operator.module, operator.declaration);
+                let call = (config.owner, config.used);
+                let near = among_call(symbol, Some(callee), call, Section::Configuration);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{symbol}` has no option `{text}`"),
+                        "EXPR-10",
+                    )
+                    .seeking(text, near),
+                );
             } else if operand || !names.insert(text.to_string()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -2436,8 +2453,9 @@ impl<'a> Typer<'a> {
             }
             given.push(self.give(key, value));
         }
-        self.constants_given(&given, public);
-        let faulty = self.results.diagnostics.len() != reported
+        let failed = self.constants_given(&given, public);
+        let faulty = failed
+            || self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -2449,7 +2467,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-8: "The value a call gives a generic value parameter is a
     /// compile-time constant ... Any other rejects."
-    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) {
+    /// Return whether an option failed, including one already reported.
+    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) -> bool {
+        let mut failed = false;
         for given in given {
             let Key::Generic(name) = &given.key else {
                 continue;
@@ -2460,12 +2480,28 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.source_constant(given.source(), None);
+            // GEN-8c, EXPR-10: an option can be a call on constants.
+            let value = self.computed_constant(given.source(), None);
             if let Some(why) = self.not_constant(&value, given.source().view(), None) {
-                let report = why.report(given.source().at(), &format!("`{name}`"));
+                failed = true;
+                let at = given.source().at();
+                // ERR-9, UNIT-13: do not repeat the enclosing constant's
+                // evaluation failure at the option that caused it.
+                if matches!(why, crate::constant::Refused::Fails)
+                    && self.results.diagnostics.as_slice().iter().any(|prior| {
+                        prior.code == Code::Catalogued(codes::CONSTANT_FAILURE)
+                            && prior.primary.file == at.file
+                            && prior.primary.span.start <= at.span.start
+                            && prior.primary.span.end >= at.span.end
+                    })
+                {
+                    continue;
+                }
+                let report = why.report(at, &format!("`{name}`"));
                 self.results.diagnostics.emit(report);
             }
         }
+        failed
     }
 
     /// EXPR-20, GEN-10b: give the whole selection the same allowance as
@@ -2637,17 +2673,31 @@ impl<'a> Typer<'a> {
                 .and_then(|given| given.source().parent())
                 .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
+            let asked = (&wanted, None, &operator_generics[..]);
+            let sets = (&result_sets[..], &[][..]);
+            let places = (symbol.form, written, symbol.at);
             let settled = self.select_per_instance(
                 operator,
                 &given,
-                (&wanted, None, &operator_generics),
-                (&result_sets, &[]),
-                (symbol.form, written, symbol.at),
+                asked,
+                sets,
+                places,
                 (untold, provisional),
+            );
+            // GEN-7b, condition 2: each side of an `||` can prove the use.
+            let known = selected.len() == 1 && !untold;
+            let uses = (operator, &candidates[..], &given[..]);
+            let settled = self.select_by_sides(
+                uses,
+                asked,
+                sets,
+                places,
+                None,
+                (settled, known, past_requiring),
             );
             match settled {
                 Settled::Deferred(ty) => {
-                    let ty = if matches!(ty, Type::Unknown) {
+                    let ty = if matches!(ty, Type::Unknown | Type::Hole) {
                         symbol.unjudged
                     } else {
                         ty
@@ -2787,26 +2837,40 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
-        let missing = if symbol.text == CoreName::GetAttr.identity()
+        // GEN-19, condition 5: brackets of the language's own types keep
+        // EXPR-7's code.
+        if selected.is_empty()
+            && symbol.text == CoreName::GetItem.identity()
+            && self.missing_brackets(&given[0].value)
+        {
+            return (ExprKind::Unread, Type::Unknown);
+        }
+        let missing = if selected.is_empty()
+            && symbol.text == CoreName::GetAttr.identity()
             && let [base, name] = given.as_slice()
             && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
         {
-            super::places::missing_member(&base.value.ty, name, symbol.at)
+            self.missing_read(&base.value, name, symbol.at)
         } else {
             None
         };
-        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
+        if let Some(missing) = missing {
             self.results.diagnostics.emit(missing);
             return (ExprKind::Unread, Type::Unknown);
         }
         let diagnostic = if selected.is_empty() {
-            error(
-                Category::Operator,
-                codes::OPERATOR_NO_CANDIDATE,
-                symbol.at,
-                format!("`{}` takes no {takes}", symbol.text),
-                symbol.rule,
-            )
+            (!declaration_rejection)
+                .then(|| self.unordered_comparison(symbol.text, symbol.at, &given))
+                .flatten()
+                .unwrap_or_else(|| {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        symbol.at,
+                        format!("`{}` takes no {takes}", symbol.text),
+                        symbol.rule,
+                    )
+                })
         } else {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
             let mut diagnostic = error(
@@ -2939,7 +3003,7 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named | Form::Slice => {
+        Form::Named | Form::Slice | Form::Written => {
             unreachable!("a Boolean symbol has an operator token")
         }
     };

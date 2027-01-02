@@ -67,7 +67,9 @@ delta_argument = member_name, ":", expression ;
 # functions-and-phases.md
 function_decl = { warning_annotation, NL }, [ "export" | "impl" ], [ "const" ], "fn", callable_name, [ generic_parameters ], [ configuration_parameters ], function_signature, [ requires_clause ], { expect_clause }, function_body ;
 expect_clause = "expect", expression, "raises", STRING_LITERAL ;
-configuration_parameters = "{", configuration_parameter, { ",", configuration_parameter }, [ "," ], "}" ;
+configuration_parameters = "{", configuration_entry, { ",", configuration_entry }, [ "," ], "}" ;
+configuration_entry = configuration_parameter | order_statement ;
+order_statement = "ordered", ":", ( "false" | requires_clause ) ;
 configuration_parameter = [ "const" ], IDENTIFIER, ":", type, [ "=", const_expression ] ;
 function_signature = "(", [ parameters ], ")", [ "->", [ "ref" ], type ] ;
 parameters = parameter, { ",", parameter }, [ "," ] ;

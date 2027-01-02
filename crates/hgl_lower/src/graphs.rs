@@ -199,7 +199,7 @@ pub(crate) fn argument_arms<'s>(
     condition.walk_nodes(&mut |node| named_in(node, &mut named, &mut declared));
     let mut arm = |branch: &Expr| {
         let (statements, value) = parts(branch);
-        if always_returns(program, statements) {
+        if always_returns(statements) {
             return Some((statements.to_vec(), false));
         }
         if may_return(statements) || returning(value) {
@@ -501,9 +501,9 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(program, statements) {
+    if !always_returns(statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -513,7 +513,20 @@ pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<S
 /// that they do not declare themselves: the `var`s of what encloses
 /// them that they change.
 pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    outside_writes(statements, value, true)
+}
+
+/// CTRL-6, CTRL-14: writes that can supply a selection's outgoing bindings.
+/// A covered default can use storage while wiring, but has no selected exit.
+pub(crate) fn escaping_writes(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
+    outside_writes(statements, value, false)
+}
+
+fn outside_writes(
+    statements: &[Stmt],
+    value: Option<&Expr>,
+    include_covered_defaults: bool,
+) -> Vec<usize> {
     let mut assigned = Vec::new();
     let mut declared = Vec::new();
     let mut visit = |node: Node| match node {
@@ -521,20 +534,47 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
         Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => assigned.push(*local),
         Node::Statement(Stmt::AssignPlace { place, .. }) => {
-            if let Some(local) = place.place_root().local_read() {
+            if let Some(local) = place.assigned_root().local_read() {
                 assigned.push(local);
             }
         }
         _ => {}
     };
-    walk_statement_nodes(statements, &mut visit);
-    if let Some(value) = value {
-        value.walk_nodes(&mut visit);
+    if include_covered_defaults {
+        walk_statement_nodes(statements, &mut visit);
+        if let Some(value) = value {
+            value.walk_nodes(&mut visit);
+        }
+    } else {
+        walk_selected_writes(statements, value, &mut visit);
     }
     assigned.retain(|local| !declared.contains(local));
     assigned.sort_unstable();
     assigned.dedup();
     assigned
+}
+
+/// Visits the selector and named cases of a covered switch, including switches
+/// nested in their expressions and bodies (CTRL-6).
+fn walk_selected_writes(statements: &[Stmt], value: Option<&Expr>, visit: &mut dyn FnMut(Node)) {
+    walk_block_nodes_if(statements, value, &mut |node| {
+        if let Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default: Some(_),
+            covered: true,
+            ..
+        }) = node
+        {
+            walk_selected_writes(&[], Some(selector), visit);
+            for case in cases {
+                walk_selected_writes(&case.body, Some(&case.label), visit);
+            }
+            return false;
+        }
+        visit(node);
+        true
+    });
 }
 
 /// Adds what `node`, a part of a child graph's statements, names to
@@ -573,48 +613,39 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
     }
 }
 
-/// CTRL-5: a graph path is complete when one of its statements returns or
-/// each path through a block or a selection among them returns. What is
-/// written after that, a block's tail too, is not reached. CTRL-6: a
+/// CTRL-5: a path of a graph or of value code is complete when one of its
+/// statements returns or each path through a block or a selection among
+/// them returns. What is written after that, a block's tail too, is not reached. CTRL-6: a
 /// `switch` needs its default to return only if a value can select it.
-pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
+pub fn always_returns(statements: &[Stmt]) -> bool {
     // Most often it is the last one.
     statements.iter().rev().any(|statement| match statement {
         Stmt::Return { .. } => true,
-        Stmt::Expr(expr) => expression_always_returns(program, expr),
+        Stmt::Expr(expr) => expression_always_returns(expr),
         Stmt::Switch {
             covered,
             cases,
             default,
             ..
         } => {
-            cases.iter().all(|case| always_returns(program, &case.body))
-                && (*covered
-                    || default
-                        .as_deref()
-                        .is_some_and(|body| always_returns(program, body)))
+            cases.iter().all(|case| always_returns(&case.body))
+                && (*covered || default.as_deref().is_some_and(always_returns))
         }
         _ => false,
     })
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
-pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+pub(crate) fn expression_always_returns(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block {
             statements, value, ..
-        } => {
-            always_returns(program, statements)
-                || (value.as_deref()).is_some_and(|tail| expression_always_returns(program, tail))
-        }
+        } => always_returns(statements) || value.as_deref().is_some_and(expression_always_returns),
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
             ..
-        } => {
-            expression_always_returns(program, then)
-                && expression_always_returns(program, otherwise)
-        }
+        } => expression_always_returns(then) && expression_always_returns(otherwise),
         _ => false,
     }
 }

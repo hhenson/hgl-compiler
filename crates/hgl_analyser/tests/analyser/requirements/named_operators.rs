@@ -463,6 +463,69 @@ fn a_graphs_requirement_takes_a_temporal_candidate() {
     );
 }
 
+/// GEN-16b, GEN-10e, TYPE-12 (#5146). Both a reflected field and an
+/// explicit atomic operand ask for a const candidate taking the payload.
+#[test]
+fn an_atomic_operand_requires_a_value_candidate_for_its_payload() {
+    for (kind, admitted) in [("const fn", true), ("fn", false)] {
+        for (guard, input) in [
+            (
+                "each T in field_types(S) { matches_items(T, T) -> bool }",
+                "Row",
+            ),
+            ("matches_items(atomic<S>, atomic<S>) -> bool", "list<i64>"),
+        ] {
+            let checked = module(&format!(
+                "struct Row {{ items: atomic<list<i64>> }}
+operator matches_items<T>(lhs: T, rhs: T) -> bool
+impl {kind} matches_items<T>(lhs: list<T>, rhs: list<T>) -> bool => true
+operator matches_row<S>(lhs: S, rhs: S) -> bool
+impl const fn matches_row<S>(lhs: S, rhs: S) -> bool
+    requires {guard} => true
+const fn check_row(row: {input}) -> bool => matches_row(row, row)
+"
+            ));
+            checked.assert_operator_admission(admitted);
+        }
+    }
+}
+
+/// GEN-16b, TYPE-12 (#5146). A graph can select a temporal candidate
+/// for an atomic endpoint, but cannot give that candidate its payload.
+#[test]
+fn a_temporal_candidate_takes_the_atomic_endpoint_whole() {
+    for (input, admitted) in [("atomic<list<i64>>", true), ("list<i64>", false)] {
+        let checked = module(&format!(
+            "operator depth<T>(items: T) -> i64
+impl fn depth(items: {input}) -> i64 {{ when {{ return 1 }} }}
+operator watch<T>(items: T) -> i64
+impl fn watch<T>(items: T) -> i64 requires depth(T) -> i64 => 1
+fn observe(items: atomic<list<i64>>) -> i64 => watch(items)
+"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
+/// GEN-16b, GEN-8: taking the operator default requests the result V.
+/// In the graph body and at admission the endpoint decides V whole.
+#[test]
+fn a_graphs_stated_default_preserves_the_atomic_result() {
+    let checked = module(
+        "operator echo<V, const mode: i64 = 0>(x: V) -> V
+impl fn echo(x: atomic<list<i64>>) -> atomic<list<i64>> => x
+fn forward<T>(x: atomic<list<T>>) -> atomic<list<T>>
+    requires echo(atomic<list<T>>) => echo(x)
+fn wired(x: atomic<list<i64>>) -> atomic<list<i64>> => forward(x)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        selected_in_instances(&checked, "forward"),
+        ["temporal echo<>(atomic<list<i64>>)"]
+    );
+}
+
 /// GEN-16b, condition 5: an anonymous value function of a graph takes a value
 /// candidate, whichever kind answers the graph's requirement. An `i64` has
 /// both, an `f64` a temporal one alone.
@@ -643,9 +706,9 @@ fn a_named_configuration_option_is_held_to_its_requirement() {
             ["value pick<>(i64?, bool, i64)"]
         );
     }
-    // A candidate's own configuration type, where the operator has another.
+    // A candidate's own configuration type, where the operator's is generic.
     let checked = module(concat!(
-        "operator pick<T>{fallback: bool = false}(value: T) -> i64\n",
+        "operator pick<T, F>{fallback: F = false}(value: T) -> i64\n",
         "impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback\n",
         "const fn forward<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
         "    pick{fallback: 7}(value)\n",
@@ -1556,7 +1619,9 @@ fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
 /// with the stated types, even when its hook never calls that candidate.
 #[test]
 fn a_value_requirement_checks_the_instantiated_positions() {
-    let declarations = r#"operator same<A, B>(value: A) -> B
+    let declarations = r#"const FIRST: i64 = 0
+const SECOND: i64 = 1
+operator same<A, B>(value: A) -> B
 impl const fn same<T>(value: T) -> T => value
 operator taken<V>(value: V) -> bool
 impl fn taken<V>(value: V) -> bool
@@ -1565,6 +1630,8 @@ impl fn taken<V>(value: V) -> bool
 struct Recent { prices: rolling_window<i64, 2> }
 struct History { recent: Recent }
 struct Saved { change: delta<Recent> }
+struct FirstAndDelta<...Ts> { first: Ts[FIRST]
+    change: delta<Ts[SECOND]> }
 "#;
     for ty in [
         "rolling_window<i64, 3, 2>",
@@ -1573,13 +1640,14 @@ struct Saved { change: delta<Recent> }
         "History",
         "atomic<list<i64>>",
         "tuple<atomic<list<i64>>, i64>",
+        "FirstAndDelta<atomic<list<i64>>, i64>",
     ] {
         let checked = module(&format!(
             "{declarations}fn rejected(x: {ty}) -> bool =>\n    taken(x)\n"
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:12:5 operator/operator.no_candidate GEN-5"],
+            ["m.hgl:16:5 operator/operator.no_candidate GEN-5"],
             "{ty}: {}",
             checked.report
         );
@@ -1588,7 +1656,49 @@ struct Saved { change: delta<Recent> }
     let checked = module(&format!(
         "{declarations}fn plain(x: list<i64>) -> bool => taken(x)\n\
          fn saved(x: Saved) -> bool => taken(x)\n\
-         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
+         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n\
+         fn pack(x: FirstAndDelta<i64, atomic<list<i64>>>) -> bool => taken(x)\n\
+         fn window_pack(x: FirstAndDelta<i64, rolling_window<i64, 2>>) -> bool => taken(x)\n"
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16b.2, GEN-1a, TYPE-12: a `signal` is no ordinary value type, so no
+/// value candidate takes one for a requirement (#4168). Without the
+/// requirement the node takes it as its whole input (GEN-7o).
+#[test]
+fn a_value_requirement_does_not_hold_of_a_signal() {
+    let codes = |requires: &str| {
+        let checked = module(&format!(
+            "operator same<A, B>(value: A) -> B\n\
+             impl const fn same<T>(value: T) -> T => value\n\
+             fn taken<V>(value: V) -> bool{requires} {{ when valid([]) {{ return modified(value) }} }}\n\
+             fn written(tick: signal) -> bool => taken<signal>(tick)\n"
+        ));
+        let codes: Vec<_> = checked
+            .judging()
+            .map(|finding| finding.code.clone())
+            .collect();
+        (codes, checked.report)
+    };
+    let (found, report) = codes("");
+    assert!(found.is_empty(), "{report}");
+    let (found, report) = codes(" requires same(V) -> V");
+    assert_eq!(found, ["constraint/requires.unmet"], "{report}");
+}
+
+/// GEN-16, GEN-17b: the type operand names its position by a constant.
+/// The corresponding value access can index by the literal directly.
+#[test]
+fn a_named_position_supplies_the_first_pack_type() {
+    let checked = module(
+        r#"const FIRST: i64 = 0
+operator render<T>(value: T) -> str
+impl const fn render(value: i64) -> str => "integer"
+const fn indexed<...As{1:*}>(values: ...As) -> str
+    requires render(As[FIRST]) -> str => render(values[0])
+test first_entry { assert indexed(7, "other") == "integer" }
+"#,
+    );
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }

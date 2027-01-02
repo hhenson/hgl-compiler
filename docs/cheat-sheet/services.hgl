@@ -11,6 +11,35 @@ channel wire(command: str) -> i64
 channel maybe<T>(send: atomic<T>?)
 adaptor numbers serves maybe<i64> { }
 
+# GEN-17, SVC-41. The key can choose the i64 that stands before the forwarded pack.
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+channel headed<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Event>>>?)
+
+# GEN-17a, SVC-41. One key reads both packs. Key 1 is an i64 in each.
+struct BothPacks<const k: i64, H, G, ...Us> {
+    first: Pick<k, H, ...Us>
+    second: Pick<k, G, ...Us>
+}
+channel paired<const k: i64>(send: BothPacks<k, i64, atomic<Event>, i64>?)
+
+# GEN-10d, GEN-17, SVC-41. A struct declaring two packs follows both.
+struct TwoPacks<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+channel two_packs(send: TwoPacks<0, i64, list<i64>>?)
+
+# GEN-10d, GEN-17a, SVC-41. One key reads both variable-length packs from the
+# front. With i64 for H, key 0 or 1 is ordinary in both; with atomic<Event>,
+# the two fields need different offsets from that end and the declaration is
+# rejected with `channel.type`.
+struct Firsts<const k: i64, H, ...Us> {
+    a: Pick<k, H, atomic<Event>, ...Us>
+    b: Pick<k, atomic<Event>, H, ...Us>
+}
+channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Event>>>?)
+
 const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
     var quotes: dict<str, i64> = {:}
     for symbol in symbols { quotes[symbol] = prices[symbol] }
@@ -31,6 +60,13 @@ export adaptor office{prices: dict<str, i64>, limit: i64 = 100, on_demand: bool 
 # The whole form at its smallest.
 adaptor
 desk{rate: i64} serves fee { fee = rate }
+
+# SVC-10. The body is composition, so it injects no clock.
+adaptor clocked serves fee {
+    # expect-error(phase, "node.in_composition")
+    inject clock
+    fee = 5
+}
 
 const fn left(outcome: result<i64, error>) -> i64 {
     if is_ok(outcome) { return outcome.value }
@@ -140,6 +176,8 @@ adaptor two{burst: i64 = 2} serves seen {
 }
 adaptor watcher serves seen, link {
     seen = wire("go")
+    # SVC-13, SVC-40 take both members from the composed call.
+    let failure = wire.error
     link = wire.status
 }
 
@@ -185,6 +223,28 @@ test the_state_of_the_link {
     assert eval shown() == ["connected"]
 }
 
+# SVC-39, SVC-40. A temporal `if` is one node. The first sends a code made
+# outside it. The second reads what that send leads to.
+channel relay(code: i64) -> i64
+feed relayed() -> i64
+adaptor exchange serves relay, relayed {
+    relay = relay.code * 10
+    relayed = relay.code
+}
+fn ready() -> bool { yield 0s: true }
+fn code() -> i64 { yield 0s: 4 }
+adaptor parted serves seen {
+    let number = code()
+    let got = if ready() { relay(number) } else { 0 }
+    let sent = if ready() { relayed() } else { 0 }
+    seen = got + sent
+}
+test send_in_one_if_and_read_in_another {
+    bind exchange
+    bind parted
+    assert eval reader() == [_, 44]
+}
+
 struct Listing {
     venue: str
     symbol: str
@@ -204,3 +264,8 @@ test a_struct_key {
     bind venues
     assert eval depth_of(listing: [Listing(venue: "L", symbol: "VOD")]) == [_, 100]
 }
+
+# SVC-41, TYPE-12. ListingFirst writes the first atomic itself, so key 0
+# selects an ordinary member. Each instance checks its own key.
+struct ListingFirst<const k: i64, ...Us> { inner: Pick<k, atomic<Listing>, ...Us> }
+channel picked<const k: i64>(send: ListingFirst<k, atomic<Listing>>?)

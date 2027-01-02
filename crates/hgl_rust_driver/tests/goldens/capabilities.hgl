@@ -1,0 +1,105 @@
+module demo.capabilities
+
+/** TIME-8, FN-9: a helper asks the scheduler that it is lent, and reads it. */
+const fn again(scheduler: Scheduler, clock: Clock, x: i64) -> bool {
+    if x > 0 { schedule(scheduler, 2us, tag: "again") }
+    else { schedule(scheduler, clock.evaluation_time - 1us) }
+    return scheduler.is_scheduled
+}
+fn helped(x: i64) -> i64 {
+    inject scheduler, clock
+    when scheduled() && valid([]) { return 100 }
+    when modified(x) { return if again(scheduler, clock, x) { 1 } else { 0 } }
+}
+
+/** CAP-4: a tag that is an input, and a wake that is moved under it. */
+fn tagged(x: i64, tag: str) -> i64 {
+    inject scheduler
+    when scheduled() && valid([]) { return -1 }
+    when { schedule(scheduler, 1us * x, tag: tag)
+        return x }
+}
+
+/** CTRL-2, TIME-8: a timer in a branch starts with the branch, and ends with it. */
+fn waits(x: i64) -> i64 {
+    inject scheduler
+    start { schedule(scheduler, 1us) }
+    when scheduled() && valid(x) { schedule(scheduler, 2us)
+        return x + 1 }
+}
+fn in_a_branch(on: bool, x: i64) -> i64 => if on { waits(x) } else { x }
+
+/** FN-9: a graph puts a value in the store as it is built, reads it, and gives it on. */
+fn scaled(x: i64, const by: i64) -> i64 { when { return x * by } }
+fn from_store(x: i64, const by: i64) -> i64 {
+    inject global_state
+    put(global_state, "by", by)
+    let twice: i64 = get<i64>(global_state, "by") * 2
+    return scaled(scaled(x, twice), get<i64>(global_state, "by"))
+}
+fn absent(x: i64) -> i64 {
+    inject global_state
+    let by: i64 = get(global_state, "nothing")
+    return scaled(x, by)
+}
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+/** CAP-6, TIME-12: a struct and a list are stored whole, and an absent key is null. */
+fn kept(x: i64) -> i64 {
+    inject global_state
+    when {
+        let before: i64? = get<i64>(global_state, "last")
+        let more: list<i64> = [x, 7]
+        put(global_state, "last", x)
+        put(global_state, "quote", Quote(bid: x, ask: x + 1))
+        put(global_state, "seen", more)
+        let quote: Quote = get(global_state, "quote")
+        let seen: list<i64> = get(global_state, "seen")
+        return quote.ask * 100 + seen[1] * 10 + (if before != null { before } else { 0 })
+    }
+}
+
+/** CAP-2: a helper that writes a record. */
+const fn noted(logger: Logger, x: i64) -> bool {
+    log_warning(logger, "noted")
+    return x > 1
+}
+fn logs(x: i64) -> bool {
+    inject logger
+    when { return noted(logger, x) }
+}
+
+/** END-4, TIME-7: a scalar loses its value, and takes no other in that evaluation. */
+fn cleared(x: i64) -> i64 {
+    inject out
+    when {
+        if x < 0 { invalidate(out) }
+        if x != 0 { return x }
+        invalidate(out)
+    }
+}
+fn told(x: i64) -> bool { when valid([]) { return valid(x) } }
+fn still_there(x: i64) -> bool => told(cleared(x))
+
+test a_scalar_loses_its_value { assert eval still_there(x: [1, 0, 2]) == [true, false, true] }
+test a_write_after_an_invalidate_fails {
+    assert raises("value.write_after_invalidate") { eval cleared(x: [1, -1]) }
+}
+test a_helper_has_the_timer { assert eval helped(x: [1, _, _, 0]) == [1, _, 100, 0] }
+test a_tag_is_any_text { assert eval tagged(x: [3, 1], tag: ["a"]) == [3, 1, -1] }
+test a_branch_has_its_own_timer {
+    assert eval{length: 8us} in_a_branch(on: [true, _, _, false, _, true], x: [10]) ==
+        [_, 11, _, 10, _, _, 11]
+}
+test a_graph_uses_the_store { assert eval from_store(x: [1, 2], by: 3) == [18, 36] }
+test a_graph_fails_at_its_read {
+    assert raises("value.missing_key") { eval absent(x: [1]) }
+}
+test values_are_stored_whole { assert eval kept(x: [4, 5]) == [570, 674] }
+test a_helper_logs { assert eval logs(x: [1, 2]) == [false, true] }
+
+# eval-run: compiler, 9 tests: the scheduler, the clock, the store and the logger of a node and a graph, by one record for both targets

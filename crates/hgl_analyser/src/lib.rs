@@ -70,7 +70,8 @@
 //! (UNIT-10, `name.unknown`). In a program given without core's module
 //! no prelude is known, and such a name is not reported: it is listed
 //! in [`Module::prelude_names`]. [`CoreBase`] holds core's files parsed, for
-//! every program of a process.
+//! every program of a process, and a [`Kept`] holds core resolved, for every
+//! program its owner analyses.
 //!
 //! # Like every stage
 //!
@@ -82,6 +83,7 @@
 // Layers 1 to 4, a crate of their own. Its modules keep their paths here.
 pub use hgl_program::body::input::*;
 pub use hgl_program::program::{DispatchTable, DispatchTarget};
+pub use hgl_program::type_facts::held_value;
 pub use hgl_program::{
     Argument, BUFFER_POOL, Binding, CHANNEL_RESET, CORE_FILES, CallArguments, ConstInput,
     ConstInputFault, Constant, ConstantValue, Decision, Declaration, DeclarationKind,
@@ -93,13 +95,15 @@ pub use hgl_program::{
     NativeType, OperatorRef, Pack, Parameter, PartEquality, Phase, PreludeName, Program,
     REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, ScalarProperty,
     Signature, StructType, Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical,
-    codes, hir, instance_set, octets, selections,
+    codes, hir, instance_set, limits, octets, requires, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
-    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, candidate_options, declare, error, error_codes, imports,
+    local_error, local_warning, near_names, program, program_tables, resolve, signals,
+    test_candidates, type_facts, types, warning,
 };
 
+mod bindings;
 #[cfg(test)]
 mod boundary;
 mod brackets;
@@ -121,6 +125,7 @@ mod instance;
 mod key_types;
 mod known_constants;
 pub use instance::InstanceInputs;
+pub use known_constants::is_private_collection_length;
 pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
 mod layout_applications;
@@ -135,6 +140,8 @@ mod phases;
 mod pipeline;
 mod pools;
 mod read;
+mod rejection_cases;
+mod relation;
 mod service_instances;
 mod services;
 mod signatures;
@@ -149,8 +156,8 @@ mod type_values;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{
-    RejectionChecks, analyse, analyse_errors, analyse_every_call, analyse_for_rejections,
-    analyse_open_calls, analyse_production, analyse_with_selections,
+    Kept, RejectionChecks, analyse, analyse_every_call, analyse_for_rejections, analyse_open_calls,
+    analyse_production, analyse_with, analyse_with_selections,
 };
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};

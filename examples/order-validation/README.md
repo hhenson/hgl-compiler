@@ -18,6 +18,9 @@ alongside the accepted orders.
 
 - A struct, `Order` ([TYPE-3][types]), carried whole as `atomic<Order>`
   ([TYPE-9][types]), and a module constant lookup table ([UNIT-13][units]).
+- A type that carries a desk's limit, or null, as a generic value. The
+  limit's name and its fields written out give one type
+  ([GEN-8][generics], [TYPE-14][types], [UNIT-13][units]).
 - A fixed-size list made by a loop over that constant
   ([EXPR-17][expressions], [TYPE-10][types]).
 - A value function returning `result<i64, error>` with `ok` and
@@ -30,6 +33,8 @@ alongside the accepted orders.
   a payloadless acknowledgement as `tuple<>?` ([TYPE-14][types]).
 - Core's filters `ok_value`, `err_value` and `not_null`, which keep one side
   of a stream and drop the other ([FILT-1][filters], [FILT-2][filters]).
+- A line of text from a whole dictionary, with `format` in a graph
+  ([FMT-5][formatting], [FMT-6][formatting]).
 - Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
   ([ERR-3][errors]), and nullable refinement on `error.code`
   ([ERR-4][errors], [ERR-12][errors]).
@@ -40,11 +45,18 @@ alongside the accepted orders.
   ([FN-20][functions]), in each instance of a generic function with the
   instance's own operators ([GEN-2][generics], [GEN-7][generics]). A call
   whose constants break a line is rejected where it is compiled.
+- A node with an optional cap in braces ([FN-18][functions], [UNIT-8][units]).
+  Omitting the cap leaves the input silent and skips its `expect` check.
+  An explicit null fails the check ([FN-20][functions]).
+- A node whose setting is checked as it starts and whose input is checked at each
+  wake ([FN-20][functions]).
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
+- A `reduce` over a list written out from the `.value` of two captures
+  ([RED-5][mapping], [EXPR-9][expressions]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
   ([TST-5][tests], [TST-6][tests]), and escaping failures with
   `assert raises` ([TST-10][tests]).
@@ -239,6 +251,15 @@ const fn describe(order: Order, outcome: result<i64, error>) -> str {
 }
 ```
 
+`format` takes a whole collection too, and writes it as a program does, a
+`str` in it in quotes ([FMT-5][formatting]). The desk logs what it holds:
+
+```hgl
+export fn position_line(lots_held: dict<str, i64>) -> str => format("lots held: {}", lots_held)
+```
+
+Holding three lots of `AAPL` gives `lots held: {"AAPL": 3}`.
+
 Reading `.value` or `.error` without a dominating `is_ok` or `is_err` guard
 is a source error (`type/result.required_variant`, [ERR-3][errors]). The
 compiler rejects:
@@ -317,6 +338,76 @@ test an_expect_line_fails_the_call {
 }
 ```
 
+An order that passed under a desk's limit can say so in its type. The limit
+is a generic value, null for a desk with none ([GEN-8][generics],
+[TYPE-14][types]). `RETAIL` names a limit, and `book_retail` writes the same
+limit out. Both are one type, so the order goes from one to the other
+([UNIT-13][units]). An order passed under another limit, or under null, is
+rejected there:
+
+```hgl
+/** The most lots and the highest price that a desk takes in one order. */
+struct DeskLimit {
+    lots: i64
+    price: f64
+}
+
+/** An order passed under a desk's limit, or under none. */
+struct Passed<const limit: DeskLimit?> { order: Order }
+
+const RETAIL: DeskLimit = DeskLimit(lots: 10, price: 500.0)
+
+/** Checks an order against `RETAIL` before stamping it with that limit. */
+const fn retail(order: Order) -> Passed<RETAIL>? {
+    let count: i64? = checked(order)
+    if count == null { return null }
+    if count > RETAIL.lots || order.limit > RETAIL.price { return null }
+    return Passed<RETAIL>(order: order)
+}
+
+/** Books only what passed the limit written here, which `RETAIL` names. */
+const fn book_retail(passed: Passed<DeskLimit(lots: 10, price: 500.0)>) -> str => passed.order.id
+```
+
+```hgl
+test a_named_limit_is_its_value {
+    let order = Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5)
+    let too_big = Order(id: "a2", instrument: "AAPL", quantity: 1100, limit: 2.5)
+    let passed = retail(order)
+    assert passed != null && book_retail(passed) == "a1"
+    assert retail(too_big) == null
+    assert Passed<null>(order: order).order.id == "a1"
+}
+```
+
+A node can have such lines too. One that reads no input is checked once, as the
+node starts. One that reads an input is checked each time the node wakes, before
+its handlers, where that input is valid. `desk_cap.hgl` has one of each, and
+runs on both hgraph and hgl-rust:
+
+```hgl
+/** The lots of each order, and at most `most` of them. */
+export fn capped_lots(count: i64, const most: i64) -> i64
+    expect most > 0 raises "desk.cap"
+    expect count >= 0 raises "desk.lots"
+{
+    when { return if count > most { most } else { count } }
+}
+```
+
+```hgl
+test a_desk_caps_each_order {
+    assert eval desk(count: [3, _, 1], most: 2) == [2, _, 1]
+    assert raises("desk.cap") { eval desk(count: [3], most: 0) }
+    assert raises("desk.lots") { eval desk(count: [3, -1], most: 2) }
+}
+```
+
+From this directory, `hgl test desk_cap.hgl --target hgl-rust --optimise full`
+runs that test on the experimental hgl-rust as a release build, which takes
+longer to compile and keeps the same checks. Without `--optimise` a test run
+uses `none`.
+
 A generic function's lines are checked in each instance of it
 ([GEN-2][generics]). `at_least` is written once for a quantity and a price;
 the membership its `requires` states authorises `>=`, and each instance
@@ -326,7 +417,7 @@ selects its own candidate for it, `i64`'s or `f64`'s ([GEN-7][generics]):
 export const fn at_least<T>(value: T, least: T) -> T
     requires T in {i64, f64}
     expect value >= least raises "order.minimum"
-=> value
+    => value
 
 /** An order's size and price, each at least the desk's minimum: a round lot of 100 and 0.5. */
 export const fn ticket(order: Order) -> str =>
@@ -363,6 +454,26 @@ order of 50 is below the minimum of 100:
 const fn trial_size() -> i64 => at_least(50, 100)
 ```
 
+A trial lot table with a zero size also fails at compile time. The
+condition calls a function that visits the dictionary entries
+([FN-20][functions], [CTRL-12][sources]).
+
+```hgl
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+    => book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+```
+
 How two checks combine can be a policy of the desk. The module declares its
 own candidate of `and_`, the operator of `&&`, with an option `lenient`, and
 gives the option in braces after the symbol ([EXPR-10][expressions]):
@@ -376,6 +487,16 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
+# CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
+const ONE_CHECK: bool = true &&{lenient: true} false
+
+const fn decision(passed: bool) -> str {
+    switch passed {
+        case ONE_CHECK: return "accept"
+        case false: return "review"
+    }
+}
+
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
 export fn fills_batch(count: i64?) -> bool => count != null && ({
     let lot_count = count
@@ -387,12 +508,17 @@ export fn fills_batch(count: i64?) -> bool => count != null && ({
 test a_policy_combines_two_checks {
     let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
     let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert decision(worthwhile(small)) == "review"
+    assert decision(worthwhile{lenient: true}(small)) == "accept"
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
     assert eval fills_batch(count: [null, 3, 2]) == [false, true, false]
 }
 ```
+
+The lenient policy accepts one passing check. Its named result and `false`
+cover both outcomes, so `decision` needs no default ([CTRL-6][sources]).
 
 A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two
@@ -462,6 +588,41 @@ export fn shown_refusals(show: bool, order: atomic<Order>) -> str {
 }
 ```
 
+The accepted side of a boundary is a connection like any other, so a list
+written out can hold one from each of two desks. `reduce` folds the list in
+order from 0 ([RED-5][mapping]). In the second cycle the first desk refuses an
+odd lot. Its last accepted size of 3 stays, and the other desk goes on:
+
+```hgl
+/** The larger of two order sizes. */
+const fn larger(a: i64, b: i64) -> i64 => if a > b { a } else { b }
+
+/** The larger of the last orders that two desks had accepted. Each desk has a
+    capture of its own, so a refusal at one leaves the other running. */
+export fn largest_accepted(first: atomic<Order>, second: atomic<Order>) -> i64 {
+    let first_gate = capture(accepted, first)
+    let second_gate = capture(accepted, second)
+    return reduce(larger, [first_gate.value, second_gate.value], 0)
+}
+```
+
+```hgl
+test a_refusal_at_one_desk_leaves_the_other {
+    assert eval largest_accepted(
+        first: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            Order(id: "a3", instrument: "AAPL", quantity: 500, limit: 2.5),
+        ],
+        second: [
+            Order(id: "b1", instrument: "MSFT", quantity: 100, limit: 1.0),
+            Order(id: "b2", instrument: "MSFT", quantity: 200, limit: 1.0),
+            _,
+        ],
+    ) == [3, 4, 5]
+}
+```
+
 The tests verify value code directly ([TST-3][tests]) and check each graph
 over dense traces with `assert eval`, where `_` marks a cycle with no
 publication ([TST-5][tests], [TST-6][tests]):
@@ -473,11 +634,14 @@ test a_capture_keeps_the_stream_alive {
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
         Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0),
     ]) == [3, _, 2]
-    assert eval watched_market(order: [
-        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
-        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
-        _,
-    ], market: [2.0, _, 2.2]) == [2.0, _, 2.2]
+    assert eval watched_market(
+        order: [
+            Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+            Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+            _,
+        ],
+        market: [2.0, _, 2.2],
+    ) == [2.0, _, 2.2]
     assert eval until_refusal(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
         Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
@@ -554,4 +718,6 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
+[formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
 [filters]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md

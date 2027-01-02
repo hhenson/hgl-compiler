@@ -4,10 +4,13 @@
 //! the module that reads it, and [`super::null_tests`] says what a condition
 //! proves.
 
-use super::candidates::Given;
+use super::candidates::{Given, typed_by_place};
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
+use super::fit::PackFacts;
+use super::part_equalities::compare_constants;
 use crate::hir;
+use crate::near_names::among_unwritten;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
@@ -15,9 +18,10 @@ use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 
-use super::lifting::sequence_element;
+use super::lifting::{join_categories, sequence_element};
+use super::modes::Modes;
 use super::{SourceUse, Written};
-use crate::body::terms::{Literal, Operand, Predicate};
+use crate::body::terms::{Aggregate, Literal, Operand, Predicate};
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::ConstantExpressions;
@@ -29,7 +33,8 @@ use super::held::{
     connection_in_ordinary, held_type, plain_struct, struct_with_a_window, trace_result,
 };
 use super::operands::{
-    Read, branch_is_null, branch_needs_context, branch_takes_its_type, contextual_leaf,
+    Read, branch_has_tail, branch_is_null, branch_needs_context, branch_takes_its_type,
+    contextual_leaf, written_null,
 };
 use super::references::RefRead;
 use super::{Fact, Typer};
@@ -41,6 +46,18 @@ use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scala
 use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
+
+/// EXPR-3: use the declaration in the local table that owns the read.
+pub(super) fn unassigned(binding: &hir::Local, at: Location) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Name,
+        codes::BINDING_UNASSIGNED,
+        at,
+        format!("`{}` is read before it is given a value", binding.name),
+        "EXPR-3",
+    )
+    .with_related(binding.at, "declared here")
+}
 
 impl ExpressionFit {
     /// TIME-7: published collections give their entries a destination.
@@ -55,13 +72,14 @@ impl ExpressionFit {
 
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value | Self::Publication | Self::NullTest => None,
+            Self::Value | Self::Publication | Self::FixedListPublication | Self::NullTest => None,
             Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
                 None
             }
             Self::InputPattern
+            | Self::LiftedPattern(_)
             | Self::OperatorInput(_)
             | Self::ListParameter
             | Self::LiftedParameter => fitted_input_pattern(supplied, expected),
@@ -125,17 +143,38 @@ impl<'a> Typer<'a> {
         // EXPR-9: infer the member type only for an unresolved set.
         // An explicit `set<any>` still gives its entries their type.
         let read_as = match context {
-            Some(Type::Set(element)) if **element == Type::Unknown => Some(&Type::Unknown),
+            Some(Type::Set(element)) if element.is_untold() => Some(&**element),
             other => other,
         };
-        let (kind, ty) = self.sequence(node, read_as, fit);
+        let mark = self.in_composition().then(|| self.mark());
+        let mut read = self.sequence(node, read_as, fit);
+        let mut passed = false;
+        // EXPR-33, FN-12: a set with a connection takes each entry as the
+        // value that lifting passes, which is what its members are.
+        if !matches!(read_as, Some(Type::Set(_)))
+            && let Some(mark) = mark
+            && let Some(element) = self.passed_element(&read.0, read_as)
+            && self.may_reread()
+        {
+            self.take_back(mark, false);
+            let (kind, _) = self.sequence(node, Some(&Type::Set(Box::new(element.clone()))), fit);
+            read = (kind, Type::list(element, None));
+            passed = true;
+        }
+        let (kind, ty) = read;
         let ty = match ty {
             Type::List { element, .. } => {
                 let waiting = self.modes.graph()
-                    && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
+                    && matches!(&*element, Type::Nullable(inner) if inner.is_untold());
                 let set = Type::Set(element);
-                if let ExprKind::Sequence(entries) = &kind {
-                    self.check_collection_constants(node.view().entries(), entries.iter(), &set);
+                // The second reading, at a set, has compared its constants.
+                if !passed && let ExprKind::Sequence(entries) = &kind {
+                    self.check_collection_constants(
+                        node.view().entries(),
+                        entries.iter(),
+                        &set,
+                        compare_constants,
+                    );
                 }
                 // ERR-9, GEN-7: the application checks a contextual
                 // key, and graph replay checks an unsettled one.
@@ -149,13 +188,106 @@ impl<'a> Typer<'a> {
         self.written_identity(node, expected, (kind, ty), reported)
     }
 
+    /// EXPR-33, FN-12: the member type that the entries `read` of a set give
+    /// it where one of them is a connection whose value is passed as another
+    /// type, as an `atomic<V>` or a window is. `None` where none is, and where
+    /// the place may still give entries of two types their one.
+    fn passed_element(&self, read: &ExprKind, place: Option<&Type>) -> Option<Type> {
+        let ExprKind::Sequence(entries) = read else {
+            return None;
+        };
+        let null = |entry: &&Expr| matches!(entry.kind, ExprKind::Literal(Value::Null));
+        let typed: Vec<&Expr> = entries.iter().filter(|entry| !null(entry)).collect();
+        let passed: Vec<Type> = typed.iter().map(|entry| self.passed_entry(entry)).collect();
+        if !passed.iter().all(whole) || typed.iter().zip(&passed).all(|(entry, ty)| entry.ty == *ty)
+        {
+            return None;
+        }
+        let known: Vec<&Type> = passed.iter().collect();
+        let element = sequence_element(&known, typed.len() != entries.len())?;
+        let unplaced = not_null(place).is_none();
+        (unplaced || passed.iter().all(|ty| self.admits(&element, ty))).then_some(element)
+    }
+
+    /// EXPR-33, GEN-5c.6: how the entries of a set, or the keys of a
+    /// dictionary, are read in a graph. One that is a connection makes the
+    /// literal a lifted call, so each is asked for what lifting passes.
+    fn entry_fit(&self, fit: ExpressionFit) -> ExpressionFit {
+        if fit == ExpressionFit::Value && self.in_composition() {
+            ExpressionFit::LiftedParameter
+        } else {
+            fit
+        }
+    }
+
+    /// EXPR-33: an entry of a literal that is a call keeps its connection,
+    /// which lifting reads (FN-12). Any other is fitted to its place.
+    fn fit_call_entry(
+        &mut self,
+        value: Expr,
+        expected: &Type,
+        place: &str,
+        fit: ExpressionFit,
+    ) -> Expr {
+        if self.lifted_entry(&value, expected) {
+            return value;
+        }
+        self.fit_literal_part(value, expected, place, fit)
+    }
+
+    /// EXPR-33: what `entry`, a key or a member, is in a graph. Elsewhere
+    /// each is an ordinary value, and no literal is a call.
+    fn entry_category(&self, entry: &Expr) -> ValueCategory {
+        if self.in_composition() {
+            self.category(entry)
+        } else {
+            ValueCategory::Value
+        }
+    }
+
+    /// EXPR-33: what the keys among `items` are together. A value written
+    /// before one that is a connection is an argument of `make_dict_` too. A
+    /// key that is a known constant is not read for it.
+    fn later_keys(&mut self, items: &[SourceUse], key_type: &Type) -> ValueCategory {
+        let mut keys = ValueCategory::Value;
+        for item in items {
+            if keys == ValueCategory::Connection {
+                break;
+            }
+            let Some(key) = item.operand(Operand::Key) else {
+                continue;
+            };
+            let constant = self
+                .read_value(key.view(), Some(key_type))
+                .is_ok_and(|value| value.key().is_some());
+            if constant || !self.may_reread() {
+                continue;
+            }
+            let mark = self.mark();
+            let read = self.expression(&key, Some(key_type));
+            keys = join_categories(keys, self.entry_category(&read));
+            self.take_back(mark, false);
+        }
+        keys
+    }
+
     /// EXPR-34.9: a mutable binding can later hold another connection.
     pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
-            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self.flow.holds_cast(*local),
+            ExprKind::ProvedStruct(value) => self.build_time_cast(value),
             _ => false,
         }
+    }
+
+    /// EXPR-34.9, FN-19: whether `cast`, or the binding that holds it, is a
+    /// connection. That of a pack's entry is one whatever entries the
+    /// instance gives, though its general category waits for them.
+    pub(super) fn casts_connection(&self, cast: &Expr) -> bool {
+        self.composes(cast)
+            || self.in_composition()
+                && self.constant_place_category(cast) == ValueCategory::Connection
     }
 
     /// EXPR-34.9: ask the connection once, without reading its payload.
@@ -172,7 +304,7 @@ impl<'a> Typer<'a> {
                 (ExprKind::Literal(Value::Null), _) => right,
                 _ => return kind,
             };
-            if self.build_time_cast(tested) && self.composes(tested) {
+            if self.build_time_cast(tested) && self.casts_connection(tested) {
                 return ExprKind::CastPresence {
                     value: tested.clone(),
                     present: *operator == BinaryOperator::NotEqual,
@@ -473,14 +605,15 @@ impl<'a> Typer<'a> {
         // `atomic<S>`, or a `let` that holds one or a child.
         let input = self.held_input(local).unwrap_or(local);
         let declared = &self.flow.locals()[input].ty;
-        let endpoint = self.flow.holds_child(local)
+        let endpoint = self.flow.holds_child(local) && self.entry_pack(local).is_none()
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
-                && !matches!(declared.omission_removed(), Type::Atomic(_));
-        // EXPR-34.8: only the plain struct test composes a branch.
+                && !matches!(self.omission_removed(declared), Type::Atomic(_));
+        // EXPR-34.8: only the plain struct test composes a branch. A cast
+        // proved present is a plain struct too (EXPR-34.9).
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
-            && !plain_struct(&binding.ty);
+            && !plain_struct(&value.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
@@ -494,7 +627,10 @@ impl<'a> Typer<'a> {
             return matches!(expected, Type::Nullable(_));
         }
         self.holds_as_listed([expected, expected], |ty, _| {
-            matches!(ty.omission_removed(), Type::Nullable(_))
+            matches!(
+                super::held::omission_removed(self.env.program, ty),
+                Type::Nullable(_)
+            )
         })
     }
 
@@ -511,6 +647,12 @@ impl<'a> Typer<'a> {
         // read as every constant's is (`crate::constant::literal`).
         let read = match atom {
             Literal::Null => {
+                // TYPE-14: withhold the inferred place only at the
+                // literal, so its sibling arm keeps its own context.
+                let expected = match self.modes.inferred_list_hole(node.at()) {
+                    Some(unknown) => unknown.then_some(&Type::Unknown),
+                    None => expected,
+                };
                 return match expected {
                     // Keep the declared type so a sibling expression of
                     // type P still agrees with the literal (GEN-7d).
@@ -520,7 +662,7 @@ impl<'a> Typer<'a> {
                     // "It does not make null an admitted value of
                     // unqualified T." An `any` is one too: its box holds a
                     // value (TYPE-8). Only a type not known says nothing.
-                    Some(expected) if *expected != Type::Unknown => {
+                    Some(expected) if !expected.is_untold() => {
                         // TST-3: a trace has no written type to put a `?` on.
                         let message = if matches!(expected, Type::Trace { .. }) {
                             "`null` is no trace: one is written `[7, _, 9]`".to_string()
@@ -716,7 +858,7 @@ impl<'a> Typer<'a> {
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
-        } else if *ty == Type::Unknown {
+        } else if ty.is_untold() {
             // GEN-13b: one written without a type is of the type the
             // `requires` states. Where that is not one type, each
             // instance reads the body with the type its argument has.
@@ -854,25 +996,20 @@ impl<'a> Typer<'a> {
         unread
     }
 
+    /// EXPR-3: report a read on a path without an assignment.
+    pub(super) fn report_unassigned(&mut self, local: LocalId, at: Location) {
+        self.results
+            .diagnostics
+            .emit(unassigned(&self.flow.locals()[local], at));
+    }
+
     /// A read of the local `local`, written at `node`. EXPR-3: "every
     /// path reaching a read must assign it."
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
         if !self.modes.type_query() && !self.flow.assigned()[local] {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::BINDING_UNASSIGNED,
-                    at,
-                    format!(
-                        "`{}` is read before it is given a value",
-                        self.flow.locals()[local].name
-                    ),
-                    "EXPR-3",
-                )
-                .with_related(self.flow.locals()[local].at, "declared here"),
-            );
+            self.report_unassigned(local, at);
             // One report for one `var`.
             self.flow.assign(local);
         }
@@ -905,9 +1042,11 @@ impl<'a> Typer<'a> {
                 Type::Nullable(_) => self.proved_again(&value),
                 _ => None,
             };
-            if self.modes.naming() != Some(at)
+            // TIME-9, ERR-12. Naming q keeps its nullable endpoint. Naming
+            // q.bid still crosses the proved payload on the way to bid.
+            if let Some(ty) = proved
                 && self.modes.binding_child() != Some(at)
-                && let Some(ty) = proved
+                && (self.modes.naming() != Some(at) || self.continues_chain(node.view(), &value.ty))
             {
                 return Expr {
                     ty,
@@ -929,14 +1068,17 @@ impl<'a> Typer<'a> {
             let ty = &self.flow.locals()[local].ty;
             let child = self.reads_children()
                 && (self.continues_chain(node.view(), ty) || self.names_fields(node.view(), ty));
-            if !child && self.modes.naming() != Some(at) {
+            if !child
+                && self.modes.naming() != Some(at)
+                && !self.defers_entry_child(local, node.view())
+            {
                 // FN-16: "A `ref` parameter and its children ... are
                 // endpoints, not values". A child of one is reported where
                 // it is read (`child_read`).
                 if self.is_reference(local) && self.reads_children() {
                     self.ref_read(local, None, RefRead::Value, at);
                 } else {
-                    self.payload_read(local, at);
+                    self.payload_read(local, node.view());
                 }
             }
         }
@@ -1064,17 +1206,24 @@ impl<'a> Typer<'a> {
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out();
-        // FN-20: a node's condition reads an input as a lifted function's
-        // argument, its payload, as a hook does (FN-12, TYPE-11).
-        let payload = self.modes.hook().is_some() || self.node_condition();
-        let ty = if payload && endpoint {
+        let ty = if self.reads_payload(local) {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(super::held::omission_removed(self.env.program, &ty))
             } else {
-                held_type(self.env.program, self.omission_removed(&ty))
+                let payload = held_type(self.env.program, self.omission_removed(&ty));
+                // TYPE-18, GEN-7d: a single admitted type fixes the
+                // descriptor even before the hook is instantiated.
+                if self.modes.type_query()
+                    && let Type::Parameter { at, .. } = &payload
+                    && let Some([Argument::Type(only)]) =
+                        self.finite_domains().parameter_choices(*at)
+                {
+                    only.clone()
+                } else {
+                    payload
+                }
             }
         } else {
             ty
@@ -1107,6 +1256,10 @@ impl<'a> Typer<'a> {
     /// the literal, which is lifted (FN-6). Where one a program adds is
     /// (GEN-4a), it is that candidate's call. `reported` is the count of
     /// reports before `literal` was read.
+    ///
+    /// GEN-7: whether an entry is a connection can wait for the instance. The
+    /// call is then kept, and `lifting::written_out` puts the literal back
+    /// where none turns out to be one.
     #[inline(never)]
     pub(super) fn written_identity(
         &mut self,
@@ -1115,19 +1268,29 @@ impl<'a> Typer<'a> {
         literal: (ExprKind, Type),
         reported: usize,
     ) -> (ExprKind, Type) {
-        let name = match &literal {
-            (ExprKind::Sequence(entries), Type::Set(_))
-                if entries.iter().any(|entry| self.composes(entry)) =>
-            {
-                "make_set_"
+        if !self.in_composition() {
+            return literal;
+        }
+        let (name, category) = match &literal {
+            (ExprKind::Sequence(entries), Type::Set(_)) => {
+                let entries = entries.iter().map(|entry| self.category(entry));
+                (
+                    "make_set_",
+                    entries.fold(ValueCategory::Value, join_categories),
+                )
             }
-            (ExprKind::Pairs(entries), Type::Dict { .. })
-                if entries.iter().any(|(key, _)| self.composes(key)) =>
-            {
-                "make_dict_"
+            (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+                let keys = entries.iter().map(|(key, _)| self.category(key));
+                (
+                    "make_dict_",
+                    keys.fold(ValueCategory::Value, join_categories),
+                )
             }
             _ => return literal,
         };
+        if category == ValueCategory::Value {
+            return literal;
+        }
         let program = self.env.program;
         let Some(operator) = self.selection.identity(program, name) else {
             return literal;
@@ -1138,21 +1301,52 @@ impl<'a> Typer<'a> {
             .value_candidates(operator)
             .iter()
             .all(|&(module, ..)| module == operator.module);
-        if self.results.diagnostics.len() != reported || observed && !self.observes_every_call() {
+        let connected = category == ValueCategory::Connection;
+        if self.results.diagnostics.len() != reported
+            || observed && !(connected && self.observes_every_call())
+        {
             return literal;
         }
-        let values: Vec<Expr> = match &literal.0 {
-            ExprKind::Sequence(entries) => entries.clone(),
-            ExprKind::Pairs(entries) => entries
-                .iter()
-                .map(|(key, value)| Expr {
-                    kind: ExprKind::Tuple(vec![key.clone(), value.clone()]),
-                    ty: Type::Tuple(vec![key.ty.clone(), value.ty.clone()]),
-                    at: key.at,
-                    category: ValueCategory::Unsettled,
-                    widened: false,
-                })
-                .collect(),
+        // EXPR-9 has held each part to its column, whose type it is taken as:
+        // the `f64` of a `dict<str, f64?>` is an `f64?`. A connection that
+        // lifting reads keeps its own type (FN-12), an `atomic` of a child
+        // that of its parent (TYPE-3). At a `V?` its V is not the column's
+        // type, and a pair widens no position: the column is what is matched,
+        // and `lifting::restore_lifted_parts` gives the type back.
+        let part = |entry: &Expr, column: &Type| {
+            if !whole(column) {
+                return entry.ty.clone();
+            }
+            match &entry.ty {
+                _ if !self.lifted_entry(entry, column) => column.clone(),
+                Type::Atomic(payload) if self.widens(payload, column) => {
+                    Type::atomic(column.clone())
+                }
+                _ if self.passed_entry(entry) != *column => column.clone(),
+                ty => ty.clone(),
+            }
+        };
+        let values: Vec<Expr> = match &literal {
+            (ExprKind::Sequence(entries), _) => entries.clone(),
+            (
+                ExprKind::Pairs(entries),
+                Type::Dict {
+                    key: keys,
+                    value: held,
+                },
+            ) => {
+                let keys = keys.without_key_parts();
+                entries
+                    .iter()
+                    .map(|(key, value)| Expr {
+                        kind: ExprKind::Tuple(vec![key.clone(), value.clone()]),
+                        ty: Type::Tuple(vec![part(key, &keys), part(value, held)]),
+                        at: key.at,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    })
+                    .collect()
+            }
             _ => return literal,
         };
         let given = node
@@ -1193,6 +1387,21 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
+    /// Read a keyed literal as the struct that its context expects.
+    fn keyed_struct(
+        &mut self,
+        node: &SourceUse,
+        (module, declaration): (usize, usize),
+        given: (Vec<Argument>, Option<crate::types::StructWidths>),
+    ) -> (ExprKind, Type) {
+        let declared = &self.env.program.modules[module].declarations[declaration];
+        let owner = self.env.tree().owner(declared.typing_owner());
+        let Some(name) = &owner.declaration.name else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.construct(name, node, module, declaration, Some(given), true)
+    }
+
     pub(super) fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1213,32 +1422,19 @@ impl<'a> Typer<'a> {
         };
         self.results.record_capture_key(node.at(), schema.is_some());
         if let Some((module, declaration, (arguments, widths))) = schema {
-            let declared = &self.env.program.modules[*module].declarations[*declaration];
-            if let Some(name) = &self
-                .env
-                .tree()
-                .owner(declared.typing_owner())
-                .declaration
-                .name
-            {
-                return self.construct(
-                    name,
-                    node,
-                    *module,
-                    *declaration,
-                    Some((arguments.clone(), widths.clone())),
-                    true,
-                );
-            }
-            return (ExprKind::Unread, Type::Unknown);
+            let given = (arguments.clone(), widths.clone());
+            return self.keyed_struct(node, (*module, *declaration), given);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
-            return self.pairs(&items, expected, fit, false);
+            let read = self.pairs(&items, expected, fit, (false, None), [false; 2]);
+            self.keep_lifted_dictionary(node, &read.0, fit);
+            return read;
         }
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
         // commit the complete reads only once both types are available.
         let mut needs_context = [false; 2];
+        let mut tuple_source = [None; 2];
         let mut read = [Vec::new(), Vec::new()];
         let mut has_null = [false, false];
         let mark = self.mark();
@@ -1247,23 +1443,26 @@ impl<'a> Typer<'a> {
                 has_null[side] |= branch_is_null(&part);
                 if !branch_takes_its_type(&part) {
                     let entry = self.expression(&part, Some(&Type::Unknown));
-                    needs_context[side] = needs_context[side] || self.needs_sibling(&entry);
+                    if self.needs_sibling(&entry) {
+                        needs_context[side] = true;
+                    } else if matches!(entry.ty, Type::Tuple(_)) {
+                        // GEN-7a, EXPR-9: even a late tuple can supply
+                        // fixed positions to a sibling that needs them.
+                        tuple_source[side].get_or_insert(read[side].len());
+                    }
                     read[side].push(entry);
                 }
             }
         }
-        self.take_back(mark, false);
-        let known = [0, 1].map(|side| read[side].iter().map(|entry| &entry.ty).collect::<Vec<_>>());
-        // EXPR-9: a key or a value that is a connection of `signal` rejects
-        // where no other type is expected of it, as an entry of brackets does.
+        // EXPR-33, FN-12: with a key that is a connection, each part is
+        // given as the value that lifting passes.
+        let called = (read[0].iter().map(|key| self.entry_category(key)))
+            .fold(ValueCategory::Value, join_categories);
+        let known = [0, 1].map(|side| self.entry_types(&read[side], called));
         let misplaced = expected.is_some_and(|expected| !no_context(expected));
-        if !misplaced && known.iter().flatten().any(|ty| is_signal(ty)) {
-            let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
-            let parts: Vec<Expr> = parts
-                .iter()
-                .map(|part| self.expression(part, Some(&Type::Unknown)))
-                .collect();
-            self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
+        if !misplaced && known.iter().flatten().any(is_signal) {
+            self.take_back(mark, false);
+            self.signal_dictionary(&items);
             return (ExprKind::Unread, Type::Unknown);
         }
         let [keys, values] = [0, 1].map(|side: usize| read[side].iter().collect::<Vec<_>>());
@@ -1274,16 +1473,29 @@ impl<'a> Typer<'a> {
             // fitting later literals, e.g. [1] after a pending list<f64>.
             let entries = &known[side];
             let first = if needs_context[side] {
-                entries.iter().position(|ty| whole(ty)).unwrap_or(0)
+                // GEN-8, TYPE-14: when no entry is whole yet, a call
+                // waiting for its result cannot supply even the nullable
+                // wrapper. Keep the first independent input and real nulls.
+                entries
+                    .iter()
+                    .position(whole)
+                    .or(tuple_source[side])
+                    .or_else(|| {
+                        read[side]
+                            .iter()
+                            .position(|entry| !self.call_needs_result(entry))
+                    })
+                    .unwrap_or(0)
             } else {
                 0
             };
-            let of = sequence_element(&entries[first..], has_null[side]);
+            let of = sequence_element(&entries[first..].iter().collect::<Vec<_>>(), has_null[side]);
             let nested = matches!(
                 not_null(of.as_ref()),
                 Some(Type::Tuple(_) | Type::Dict { .. } | Type::List { .. } | Type::Set(_))
             );
-            if waits[side] && !(nested && of.as_ref().is_some_and(whole)) {
+            let tuple_context = needs_context[side] && tuple_source[side] == Some(first);
+            if waits[side] && !tuple_context && !(nested && of.as_ref().is_some_and(whole)) {
                 of.map(|ty| match ty {
                     Type::Nullable(_) => Type::Nullable(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -1292,6 +1504,18 @@ impl<'a> Typer<'a> {
                 of
             }
         });
+        // EXPR-5: reading them again doubles the work at each open level.
+        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
+        // So it does where a key is a connection (EXPR-33): an open column asks
+        // nothing of an entry that lifting passes either.
+        let kept = (!unexpected
+            && fit == ExpressionFit::Value
+            && self.results.diagnostics.len() == mark.results.diagnostics
+            && self.entries_stand(&items, &read, [key.as_ref(), value.as_ref()], waits))
+        .then_some(read);
+        if kept.is_none() {
+            self.take_back(mark, false);
+        }
         // ERR-9: an incompatible place reports the dictionary itself.
         // An empty dictionary still requires a dictionary context (EXPR-9).
         if (key.is_none() || value.is_none())
@@ -1318,8 +1542,108 @@ impl<'a> Typer<'a> {
         if check_key {
             self.check_inferred_key(&ty, node);
         }
-        let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
-        self.pairs(&items, Some(&ty), fit, unexpected)
+        let read = self.pairs(&items, Some(&ty), fit, (unexpected, kept), waits);
+        self.keep_lifted_dictionary(node, &read.0, fit);
+        read
+    }
+
+    /// EXPR-33, GEN-7: keeps whether the dictionary `node`, read as `read`, is
+    /// given to a lifted call, where its keys wait for the instance. With
+    /// ordinary keys its values are then wired as they are, and have to be
+    /// of one type ([`Typer::wired_element`]), which the instance judges. The
+    /// last reading says what its place is.
+    fn keep_lifted_dictionary(&mut self, node: &SourceUse, read: &ExprKind, fit: ExpressionFit) {
+        let ExprKind::Pairs(entries) = read else {
+            return;
+        };
+        let keys = entries.iter().map(|(key, _)| self.entry_category(key));
+        if keys.fold(ValueCategory::Value, join_categories) != ValueCategory::Unsettled {
+            return;
+        }
+        let key = (node.view().site().owner, node.at());
+        if fit.lifts() {
+            let kept = self.sources.lifted_dictionaries.get_or_insert_default();
+            std::sync::Arc::make_mut(kept).insert(key);
+        } else if let Some(kept) = &mut self.sources.lifted_dictionaries {
+            std::sync::Arc::make_mut(kept).remove(&key);
+        }
+    }
+
+    /// Whether the dictionary at `at` was kept as given to a lifted call
+    /// ([`Typer::keep_lifted_dictionary`]).
+    pub(super) fn kept_lifted_dictionary(&self, at: Location) -> bool {
+        let key = (self.env.read_root().owner, at);
+        (self.sources.lifted_dictionaries.as_ref()).is_some_and(|kept| kept.contains(&key))
+    }
+
+    /// EXPR-9: reports the connections of `signal` among the `items` of a
+    /// dictionary. A key or a value that is one rejects where no other type is
+    /// expected of it, as an entry of brackets does.
+    fn signal_dictionary(&mut self, items: &[SourceUse]) {
+        let parts: Vec<_> = items.iter().flat_map(|pair| pair.entries()).collect();
+        let parts: Vec<Expr> = parts
+            .iter()
+            .map(|part| self.expression(part, Some(&Type::Unknown)))
+            .collect();
+        self.signal_entries(&parts, "an entry of a dictionary", "EXPR-9");
+    }
+
+    /// EXPR-5, EXPR-9: whether `read`, the keys and the values of `items` as
+    /// they are read with no type known of their place, are what a reading in
+    /// their `columns` would give. A column that is still open says no more than
+    /// that place did, and one of an entry's own type changes nothing in an
+    /// entry whose parts do not turn on its place (GEN-2). A call left open for
+    /// the column's type is read there ([`Typer::read_waiting_result`]).
+    fn entries_stand(
+        &self,
+        items: &[SourceUse],
+        read: &[Vec<Expr>; 2],
+        columns: [Option<&Type>; 2],
+        waits: [bool; 2],
+    ) -> bool {
+        let generic = !self.env.signature.generics.is_empty();
+        [Operand::Key, Operand::Value]
+            .into_iter()
+            .enumerate()
+            .all(|(side, operand)| {
+                read[side].len() == items.len()
+                    && items.iter().zip(&read[side]).all(|(pair, entry)| {
+                        let part = (pair.direct() && pair.view().pair())
+                            .then(|| pair.operand(operand))
+                            .flatten();
+                        part.is_some_and(|part| match columns[side] {
+                            None | Some(Type::Unknown | Type::Hole) => {
+                                !(waits[side]
+                                    && generic
+                                    && super::inference::contextual_result(self.env.program, &part))
+                            }
+                            Some(ty) => {
+                                whole(ty)
+                                    && entry.ty == *ty
+                                    && !typed_by_place(&part)
+                                    && !super::inference::reads_by_place(self.env.program, &part)
+                            }
+                        })
+                    })
+            })
+    }
+
+    /// EXPR-9: the types that `column`, the keys or the values of a
+    /// dictionary, give it. `keys` is what its keys are together: one that is
+    /// a connection makes the dictionary a call (EXPR-33). Where that waits
+    /// for the instance, so does a type that turns on it (GEN-7).
+    fn entry_types<'e>(
+        &self,
+        column: impl IntoIterator<Item = &'e Expr>,
+        keys: ValueCategory,
+    ) -> Vec<Type> {
+        let of = |entry: &Expr| match keys {
+            ValueCategory::Value => entry.ty.clone(),
+            ValueCategory::Connection => self.passed_entry(entry),
+            ValueCategory::Unsettled if self.passed_entry(entry) == entry.ty => entry.ty.clone(),
+            ValueCategory::Unsettled => Type::Unknown,
+        };
+        column.into_iter().map(of).collect()
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
@@ -1337,14 +1661,7 @@ impl<'a> Typer<'a> {
         }
         let needs = |part: &Expr| self.needs_sibling(part);
         match &entry.kind {
-            // GEN-2b: an open result can take its type from the sibling
-            // when none of the call's inputs can still decide it.
-            ExprKind::Call { arguments, .. } => {
-                super::lifting::pending_function_inference(&entry.kind)
-                    && !arguments.iter().any(|argument| {
-                        super::shared_packs::waiting_for_input(self, &argument.value)
-                    })
-            }
+            ExprKind::Call { .. } => self.call_needs_result(entry),
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
             ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
             ExprKind::Construct { arguments, .. } => {
@@ -1383,7 +1700,9 @@ impl<'a> Typer<'a> {
         }
         columns.map(|column| {
             column.iter().any(|entry| {
-                !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+                !whole(&entry.ty)
+                    && !self.call_needs_result(entry)
+                    && super::shared_packs::waiting_for_input(self, entry)
             })
         })
     }
@@ -1417,7 +1736,15 @@ impl<'a> Typer<'a> {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
-        let pattern_type = fit.input_type(&value, expected);
+        // GEN-5c.6: keep the connection for the enclosing lifted call.
+        if fit.lifts() && self.lifted_entry(&value, expected) {
+            return value;
+        }
+        let pattern_type = if fit == ExpressionFit::LiftedParameter {
+            None
+        } else {
+            fit.input_type(&value, expected)
+        };
         self.with_input_fit_report(fit, |typer| {
             typer.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
         })
@@ -1432,7 +1759,7 @@ impl<'a> Typer<'a> {
     ) -> R {
         let from = self.results.diagnostics.len();
         let value = read(self);
-        if let ExpressionFit::OperatorInput(at) = fit
+        if let ExpressionFit::OperatorInput(at) | ExpressionFit::LiftedPattern(Some(at)) = fit
             && self.results.diagnostics.len() != from
         {
             let reports = self.results.diagnostics.as_slice()[from..].to_vec();
@@ -1472,14 +1799,55 @@ impl<'a> Typer<'a> {
         .then_some(items.len())
     }
 
-    /// Read and fit the two columns of a dictionary in written order.
+    /// EXPR-9, EXPR-17, GEN-5c.6: structural entries share one connection
+    /// type before lifting. Two different windows can hold the same list.
+    pub(super) fn wired_element<'e>(
+        &mut self,
+        entries: impl Iterator<Item = &'e Expr> + Clone,
+        expected: &Type,
+        fit: ExpressionFit,
+    ) -> Option<Type> {
+        if !fit.lifts() {
+            return None;
+        }
+        let first = entries
+            .clone()
+            .find(|entry| self.lifted_entry(entry, expected))?;
+        // TYPE-3, EXPR-9: the place supplies the abstract parent even
+        // when only descendants are written. Widen before forming the
+        // collection, since list<Child> does not widen to list<Base>.
+        let common = match &first.ty {
+            Type::Atomic(payload) if self.widens(payload, expected) => {
+                Type::atomic(expected.clone())
+            }
+            ty => ty.clone(),
+        };
+        for entry in entries {
+            if entry.ty != common && whole(&entry.ty) && !self.wires_constant(&common, entry) {
+                self.with_input_fit_report(fit, |typer| {
+                    typer.conforms(&entry.ty, &common, entry.at, "the collection's entry type");
+                });
+            }
+        }
+        Some(common)
+    }
+
+    /// Read and fit the two columns of a dictionary in written order. `kept` are
+    /// the keys and the values where they are read already.
     fn pairs(
         &mut self,
         items: &[SourceUse],
         expected: Option<&Type>,
         fit: ExpressionFit,
-        unplaced: bool,
+        (unplaced, kept): (bool, Option<[Vec<Expr>; 2]>),
+        waiting: [bool; 2],
     ) -> (ExprKind, Type) {
+        // EXPR-33: what the keys are together, where they are read already.
+        let known = kept.as_ref().map(|[keys, _]| {
+            (keys.iter().map(|key| self.entry_category(key)))
+                .fold(ValueCategory::Value, join_categories)
+        });
+        let mut kept = kept.map(|[keys, values]| keys.into_iter().zip(values));
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
             _ => None,
@@ -1493,24 +1861,88 @@ impl<'a> Typer<'a> {
         let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
+        // EXPR-33: a key that is a connection makes this a call that takes
+        // each value as lifting passes it. The keys after the first are asked
+        // before its value is read, as they decide that too. While one is
+        // unsettled (GEN-7) such a value is kept, and the instance, which
+        // knows the keys, fits it (`GraphDestinations`).
+        let key_fit = self.entry_fit(fit);
+        let mut called = known.unwrap_or(ValueCategory::Value);
+        let mut asked = key_fit == fit;
         let entries: Vec<(Expr, Expr)> = items
             .iter()
-            .filter(|item| item.direct() && item.view().pair())
-            .filter_map(|pair| {
+            .enumerate()
+            .filter(|(_, item)| item.direct() && item.view().pair())
+            .filter_map(|(position, pair)| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
+                if !whole(key_type) {
+                    self.retain_entry(&key);
+                }
                 if !whole(value_type) {
                     self.retain_entry(&value);
                 }
-                // EXPR-9, TYPE-14: an incomplete inferred column gives
-                // no context to a null nested inside an entry. A null
-                // entry itself can still take its type from a sibling.
-                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
-                    *has_null |= branch_is_null(part);
+                // EXPR-9, TYPE-14: a tuple supplies its known positions
+                // independently. A null entry can use the whole column.
+                let read = |typer: &mut Self,
+                            (part, fit): (&SourceUse, ExpressionFit),
+                            ty: &Type,
+                            waits: bool| {
+                    // GEN-8, EXPR-9: a pending column supplies an open
+                    // place to a call, just like a pending parameter.
+                    let waiting_result = waits
+                        && !whole(ty)
+                        && !typer.env.signature.generics.is_empty()
+                        && super::inference::contextual_result(typer.env.program, part);
+                    let read_placed = |typer: &mut Self| {
+                        if waiting_result {
+                            typer.read_waiting_result(part, |typer| {
+                                typer.read_source_with_fit(part, Some(ty), fit)
+                            })
+                        } else {
+                            typer.read_source_with_fit(part, Some(ty), fit)
+                        }
+                    };
                     let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
-                    self.read_source_with_fit(part, placed.then_some(ty), fit)
+                    if !placed && matches!(ty, Type::Tuple(_)) {
+                        // CTRL-10: only the result tails inherit this context.
+                        let mut tails = Vec::new();
+                        branch_has_tail(part, |tail| {
+                            tails.push(tail.at());
+                            false
+                        });
+                        return typer.with_position(
+                            Modes::INFERRED_TUPLE,
+                            Some(tails.into()),
+                            read_placed,
+                        );
+                    }
+                    if placed || waiting_result {
+                        read_placed(typer)
+                    } else {
+                        typer.read_source_with_fit(part, None, fit)
+                    }
                 };
-                let key = read(&key, key_type, &mut key_null);
-                let value = read(&value, value_type, &mut value_null);
+                key_null |= branch_is_null(&key);
+                value_null |= branch_is_null(&value);
+                let (key, value) = match kept.as_mut().and_then(Iterator::next) {
+                    Some(read) => read,
+                    None => {
+                        let key = read(self, (&key, key_fit), key_type, waiting[0]);
+                        called = join_categories(called, self.entry_category(&key));
+                        if called != ValueCategory::Connection && !asked {
+                            let later = self.later_keys(&items[position + 1..], key_type);
+                            called = join_categories(called, later);
+                        }
+                        asked = true;
+                        let value_fit = match called {
+                            ValueCategory::Value => fit,
+                            _ => key_fit,
+                        };
+                        let value = read(self, (&value, value_fit), value_type, waiting[1]);
+                        (key, value)
+                    }
+                };
+                let ordinary = called == ValueCategory::Value;
                 Some(if sides.is_some() {
                     // GEN-7s: a written key type does not make its entries
                     // an instance check when only the entry's type changes.
@@ -1525,10 +1957,13 @@ impl<'a> Typer<'a> {
                     }
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
-                    (
-                        self.fit_literal_part(key, key_type, key_place, fit),
-                        self.fit_literal_part(value, value_type, value_place, fit),
-                    )
+                    let key = self.fit_call_entry(key, key_type, key_place, fit);
+                    let value = if ordinary {
+                        self.fit_literal_part(value, value_type, value_place, fit)
+                    } else {
+                        self.fit_call_entry(value, value_type, value_place, fit)
+                    };
+                    (key, value)
                 } else {
                     (key, value)
                 })
@@ -1545,34 +1980,33 @@ impl<'a> Typer<'a> {
                     .into_iter(),
                 entries.iter().map(|(key, _)| key),
                 ty,
+                compare_constants,
             );
         }
         let ty = match (expected, &sides) {
-            // TST-5 and EXPR-9: a column the place leaves open takes its
-            // type from the entries, as one written with no place does
-            // (`keyed_literal`): an eval cell of a generic target's
-            // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
-                let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
-                    if whole(declared) {
-                        return declared.clone();
-                    }
-                    if waits {
-                        return awaited_element(declared, has_null);
-                    }
-                    let known: Vec<&Type> = column
-                        .iter()
-                        .map(|entry| &entry.ty)
-                        .filter(|ty| whole(ty))
-                        .collect();
-                    sequence_element(&known, has_null).unwrap_or_else(|| declared.clone())
-                };
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
                 let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
+                // EXPR-33: make_dict_ reads each connection separately.
+                // Its result holds ordinary values. Only a dictionary with
+                // ordinary keys wires the value connections as children.
+                // GEN-7: which of the two it is waits for the keys, and so
+                // does the check that the connections are of one type.
+                let called = (keys.iter().map(|key| self.entry_category(key)))
+                    .fold(ValueCategory::Value, join_categories);
+                let wired = if fit.lifts() && called == ValueCategory::Value {
+                    self.wired_element(values.iter().copied(), value, fit)
+                } else {
+                    None
+                };
+                let keys = self.entry_types(keys, called);
+                let values = self.entry_types(values, called);
                 Type::Dict {
-                    key: Box::new(side(key, &keys, key_null, waits[0])),
-                    value: Box::new(side(value, &values, value_null, waits[1])),
+                    key: Box::new(column_type(key, &keys, key_null, waits[0])),
+                    value: Box::new(
+                        wired.unwrap_or_else(|| column_type(value, &values, value_null, waits[1])),
+                    ),
                 }
             }
             (Some(expected), Some(_)) => expected.clone(),
@@ -1604,8 +2038,16 @@ impl<'a> Typer<'a> {
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
         let entries_untyped = not_null(expected).is_none_or(no_context);
+        // EXPR-5, EXPR-7: a restored splice is a sequence of places,
+        // even when the literal has just one entry for it.
+        let projected;
         let expected = match not_null(expected) {
-            Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
+            Some(Type::Tuple(types)) => {
+                projected = self.projected_places(types, items.len());
+                projected
+                    .as_ref()
+                    .or((types.len() == items.len()).then_some(types))
+            }
             _ => None,
         };
         let elements: Vec<Expr> = items
@@ -1614,6 +2056,16 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
+                    // EXPR-9: an inferred hole preserves the absence
+                    // of a place, including for a list at this position.
+                    if open(ty) && self.modes.inferred_list_hole(item.at()) == Some(false) {
+                        return self.expression(item, None);
+                    }
+                    // EXPR-9, TYPE-14: a hole in an inferred dictionary
+                    // column supplies no place for this tuple entry.
+                    if self.modes.inferred_tuple(node.at()) && !whole(ty) {
+                        return self.expression(item, None);
+                    }
                     let element = self.read_source_with_fit(item, Some(ty), fit);
                     self.fit_literal_part(element, ty, "this element of the tuple", fit)
                 }
@@ -1632,6 +2084,19 @@ impl<'a> Typer<'a> {
         // An element that does not fit has been reported: the tuple is
         // of the type expected, and is not reported again.
         let ty = match expected {
+            Some(expected) if fit.lifts() => Type::Tuple(
+                elements
+                    .iter()
+                    .zip(expected)
+                    .map(|(entry, ty)| {
+                        if self.lifted_entry(entry, ty) {
+                            entry.ty.clone()
+                        } else {
+                            ty.clone()
+                        }
+                    })
+                    .collect(),
+            ),
             Some(expected) => Type::Tuple(expected.clone()),
             None => Type::Tuple(elements.iter().map(|element| element.ty.clone()).collect()),
         };
@@ -1664,7 +2129,7 @@ impl<'a> Typer<'a> {
         // known, it may be a trace, and nothing is reported (ERR-9).
         let holes = node.view().sequence_holes();
         if !holes.is_empty() {
-            if !matches!(expected, Some(Type::Unknown)) {
+            if !matches!(expected, Some(Type::Unknown | Type::Hole)) {
                 for hole in holes {
                     self.placeholder(
                         &hole.retain(),
@@ -1673,7 +2138,10 @@ impl<'a> Typer<'a> {
                     );
                 }
             }
-            return (ExprKind::Unread, Type::Unknown);
+            // Nothing was reported at a hole, so it stays one.
+            let open = matches!(expected, Some(Type::Hole));
+            let ty = if open { Type::Hole } else { Type::Unknown };
+            return (ExprKind::Unread, ty);
         }
         // A sequence is no `null`: of a `set<i64>?` expected, the set.
         let place = not_null(expected);
@@ -1684,7 +2152,9 @@ impl<'a> Typer<'a> {
         if matches!(place, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(place, Some(Type::Set(_)))
         {
-            return self.pairs(&items, place, fit, false);
+            let read = self.pairs(&items, place, fit, (false, None), [false; 2]);
+            self.keep_lifted_dictionary(node, &read.0, fit);
+            return read;
         }
         let items: Vec<ListEntry> = (items.into_iter())
             .map(|item| ListEntry {
@@ -1726,6 +2196,8 @@ impl<'a> Typer<'a> {
             } else {
                 element
             };
+            let set = matches!(expected, Type::Set(_));
+            let entry_fit = if set { self.entry_fit(fit) } else { fit };
             let elements: Vec<Expr> = items
                 .iter()
                 .map(|item| {
@@ -1734,8 +2206,8 @@ impl<'a> Typer<'a> {
                             typer.list_entry(entry, Some(element), fit)
                         });
                     }
-                    let value = self.read_source_with_fit(&item.node, Some(element), fit);
-                    if matches!(expected, Type::Set(_)) && self.env.instance().is_empty() {
+                    let value = self.read_source_with_fit(&item.node, Some(element), entry_fit);
+                    if set && self.env.instance().is_empty() {
                         crate::key_types::check_key_value(
                             self.env.program,
                             declared,
@@ -1744,12 +2216,23 @@ impl<'a> Typer<'a> {
                             self.results.diagnostics,
                         );
                     }
-                    self.fit_literal_part(value, element, "an element", fit)
+                    // EXPR-33: an entry that is a connection makes the set
+                    // a call, which takes it as lifting passes it.
+                    if set {
+                        self.fit_call_entry(value, element, "an element", fit)
+                    } else {
+                        self.fit_literal_part(value, element, "an element", fit)
+                    }
                 })
                 .collect();
             if matches!(expected, Type::Set(_)) {
                 let entries: Vec<_> = items.iter().map(|item| item.node.view()).collect();
-                self.check_collection_constants(entries.into_iter(), elements.iter(), expected);
+                self.check_collection_constants(
+                    entries.into_iter(),
+                    elements.iter(),
+                    expected,
+                    compare_constants,
+                );
             }
             // TYPE-10: "Size participates in identity."
             if let Type::List {
@@ -1759,6 +2242,13 @@ impl<'a> Typer<'a> {
                 self.with_input_fit_report(fit, |typer| {
                     typer.check_count(node.at(), elements.len(), (size, expected));
                 });
+            }
+            // FN-12: keep the window or atomic type of the wired entries.
+            if let Type::List { size, .. } = expected
+                && let Some(wired) = self.wired_element(elements.iter(), element, fit)
+            {
+                let ty = Type::list(wired, size.clone());
+                return (ExprKind::Sequence(elements), ty);
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected
@@ -1813,25 +2303,49 @@ impl<'a> Typer<'a> {
         // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
         let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
-        let has_typed_sibling = items.iter().any(|item| !needs_context(item));
-        let mut read: Vec<Option<Expr>> = items
-            .iter()
-            .map(|item| {
-                if item.null
-                    || branch_takes_its_type(&item.tail)
-                    || has_typed_sibling && needs_context(item)
-                {
-                    return None;
+        // CTRL-10, TYPE-14: a conditional with an arm that is `null` or `.member`
+        // waits for the type of the others. Its other arm gives one all the same.
+        let waits = |item: &ListEntry| item.null || branch_takes_its_type(&item.tail);
+        let typed = items.iter().filter(|item| !needs_context(item)).count();
+        let has_typed_sibling = typed > 0;
+        // GEN-2, GEN-8, EXPR-9: so for a call that leaves its result open. It
+        // supplies no type, and takes that of the entries that have one.
+        let may_defer = if typed > 1 && !misplaced {
+            self.hold_generic_calls(node, items.iter().map(|item| &item.node))
+        } else {
+            vec![false; items.len()]
+        };
+        let mut deferred = vec![false; items.len()];
+        let mut read: Vec<Option<Expr>> = Vec::with_capacity(items.len());
+        for (position, item) in items.iter().enumerate() {
+            if waits(item) || has_typed_sibling && needs_context(item) {
+                read.push(None);
+                continue;
+            }
+            let entry = self.first_reading(item, of_entry, (may_defer[position], ordered));
+            deferred[position] = entry.is_none();
+            read.push(entry);
+        }
+        if read.iter().all(Option::is_none) {
+            // No other entry gives a type, so the arms of such a conditional do.
+            // An `any` is no place for their `null` (TYPE-8).
+            let place = of_entry.filter(|ty| ty.is_untold());
+            for (position, item) in items.iter().enumerate() {
+                if waits(item) && !needs_context(item) {
+                    let entry = self.first_reading(item, place, (may_defer[position], ordered));
+                    deferred[position] = entry.is_none();
+                    read[position] = entry;
                 }
-                if !ordered {
-                    return Some(self.read_entry(item, of_entry));
+            }
+        }
+        if read.iter().all(Option::is_none) {
+            // No entry has a type to give: each such call reports its own.
+            for (position, item) in items.iter().enumerate() {
+                if std::mem::take(&mut deferred[position]) {
+                    read[position] = self.first_reading(item, of_entry, (false, ordered));
                 }
-                let mark = self.mark();
-                let entry = self.read_entry(item, of_entry);
-                self.take_back(mark, false);
-                Some(entry)
-            })
-            .collect();
+            }
+        }
         // EXPR-9: an entry that is a connection of `signal` rejects as a
         // tuple's does (EXPR-8). The sequence then has no type, and its
         // entries are not judged against one another (ERR-9).
@@ -1930,13 +2444,44 @@ impl<'a> Typer<'a> {
                 .collect();
             return (ExprKind::Sequence(elements), unjudged);
         }
+        let mut missing_null_place = false;
         let elements: Vec<Expr> = items
             .iter()
             .enumerate()
             .map(|(position, item)| {
                 let entry = match read[position].take() {
                     Some(entry) if !ordered => entry,
-                    _ => self.read_entry(item, Some(&of)),
+                    _ if deferred[position] && (pending || !whole(&of)) => {
+                        self.read_deferred(item, (&of, pending, has_null), of_entry)
+                    }
+                    // EXPR-9: an unknown inferred element adds no
+                    // context to the original place during replay.
+                    // GEN-7, TYPE-7: one that waits for the instance can
+                    // still give `.sell` its enum there.
+                    _ if open(&of) && !pending => self.read_entry(item, of_entry),
+                    _ => {
+                        let mut holes = Vec::new();
+                        let missing_null =
+                            self.inferred_tuple_holes(&item.tail, (&of, pending), &mut holes);
+                        if holes.is_empty() {
+                            self.read_entry(item, Some(&of))
+                        } else {
+                            // GEN-7a: no instance can place a null marked in a
+                            // pending list, and its call counts on the sibling
+                            // for the type. So it is reported here, also where
+                            // what the place expects is not known.
+                            let probing =
+                                !pending && matches!(of_entry, Some(Type::Unknown | Type::Hole));
+                            let entry = self.with_position(
+                                Modes::INFERRED_LIST_HOLES,
+                                Some((holes.into(), probing)),
+                                |typer| typer.read_entry(item, Some(&of)),
+                            );
+                            // CTRL-5: a returning entry supplies no null value.
+                            missing_null_place |= missing_null && !self.flow.returned();
+                            entry
+                        }
+                    }
                 };
                 if pending {
                     entry
@@ -1945,6 +2490,12 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
+        // GEN-2b: a list with an untyped null supplies no element type
+        // to inference. A later argument can still give it a place.
+        // GEN-7: one that waits stays open for the instance to read again.
+        if missing_null_place && (!pending || rejected) {
+            return (ExprKind::Sequence(elements), unjudged);
+        }
         let element = match (pending && !rejected, has_null) {
             (false, _) => of,
             (true, false) => Type::Unknown,
@@ -1963,6 +2514,125 @@ impl<'a> Typer<'a> {
         };
         let ty = Type::list(element, size);
         (ExprKind::Sequence(elements), ty)
+    }
+
+    /// EXPR-9, TYPE-14: marks tuple positions with an unknown type and
+    /// the written null leaves that need a nullable type. Returns whether
+    /// any null lacks a place. Blocks and arms pass context to their tails.
+    /// GEN-7: while the list is `pending`, the instance can still settle an
+    /// unknown position. Only a null is marked then, and only where its
+    /// position can no longer be nullable.
+    fn inferred_tuple_holes(
+        &self,
+        node: &SourceUse,
+        (ty, pending): (&Type, bool),
+        holes: &mut Vec<Location>,
+    ) -> bool {
+        let Some(Type::Tuple(types)) = not_null(Some(ty)) else {
+            return false;
+        };
+        let mut missing_null = false;
+        branch_has_tail(node, |tail| {
+            if tail.view().aggregate() != Some(Aggregate::Product) {
+                return false;
+            }
+            let parts = tail.entries();
+            if parts.len() == types.len() {
+                for (part, ty) in parts.iter().zip(types) {
+                    if open(ty) && !pending {
+                        holes.push(part.at());
+                    }
+                    let placed = if pending {
+                        open(ty) || self.admits_null_literal(ty)
+                    } else {
+                        whole(ty) && self.admits_null_literal(ty)
+                    };
+                    if !placed && branch_needs_context(part) {
+                        branch_has_tail(part, |leaf| {
+                            if written_null(leaf) {
+                                holes.push(leaf.at());
+                                missing_null = true;
+                            }
+                            false
+                        });
+                    }
+                    missing_null |= self.inferred_tuple_holes(part, (ty, pending), holes);
+                }
+            }
+            false
+        });
+        missing_null
+    }
+
+    /// GEN-2, GEN-8, EXPR-9: the first reading of `item`, which says what type
+    /// it has with no sibling. `None`, with the reading taken back, for one
+    /// that holds a call whose result only its place can decide. `may_defer`
+    /// says that it holds a generic call, and that another entry may give that
+    /// place. An `ordered` sequence reads every entry again where it is written.
+    fn first_reading(
+        &mut self,
+        item: &ListEntry,
+        place: Option<&Type>,
+        (may_defer, ordered): (bool, bool),
+    ) -> Option<Expr> {
+        // The entries of a loop form are read in their passes, and not deferred.
+        let may_defer = may_defer && item.pass.is_none();
+        if !may_defer && !ordered {
+            return Some(self.read_entry(item, place));
+        }
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        let entry = self.read_entry(item, place);
+        let reported = self.results.diagnostics.len() != before;
+        if !may_defer || !reported && !self.needs_sibling(&entry) || !self.may_reread() {
+            if ordered {
+                self.take_back(mark, false);
+            }
+            return Some(entry);
+        }
+        self.take_back(mark, false);
+        if !reported {
+            return None;
+        }
+        // What was reported may be the open result alone, or a fault of the
+        // entry's own, which no sibling repairs.
+        let mark = self.mark();
+        let open = self.read_entry(item, Some(&Type::Unknown));
+        let waits = self.needs_sibling(&open);
+        self.take_back(mark, false);
+        if waits {
+            return None;
+        }
+        self.first_reading(item, place, (false, ordered))
+    }
+
+    /// GEN-8, EXPR-9: reads `item`, which is or holds a call that takes its
+    /// result from the other entries, where those do not say a whole type now.
+    /// While the sequence is `pending` the entry is kept whole for the type that
+    /// the instance settles. An aggregate with a block that declares or assigns
+    /// is read here instead (CTRL-10).
+    fn read_deferred(
+        &mut self,
+        item: &ListEntry,
+        (of, pending, has_null): (&Type, bool, bool),
+        place: Option<&Type>,
+    ) -> Expr {
+        if pending
+            && !self.env.signature.generics.is_empty()
+            && (super::inference::contextual_result(self.env.program, &item.node)
+                || !item.node.stateful_block())
+            && self.retain_entry(&item.node)
+        {
+            let open = if has_null {
+                Type::Nullable(Box::new(Type::Unknown))
+            } else {
+                Type::Unknown
+            };
+            return self.read_waiting(&item.node, Self::needs_sibling, |typer| {
+                typer.read_entry(item, Some(&open))
+            });
+        }
+        self.read_entry(item, if whole(of) { Some(of) } else { place })
     }
 
     /// Reads one entry with `expected` of it, in its own pass where it has one.
@@ -2001,6 +2671,19 @@ impl<'a> Typer<'a> {
         let Some(element) = element else {
             return value;
         };
+        self.fit_list_entry(value, element, fit)
+    }
+
+    /// EXPR-17, FN-12: a pass can give the connection that the list wires.
+    pub(super) fn fit_list_entry(
+        &mut self,
+        value: Expr,
+        element: &Type,
+        fit: ExpressionFit,
+    ) -> Expr {
+        if fit.lifts() {
+            return self.fit_literal_part(value, element, "this list entry", fit);
+        }
         let pattern_type = fit.input_type(&value, element);
         let place = pattern_type.as_ref().unwrap_or(element);
         self.with_input_fit_report(fit, |typer| {
@@ -2062,6 +2745,20 @@ impl<'a> Typer<'a> {
             self.signal_position(entry.at, what, rule);
         }
     }
+}
+
+/// TST-5, EXPR-9. Infer an open dictionary column from its entries.
+/// For example, the values in an eval cell can determine `V` in
+/// a generic target's `dict<str, V>` (#838).
+fn column_type(declared: &Type, column: &[Type], has_null: bool, waits: bool) -> Type {
+    if whole(declared) {
+        return declared.clone();
+    }
+    if waits {
+        return awaited_element(declared, has_null);
+    }
+    let known: Vec<&Type> = column.iter().filter(|ty| whole(ty)).collect();
+    sequence_element(&known, has_null).unwrap_or_else(|| declared.clone())
 }
 
 /// TYPE-14, EXPR-9: the type of a collection's entries, `declared` as far as
@@ -2210,7 +2907,16 @@ impl<'a> Typer<'a> {
                             format!("`{ty}` has no property `{}`", name.text.as_ref()),
                             "TYPE-16",
                         )
-                        .with_note(format!("it has {}", listed(&properties))),
+                        .with_note(format!("it has {}", listed(&properties)))
+                        .seeking(
+                            &name.text,
+                            among_unwritten(
+                                format!("`{ty}`"),
+                                "a property",
+                                properties.iter().map(|(property, _)| property),
+                                (node.owner, node.used),
+                            ),
+                        ),
                     );
                 }
                 arguments.push(hir::Argument {
@@ -2248,10 +2954,10 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(node, &ty, &written, &arguments);
-        self.delta_lost_fields(node, &ty, &written, &arguments);
-        self.delta_lost_positions(node, &ty, &written, &arguments);
-        self.delta_bounds(node, &ty, &written);
+        self.delta_overlap(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_fields(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_positions(node, &ty, &written, &arguments, compare_constants);
+        self.delta_bounds(node, &ty, &written, compare_constants);
         Some((ExprKind::Delta { arguments }, ty))
     }
 }

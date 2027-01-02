@@ -111,20 +111,13 @@ impl Emitter<'_> {
         } else {
             self.dispatch_holds(bodies)
         };
-        let window_result = round && matches!(dispatch.result, Some(Type::RollingWindow { .. }));
-        if round
-            && !window_result
-            && let Some(window) = dispatch
+        // TYPE-11: a copy of what changes loses what a window already holds, so
+        // a result with a window at any depth forwards to its endpoints.
+        let window_result = round
+            && dispatch
                 .result
                 .as_ref()
-                .filter(|ty| holds_window(self.program, ty))
-        {
-            // TYPE-11: a composite terminal still copies changes and loses the
-            // history of a window inside it (#4586).
-            return Some(
-                self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[window])),
-            );
-        }
+                .is_some_and(|ty| holds_window(self.program, ty));
         let selector = dispatch.selector;
         let Inputs {
             mut parameters,
@@ -143,15 +136,20 @@ impl Emitter<'_> {
             .first()
             .map(|read| &read.ty)
             .or(dispatch.result.as_ref());
-        // TIME-9a.1: an erased switch boundary cannot carry GivenSource.
-        if !plain
-            && (result.is_some_and(|ty| self.keeps_given(ty))
+        // TIME-9a.1: a child keeps the struct given for an input beside the
+        // selector. The call itself has the one that the dispatch declares.
+        let declares = result.is_some_and(|ty| self.keeps_given(ty));
+        // GEN-39a.4: whichever candidate runs, and also where none can.
+        let declared = |port: String| format!("::hglrt::declared_result(wiring_, {port})");
+        let keeps = !plain
+            && (declares
                 || call.inputs.iter().enumerate().any(|(i, input)| {
                     i != selector
                         && input.constant.is_none()
                         && self.keeps_given(&dispatch.inputs[i])
-                }))
-        {
+                }));
+        // GEN-39g.6: calls of a round that give other structs share a layout.
+        if keeps && round {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
         // SVC-13: a child that holds a client is named by its result, so one
@@ -181,13 +179,14 @@ impl Emitter<'_> {
                 }
             }
             definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
+            let parent = self.written_type(&dispatch.given, at)?;
             body = format!(
-                "        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
+                "        using storage_ = ::hgraph::value_schema_descriptor<{parent}>::silent_storage;\n        static_cast<void>(::hgraph::value_schema_descriptor<storage_>::value_meta());\n        ::hglrt::keep(wiring_, ::hgraph::wire<choice_>(wiring_, {what}));\n"
             );
             if result.is_some() {
-                body.push_str(&format!(
-                    "        return ::hglrt::never<{schema}>(wiring_);\n"
-                ));
+                let never = format!("::hglrt::never<{schema}>(wiring_)");
+                let never = if declares { declared(never) } else { never };
+                body.push_str(&format!("        return {never};\n"));
             }
         } else if !plain {
             let count = sources.len();
@@ -200,22 +199,37 @@ impl Emitter<'_> {
                 definitions = self.dispatch_key(call, dispatch, plan, &selector_schema)?;
                 format!("::hgraph::wire<choice_>(wiring_, {what})")
             };
-            let children = match form_of {
-                Form::Round { enters: true } => {
-                    format!("const auto round_ = ::hglrt::Round::into({LAYOUTS});")
-                }
-                Form::Round { enters: false } => {
-                    "const auto round_ = ::hglrt::Round::on();".to_string()
-                }
-                _ => "const auto shaped_ = ::hglrt::branch_inputs(inputs_);".to_string(),
-            };
-            body = format!(
-                "        const auto key_ = {key};
+            if keeps {
+                let ports: String = call
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, input)| input.constant.is_none())
+                    .map(|(index, _)| format!(", {}", names::temporary("input", index)))
+                    .collect();
+                body = format!(
+                    "        const auto key_ = {key};\n        ::hglrt::GivenBranches<{schema}> branches_{{wiring_{ports}}};\n"
+                );
+                // SVC-13: name the switch itself before its result is sampled.
+                body.push_str(&holds.on_selection(silent, &schema, "        "));
+            } else {
+                let children = match form_of {
+                    Form::Round { enters: true } => {
+                        format!("const auto round_ = ::hglrt::Round::into({LAYOUTS});")
+                    }
+                    Form::Round { enters: false } => {
+                        "const auto round_ = ::hglrt::Round::on();".to_string()
+                    }
+                    _ => "const auto shaped_ = ::hglrt::branch_inputs(inputs_);".to_string(),
+                };
+                body = format!(
+                    "        const auto key_ = {key};
         const ::std::array<::hgraph::WiringPortRef, {count}> inputs_{{{inputs}}};
         {children}
         ::std::vector<::hgraph::SwitchBranchGraph> branches_;
 "
-            );
+                );
+            }
         }
         if holds.any() {
             body.push_str(&format!(
@@ -254,9 +268,6 @@ impl Emitter<'_> {
             {
                 match ty {
                     Type::Nullable(inner) => {
-                        if self.struct_widening(inner, ty, at) {
-                            return None;
-                        }
                         // GEN-6: T -> result<T, error>? needs a success
                         // before TYPE-14 can widen the resulting port.
                         let payload = if let Type::Result { .. } = inner.as_ref()
@@ -267,13 +278,14 @@ impl Emitter<'_> {
                         } else {
                             invoke
                         };
-                        format!("({payload}).as<{schema}>()")
+                        self.widened_port(ty, &payload, &schema, at)
                     }
                     _ => format!("::hglrt::dispatch_result<{schema}>(wiring_, {invoke})"),
                 }
             } else {
                 invoke
             };
+            let invoke = if declares { declared(invoke) } else { invoke };
             if plain {
                 // GEN-39e.5: compose immediately, even without a first value.
                 body = format!("        return {invoke};\n");
@@ -285,7 +297,7 @@ impl Emitter<'_> {
                 self.program.modules[self.module].path, name
             ));
             let output = if window_result {
-                // TYPE-11, CTRL-13: keep the window's endpoint and sample times.
+                // TYPE-11, CTRL-13: keep each window's endpoint and sample times.
                 format!("::hglrt::round_window(wiring_, {invoke})")
             } else if round && result.is_some() {
                 // GEN-39g.6: a layout is chosen where it was not wired, so its
@@ -320,11 +332,23 @@ impl Emitter<'_> {
                 body.push_str(&format!("        branches_.push_back(round_.branch<{branch}>({number}, {arm}, {place}{configs}));\n"));
                 continue;
             }
+            if keeps {
+                // TIME-9a.1: composed with the connections given, not with their
+                // declared boundaries alone.
+                body.push_str(&format!("        branches_.add<{branch}>(::hgraph::Value{{::hgraph::Int{{{number}}}}}{configs});\n"));
+                continue;
+            }
             // GEN-39e.7, FN-3: compose each reachable child once during wiring.
             let compiled = format!("::hglrt::compile_branch<{branch}>(wiring_, shaped_{configs})");
             body.push_str(&format!("        branches_.push_back(::hgraph::SwitchBranchGraph{{::hgraph::Value{{::hgraph::Int{{{number}}}}}, {compiled}}});\n"));
         }
-        if !plain && !plan.arms.is_empty() {
+        if keeps && !plan.arms.is_empty() {
+            // FN-3: a result that nothing reads does not drop a child's sink.
+            let returns = if result.is_some() { "return " } else { "" };
+            body.push_str(&format!(
+                "        {returns}branches_.switch_(key_, {sink});\n"
+            ));
+        } else if !plain && !plan.arms.is_empty() {
             let sources = if round {
                 // ERR-8, SVC-4: a layout is wired apart from the call on the round
                 // that chooses it, so that call says which feeds its parts read.

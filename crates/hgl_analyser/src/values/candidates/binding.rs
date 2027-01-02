@@ -3,6 +3,18 @@
 use super::*;
 use crate::values::call_terms::{CallbackOption, CallbackOptionSource};
 
+/// FN-15, GEN-6c.5: whether a candidate takes a `var` `endpoint<T>`, the
+/// output itself. An argument that is a value, a place of one among them,
+/// is none, whatever its type is. A call of an operator reads each of its
+/// arguments as a value until a place in `out` is given as its endpoint
+/// (EXPR-18, #1051), so no such candidate takes one.
+pub(in crate::values) fn takes_output(signature: &Signature) -> bool {
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)))
+}
+
 impl<'a> Typer<'a> {
     /// GEN-5b.1: a value candidate with any var parameter cannot lift.
     pub(super) fn cannot_lift(&self, &(module, declaration, signature): &Candidate<'a>) -> bool {
@@ -42,15 +54,19 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        let eligible: Vec<_>;
-        let candidates = if !options.requirement_probe
+        // A requirement and a callback give no connection (GEN-16b.3, FN-17).
+        let lifting = !options.requirement_probe
             && options.template_role.is_none()
-            && self.excludes_changing(candidates, given).is_some()
-        {
+            && self.excludes_changing(candidates, given).is_some();
+        let excluded = |candidate: &Candidate<'a>| {
+            takes_output(candidate.2) || lifting && self.cannot_lift(candidate)
+        };
+        let eligible: Vec<_>;
+        let candidates = if candidates.iter().any(excluded) {
             eligible = candidates
                 .iter()
                 .copied()
-                .filter(|candidate| !self.cannot_lift(candidate))
+                .filter(|candidate| !excluded(candidate))
                 .collect();
             eligible.as_slice()
         } else {
@@ -105,7 +121,7 @@ impl<'a> Typer<'a> {
             }
             let expected = &signature.parameters[index].ty;
             if argument.reads_child()
-                && matches!(expected, Type::Result { error, .. } if **error == Type::Error)
+                && matches!(not_null(Some(expected)), Some(Type::Result { error, .. }) if **error == Type::Error)
                 && let Some(result) = checked_child_result(&argument.value)
                 && (names_parameter(expected) || self.admits(expected, &result.ty))
             {
@@ -145,10 +161,11 @@ impl<'a> Typer<'a> {
 /// the callback it stands for fixes, before the place or an argument says more.
 pub(super) fn written_values(
     typer: &Typer<'_>,
-    generics: &[GenericParameter],
+    signature: &Signature,
     (given, bound): (&[Given], &[Place]),
     wanted: &Wanted,
 ) -> Vec<Option<Argument>> {
+    let generics = &signature.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     if let Some(callback) = &wanted.callback {
         for (index, generic) in generics.iter().enumerate() {
@@ -171,11 +188,10 @@ pub(super) fn written_values(
         if let Place::Generic(index) = *place {
             let given = &given[position];
             // EXPR-5: a value of the option's type, as this candidate
-            // declares it: `scale: 1` is the `f64` one.
-            let expected = match &generics[index].kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
-                _ => None,
-            };
+            // declares it: `scale: 1` is the `f64` one. GEN-13a: a plain
+            // one has the type of its place in the candidate's signature.
+            let declared = callable_value_pattern(typer.env.program, signature, index);
+            let expected = declared.as_ref().filter(|ty| !names_parameter(ty));
             // GEN-6h: synthetic calls have the option's value but no source node.
             let text = match &given.node {
                 Some(node) => constant_text(node),
@@ -185,6 +201,13 @@ pub(super) fn written_values(
             let value = typer
                 .option_constant(given, expected)
                 .and_then(Result::ok)
+                .or_else(|| {
+                    // GEN-16h: a requirement's option of a plain parameter is
+                    // read in its own type alone.
+                    let plain = generics[index].kind == GenericKind::Value(Type::Unknown);
+                    let own = plain.then_some(&Type::Unknown)?;
+                    typer.option_constant(given, Some(own))?.ok()
+                })
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant { text, value }));
         }
@@ -207,8 +230,12 @@ impl CallbackOption<'_> {
                 generics,
                 arguments,
             } = &self.source
-                && let Ok(value) =
-                    typer.instance_default_value(node.view(), expected, (generics, arguments))
+                && let Ok(value) = typer.instance_default_value(
+                    crate::values::part_equalities::compare_constants,
+                    node.view(),
+                    expected,
+                    (generics, arguments),
+                )
                 && literals::widens_default_literals(&self.value.value, &value)
             {
                 Ok(value)

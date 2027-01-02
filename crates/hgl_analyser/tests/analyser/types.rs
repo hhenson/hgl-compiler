@@ -612,6 +612,47 @@ fn forwarded_packs_too_long_to_sum_are_still_counted() {
     );
 }
 
+/// GEN-2a, GEN-10c.4, GEN-10d: only a struct whose only parameter is a pack
+/// that admits none may be named bare; a flat written application checks every
+/// pack against the `StructType::taken` split (first pack absorbs remainder,
+/// each later pack takes 1), including ranged pack forwarding at declaration.
+#[test]
+fn a_struct_with_several_packs_is_counted_across_all_of_them() {
+    let checked = module(concat!(
+        "struct Columns<...As, ...Bs> { entry: i64 }\n",
+        "struct RequiredFirst<...As{1}, ...Bs{0:1}> { entry: i64 }\n",
+        "struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }\n",
+        "struct NeedsTwo<...As, ...Bs{2}> { entry: i64 }\n",
+        "const fn bare(x: Columns) -> i64 => x.entry\n",
+        "const fn columns_one(x: Columns<i64>) -> i64 => x.entry\n",
+        "const fn bare_required(x: RequiredFirst) -> i64 => x.entry\n",
+        "const fn req_one(x: RequiredFirst<i64>) -> i64 => x.entry\n",
+        "const fn req_two(x: RequiredFirst<i64, str>) -> i64 => x.entry\n",
+        "const fn req_three(x: RequiredFirst<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn capped_one(x: Capped<i64>) -> i64 => x.entry\n",
+        "const fn capped_two(x: Capped<i64, str>) -> i64 => x.entry\n",
+        "const fn capped_three(x: Capped<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn ranged_over<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry\n",
+        "const fn flat_excluded(x: NeedsTwo<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn spread_excluded<...Us{2:3}>(x: NeedsTwo<...Us>) -> i64 => x.entry\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:18 type/generic.argument_count GEN-2",
+            "m.hgl:8:27 type/generic.argument_count GEN-2",
+            "m.hgl:9:21 type/generic.argument_count GEN-2",
+            "m.hgl:11:23 type/generic.argument_count GEN-2",
+            "m.hgl:14:26 type/generic.argument_count GEN-2",
+            "m.hgl:15:37 type/generic.argument_count GEN-2",
+            "m.hgl:16:27 type/generic.argument_count GEN-2",
+            "m.hgl:17:41 type/generic.argument_count GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-3: "Generic applications are invariant by origin and complete
 /// canonical arguments, a value argument by its value (UNIT-13)." Two
 /// applications are one type when their arguments are the same: a
@@ -2632,14 +2673,15 @@ fn key_parts_wait_for_a_pack_yet_to_be_expanded() {
         "const fn third(x: Third<i64, i64>) -> Pick<2, i64, i64, Bond with key {.id}> => x.inner\n",
         "const fn first(x: First<i64, i64>) -> Pick<0, i64, i64, Bond> => x.inner\n",
         "const fn end(x: End<i64>) -> Last<i64, Bond with key {.id}> => x.inner\n",
-        "const fn start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
+        // LEX-9: start is reserved for the hook.
+        "const fn from_start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, ty) in [
         ("third", "Pick<2, i64, i64, Bond with key {.id}>"),
         ("first", "Pick<0, i64, i64, Bond>"),
         ("end", "Last<i64, Bond with key {.id}>"),
-        ("start", "Last<Bond, i64>"),
+        ("from_start", "Last<Bond, i64>"),
     ] {
         let mut fields = Vec::new();
         hgl_analyser::hir::walk_statements(&common::body(&checked, name).statements, &mut |expr| {
@@ -2697,10 +2739,10 @@ fn an_ever_longer_pack_with_key_parts_is_reported() {
 fn reflected_temporal_arguments_use_value_text() {
     let checked = module(concat!(
         "struct Day<const D: date> { value: i64 }\n",
-        "struct Clock<const T: time> { value: i64 }\n",
+        "struct TimeOfDay<const T: time> { value: i64 }\n",
         "struct Stamp<const D: datetime> { value: i64 }\n",
         "struct Term<const T: tenor> { value: i64 }\n",
-        "fn held(a: Day<@2026-01-02>, b: Clock<@09:30>, c: Clock<@09:30:00.25>,\n",
+        "fn held(a: Day<@2026-01-02>, b: TimeOfDay<@09:30>, c: TimeOfDay<@09:30:00.25>,\n",
         "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -2713,8 +2755,8 @@ fn reflected_temporal_arguments_use_value_text() {
         text,
         [
             "Day<2026-01-02>",
-            "Clock<09:30:00>",
-            "Clock<09:30:00.250000>",
+            "TimeOfDay<09:30:00>",
+            "TimeOfDay<09:30:00.250000>",
             "Stamp<2026-01-01T23:30:00Z>",
             "Term<1Y>",
             "Term<1Y>",
@@ -2729,7 +2771,7 @@ fn reflected_temporal_arguments_use_value_text() {
             .to_string()
     };
     assert_eq!(source(0), "m::Day<@2026-01-02>");
-    assert_eq!(source(2), "m::Clock<@09:30:00.25>");
+    assert_eq!(source(2), "m::TimeOfDay<@09:30:00.25>");
     assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
 }
 
@@ -3068,10 +3110,11 @@ fn a_list_of_keys_gives_a_helper_the_key_of_the_instance() {
         "impl const fn kept<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
         "    let direct = empty_like(none_like<T>())\n",
         "    let spread = spread_like(none_like<T>(), ...args)\n",
+        "    let ordinary = spread_count(empty_like(none_like<T>()), ...args)\n",
         "    let nested = spread_count(spread_like(none_like<T>(), ...args), ...args)\n",
         "    let inside = spread_inside(none_like<T>(), ...args)\n",
         "    let packed = spread_all(spread_inside(none_like<T>(), ...args), ...args)\n",
-        "    return len(direct) + len(spread) + nested + inside + packed\n",
+        "    return len(direct) + len(spread) + ordinary + nested + inside + packed\n",
         "}\n",
         "const fn uses(a: set<Bond with key {.id}>) -> i64 => kept(a, 1, \"x\")\n",
     ));
@@ -3326,4 +3369,62 @@ fn a_large_open_key_is_reported_in_either_order() {
             checked.summary()
         );
     }
+}
+
+/// GEN-7s.2, GEN-7p. The call makes the bad instance, and the related
+/// label identifies the unstable selector written in its body.
+#[test]
+fn a_generic_local_key_reports_the_unstable_selector() {
+    let text = r#"module m
+struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id, .rate}> = {x,}
+    return len(held)
+}
+const fn bad(x: Bond) -> i64 => count(x)
+"#;
+    let mut sources = hgl_source::SourceMap::new();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let files = common::files_with_core(&mut sources, &[("m.hgl", text)], &mut diagnostics);
+    hgl_analyser::analyse(&files, &mut diagnostics);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(error.code.as_str(), "key.unstable");
+    assert_eq!(
+        error.primary.span.start as usize,
+        text.rfind("count(x)").unwrap()
+    );
+    assert!(
+        error
+            .related
+            .iter()
+            .any(|label| &text[label.location.span.range()] == ".rate"),
+        "{error:?}"
+    );
+}
+
+/// GEN-7s.1, TYPE-25.3,10. A generic local keeps its selected key
+/// when T becomes a struct with an unstable field outside the key.
+#[test]
+fn a_generic_local_key_can_select_only_the_stable_field() {
+    let checked = module(
+        r#"struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id}> = {x,}
+    return len(held)
+}
+test stable_part {
+    assert count(Bond(id: "a", rate: 1.5)) == 1
+}
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

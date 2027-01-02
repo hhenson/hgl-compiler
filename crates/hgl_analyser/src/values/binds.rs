@@ -4,9 +4,10 @@
 //! stands is the declaration walk's (`declare`), and what two of them
 //! serve is admission's (hgl-compiler#1997).
 
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Location, Section};
 
 use super::Typer;
 use super::operands::SourceUse;
@@ -35,19 +36,17 @@ impl Typer<'_> {
     /// before the run's graph is built, and read as a constant's is"
     /// (SVC-11 item 4). `None` where no adaptor is named, which is
     /// reported.
-    pub(super) fn bind_statement(self) -> Option<Body> {
-        self.bind_statement_for(None)
-    }
-
-    /// [`Typer::bind_statement`], with `applied` in place of the generic
-    /// arguments the `bind` leaves out: "each use instantiates it for its
-    /// generic arguments" (SVC-3b item 5). They are held to all that
-    /// written ones are.
+    /// SVC-3b item 5: `applied` supplies the generic arguments an open
+    /// binding leaves out. They meet the same checks as written ones.
     pub(super) fn bind_statement_for(
         mut self,
         applied: Option<&[GenericArgument]>,
+        store: Option<&Body>,
     ) -> Option<Body> {
         self.modes.enter_value_code();
+        if self.env.declaration.test_owner.is_none() {
+            self.inherit_configuration(store);
+        }
         let node = self
             .env
             .declaration
@@ -197,7 +196,16 @@ impl Typer<'_> {
                         format!("`bind` has no option `{word}`"),
                         "SVC-20",
                     )
-                    .with_note("an adaptor's own options follow its name"),
+                    .with_note("an adaptor's own options follow its name")
+                    .seeking(
+                        word,
+                        among_unwritten(
+                            "`bind`",
+                            "an option",
+                            BOUNDS.iter().map(|(name, _)| *name),
+                            (node.owner, node.used),
+                        ),
+                    ),
                 );
             }
             let first = place.and_then(|place| read[place].as_ref().map(|(_, first)| *first));
@@ -312,13 +320,17 @@ impl Typer<'_> {
                     .map(|(_, first)| *first)
             });
             if place.is_none() {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{word}`", name.text),
-                    "SVC-11",
-                ));
+                let call = (target.owner, target.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{word}`", name.text),
+                        "SVC-11",
+                    )
+                    .seeking(word, among_call(&name.text, None, call, Section::Options)),
+                );
             }
             if let Some(first) = first {
                 self.given_twice(word, at, first);

@@ -15,18 +15,20 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{TestCandidateScope, Type};
+use hgl_analyser::{Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Compare, Make, Member, Step, Value, ValueKind};
+use hgl_lower::code::{Call, Compare, Instance, Make, Member, Step, Value, ValueKind};
 use hgl_lower::equality::{self, Declared, Equality};
 use hgl_lower::nodes::Role;
 use hgl_lower::types::unwidened;
 
 use super::Writer;
 use super::repr::Repr;
+use super::values::Uncalled;
 use crate::collections::PATH as COLLECTIONS;
-use crate::composites::{member, together};
+use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
+use crate::natives;
 
 impl Writer<'_> {
     /// EXPR-8, EXPR-9. A struct, a tuple or a list put together as an ordinary value.
@@ -54,6 +56,7 @@ impl Writer<'_> {
                 let assemble = |parts: Vec<String>| together(parts.into_iter());
                 self.assembled(make, &forms, assemble, depth)
             }
+            Some(Repr::Moved(shape)) => self.make_change(make, &shape, depth),
             _ => {
                 let what = format!("a value of the type `{}` outside a result", value.ty);
                 self.missing(value.at, what)
@@ -63,6 +66,9 @@ impl Writer<'_> {
 
     /// EXPR-7. A field, a position or the value of a key, as a value of its own.
     pub(super) fn member(&mut self, of: &Member, value: &Value, depth: usize) -> String {
+        if let Step::Property(property) = of.step {
+            return self.property(&of.of, property, value.at, depth);
+        }
         let (key, held) = match (&of.step, self.repr(&of.of.ty)) {
             (Step::Member(place), Some(Repr::Parts(parts))) if *place < parts.len() => {
                 return format!(
@@ -70,6 +76,22 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Scalar(_)))
+                if let Some(read) = natives::property(&of.of.ty, *place, "temp3") =>
+            {
+                // IDX-8, TYPE-24. `is_contiguous` needs no look at the octets, but what gives
+                // them is evaluated.
+                let held = self.held_value(&of.of, depth);
+                let name = if of.of.ty == Type::Scalar(Scalar::Bytes) {
+                    "_"
+                } else {
+                    "temp3"
+                };
+                return format!("{{ let {name} = &{held}; {read} }}");
+            }
+            (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
+                return self.moved_field(&of.of, *place, depth);
             }
             (Step::Key(key), Some(Repr::Entries(held, _))) => (key, held),
             _ => {
@@ -79,21 +101,10 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        // EXPR-9. Index immutable parameters on demand. The entries stay in
-        // iteration order, and collecting positions retains the last value.
-        let lookup = if let ValueKind::Read(local) = of.of.kind
-            && self.dictionaries.contains(&local)
-            && !key.changes
-            && !matches!(*held, Repr::Scalar("f64"))
-        {
-            self.indexed.insert(local);
-            format!(
-                "positions_{local}.get_or_init(|| temp3.iter().enumerate()\
-                 .map(|(i, entry)| (&entry.0, i)).collect::<::std::collections::HashMap<_, _>>())\
-                 .get(&temp4).map(|&i| temp3[i].1.clone())"
-            )
+        let lookup = if self.property_place(&of.of).is_some() && !key.changes {
+            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
         } else {
-            "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned()
+            format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
         };
         let key = self.fitted(key, Some(&*held), depth);
         let found = self.take(lookup, "value.missing_key", value.at);
@@ -105,8 +116,8 @@ impl Writer<'_> {
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
-    fn held_value(&mut self, value: &Value, depth: usize) -> String {
-        if let Some(of) = &value.member
+    pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
+        if let Some(of) = value.member()
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())
         {
@@ -130,12 +141,56 @@ impl Writer<'_> {
     pub(super) fn entries_of_local(&self, value: &Value) -> bool {
         let endpoint = value
             .local()
-            .is_some_and(|local| !matches!(self.bindings[local].role, Role::Plain | Role::Setting));
+            .is_some_and(|local| !self.plain(local) && self.bindings[local].role != Role::Setting);
         !endpoint && matches!(self.repr(&value.ty), Some(Repr::Elements(_)))
     }
 
     /// OPS-2. A call of core's structural `==` for two values of `ty`.
     pub(super) fn structural(&mut self, call: &Call, ty: &Type, depth: usize) -> String {
+        self.compared(call, ty, None, depth)
+    }
+
+    /// OPS-12, OPS-14, COLL-11. The plan of a call of core's default `==` for two
+    /// collections `ty`: what it reads of their `<=>` is found without that, whose body
+    /// looks keys up as results. `None` for any other call, and where a `compare_` of the
+    /// program's decides.
+    pub(super) fn collection_plan(&self, call: &Call, ty: &Type) -> Option<Equality> {
+        if !matches!(
+            ty,
+            Type::List { .. } | Type::Tuple(_) | Type::Set(_) | Type::Dict { .. }
+        ) {
+            return None;
+        }
+        let Instance::Made(position) = call.instance else {
+            return None;
+        };
+        let lowered = self.lowered;
+        let instance = lowered.instances.at(position)?;
+        let [order] = instance.key().answers.as_slice() else {
+            return None;
+        };
+        let scope = (call.tests, call.site);
+        let plan = equality::ordered(lowered.program, &lowered.instances, (ty, order), scope)?;
+        // The call of `<=>` is declined where it stands.
+        (!self.unhashed(ty, &plan)).then_some(plan)
+    }
+
+    /// COLL-11. Whether `plan` finds a member or a key that is an `f64`, also in a field
+    /// of a struct. The engine finds them by their hash, and an `f64` has none.
+    fn unhashed(&self, ty: &Type, plan: &Equality) -> bool {
+        let float = |ty: &Type| *ty == Type::Scalar(Scalar::F64);
+        equality::finds_by(self.lowered.program, ty, plan, &float)
+    }
+
+    /// A call of an `==` of core's for two values of `ty`, by `plan` or else by what the
+    /// parts of the type select.
+    pub(super) fn compared(
+        &mut self,
+        call: &Call,
+        ty: &Type,
+        plan: Option<&Equality>,
+        depth: usize,
+    ) -> String {
         let at = call.site;
         let [first, second] = call.arguments.as_slice() else {
             return self.missing(at, "this call of `eq_`");
@@ -154,23 +209,32 @@ impl Writer<'_> {
                 repr.text()
             );
         }
-        let equal = self.equal_values(ty, (call.tests, at));
+        let equal = match plan {
+            Some(plan) => self.equal(plan, ("temp3", "temp4"), at),
+            None => self.equal_values(ty, (call.tests, at)),
+        };
         format!("{text}{equal} }}")
     }
 
     /// TYPE-14, OPS-2. `==` or `!=` where one operand is a `T?` and the other a `T` or a
-    /// `T?`.
+    /// `T?`. Beside a `delta<T?>?` each of these is taken as one: a null is no change, and
+    /// not the change that publishes a null (TYPE-16g).
     pub(super) fn compare(&mut self, of: &Compare, value: &Value, depth: usize) -> String {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
-        let ty = if nullable(&of.left.ty) {
-            &of.left.ty
+        let change = |ty: &Type| matches!(ty, Type::Nullable(of) if matches!(**of, Type::Delta(_)));
+        let (left, right) = (&of.left.ty, &of.right.ty);
+        let ty = if change(left) || (nullable(left) && !change(right)) {
+            left
         } else {
-            &of.right.ty
+            right
         };
         let payload = self.repr(unwidened(ty));
-        let alike = [&of.left, &of.right]
-            .iter()
-            .all(|side| side.null_only || self.repr(unwidened(&side.ty)) == payload);
+        let alike = [&of.left, &of.right].iter().all(|side| {
+            let held = self.repr(unwidened(&side.ty));
+            side.null_only
+                || held == payload
+                || matches!((&payload, &held), (Some(Repr::Published(of)), Some(held)) if **of == *held)
+        });
         let repr = self.repr(ty).filter(|_| nullable(ty) && alike);
         let Some(repr) = repr else {
             let what = format!(
@@ -195,6 +259,9 @@ impl Writer<'_> {
     ) -> String {
         let lowered = self.lowered;
         match equality::structural(lowered.program, &lowered.instances, ty, (tests, at)) {
+            Ok(plan) if self.unhashed(ty, &plan) => {
+                self.missing(at, format!("the `==` of an `f64` key or member in `{ty}`"))
+            }
             Ok(plan) => self.equal(&plan, ("temp3", "temp4"), at),
             Err(part) => self.missing(at, format!("the `==` of a part of the type `{part}`")),
         }
@@ -241,13 +308,14 @@ impl Writer<'_> {
             }
             Equality::Dict(value) => {
                 let equal = self.equal(value, ("(*temp5)", "(*temp6)"), at);
-                each_pair(
-                    &format!(
-                        "let Some(temp5) = {COLLECTIONS}::by_key(&{left}, &{right}) \
-                         else {{ return Ok(false); }};"
-                    ),
-                    "temp5",
-                    &equal,
+                // OPS-14. A key is looked up after the values of the key before it are
+                // compared, as in core: a failure of theirs is not passed over.
+                format!(
+                    "(|| -> ::std::result::Result<bool, ::hgl_engine::Fault> {{ \
+                     if {left}.len() != {right}.len() {{ return Ok(false); }} \
+                     for pair in {COLLECTIONS}::by_key(&{left}, &{right}) {{ \
+                     let Some((temp5, temp6)) = pair else {{ return Ok(false); }}; \
+                     if !{equal} {{ return Ok(false); }} }} Ok(true) }})()?"
                 )
             }
             Equality::Declared(declared) => self.declared(declared, (left, right), at),
@@ -257,33 +325,28 @@ impl Writer<'_> {
     /// OPS-2, OPS-12. A call of the function that the program declares for the type of a
     /// part.
     fn declared(&mut self, of: &Declared, (left, right): (&str, &str), at: Location) -> String {
-        let id = of.declaration;
-        let lowered = self.lowered;
-        let instance = of.instance.and_then(|made| lowered.instances.at(made));
-        let suffix = instance.map(|made| made.suffix.as_str());
-        let name = &lowered.program.modules[id.0].declarations[id.1].name;
-        let Some(function) = lowered.functions.get(id, suffix) else {
-            return self.missing(at, format!("the `{name}` of a part"));
-        };
-        if !self.may_call(id.0, at) {
-            return String::new();
-        }
+        let (module, declaration) = of.declaration;
+        let name = &self.lowered.program.modules[module].declarations[declaration].name;
         // It takes the two parts as they are, and no option (OPS-2).
-        let part = self.repr(&of.ty);
-        let mut parameters = function.locals.iter().take(function.parameters);
-        if function.parameters != 2 || parameters.any(|given| self.repr(&given.ty) != part) {
-            return self.missing(
-                at,
-                format!("the `{name}` of a part of the type `{}`", of.ty),
-            );
-        }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
-        let path = self.names.path(self.module, id, instance);
-        let called = format!("{path}({left}.clone(), {right}.clone())?");
+        let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
+            let part = writer.repr(&of.ty);
+            let mut parameters = function.locals.iter().take(function.parameters);
+            function.parameters == 2 && parameters.all(|given| writer.repr(&given.ty) == part)
+        });
+        let (path, function) = match selected {
+            Ok(selected) => selected,
+            Err(Uncalled::Unlowered) => {
+                return self.missing(at, format!("the `{name}` of a part"));
+            }
+            Err(Uncalled::Unfit) => {
+                return self.missing(
+                    at,
+                    format!("the `{name}` of a part of the type `{}`", of.ty),
+                );
+            }
+        };
+        let placed = self.placed_call(function, at);
+        let called = format!("{path}({left}.clone(), {right}.clone()){placed}?");
         if of.outcome {
             format!("({called} == {CMP}::Equivalent)")
         } else {

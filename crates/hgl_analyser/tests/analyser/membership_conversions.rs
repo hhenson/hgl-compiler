@@ -24,6 +24,22 @@ fn cases(text: &str) {
     marked(&[("m.hgl", &format!("{SHARED}{text}"))]);
 }
 
+/// GEN-7d, TYPE-16 (#4823): deciding P alone does not exclude null.
+/// A struct containing T is itself non-null in every instance.
+#[test]
+fn an_atomic_delta_needs_a_non_null_payload() {
+    cases(
+        "const fn bad_delta<P, T>(x: T) -> P requires P == delta<atomic<T?>> => x #! type/type.mismatch EXPR-5
+const fn witness<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64? => x #! type/type.mismatch EXPR-5
+const fn number<P, T>(x: T) -> P requires P == delta<atomic<T?>> && T == i64 => x
+const fn stamped<P, T>(x: Stamp<T>) -> P requires P == delta<atomic<Stamp<T>?>> => x
+const fn tag<T>(x: T) -> delta<atomic<T?>> requires T in enum => x
+const fn bounded<T>(x: T) -> delta<atomic<T?>> requires T in struct => x
+const fn wrap<T>(x: delta<T>) -> delta<atomic<delta<T>?>> requires T in struct => x
+",
+    );
+}
+
 /// GEN-7d, conditions 1 and 2, TYPE-3: an application of T is given where a
 /// parent is expected as each listed type that is left admits.
 #[test]
@@ -418,6 +434,61 @@ fn a_type_too_large_to_make_denies_nothing() {
     let places = vec!["i64"; 5999].join(", ");
     cases(&format!(
         "const fn a<P, T, U, V, R>(x: V, u: U) -> R requires T == tuple<U, {places}> && P == list<T> && P != str && R == V? => x
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d, GEN-10: repeated names of a long constant share
+/// storage and still connect both parameters for denial (#4989).
+#[test]
+fn repeated_long_values_still_rule_out_a_conversion() {
+    let text = "x".repeat(700_000);
+    let terms = vec!["S == big && big == T"; 24].join(" && ");
+    cases(&format!(
+        "const big: str = \"{text}\"
+const fn accept<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} => x
+const fn deny<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} && S != T => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d: Tag holds S once. Projecting that one copy fits,
+/// and the denied equality leaves no conversion evidence (#4989).
+#[test]
+fn a_single_long_argument_still_denies_a_conversion() {
+    let text = "x".repeat(400_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, const S: str>(x: V) -> R requires S == big && P == Tag<S> && P != Tag<big> && R == V? => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d: a repeated long argument must not hide the last
+/// admissible type or an empty domain in a connected group (#4989).
+#[test]
+fn a_shared_long_argument_preserves_trial_exclusions() {
+    let text = "x".repeat(350_000);
+    let linked = "P == Tag<big> && T in {i64, str} && P != T";
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, T>(x: V) -> R requires R == V? && {linked} && T != i64 && T != str => x #! type/type.mismatch EXPR-5
+const fn accept<P, T>(x: i64) -> T requires {linked} && T != str => x
+"
+    ));
+}
+
+/// GEN-3e, GEN-7d: independent finite choices leave the same struct
+/// and field available when its arguments name a long text (#4989).
+#[test]
+fn a_struct_with_repeated_text_keeps_its_field_across_trials() {
+    let text = "x".repeat(40_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Quad<const A: str, const B: str, const C: str, const D: str> {{ value: i64 }}
+const fn read_value<P, T, U>(x: P) -> i64 requires P == Quad<big, big, big, big> && T in {{i64, str}} && U in {{i64, str}} => x.value
 "
     ));
 }

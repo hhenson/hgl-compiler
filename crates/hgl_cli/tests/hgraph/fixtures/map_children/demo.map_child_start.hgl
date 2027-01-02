@@ -198,7 +198,8 @@ fn at_start(key: i64, x: i64) -> i64 {
 }
 fn second(d: dict<i64, i64>) -> i64 => map(at_start, map(row, d)[1])[1]
 fn row_valid(xs: list<i64>, pulse: i64) -> bool {
-    when modified(pulse) { return valid(xs) }
+    # TIME-3, TIME-4, TIME-9: observe the row even while no child is valid.
+    when modified(pulse) && valid(pulse) { return valid(xs) }
 }
 fn holds_row(d: dict<i64, i64>) -> bool => row_valid(map(row, d)[1], d[1])
 

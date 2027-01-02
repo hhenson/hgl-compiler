@@ -13,7 +13,8 @@ use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
     hir::{
-        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, Local, LocalId, PackKey, Stmt, ValueCategory,
+        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, HeldEntry, Local, LocalId, PackKey, Stmt,
+        ValueCategory,
     },
     program::LocalKind,
     substitution::EqualConstants,
@@ -147,11 +148,36 @@ pub(super) struct Flow {
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
+    /// The one side of an `||` of the `requires` that a use is judged by
+    /// (GEN-7b, GEN-7c). A reading kept under another is none of this one.
+    side: Option<SourceUse>,
+    /// What is assumed of an entry of a type pack in that trial (GEN-10h).
+    entry_sides: Vec<EntrySide>,
+}
+
+/// GEN-7b, condition 2: one side of an `||` within an `each`, assumed of one
+/// entry of the pack and of no other.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct EntrySide {
+    /// The entry, as a use names its type.
+    pub(super) entry: Type,
+    /// The name that the `each` binds, and where.
+    pub(super) name: String,
+    pub(super) bound: Location,
+    /// Whether the name is a type, and not a key.
+    pub(super) of_types: bool,
+    /// The body of the `each` with that side alone.
+    pub(super) body: SourceUse,
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
-/// each where it is declared.
-pub(super) type Trial = Vec<(Location, Argument)>;
+/// each where it is declared. Rc shares choices within a group (GEN-7d, GEN-10).
+pub(super) type Trial = Vec<(Location, Rc<Argument>)>;
+
+/// A conversion map borrows each argument from its group so independent
+/// choices can reuse even a large constant across the product (GEN-7d).
+type BorrowedTrial<'a> = Vec<(Location, &'a Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -392,30 +418,45 @@ impl Flow {
     /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
     /// parameters `named`, with those related to them. `None` where it bounds
     /// none of them, or where there are more than can be tried.
-    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<BorrowedTrial<'_>>> {
         // Every trial of a group gives the same parameters.
         let groups = self
             .stated_trials
             .iter()
             .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
-        let mut all: Option<Vec<Trial>> = None;
+        let mut all: Option<Vec<BorrowedTrial<'_>>> = None;
         for group in groups {
             let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
-            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+            let count = so_far.len().saturating_mul(group.len());
+            if count > crate::INSTANCES {
                 return None;
             }
-            all = Some(
-                (so_far.iter())
-                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
-                    .collect(),
-            );
+            let mut combined = Vec::with_capacity(count);
+            for trial in &so_far {
+                for more in group {
+                    let mut map = Vec::with_capacity(trial.len() + more.len());
+                    map.extend_from_slice(trial);
+                    map.extend(more.iter().map(|(at, given)| (*at, given.as_ref())));
+                    combined.push(map);
+                }
+            }
+            all = Some(combined);
         }
         all
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn equal_types(&self) -> Option<&EqualTypes> {
-        (!self.nothing_left).then_some(&self.equal_types)
+    pub(super) fn equal_types(&self) -> Option<Rc<EqualTypes>> {
+        (!self.nothing_left).then(|| Rc::clone(&self.equal_types))
+    }
+
+    /// GEN-7d: only parameters with finite choices need a trial.
+    pub(super) fn trial_parameters(&self) -> impl Iterator<Item = Location> + '_ {
+        self.stated_trials
+            .iter()
+            .filter_map(|group| group.first())
+            .flatten()
+            .map(|(at, _)| *at)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -428,7 +469,7 @@ impl Flow {
     pub(super) fn types_left(&self, at: Location) -> Vec<Type> {
         let mut types: Vec<Type> = Vec::new();
         for (of, given) in self.stated_trials.iter().flatten().flatten() {
-            if let Argument::Type(ty) = given
+            if let Argument::Type(ty) = given.as_ref()
                 && *of == at
                 && !types.contains(ty)
             {
@@ -446,7 +487,7 @@ impl Flow {
             .iter()
             .flatten()
             .flatten()
-            .filter_map(|(of, given)| match given {
+            .filter_map(|(of, given)| match given.as_ref() {
                 Argument::Type(ty) if *of == at => Some(ty),
                 _ => None,
             });
@@ -600,12 +641,23 @@ impl Flow {
         self.aliases.insert(local, capability);
     }
 
-    /// The local holds the child endpoint `origin` (ERR-14). A second name of
-    /// a whole input that is recorded here has that input's own type.
+    /// The local holds the child endpoint `origin` (ERR-14).
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
         if matches!(self.locals[local].ty, Type::Endpoint(_)) {
             Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Child);
         }
+        self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds `entry`, a whole entry of a pack of temporal inputs,
+    /// whose identity is `origin` (ERR-14, FN-19).
+    pub(super) fn record_held_entry(
+        &mut self,
+        local: LocalId,
+        entry: HeldEntry,
+        origin: ChildOrigin,
+    ) {
+        Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Entry(entry));
         self.bound_children.insert(local, origin);
     }
 
@@ -851,6 +903,23 @@ impl Flow {
     pub(super) fn state_trials(&mut self, stated: Option<Vec<Vec<Trial>>>) {
         self.nothing_left = stated.is_none();
         self.stated_trials = stated.unwrap_or_default().into();
+    }
+
+    /// Judges by one side of the `requires`, and by what it says of an entry
+    /// (GEN-7b, GEN-7c), until the reading is taken back.
+    pub(super) fn assume_side(&mut self, side: Option<SourceUse>, entries: Vec<EntrySide>) {
+        self.side = side;
+        self.entry_sides = entries;
+    }
+
+    /// The side of the `requires` that is being tried.
+    pub(super) fn side(&self) -> Option<&SourceUse> {
+        self.side.as_ref()
+    }
+
+    /// What is assumed of an entry of a type pack.
+    pub(super) fn entry_sides(&self) -> &[EntrySide] {
+        &self.entry_sides
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).
@@ -1154,6 +1223,31 @@ mod tests {
     use crate::program::LocalKind;
     use crate::types::Scalar;
     use hgl_source::{SourceMap, Span};
+
+    /// GEN-7d, GEN-10: combining independent trials shares the singleton
+    /// argument across every selection of the other group (#5007).
+    #[test]
+    fn independent_trials_share_the_same_argument() {
+        let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+        let p = Location::new(file, Span::new(0, 1));
+        let t = Location::new(file, Span::new(1, 2));
+        let tag = Rc::new(Argument::Type(crate::values::equal_types::text_tag(
+            350_000,
+        )));
+        let mut flow = Flow::default();
+        let choices = [Scalar::I64, Scalar::Str]
+            .into_iter()
+            .map(|kind| vec![(t, Rc::new(Argument::Type(Type::Scalar(kind))))])
+            .collect();
+        flow.state_trials(Some(vec![vec![vec![(p, Rc::clone(&tag))]], choices]));
+        let trials = flow.stated_trials(&[p, t]).unwrap();
+        assert_eq!(trials.len(), 2);
+        for (trial, choice) in trials.iter().zip(&flow.stated_trials[1]) {
+            assert_eq!(trial.len(), 2);
+            assert!(std::ptr::eq(trial[0].1, tag.as_ref()));
+            assert!(std::ptr::eq(trial[1].1, choice[0].1.as_ref()));
+        }
+    }
 
     // CTRL-5, CTRL-11, EXPR-5 and TIME-8: a reread can keep effects on
     // existing locals while discarding new declarations and their facts.

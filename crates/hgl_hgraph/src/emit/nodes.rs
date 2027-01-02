@@ -26,19 +26,23 @@
 //! `out`.
 
 use hgl_analyser::hir::{
-    Argument, Body, Callee, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node,
-    Stmt, walk_statement_nodes,
+    Body, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node, Stmt,
+    walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::follow::Designation;
+use hgl_hgraph_plan::writes::lent_outputs;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{fixed_list_size, read_whole_all_valid, read_with_children};
+use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
+use super::passed::Passed;
+use super::reasons;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -67,6 +71,18 @@ pub(super) const RESULT_OUT: &str = "result_out_";
 pub(super) const RESULT_FORM: &str = "result_form_";
 /// A scalar label that a source parameter name cannot match.
 const RESULT_FORM_LABEL: &str = "hgl.result.form";
+
+/// What a node's wiring function gives the node a second time, after its
+/// parameters. Nothing for a graph and a source.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Again<'a> {
+    /// FN-16: what its `ref` result can designate.
+    pub(super) designates: &'a [Designation],
+    /// The inputs whose failures it watches (ERR-12).
+    pub(super) watched: &'a [usize],
+    /// The fixed lists whose designations it observes (TIME-10).
+    pub(super) observed: &'a [usize],
+}
 
 /// The name of the view of a node's state.
 pub(super) const STATE: &str = "state_";
@@ -111,9 +127,7 @@ pub(super) struct Context {
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
     /// True where an instance of core's `replay` is written: it yields
-    /// the cells a test gives, each of which `nullables` writes whole or
-    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
-    /// TST-5, `nullables::refuses_tuple_delta`).
+    /// the cells a test gives, and no arrival of a window (`windows`).
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
@@ -159,7 +173,8 @@ pub(super) struct Context {
     /// True where the node's handlers can both invalidate `out` and write it:
     /// each write then goes through the evaluation's mark (TIME-7, END-4).
     marks_invalidation: bool,
-    /// TIME-7: a path through the selected handlers can write twice.
+    /// TIME-7: an evaluation holds the writes, as a path through the selected
+    /// handlers can write twice or one asks for the time of a part (TIME-9).
     multiple_writes: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
@@ -200,24 +215,26 @@ impl Context {
     fn prepare_output(
         &mut self,
         program: &hgl_analyser::Program,
-        reference: bool,
         running: &[When<'_>],
         written: &mut String,
     ) {
         let indent = INDENT.repeat(2);
-        self.multiple_writes = !reference
-            && self
-                .roles
-                .iter()
-                .position(|role| *role == Role::Out)
-                .is_some_and(|out| {
-                    hgl_lower::writes::stages_writes(
-                        running
-                            .iter()
-                            .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                        out,
-                    )
-                });
+        let writes_twice = self
+            .roles
+            .iter()
+            .position(|role| *role == Role::Out)
+            .is_some_and(|out| {
+                hgl_hgraph_plan::writes::stages_writes(
+                    program,
+                    running
+                        .iter()
+                        .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                    out,
+                )
+            });
+        // TIME-9: a write published where it is made would move the time of a
+        // part, so a node that asks for one holds even a single write.
+        self.multiple_writes = writes_twice || asks(running, &|value| self.own_part_time(value));
         self.marks_invalidation = marks_invalidation(program, &self.roles, running);
         if self.marks_invalidation {
             written.push_str(&format!(
@@ -226,13 +243,39 @@ impl Context {
                 runtime::NAMESPACE
             ));
         }
-        if reads_last_modified(&self.roles, running) {
+        if asks(running, &|value| self.own_time(value)) {
             written.push_str(&format!(
                 "{indent}// TIME-9: the node's own writes do not move it.\n\
                  {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
                 runtime::NAMESPACE
             ));
         }
+    }
+
+    /// True where `value` is `last_modified(out)` (TIME-9).
+    fn own_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } if inputs.iter().any(|&local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// True where `value` is `last_modified` of a part of `out`,
+    /// `last_modified(out[key])` (TIME-9).
+    fn own_part_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::LastModified,
+                child,
+            } if child
+                .place_root()
+                .local_read()
+                .is_some_and(|local| self.roles.get(local) == Some(&Role::Out))
+        )
     }
 
     /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
@@ -547,13 +590,13 @@ impl Emitter<'_> {
         let declared = &program.modules[self.module];
         let at = declared.declarations[index].at;
         let Some(phase) = declared.phases.get(index).copied().flatten() else {
-            self.unsupported(at, "a temporal function with no HGL body");
+            self.refuse(at, &reasons::TEMPORAL_FUNCTION_PHASE);
             return;
         };
         let (Some(Detail::Callable(signature)), Some(Some(body))) =
             (declared.details.get(index), declared.bodies.get(index))
         else {
-            self.unsupported(at, "a temporal function with no body");
+            self.refuse(at, &reasons::TEMPORAL_FUNCTION_BODY);
             return;
         };
         let instances = self.instances;
@@ -561,7 +604,7 @@ impl Emitter<'_> {
             if self.declines_instance_expectations(index, instance) {
                 // Declined: the piece is broken (FN-20).
             } else if let Some(at) = instance.pack_use {
-                self.unsupported(at, "a read of a pack as a whole");
+                self.refuse(at, &reasons::WHOLE_PACK_READ);
             } else {
                 let scope = std::mem::replace(&mut self.candidate_scope, instance.key().scope);
                 self.temporal_piece(
@@ -597,7 +640,7 @@ impl Emitter<'_> {
         // SOURCE-1 and FN-16: writing a source with a `ref` result
         // would need a designation without a temporal input.
         if module.is_source(index) && signature.reference {
-            self.unsupported(at, "a `ref` result of a source");
+            self.refuse(at, &reasons::SOURCE_REFERENCE_RESULT);
             return;
         }
         // The body's locals start with its parameters, in order.
@@ -609,10 +652,7 @@ impl Emitter<'_> {
                 parameter.name == local.name && local.kind == LocalKind::Parameter
             });
         if !ordered || body.locals.len() < signature.parameters.len() {
-            self.unsupported(
-                at,
-                "a temporal function whose locals are not its parameters first",
-            );
+            self.refuse(at, &reasons::PARAMETER_ORDER);
             return;
         }
         let shown = self.described(index, instance, signature, phase, module.is_source(index));
@@ -762,17 +802,17 @@ impl Emitter<'_> {
         for injection in &node.injected[..before] {
             if injection.kind != Injectable::BufferPool && capability(injection.kind).is_none() {
                 let name = &node.locals[injection.local].name;
-                self.unsupported(injection.at, &format!("an injected `{name}`"));
+                self.refuse(injection.at, reasons::with(&reasons::INJECTION, &[name]));
                 return;
             }
             injected.push(injection.local);
         }
         if let Some(refusal) = node.refusal {
             let reason = match refusal.reason {
-                Reason::Beside => "`modified([])` beside another `modified` selector",
-                Reason::Statement => "this statement of a node",
+                Reason::Beside => &reasons::MODIFIED_NONE_BESIDE,
+                Reason::Statement => &reasons::NODE_STATEMENT,
             };
-            self.unsupported(refusal.at, reason);
+            self.refuse(refusal.at, reason);
             return;
         }
         context.timer = node.timer;
@@ -783,7 +823,9 @@ impl Emitter<'_> {
             .collect();
         let start = node.start.as_ref().map(|hook| hook.source.block(body));
         let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
         let (starting, evaluated): (Vec<_>, Vec<_>) =
@@ -810,7 +852,7 @@ impl Emitter<'_> {
         // FN-16: the ordinary inputs a `ref` result designates, which the
         // node follows (`references`), and the validity that leaves the
         // node's own.
-        let Some(designated) = self.designated_inputs(signature, body) else {
+        let Some(designated) = self.designated_inputs(body, &node.designates) else {
             return;
         };
         context.followers = designated.slots();
@@ -1310,7 +1352,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.prepare_output(program, reference, &running, &mut written);
+        context.prepare_output(program, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
@@ -1320,6 +1362,12 @@ impl Emitter<'_> {
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
         match result {
+            // FN-16: a `ref` result publishes a designation, whatever its type.
+            Some(_) if reference => written.push_str(
+                &context
+                    .staged_handlers("Reference", "reference", &handlers)
+                    .unwrap_or(handlers),
+            ),
             Some(result) => {
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
@@ -1366,8 +1414,11 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output =
-                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
+            let reads_output = reads_out(
+                statements,
+                |id| context.roles.get(id) == Some(&Role::Out),
+                |_| true,
+            );
             if let Some(output) = &output
                 && reads_output
             {
@@ -1447,7 +1498,11 @@ impl Emitter<'_> {
             shown,
             body,
             forms.as_ref(),
-            (&watched, &observed),
+            Again {
+                designates: &node.designates,
+                watched: &watched,
+                observed: &observed,
+            },
         ) else {
             return;
         };
@@ -1602,7 +1657,10 @@ impl Emitter<'_> {
                 continue;
             }
             let Some((view, made)) = kind.and_then(capability) else {
-                self.unsupported(body.locals[local].at, &format!("an injected `{name}`"));
+                self.refuse(
+                    body.locals[local].at,
+                    reasons::with(&reasons::INJECTION, &[name]),
+                );
                 return None;
             };
             let parameter = names::temporary("capability", local);
@@ -1653,7 +1711,7 @@ impl Emitter<'_> {
                                 guards.push(format!("::{}::fn_valid({view})", runtime::NAMESPACE))
                             }
                             None => {
-                                emitter.unsupported(at, "a handler that requires this valid");
+                                emitter.refuse(at, &reasons::VALID_GUARD);
                                 broken = true;
                             }
                         }
@@ -1674,10 +1732,7 @@ impl Emitter<'_> {
                         let before = scope.before.len();
                         let guard = emitter.code_value(&mut scope, condition);
                         if scope.before.len() != before {
-                            emitter.unsupported(
-                                condition.at,
-                                "a handler's condition that runs statements before it",
-                            );
+                            emitter.refuse(condition.at, &reasons::GUARD_STATEMENTS);
                             broken = true;
                         }
                         guards.push(guard);
@@ -1740,7 +1795,14 @@ impl Emitter<'_> {
         wired: &str,
         body: &Body,
     ) -> Option<(String, String)> {
-        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), (&[], &[]))
+        self.wiring_function_in_form(
+            signature,
+            placed,
+            shown,
+            body,
+            (wired, None),
+            Again::default(),
+        )
     }
 
     /// Write the ordinary wiring function and the available result
@@ -1752,7 +1814,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         forms: Option<&ResultForms>,
-        extra: (&[usize], &[usize]),
+        again: Again<'_>,
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
         let wired = format!("::hglrt::shared_node<{qualified}>");
@@ -1762,7 +1824,7 @@ impl Emitter<'_> {
             shown,
             body,
             (&wired, forms.map(|forms| (forms, ResultForm::Whole))),
-            extra,
+            again,
         )?;
         if let Some(forms) = forms {
             for (form, ty) in [
@@ -1784,7 +1846,7 @@ impl Emitter<'_> {
                     shown,
                     body,
                     (&wired, Some((forms, form))),
-                    extra,
+                    again,
                 )?;
                 declarations.push_str(&declaration);
                 definitions.push_str(&definition);
@@ -1802,28 +1864,35 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         (wired, form): (&str, Option<(&ResultForms, ResultForm)>),
-        (watched, observed): (&[usize], &[usize]),
+        again: Again<'_>,
     ) -> Option<(String, String)> {
         use super::graphs::{CALL_SITE, CALL_SITE_DEFAULT, CALL_SITE_PARAMETER};
 
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
+        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
+        // `compose` takes each as a value function takes it.
+        let node = wired.starts_with("::hglrt::shared_node<");
         // FN-16, TIME-10: emit a separate `*_refs_` helper when a node's `ref`
         // result follows a child of a `ref` parameter (or whole follower), so
         // callers with dual-routed inputs can supply the original `REF` port
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
-        let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_lower::references::node_split_ref_params(signature, body)
+        let split_params = if node && signature.reference && !again.designates.is_empty() {
+            // Not `again.observed`, which a reader variant narrows: a caller asks for the
+            // helper by the declared signature.
+            let observed = hgl_lower::nodes::observed_inputs(signature, body);
+            hgl_hgraph_plan::references::node_split_ref_params(
+                signature,
+                &observed,
+                again.designates,
+            )
         } else {
             std::collections::BTreeSet::new()
         };
         let mut split_given = vec![super::graphs::WIRING.to_string()];
         let mut split_parameters: Vec<String> = Vec::new();
-        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
-        // `compose` takes each as a value function takes it.
-        let node = wired.starts_with("::hglrt::shared_node<");
         let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
@@ -1869,13 +1938,13 @@ impl Emitter<'_> {
         }
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
-        for port in self.designated_ports(signature, body, &local_names) {
+        for port in self.designated_ports(body, again.designates, &local_names) {
             given.push(port.clone());
             if !split_params.is_empty() {
                 split_given.push(port);
             }
         }
-        for &local in watched {
+        for &local in again.watched {
             let port = local_names.local(&body.locals, local);
             given.push(port.clone());
             if !split_params.is_empty() {
@@ -1884,7 +1953,7 @@ impl Emitter<'_> {
         }
         // TIME-10: each observed list is given again to its observer, from
         // the original `REF` port where the wrapper takes one.
-        for &local in observed {
+        for &local in again.observed {
             let port = local_names.local(&body.locals, local);
             given.push(port.clone());
             if !split_params.is_empty() {
@@ -1897,7 +1966,7 @@ impl Emitter<'_> {
             }
         }
         // TIME-10: and the count of its designations (`DesignationCount`).
-        for &local in observed {
+        for &local in again.observed {
             let port = local_names.local(&body.locals, local);
             let schema = self.temporal_schema(
                 &signature.parameters[local].ty,
@@ -2087,16 +2156,23 @@ impl Emitter<'_> {
                 .is_some_and(|context| context.marks_invalidation)
     }
 
-    /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+    /// TIME-7: only the runtime knows whether the endpoint has a delta to admit.
+    pub(super) fn pass_on(&self, passed: &Passed, at: &str) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
+        } else if passed.taking.is_some() {
+            ", nullptr".into()
         } else {
             String::new()
         };
+        let taking = passed
+            .taking
+            .as_ref()
+            .map_or_else(String::new, |taking| format!(", {taking}"));
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark});",
-            runtime::NAMESPACE
+            "::{}::pass_on({OUT}, {}, {at}{mark}{taking});",
+            runtime::NAMESPACE,
+            passed.view
         )
     }
 
@@ -2303,12 +2379,18 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
-fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if has_members(payload) => &**payload,
+        _ => ty,
+    };
+    let ty = held(ty);
     if read_whole_all_valid(program, ty) {
         return true;
     }
     let collection = if let Type::List { element, .. } = ty {
-        let row = element.as_ref();
+        let row = held(element);
         if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
             return true;
         }
@@ -2535,7 +2617,7 @@ fn stop_hooks(
     code: &str,
 ) -> bool {
     let indent = INDENT.repeat(2);
-    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+    let readers: Vec<_> = hgl_hgraph_plan::references::stop_inputs(physical, statements)
         .into_iter()
         .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
         .collect();
@@ -2600,8 +2682,13 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     found
 }
 
-/// True where `statements` name the node's `out`.
-pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
+/// True where `statements` read or name `out`, or ask it an endpoint
+/// operation accepted by `includes`.
+pub(super) fn reads_out(
+    statements: &[Stmt],
+    is_out: impl Fn(usize) -> bool,
+    includes: impl Fn(EndpointOperation) -> bool,
+) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
@@ -2609,57 +2696,22 @@ pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> 
                 is_out(*local)
             }
             ExprKind::Endpoint {
+                operation,
                 inputs: Some(inputs),
-                ..
-            } => inputs.iter().any(|local| is_out(*local)),
+            } => includes(*operation) && inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });
     found
 }
 
-/// True where the call of `callee` gives `out`, by `is_out`, or a part of it,
-/// to a `var` endpoint parameter (FN-15), which only a native declares.
-fn lends_out(
-    program: &hgl_analyser::Program,
-    callee: &Callee,
-    arguments: &[Argument],
-    is_out: &dyn Fn(usize) -> bool,
-) -> bool {
-    let Some((module, declaration)) = callee.declaration() else {
-        return false;
-    };
-    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    arguments.iter().any(|argument| {
-        let taken = argument
-            .parameter
-            .and_then(|index| signature.parameters.get(index))
-            .is_some_and(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)));
-        let root = match &argument.value.kind {
-            ExprKind::EndpointOf(local) => Some(*local),
-            ExprKind::ChildEndpointOf(child) => child.place_root().local_read(),
-            _ => None,
-        };
-        taken && root.is_some_and(is_out)
-    })
-}
-
-/// True where a condition or the body of one of the handlers `running`, whose
-/// locals have `roles`, reads `last_modified(out)` (TIME-9).
-fn reads_last_modified(roles: &[Role], running: &[When<'_>]) -> bool {
+/// True where a condition or the body of one of the handlers `running` has an
+/// expression that `wanted` holds of.
+fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     let mut look = |node: Node<'_>| {
-        if let Node::Expression(value) = node
-            && let ExprKind::Endpoint {
-                operation: EndpointOperation::LastModified,
-                inputs: Some(inputs),
-            } = &value.kind
-        {
-            found |= inputs
-                .iter()
-                .any(|&local| roles.get(local) == Some(&Role::Out));
+        if let Node::Expression(value) = node {
+            found |= wanted(value);
         }
     };
     for handler in running {
@@ -2703,7 +2755,10 @@ fn marks_invalidation(
                 } => invalidates |= child.place_root().local_read().is_some_and(is_out),
                 ExprKind::Call {
                     callee, arguments, ..
-                } => writes |= lends_out(program, callee, arguments, &is_out),
+                } => {
+                    writes |=
+                        lent_outputs(program, callee, arguments).any(|lent| is_out(lent.local));
+                }
                 _ => {}
             },
         };
@@ -2923,7 +2978,7 @@ impl Family for Nodes {
         }
         match statement {
             Stmt::Assign { local, at, .. } if emitter.role(*local) == Role::Out => {
-                emitter.unsupported(*at, "this assignment to `out`");
+                emitter.refuse(*at, &reasons::OUT_ASSIGNMENT);
                 true
             }
             // TIME-7: "admitted piecewise mutation" of `out`, by an index or
@@ -2948,7 +3003,7 @@ impl Family for Nodes {
                         text,
                     )
                 {
-                    emitter.unsupported(*at, "an assignment to a part of `out`");
+                    emitter.refuse(*at, &reasons::OUT_PART_ASSIGNMENT);
                 }
                 true
             }

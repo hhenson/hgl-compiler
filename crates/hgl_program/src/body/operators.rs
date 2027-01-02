@@ -13,7 +13,7 @@ pub enum UnaryOperator {
 }
 
 /// An operator with two operands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinaryOperator {
     /// `+`.
     Add,
@@ -41,6 +41,8 @@ pub enum BinaryOperator {
     GreaterEqual,
     /// `<=>`: full comparison.
     Compare,
+    /// `in` (EXPR-21).
+    Membership,
     /// `&&`.
     And,
     /// `||`.
@@ -84,6 +86,7 @@ impl BinaryOperator {
             BinaryOperator::Greater => "gt_",
             BinaryOperator::GreaterEqual => "ge_",
             BinaryOperator::Compare => "compare_",
+            BinaryOperator::Membership => "in_",
             BinaryOperator::And => "and_",
             BinaryOperator::Or => "or_",
         }
@@ -105,6 +108,7 @@ impl BinaryOperator {
             BinaryOperator::Greater => ">",
             BinaryOperator::GreaterEqual => ">=",
             BinaryOperator::Compare => "<=>",
+            BinaryOperator::Membership => "in",
             BinaryOperator::And => "&&",
             BinaryOperator::Or => "||",
         }
@@ -121,6 +125,7 @@ impl BinaryOperator {
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
                 | BinaryOperator::Compare
+                | BinaryOperator::Membership
         )
     }
 }

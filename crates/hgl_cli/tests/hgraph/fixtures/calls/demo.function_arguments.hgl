@@ -245,7 +245,8 @@ test ordinary_callbacks {
     assert apply(double<i64>, 4) == 8
     assert apply(double, 3) == 6
     assert apply(lib::plus<2>, 3) == 5
-    assert apply(lib::with_default, 3) == 7
+    # FN-17d, GEN-2d: the template cannot infer the value parameter.
+    assert apply(lib::with_default<4>, 3) == 7
     assert relay(triple, 4) == 12
     assert through_lambda(increment, 4) == 5
     assert through_lambda(triple, 4) == 12
@@ -322,21 +323,21 @@ impl const fn signed<const positive: bool = true>(value: i64) -> i64
     requires positive == false => -value
 
 # FN-17, GEN-8 and EXPR-5: a written or defaulted integer literal
-# takes the selected option's f64 type.
-operator option_bias<const enabled: bool, const amount: i64 = 3>(value: i64) -> f64
+# takes the selected option's f64 type, which the operator leaves open (GEN-6b).
+operator option_bias<E, A, const enabled: E, const amount: A = 3>(value: i64) -> f64
 impl const fn option_bias<T, const enabled: T, const amount: f64 = 3.0>(value: i64) -> f64 => amount
 
-operator list_bias<const enabled: bool, const amounts: list<i64> = [3]>(value: i64) -> f64
+operator list_bias<E, A, const enabled: E, const amounts: list<A> = [3]>(value: i64) -> f64
 impl const fn list_bias<T, const enabled: T, const amounts: list<f64> = [3.0]>(value: i64) -> f64 => amounts[0]
 
-operator nested_bias<const enabled: bool, const amounts: list<list<i64>> = [[3]]>(value: i64) -> f64
+operator nested_bias<E, A, const enabled: E, const amounts: list<list<A>> = [[3]]>(value: i64) -> f64
 impl const fn nested_bias<T, const enabled: T, const amounts: list<list<f64>> = [[3.0]]>(value: i64) -> f64 => amounts[0][0]
 
-operator pair_bias<const First: i64, const Pair: tuple<i64, i64> = (First, 3)>(value: i64) -> f64
+operator pair_bias<A, const First: i64, const Pair: tuple<i64, A> = (First, 3)>(value: i64) -> f64
 impl const fn pair_bias<const First: i64, const Pair: tuple<i64, f64> = (First, 3.0)>(value: i64) -> f64 =>
     convert<f64>(Pair[0]) + Pair[1]
 
-operator option_infers<const enabled: bool>(value: i64) -> i64
+operator option_infers<E, const enabled: E>(value: i64) -> i64
 impl const fn option_infers<T, const enabled: T>(value: i64) -> i64 => value
 
 operator selected_live<R, V>(value: V) -> R
@@ -357,16 +358,16 @@ test explicit_operator_callbacks {
     assert describe_named(classify_text<str>, 8) == "integer"
     assert widened(exact_result<f64>, 8) == 18.0
     assert apply(signed<false>, 8) == -8
-    assert apply(signed, 8) == 8
-    assert widened(option_bias<true>, 8) == 3.0
-    assert widened(option_bias<true, 3>, 8) == 3.0
-    assert widened(list_bias<true>, 8) == 3.0
-    assert widened(list_bias<true, [3]>, 8) == 3.0
-    assert widened(nested_bias<true>, 8) == 3.0
-    assert widened(nested_bias<true, [[3]]>, 8) == 3.0
-    assert widened(pair_bias<5>, 8) == 8.0
-    assert widened(pair_bias<5, (5, 3)>, 8) == 8.0
-    assert apply(option_infers<true>, 8) == 8
+    assert apply(signed<true>, 8) == 8
+    assert widened(option_bias<bool, f64, true>, 8) == 3.0
+    assert widened(option_bias<bool, f64, true, 3>, 8) == 3.0
+    assert widened(list_bias<bool, f64, true>, 8) == 3.0
+    assert widened(list_bias<bool, f64, true, [3]>, 8) == 3.0
+    assert widened(nested_bias<bool, f64, true>, 8) == 3.0
+    assert widened(nested_bias<bool, f64, true, [[3]]>, 8) == 3.0
+    assert widened(pair_bias<f64, 5>, 8) == 8.0
+    assert widened(pair_bias<f64, 5, (5, 3)>, 8) == 8.0
+    assert apply(option_infers<bool, true>, 8) == 8
     assert eval lifted_convert(value: [2, 3]) == [2.0, 3.0]
     assert eval composed_operator(value: [2, 3]) == [12, 13]
 }
@@ -388,7 +389,7 @@ fn forward_member<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> 
 
 fn double_forwarded(value: i64) -> i64 => forward_member(double_member<i64>, value)
 
-operator choose_member<R>(value: any) -> R
+operator choose_member<R, T>(value: T) -> R
 impl fn choose_member(value: i64) -> i64 => value + 1
 impl fn choose_member(value: f64) -> i64 => 7
 
@@ -488,7 +489,7 @@ impl fn fixed_whole_operator(items: list<i64, 2>) -> i64 => items[0]
 fn sized_i64_callback<const N: i64, ...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], N>} } => 71
 
-fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list, items)
+fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list<0>, items)
 fn result_list_binding(items: list<i64, 2>) -> i64 => sized_i64_callback<2>(first_item, items)
 fn operator_list_binding(items: list<i64, 2>) -> i64 =>
     sized_callback<2>(fixed_whole_operator, items)

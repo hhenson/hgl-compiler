@@ -5,7 +5,7 @@ use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostics, Location};
 
@@ -13,10 +13,12 @@ use super::{
     PackTypes, Selecting, SourceUse, dependent_packs::MemberFault, read_results::ResolvedWritten,
 };
 use crate::body::terms::{CollectionMode, Head, IterationKind, Match, Predicate, Primitive};
-use crate::body::{BodyStore, OwnerId, Site, Slot, Term, TermKey, Use, WrittenForm, walk};
+use crate::body::{
+    BodyStore, OwnerId, OwnerRole, Site, Slot, Term, TermKey, Use, WrittenForm, walk,
+};
 use crate::program::{Binding, Declaration, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
-use crate::types::{Argument, CallArguments, Signature, Type, WrittenType};
+use crate::types::{Argument, CallArguments, NamedKind, Signature, Type, WrittenType};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
@@ -298,6 +300,33 @@ pub(super) struct Projected {
     pub(super) absent_type_uses: HashMap<TermKey, Location>,
     /// CTRL-16: deferred faults in conditional branches.
     pub(super) guarded_pack_faults: GuardedPackFaults,
+    /// ERR-9: the types that [`Self::forget_faulty_sizes`] made unknown, as
+    /// they are with the arguments in place. What else is asked of one, such
+    /// as the `requires` of a struct in it (GEN-3), does not turn on the size.
+    pub(super) faulty_sizes: HashMap<TermKey, Type>,
+    /// ERR-9, GEN-7j: annotations in unjudged branches whose written type can
+    /// still fail a size check once a loop pass supplies its bindings (#5925).
+    pub(super) branch_size_candidates: HashSet<TermKey>,
+}
+
+/// TYPE-10, TYPE-11: whether `ty` contains a list size, a window, or a struct
+/// application that can still fail a size check once a loop pass supplies its
+/// bindings.
+fn may_fail_size_in_pass(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::List { size: Some(_), .. }
+                    | Type::RollingWindow { .. }
+                    | Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+            )
+        },
+        &|_| false,
+    )
 }
 
 impl Projected {
@@ -310,6 +339,49 @@ impl Projected {
             .map(|(at, call)| (*at, call))
             .collect();
         (written, calls)
+    }
+
+    /// ERR-9, GEN-7j: makes each type unknown that is written in an arm of
+    /// `owner` that a test of a type selects, and whose size is at fault with
+    /// what `map` gives the generic parameters (TYPE-10, TYPE-11). The reader
+    /// of the arm tells the fault where the type is written. That a value does
+    /// not fit such a type only follows from it, and is not told. The type
+    /// itself stays in [`Self::faulty_sizes`]. Annotations in those arms whose
+    /// written type can still fail in a later loop pass are kept in
+    /// [`Self::branch_size_candidates`] so pass reads need not rescan `owner`
+    /// (#5925).
+    pub(super) fn forget_faulty_sizes(
+        &mut self,
+        program: &Program,
+        owner: OwnerId,
+        map: &[(Location, &Argument)],
+    ) {
+        if self.annotations.is_empty() {
+            return;
+        }
+        for branch in unjudged_branches(program, owner) {
+            let read = |key: TermKey| self.annotations.iter().any(|(at, _)| *at == key);
+            let mut faulty = program.types_in_branch(branch, read).types;
+            for &(key, written) in &faulty {
+                if !self.faulty_sizes.contains_key(&key) && may_fail_size_in_pass(&written.ty) {
+                    self.branch_size_candidates.insert(key);
+                }
+            }
+            // The name is for the message alone, which the arm's reader writes.
+            faulty.retain(|(_, written)| {
+                super::sizes::branch_size(program, written, map, "").is_some()
+            });
+            for (key, ty) in &mut self.annotations {
+                let key = *key;
+                // Arms nest, and one met before has its type kept already.
+                if faulty.iter().any(|(at, _)| *at == key) && !self.faulty_sizes.contains_key(&key)
+                {
+                    let projected = std::mem::replace(ty, Type::Unknown);
+                    self.faulty_sizes.insert(key, projected);
+                    self.branch_size_candidates.remove(&key);
+                }
+            }
+        }
     }
 }
 
@@ -442,6 +514,8 @@ pub(super) fn project_instance(
         arguments: projected_calls,
         absent_type_uses,
         guarded_pack_faults,
+        faulty_sizes: HashMap::new(),
+        branch_size_candidates: HashSet::new(),
     }
 }
 
@@ -942,8 +1016,18 @@ pub(super) fn type_test_branches(program: &Program, owner: OwnerId) -> Vec<Site>
 }
 
 /// Those of [`type_test_branches`] that no reading of the declaration itself
-/// has judged ([`Program::judged_branches`]), once the bodies are read.
+/// has judged ([`Program::judged_branches`]), once the bodies are read. A body
+/// that is left unread has judged nothing written in it, and is one such
+/// region whole ([`Program::left_out`]).
 pub(super) fn unjudged_branches(program: &Program, owner: OwnerId) -> Vec<Site> {
+    if program.left_out.contains(&owner) {
+        let body = program.body_tree.owner(owner);
+        let block = match body.declaration.role {
+            OwnerRole::Test | OwnerRole::Example => Some(body.at),
+            _ => body.root(Slot::Body).map(|root| root.at),
+        };
+        return Vec::from_iter(block.map(|origin| Site { owner, origin }));
+    }
     let mut branches = type_test_branches(program, owner);
     let judged = program.judged_branches.borrow();
     branches.retain(|branch| !judged.contains(branch));

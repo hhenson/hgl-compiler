@@ -13,15 +13,15 @@ use std::path::{Path, PathBuf};
 use support::formatted_once;
 use walkdir::WalkDir;
 
-/// The headings of the page that have a pair, and its directory. "Tables" has
-/// none until the formatter aligns them (#4658).
-const SECTIONS: [(&str, &str); 9] = [
+/// Each heading of the page with its directory.
+const SECTIONS: [(&str, &str); 10] = [
     ("What it does to a program", "program"),
     ("Spaces", "spaces"),
     ("Lists", "lists"),
     ("Signatures", "signatures"),
     ("Blocks", "blocks"),
     ("Operators", "operators"),
+    ("Tables", "tables"),
     ("Blank lines", "blank_lines"),
     ("Comments", "comments"),
     ("What is left as written", "as_written"),
@@ -106,8 +106,7 @@ fn the_examples_of_the_page_are_cut_from_these_files() {
     let mut checked = 0;
     for (heading, example) in examples(&page) {
         let Some((_, section)) = SECTIONS.iter().find(|(name, _)| *name == heading) else {
-            assert_eq!(heading, "Tables", "a section without a pair");
-            continue;
+            panic!("no pair for {heading:?}");
         };
         let directory = crate_directory().join("tests/layout").join(section);
         let files = ["before.hgl", "after.hgl"].map(|name| read(&directory.join(name)));

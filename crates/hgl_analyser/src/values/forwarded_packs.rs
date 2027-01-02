@@ -1,8 +1,10 @@
 //! The calls of a body that forward a pack (FN-19): which of them wait for
 //! an instance, and what they pass to it. `pack_entries` expands the spreads
 //! into entries; `arguments` and `operators` place them. What a callee requires
-//! of a call that waits is judged by [`pending_requires`].
+//! of a call that waits is judged by [`pending_requires`], and what the
+//! candidates of an operator ask of its functions by [`pending_operators`].
 
+mod pending_operators;
 mod pending_requires;
 mod witnesses;
 
@@ -12,9 +14,7 @@ use crate::body::{
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive},
 };
 pub(crate) use crate::instance_set::has_forwarded_calls;
-pub(super) use crate::instance_set::{
-    statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
-};
+pub(super) use crate::instance_set::{statements_need_pack_inputs, walk_nested_calls};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, operands::ungrouped};
 use easy_ext::ext;
@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::modes::Modes;
-use super::read_state::BoundPack;
+use super::read_state::{BoundPack, ExpressionFit};
 use super::{Typer, Written};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
@@ -35,10 +35,46 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Role};
 use crate::types::{Argument, Constant, ConstantValue, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
 
+/// TYPE-25.7: type arguments by callee parameter, shared by calls
+/// retained in the body and those read only in a spread argument trial.
+pub(super) fn call_key_arguments<'a>(
+    program: &'a crate::Program,
+    call: &'a Expr,
+) -> Option<impl Iterator<Item = (Location, &'a Type)>> {
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            },
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let crate::types::Detail::Callable(callee) = &program.modules[*module].details[*declaration]
+    else {
+        return None;
+    };
+    Some(
+        callee
+            .generics
+            .iter()
+            .zip(generics)
+            .filter_map(|(generic, argument)| match argument {
+                Argument::Type(ty) => Some((generic.at, ty)),
+                _ => None,
+            }),
+    )
+}
+
 /// Binding and written-type passes still record source information for
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
 pub(crate) fn defer_pack_branch_reports(
     program: &mut crate::Program,
+    blocks: &mut [crate::read::SetBlock],
     diagnostics: &mut Diagnostics,
     start: usize,
 ) {
@@ -65,14 +101,20 @@ pub(crate) fn defer_pack_branch_reports(
     if branches.is_empty() {
         return;
     }
-    let reports = diagnostics.as_slice()[start..].to_vec();
-    diagnostics.truncate(start);
-    for report in reports {
+    let mut block_places: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if let Some(place) = diagnostics.index_of(block.report)
+            && place >= start
+        {
+            block_places.entry(place).or_default().push(index);
+        }
+    }
+    let mut sites = Vec::new();
+    let deferred = diagnostics.take_from(start, |place, report| {
         // UNIT-7 excludes formal bindings from every written default
         // arm, even where CTRL-16 defers the arm's type checks.
         if report.code == Code::Catalogued(codes::DEFAULT_FORMAL_ARGUMENT) {
-            diagnostics.emit(report);
-            continue;
+            return false;
         }
         let at = report.primary;
         let branch = branches.get(&at.file).and_then(|branches| {
@@ -83,10 +125,17 @@ pub(crate) fn defer_pack_branch_reports(
                 .map(|&(_, site)| site)
         });
         if let Some(site) = branch {
-            program.record_pack_branch_report(site, report);
-        } else {
-            diagnostics.emit(report);
+            sites.push(site);
+            if let Some(matched) = block_places.get(&place) {
+                for &index in matched {
+                    blocks[index].branch = Some(site);
+                }
+            }
         }
+        branch.is_some()
+    });
+    for (site, report) in sites.into_iter().zip(deferred) {
+        program.record_pack_branch_report(site, report);
     }
 }
 
@@ -135,7 +184,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
-        named_tuple: bool,
+        check_written: bool,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
@@ -179,7 +228,7 @@ impl<'a> Typer<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
         // The call below keeps the arguments it reads, or drops them.
-        let keeps = computed || named_tuple;
+        let keeps = computed || check_written;
         let connects = self.spread_connects(list) || !keeps && self.written_connects(list);
         self.record_pack_connection(list.at(), connects);
         if keeps {
@@ -289,7 +338,7 @@ impl<'a> Typer<'a> {
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
             let read = self.with_position(Modes::JUDGING_NOTHING, true, |typer| {
-                typer.trial_expression(&value, &Type::Unknown)
+                typer.trial_reading(&value, &Type::Unknown, ExpressionFit::Value)
             });
             let connects = read.is_some_and(|(read, _)| {
                 self.constant_place_category(&read) == ValueCategory::Connection
@@ -405,10 +454,9 @@ impl<'a> Typer<'a> {
             // FN-19d, condition 3. One that is rejected binds a pack still,
             // so that its uses are not reported too.
             None if sliced => match self.check_pack_slice(pack.view()) {
-                true => {
-                    (self.sliced_pack(pack.view())).map_or(BoundPack::Deferred, BoundPack::Slice)
-                }
-                false => BoundPack::Deferred,
+                true => (self.sliced_pack(pack.view()))
+                    .map_or(BoundPack::Deferred(None), BoundPack::Slice),
+                false => BoundPack::Deferred(None),
             },
             None => self.computed_pack_binding(&pack, statements),
         };
@@ -465,7 +513,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
                 widened: false,
             }));
-            BoundPack::Deferred
+            BoundPack::Deferred(Some(comprehension.clone()))
         }
     }
 
@@ -496,7 +544,8 @@ impl<'a> Typer<'a> {
         let reads_payload = self.modes.hook().is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
-                super::held::held_type(self.env.program, ty.omission_removed())
+                let program = self.env.program;
+                super::held::held_type(program, super::held::omission_removed(program, ty))
             } else {
                 ty.clone()
             }
@@ -753,7 +802,10 @@ impl<'a> Typer<'a> {
         let key_valid = match self.typed_value(key.view(), None) {
             Ok(read)
                 if read.ty().map_or(is_pass_key, |ty| {
-                    matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+                    matches!(
+                        ty,
+                        Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+                    )
                 }) =>
             {
                 true
@@ -871,42 +923,49 @@ impl crate::Program {
     /// FN-19). A concrete parameter type takes precedence over the type
     /// of the argument read at the call. For a trace that supplies an
     /// independently typed entry, use its replay payload (TST-5).
+    /// `generics` is what the generic parameters of `callee` stand for: its
+    /// own arguments, or those with each open default completed (GEN-2d).
     pub(crate) fn call_pack_inputs(
         &self,
         callee: &Callee,
+        generics: &[Argument],
         signature: &crate::Signature,
         arguments: &[crate::hir::Argument],
     ) -> Vec<PackInput> {
-        let mut counts = vec![0; signature.parameters.len()];
+        let types = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
         let bindings: Vec<_> = signature
             .generics
             .iter()
             .map(|parameter| parameter.at)
-            .zip(callee.generics())
+            .zip(generics)
             .collect();
+        // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
+        // const callback parameter must remain ordinary in each composed call.
+        let ordinary = super::callback_bindings::fixed_map_bindings(self, callee, arguments)
+            .into_iter()
+            .flat_map(|(_, bindings)| bindings)
+            .filter(|binding| binding.is_constant())
+            .filter_map(|binding| {
+                let (index, argument) = binding.given?;
+                (argument.value.category == ValueCategory::Value).then_some(index)
+            })
+            .collect::<HashSet<_>>();
         arguments
             .iter()
-            .filter_map(|argument| {
+            .enumerate()
+            .filter_map(|(position, argument)| {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
-                let index = &mut counts[parameter];
-                let expected = super::unification::type_pack(declared, &signature.generics)
-                    .and_then(|generic| {
-                        callee
-                            .type_packs()
-                            .iter()
-                            .find(|pack| pack.parameter == generic)
-                    })
-                    .and_then(|pack| pack.types.get(*index))
+                let expected = types[position]
                     .cloned()
                     .unwrap_or_else(|| substitute_within(&declared.ty, &bindings));
-                *index += 1;
                 let unresolved = expected.any_part(
                     &|part| {
                         matches!(
                             part,
                             Type::Unknown
+                                | Type::Hole
                                 | Type::Parameter { .. }
                                 | Type::PackMember { .. }
                                 | Type::Trace { .. }
@@ -926,10 +985,25 @@ impl crate::Program {
                 } else {
                     expected
                 };
+                let ordinary = ordinary.contains(&position);
+                // Retain only the normalized value, with no caller-local
+                // references, for child calls that need it during specialization.
+                let constant = ordinary
+                    .then(|| {
+                        use crate::known_constants::{INPUT_DEPTH, Reader, input_key};
+                        let value = Reader::new(self)
+                            .read_input(&argument.value, INPUT_DEPTH, &[])
+                            .ok()?;
+                        let key = input_key(&value).ok()?;
+                        Some(Box::new((key, value)))
+                    })
+                    .flatten();
                 Some(PackInput {
                     parameter,
                     key: key.clone(),
                     ty,
+                    ordinary,
+                    constant,
                     function: match &argument.value.kind {
                         ExprKind::StaticCallable(function) => Some(function.clone()),
                         _ => None,

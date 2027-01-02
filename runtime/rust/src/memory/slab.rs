@@ -1,5 +1,4 @@
-//! The frames of the members of one host: equal frames, in blocks that never
-//! move.
+//! The frames of the members of one host: equal frames, in blocks that never move.
 //!
 //! The first member is made value by value. Its bytes, before any `start`, are
 //! the image: a later member copies them and makes only the values that own
@@ -8,7 +7,6 @@
 use std::sync::Arc;
 
 use super::{Block, Bytes, FrameMut, Layout, Lower, Start};
-use crate::places::{place, slots};
 use crate::views::Time;
 
 /// Frames of one layout, each in a slot. A slot holds a frame or nothing.
@@ -33,14 +31,20 @@ impl Slab {
     }
 
     /// The bytes from one slot to the next.
-    fn stride(&self) -> u64 {
+    pub(crate) fn stride(&self) -> u64 {
         self.layout.size.next_multiple_of(super::BLOCK_ALIGN as u64)
+    }
+
+    /// How many slots the block of that number has, or would have.
+    pub(crate) fn slots_in_block(&self, block: u32) -> u32 {
+        self.layout.slots.of(block)
     }
 
     /// Where a slot begins. Panics if no block has it.
     fn bytes(&self, slot: u32) -> Bytes {
-        let (block, nth) = place(slot);
-        assert!(nth < slots(block), "a slot lies in its block");
+        let slots = self.layout.slots;
+        let (block, nth) = slots.place(slot);
+        assert!(nth < slots.of(block), "a slot lies in its block");
         let begin = self.blocks[block as usize].bytes;
         // SAFETY: the block was made with a stride for each of its slots.
         Bytes(unsafe { begin.0.add(nth as usize * self.stride() as usize) })
@@ -51,9 +55,13 @@ impl Slab {
         self.made.get(slot as usize).is_some_and(|made| *made)
     }
 
-    /// Makes a frame that starts at `now` in a slot, in any order of the slots:
-    /// see [`Start::frame`]. If it fails, the slot holds nothing. Panics if it
-    /// holds a frame already.
+    /// Where the frame of a slot [lies](Lower::place), if a block has the slot.
+    pub(crate) fn address(&self, slot: u32) -> Option<usize> {
+        ((slot as usize) < self.made.len()).then(|| self.bytes(slot).0.addr().get())
+    }
+
+    /// Makes a frame that starts at `now` in a slot, in any order of the slots: see
+    /// [`Start::frame`]. If it fails, the slot holds nothing. Panics if it holds a frame already.
     pub(crate) fn start<E>(
         &mut self,
         slot: u32,
@@ -62,7 +70,7 @@ impl Slab {
     ) -> Result<(), E> {
         assert!(!self.holds(slot), "a slot holds one frame");
         while self.made.len() <= slot as usize {
-            let slots = slots(self.blocks.len() as u32);
+            let slots = self.slots_in_block(self.blocks.len() as u32);
             let block = Block::new(self.stride() * u64::from(slots));
             self.blocks.push(block);
             self.made.resize(self.made.len() + slots as usize, false);
@@ -91,8 +99,7 @@ impl Slab {
         unsafe { self.bytes(slot).drop_values(&self.layout.drops) }
     }
 
-    /// One slot to write, and all others to read. Panics if the slot holds no
-    /// frame.
+    /// One slot to write, and all others to read. Panics if the slot holds no frame.
     pub(crate) fn one(&mut self, slot: u32) -> (FrameMut<'_>, Others<'_>) {
         assert!(self.holds(slot), "the slot holds no frame");
         // Both keep the exclusive borrow of the slab that this took.

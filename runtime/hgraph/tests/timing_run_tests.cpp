@@ -9,6 +9,7 @@
 #include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/generated.h>
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <source_location>
@@ -177,7 +178,49 @@ std::optional<bool> lost_at_switch(void (*step_one)(), hglrt::testing::Dense<i64
 }
 
 TEST_CASE("a switch loses a value published during a skipped evaluation (TIME-3, TIME-10, ERR-8)") {
-    CHECK(lost_at_switch([] { hglrt::count_failure(); }, {std::nullopt, 7, 8}) == true);
+    CHECK(lost_at_switch([] { hglrt::count_failure({}); }, {std::nullopt, 7, 8}) == true);
+}
+
+/// The first branch makes its own value.
+struct PublishedBid {
+    static hgraph::Port<Bid> compose(hgraph::Wiring& wiring, hgraph::Port<Bid> step) {
+        return hgraph::wire<hglrt_test::Counted>(wiring, step);
+    }
+};
+
+/// At steps 1 and 2 this inner selection takes the silent branch.
+struct EmptyInner {
+    static hgraph::Port<Bid> compose(hgraph::Wiring& wiring, hgraph::Port<Bid> step) {
+        const std::array inputs{step.erased()};
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<PublishedBid>(wiring)});
+        const hgraph::Port<Bid> result{wiring, hglrt::switch_<Bid>(
+            wiring, step, inputs, std::move(branches), hglrt::detail::absent_branch<Bid>(wiring, inputs))};
+        return hglrt::branch_result(wiring, hglrt::selected_result(wiring, step, result));
+    }
+};
+
+TEST_CASE("a missed withdrawal gives no loss on the next empty switch (CTRL-13, TIME-3, ERR-8, #5358)") {
+    using Watch = WatchLossAfterStep<Bid>;
+    Watch::record = {};
+    Watch::skip_step_one = [] { hglrt::count_failure({}); };
+    Watch::lost_at_step_two.reset();
+    Watch::check_step_two = [](const hgraph::TSInputView& input) {
+        CHECK_FALSE(input.valid());
+        CHECK(Watch::record.valid);
+    };
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, {0, 1, 2});
+        const std::array inputs{step.erased()};
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<PublishedBid>(wiring)});
+        branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<EmptyInner>(wiring)});
+        branches.push_back({hgraph::Value{i64{2}}, hgraph::compile_subgraph<EmptyInner>(wiring)});
+        const hgraph::Port<Bid> result{wiring, hglrt::switch_<Bid>(wiring, step, inputs, std::move(branches))};
+        // The step input independently wakes the reader, as a due alarm would.
+        hgraph::wire<Watch>(wiring, hglrt::selected_result(wiring, step, result), step);
+    });
+    CHECK(Watch::lost_at_step_two == false);
 }
 
 TEST_CASE("a handled key read makes no loss of a value never seen (CAP-6, TIME-3, ERR-8)") {
@@ -228,7 +271,7 @@ std::optional<bool> loss_at_growth(BeforeGrowth before) {
     using Watch = WatchLossAfterStep<S>;
     GrowVacant<S>::before = before;
     Watch::record = {};
-    Watch::skip_step_one = before == BeforeGrowth::Cleared ? nullptr : +[] { hglrt::count_failure(); };
+    Watch::skip_step_one = before == BeforeGrowth::Cleared ? nullptr : +[] { hglrt::count_failure({}); };
     Watch::lost_at_step_two.reset();
     (void)hglrt::testing::run(
         [](hgraph::Wiring& wiring, datetime) {

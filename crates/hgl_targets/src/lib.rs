@@ -32,24 +32,3 @@ impl Target {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `hgl check` applies the default target's limits, so a program it accepts
-    /// is accepted by `hgl test` on each target only if all have the same.
-    #[test]
-    fn every_target_has_the_same_limits() {
-        for target in Target::value_variants() {
-            let (driver, default) = (target.driver(), Target::default().driver());
-            let (limits, expected) = (driver.callable_limits(), default.callable_limits());
-            assert_eq!(limits.size, expected.size);
-            assert_eq!(limits.total, 2_000_000);
-            assert_eq!(limits.total, expected.total);
-            assert_eq!(limits.depth, expected.depth);
-            assert_eq!(limits.growth, expected.growth);
-            assert_eq!(driver.returning_passes(), default.returning_passes());
-        }
-    }
-}

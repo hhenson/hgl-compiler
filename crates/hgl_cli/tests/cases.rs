@@ -30,7 +30,34 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &json, Suite::Rejections, None);
+    check_results(root, &json, Suite::Rejections, &[]);
+}
+
+/// TST-1, TST-13, ERR-9: the bad result type in a private candidate
+/// accounts for the rejection on its own, even with a following statement.
+#[test]
+fn a_named_test_rejects_an_unfinished_candidate_once() {
+    let root = scratch("test_candidate_tail");
+    write(
+        &root,
+        "m.hgl",
+        r#"module m
+operator label(x: i64) -> str
+test candidate_rejection {
+    # expect-error(parse, "syntax.expected_token")
+    impl const fn label(x: i64) -> 5 => "a"
+    assert true
+}
+"#,
+    );
+    for command in ["check", "test"] {
+        let output = hgl(&[command, &argument(&root)]);
+        assert!(output.status.success(), "{command}: {output:?}");
+        assert!(
+            text(&output.stdout).contains("rejection cases: 1 passed, 0 failed"),
+            "{command}: {output:?}"
+        );
+    }
 }
 
 /// A program of rejection cases that pass, with one test to run.
@@ -76,6 +103,28 @@ fn a_rejection_only_run_that_passes_exits_zero() {
     // TST-13: the two independent checks share one verified body tree.
     if cfg!(debug_assertions) {
         assert_eq!(std::fs::read_to_string(stats).unwrap().lines().count(), 1);
+    }
+}
+
+/// TST-15: a result at the place of a case, under another module or name, is not
+/// the result of that case (#5984).
+#[test]
+fn a_result_under_another_name_is_not_accepted() {
+    use cases::{Suite, check_results};
+
+    let root = scratch("misnamed_result");
+    write(&root, "cases.hgl", PASSING);
+    check_rejections(&root);
+    let report = std::fs::read(root.join("results.json")).unwrap();
+    for field in ["module", "name"] {
+        let mut rows: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        rows[0][field] = "another".into();
+        let changed = root.join(format!("{field}.json"));
+        std::fs::write(&changed, rows.to_string()).unwrap();
+        let check = || check_results(&root, &changed, Suite::Rejections, &[]).len();
+        let refused = std::panic::catch_unwind(check).unwrap_err();
+        let said = refused.downcast_ref::<String>().unwrap();
+        assert!(said.contains("misnamed case"), "{field}: {said}");
     }
 }
 
@@ -172,6 +221,43 @@ fn a_dropped_call_is_warned_of_by_a_test_run() {
         );
         assert!(stderr.contains("dropped.hgl:6:5"), "{target:?}: {stderr}");
     }
+}
+
+/// FN-17, MESH-10: `hgl test` with no target asks lowering for its warnings
+/// under the command's limits. Where `asked` has no instance, what the
+/// application calls through it is not known, so nothing is told of the mesh.
+#[test]
+fn a_test_run_warns_under_the_limits_of_the_command() {
+    let root = scratch("limited_warning");
+    write(
+        &root,
+        "prices.hgl",
+        concat!(
+            "module prices\n",
+            "export mesh price(id: str) -> result<f64, error> => ok(1.0)\n",
+        ),
+    );
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "application app\n",
+            "use prices::{price}\n",
+            "const fn same(id: str) -> str => id\n",
+            "fn asked(f: const fn(str) -> str, id: str) -> result<f64, error> => price(f(id))\n",
+            "fn entry() -> result<f64, error> => asked(same, \"a\")\n",
+            "eval entry()\n",
+        ),
+    );
+    let root = argument(&root);
+    let warned = |limit: &[&str]| {
+        let output = hgl(&[&["test", root.as_str()], limit].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{limit:?}: {stderr}");
+        stderr.contains("mesh.no_ask")
+    };
+    assert!(warned(&[]));
+    assert!(!warned(&["--instance-size-limit", "1"]));
 }
 
 /// GEN-7 and TST-13: the making call owns its instance rejection.
@@ -774,7 +860,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
 
 /// TST-13, TST-14: `hgl check` leaves each rejection owner out of the
 /// program and checks its case as `hgl test` does (owner report on
-/// #1940; hgl_spec#504 asks TST-14 to say so). A case whose annotations
+/// #1940). A case whose annotations
 /// are met rejects nothing, and its errors are counted as expected;
 /// invalid metadata rejects.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
@@ -1103,12 +1189,16 @@ fn dependent_call_packs_reject_invalid_arguments() {
     let declarations = write(
         &root,
         "demo.packdepends.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
+        ),
     );
     let cases = write(
         &root,
         "demo.packdepends_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"
+        ),
     );
     check_rejections(&root);
     // TST-13: `hgl check` meets the same annotations, and reports each
@@ -1139,7 +1229,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
     let file = write(
         &root,
         "demo.range_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
     );
     check_rejections(&root);
     let checked = hgl(&["check", "--json", &file]);
@@ -1169,7 +1259,9 @@ fn forwarded_packs_reject_invalid_arguments() {
     write(
         &root,
         "demo.forwarded_packs_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1183,7 +1275,9 @@ fn reflected_pack_followups_reject_invalid_calls() {
     write(
         &root,
         "demo.reflected_pack_followups.hgl",
-        include_str!("hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1197,7 +1291,9 @@ fn a_missing_reflected_pack_member_is_reported() {
     let file = write(
         &root,
         "demo.packdepends_missing_member.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"
+        ),
     );
     let output = hgl(&["check", &file, "--json"]);
     let stdout = text(&output.stdout);
@@ -1218,7 +1314,9 @@ fn any_and_operator_law_rejections_are_checked() {
     write(
         &root,
         "demo.any_laws.hgl",
-        include_str!("hgraph/fixtures/operators/demo.any_laws.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/operators/demo.any_laws.hgl"
+        ),
     );
     check_rejections(&root);
 }

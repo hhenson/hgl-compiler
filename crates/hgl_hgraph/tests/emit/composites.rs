@@ -983,6 +983,7 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
     }
 }
 
+/// OPS-12, OPS-14: list equality calls core's order and outcome natives.
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs
 /// with composite `atomic<...>` fields emit their ordinary payload values;
 /// so do recursive structs through `atomic<Node?>` and `atomic<list<Tree>>`,
@@ -1015,7 +1016,7 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
                 "}\n",
             ),
         )],
-        &|name| name.starts_with("eq_"),
+        &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
     let unit = &emitted
@@ -1056,7 +1057,7 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
                 "}\n",
             ),
         )],
-        &|name| name.starts_with("eq_"),
+        &hgl_hgraph::runtime::provides,
     );
     assert_eq!(recursive.reported, Vec::<String>::new());
     let text: String = recursive
@@ -1090,4 +1091,57 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
             "m.hgl:3:8 the hgraph target does not write a struct that holds itself yet",
         ]
     );
+}
+
+/// TYPE-3, TYPE-6, TYPE-9: a generic list and its inherited specialization
+/// use one whole field even when the element names the enclosing template.
+#[test]
+fn generic_atomic_lists_have_one_endpoint() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Depth<T> { levels: atomic<list<T>> }
+abstract struct Levels<T> { levels: atomic<list<T>> }
+struct Book : Levels<i64> {}
+struct Tree<T> {
+    value: T
+    children: atomic<list<Tree<T>>> = []
+}
+fn echo(d: Depth<i64>) -> Depth<i64> => d
+fn quoted(book: Book) -> Book => book
+fn echo_tree(tree: Tree<i64>) -> Tree<i64> => tree
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"levels\", ::hglrt::whole_value<::hglrt::list<T_p_>>>",
+        "::hgraph::Field<\"levels\", ::hglrt::whole_value<::hglrt::list<::hgraph::Int>>>",
+        "::hgraph::Field<\"levels\", ::hgraph::TS<::hglrt::list<::hgraph::Int>>>",
+        "::hgraph::Field<\"children\", ::hglrt::whole_value<::hglrt::list<::hgl::m_hgl::m_::Tree_hgl<T_p_>>>>",
+    ]);
+}
+
+/// TYPE-3, TYPE-6, TYPE-9, TYPE-14: the template and its application keep
+/// the optional payload whole, including the indirect link back to Node.
+#[test]
+fn generic_nullable_atomics_have_one_endpoint() {
+    let emitted = emit_with(
+        &[(
+            "demo.nullable_atomics.hgl",
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/demo.nullable_atomics.hgl"
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    for name in ["connected_levels", "linked_nodes"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+    emitted.writes(&[
+        "::hgraph::Field<\"levels\", ::hglrt::whole_value<::std::optional<::hglrt::list<::hgraph::Int>>>>",
+        "::hgraph::Field<\"levels\", ::hgraph::TS<::std::optional<::hglrt::list<::hgraph::Int>>>>",
+        "::hgraph::Field<\"next\", ::hglrt::whole_value<::hglrt::recursive<::hgl::demo_hgl::nullable_atomics_hgl::m_::Node_hgl<T_p_>>>>",
+        "::hgraph::Field<\"next\", ::hgraph::TS<::hglrt::recursive<::hgl::demo_hgl::nullable_atomics_hgl::m_::Node_hgl<::hgraph::Int>>>>",
+    ]);
 }

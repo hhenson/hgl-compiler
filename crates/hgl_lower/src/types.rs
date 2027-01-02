@@ -67,6 +67,33 @@ pub fn fixed_list_size(size: Option<&Constant>) -> Option<&Constant> {
     size.filter(|size| !matches!(size.value, ConstantValue::Unbounded))
 }
 
+/// The parts of the struct, the tuple or the fixed list `ty`, each with its type and its
+/// step in a path: a field by its name, a position by its number (TYPE-5). `None` for any
+/// other type. A list has one for each element, so a caller that takes one of any length
+/// asks for that first.
+pub fn parts_of(program: &Program, ty: &Type) -> Option<Vec<(String, Type)>> {
+    Some(match ty {
+        Type::Tuple(positions) => {
+            let positions = positions.iter().enumerate();
+            positions
+                .map(|(place, ty)| (place.to_string(), ty.clone()))
+                .collect()
+        }
+        Type::List { element, size } => {
+            let ConstantValue::Int(length) = fixed_list_size(size.as_ref())?.value else {
+                return None;
+            };
+            (0..length)
+                .map(|place| (place.to_string(), (**element).clone()))
+                .collect()
+        }
+        _ => {
+            let fields = fields_of(program, ty)?.into_iter();
+            fields.map(|(field, ty)| (field.name.clone(), ty)).collect()
+        }
+    })
+}
+
 /// True for a temporal value of `ty` that is read whole only where it is
 /// all valid (TIME-1: "A read of a struct, a tuple or a fixed list whole
 /// ... requires `all_valid` of it"): a struct with a field, a tuple and a
@@ -82,6 +109,21 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
         Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
         _ => false,
     }
+}
+
+/// TYPE-9: a nullable keeps its payload's parts or members.
+pub fn has_members(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Tuple(_)
+            | Type::List { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+    )
 }
 
 /// True for an input of `ty` that can keep a lifted function from being
@@ -117,6 +159,8 @@ pub fn read_with_children(program: &Program, ty: &Type) -> bool {
         | Type::RollingWindow { .. }
         | Type::Set(_)
         | Type::Dict { .. } => true,
+        // TYPE-9: a `V?` has V's children.
+        Type::Nullable(payload) => has_members(payload) && read_with_children(program, payload),
         _ => false,
     }
 }

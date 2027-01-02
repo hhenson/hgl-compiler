@@ -11,9 +11,10 @@ struct Tagged<T> : Shape { tag: T }
 const fn tagged(tag: i64) -> Shape => Tagged<i64>(name: "made", tag: tag)
 
 # Only the default that a call leaves out makes one of these.
-struct Marked<T> : Shape { tag: T? }
+# UNIT-11, UNIT-12: the prelude owns Marked.
+struct DefaultShape<T> : Shape { tag: T? }
 
-const fn marked<T>(sample: T, shape: Shape = Marked<T>(name: "default")) -> Shape => shape
+const fn marked<T>(sample: T, shape: Shape = DefaultShape<T>(name: "default")) -> Shape => shape
 
 fn name_of_default(const sample: i64) -> str => name_of(marked<i64>(sample))
 

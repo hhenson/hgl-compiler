@@ -9,7 +9,8 @@
 //! A struct is therefore read once for the constants it is given, and the
 //! answer is the places its fields show ([`Places`]), for every number of
 //! arguments at once: no argument stands in for another, and none is counted
-//! up to a limit.
+//! up to a limit. An `atomic` that the declaration writes itself is not
+//! noted here, also not where a key selects it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -17,30 +18,273 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
-use super::places::{ALL, Area, END, Line, Places, Run, Runs, solved};
-use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, may_be_own_atomic, structure};
+use super::offsets::{Even, Key, Selected, Side, Tie, tie};
+use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
+use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, structure};
 use crate::instance_set::bounded_instance_key;
+use crate::limits::Limits;
 use crate::program::Program;
 use crate::substitution::{Specialization, substitute_within};
-use crate::types::{Argument, ConstantValue, NamedKind, Type};
+use crate::types::{Argument, ConstantValue, GenericKind, NamedKind, Type};
 
 /// What a type written in a struct is, by the number and the places of the
 /// struct's arguments.
 #[derive(Clone, Default)]
 pub(super) struct Shown {
-    /// The numbers of arguments with which a window, a `signal`, or an
-    /// atomic passed through a keyed field makes the type nonordinary.
+    /// The numbers of arguments with which a window or a `signal` that a
+    /// declaration writes makes the type nonordinary. An `atomic` written
+    /// there does not (TYPE-12).
     pub(super) found: Runs,
     /// Those with which it is no type: an application in it does not fit
     /// (GEN-10c), or a pack has no member with a key it asks for (GEN-17).
     pub(super) lost: Runs,
+    /// Upper bounds on untried symbolic keys that must hold for the type to
+    /// fit, even inside a `delta` (GEN-17a).
+    pub(super) bounds: Vec<KeyBound>,
     /// The places whose argument it shows outside any `delta`.
     pub(super) places: Places,
-    /// Places reached by a concrete trial of a symbolic key.
-    keyed: Places,
-    /// The numbers with which a symbolic key selects one member of the pack
-    /// outside any `delta` (GEN-17, TYPE-12).
-    pub(super) selected: Runs,
+    /// What the symbolic keys in it ask, each by itself.
+    pub(super) selections: Vec<Selection>,
+}
+
+/// A bound on an untried symbolic key required for a pack indexing to fit,
+/// by the numbers of arguments with which it applies (GEN-17a).
+#[derive(Clone)]
+pub(super) struct KeyBound {
+    /// The numbers of arguments with which the indexing is present.
+    pub(super) counts: Runs,
+    /// The bound on the key's offset.
+    pub(super) tie: Tie,
+}
+
+/// What one use of a symbolic key asks outside any `delta`: that one of the
+/// members it can select is ordinary (GEN-17, TYPE-12).
+#[derive(Clone, Default)]
+pub(super) struct Selection {
+    /// The numbers of arguments with which it asks that.
+    pub(super) counts: Runs,
+    /// The members. One ordinary type among them is enough for the key.
+    pub(super) choices: Vec<Choice>,
+}
+
+/// A member that a symbolic key can select, by what makes it ordinary. A
+/// field can build one from several arguments, before or behind the pack that
+/// it forwards: the `tuple<H, G>` of `Pick<k, tuple<H, G>, ...Us>` is ordinary
+/// where the types given for both are.
+#[derive(Clone)]
+pub(super) struct Choice {
+    /// The numbers of arguments with which it is there and is not ruled out.
+    pub(super) counts: Runs,
+    /// The places whose arguments have to be ordinary, each of them.
+    pub(super) places: Places,
+    /// The part of the pack in which one type has to be ordinary too, any
+    /// one. `None` where the pack is not asked.
+    pub(super) member: Option<Reach>,
+    /// What an untried key has to be, by the number of arguments, to select
+    /// this member. The other choices of the key are held to the same key.
+    pub(super) ties: Vec<Tie>,
+}
+
+/// The arguments with at least so many in front and so many behind. A key
+/// that is none of the tried ones selects its member among them (GEN-17a).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Reach {
+    /// The least number of arguments in front.
+    pub(super) front: u64,
+    /// The least number of arguments behind.
+    pub(super) back: u64,
+    /// The one place among them that the key selects, where that is known.
+    pub(super) at: Option<Selected>,
+}
+
+impl Reach {
+    /// The least that holds what is in either. It tells the place only where
+    /// that is the same.
+    fn or(self, other: Reach) -> Reach {
+        Reach {
+            front: self.front.min(other.front),
+            back: self.back.min(other.back),
+            at: self.at.filter(|_| self.at == other.at),
+        }
+    }
+}
+
+/// How many choices one key holds apart, and how many selections a struct
+/// (GEN-13). Past them a key is taken to find an ordinary member, which the
+/// concrete instance checks.
+const CHOICES: usize = 64;
+
+impl Choice {
+    /// True where both ask the same of the arguments.
+    fn asks_as(&self, other: &Choice) -> bool {
+        let holds = |all: &Places, some: &Places| {
+            let mut all = all.clone();
+            some.iter().all(|area| !all.add(area))
+        };
+        self.member == other.member
+            && self.ties.len() == other.ties.len()
+            && self.ties.iter().all(|tie| other.ties.contains(tie))
+            && holds(&self.places, &other.places)
+            && holds(&other.places, &self.places)
+    }
+
+    /// True where it says what its key is.
+    fn is_tied(&self) -> bool {
+        !self.ties.is_empty() || self.member.is_some_and(|reach| reach.at.is_some())
+    }
+
+    /// This for whatever key, which asks no more.
+    fn untied(mut self) -> Choice {
+        self.ties.clear();
+        self.member = self.member.map(|reach| Reach { at: None, ..reach });
+        self
+    }
+
+    /// The ways in which this is ordinary where its own type has symbolic
+    /// keys too, as `Pick<k, ...Us>` given to another `Pick`: each of its
+    /// `selections` then needs one of its members beside what this asks.
+    fn with_nested(self, selections: &[Selection]) -> Vec<Choice> {
+        let mut ways = vec![self];
+        for selection in selections {
+            let mut next = Selection::default();
+            for way in &ways {
+                let free = way.counts.without(&selection.counts);
+                next.choose(&Choice {
+                    counts: free,
+                    ..way.clone()
+                });
+                let asked = way.counts.both(&selection.counts);
+                for choice in &selection.choices {
+                    let mut places = way.places.clone();
+                    for area in choice.places.iter() {
+                        places.add(area);
+                    }
+                    let mut ties = way.ties.clone();
+                    tie(&mut ties, &choice.ties);
+                    next.choose(&Choice {
+                        counts: asked.both(&choice.counts),
+                        places,
+                        ties,
+                        // Each asks for a member of its own. One where
+                        // either looks is the less that both ask.
+                        member: match (way.member, choice.member) {
+                            (Some(one), Some(other)) => Some(one.or(other)),
+                            (one, other) => one.or(other),
+                        },
+                    });
+                }
+            }
+            ways = next.choices;
+        }
+        ways
+    }
+}
+
+impl Selection {
+    /// Adds a member that the key can select, where some number of arguments
+    /// has it.
+    fn choose(&mut self, choice: &Choice) {
+        if choice.counts.is_empty() {
+            return;
+        }
+        if let Some(own) = self.choices.iter_mut().find(|own| own.asks_as(choice)) {
+            for run in choice.counts.iter() {
+                own.counts.add(run);
+            }
+            return;
+        }
+        // Choices that differ in their keys alone are one before any is given
+        // up.
+        if self.choices.len() >= CHOICES && self.choices.iter().any(Choice::is_tied) {
+            for own in std::mem::take(&mut self.choices) {
+                self.choose(&own.untied());
+            }
+            return self.choose(&choice.clone().untied());
+        }
+        match self.choices.len() {
+            0..CHOICES => self.choices.push(choice.clone()),
+            CHOICES => self.choices.push(Choice {
+                counts: Runs::of(ALL),
+                places: Places::default(),
+                member: None,
+                ties: Vec::new(),
+            }),
+            _ => {}
+        }
+    }
+
+    /// Adds the member that is `all` together, with a number of arguments in
+    /// `run` and a key that `ties` hold for. A type of the pack that it shows
+    /// is one in `reach`. Where it is ordinary whatever the arguments are,
+    /// nothing is asked any more but that the key is such a one.
+    fn offer(&mut self, run: Run, all: &Part, reach: Reach, ties: &[Tie]) {
+        // One that is no ordinary type itself never is the member, whatever
+        // the outer arguments are.
+        let mut ordinary = Runs::of(run);
+        for none in all.shown.found.iter() {
+            ordinary.remove(none);
+        }
+        // One that shows no outer argument, and has no symbolic key of its
+        // own, is it.
+        let mut settled = ordinary.without(&all.each);
+        for shows in all.shown.places.iter().map(Area::counts) {
+            settled.remove(shows);
+        }
+        for selection in &all.shown.selections {
+            settled = settled.without(&selection.counts);
+        }
+        if ties.is_empty() {
+            self.counts = self.counts.without(&settled);
+        } else {
+            self.choose(&Choice {
+                counts: settled.clone(),
+                places: Places::default(),
+                member: None,
+                ties: ties.to_vec(),
+            });
+        }
+        let ordinary = ordinary.without(&settled);
+        let (alone, beside) = (ordinary.without(&all.each), ordinary.both(&all.each));
+        for (counts, member) in [(alone, None), (beside, Some(reach))] {
+            let choice = Choice {
+                counts,
+                places: all.shown.places.clone(),
+                member,
+                ties: ties.to_vec(),
+            };
+            for way in choice.with_nested(&all.shown.selections) {
+                self.choose(&way);
+            }
+        }
+    }
+
+    /// True where both ask the same.
+    fn asks_as(&self, other: &Selection) -> bool {
+        let same = |one: &Runs, other: &Runs| {
+            one.without(other).is_empty() && other.without(one).is_empty()
+        };
+        let holds = |all: &[Choice], some: &[Choice]| {
+            some.iter().all(|one| {
+                all.iter()
+                    .any(|own| own.asks_as(one) && same(&own.counts, &one.counts))
+            })
+        };
+        same(&self.counts, &other.counts)
+            && holds(&self.choices, &other.choices)
+            && holds(&other.choices, &self.choices)
+    }
+
+    /// What it asks where the number of arguments is in `run`.
+    fn within(&self, run: Run) -> Selection {
+        let choices = self.choices.iter().map(|choice| Choice {
+            counts: choice.counts.within(run),
+            ..choice.clone()
+        });
+        Selection {
+            counts: self.counts.within(run),
+            choices: choices.filter(|choice| !choice.counts.is_empty()).collect(),
+        }
+    }
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -50,8 +294,6 @@ struct Part {
     /// The numbers of arguments with which it shows the one type that the
     /// pack's lone name is in a pattern (GEN-30).
     each: Runs,
-    /// Counts with a remaining atomic wrapper written in this argument.
-    atomic: Runs,
 }
 
 impl Shown {
@@ -64,14 +306,46 @@ impl Shown {
         for run in other.lost.iter() {
             new |= self.lost.add(run);
         }
-        for run in other.selected.iter() {
-            new |= self.selected.add(run);
+        for bound in &other.bounds {
+            new |= self.bound(bound);
         }
-        for area in other.keyed.iter() {
-            new |= self.keyed.add(area);
+        for selection in &other.selections {
+            new |= self.select(selection);
         }
         for area in other.places.iter() {
             new |= self.places.add(area);
+        }
+        new
+    }
+
+    /// Adds a key bound needed for the type to fit. True where it is new.
+    /// One past the limit is left to the concrete instance (GEN-13).
+    fn bound(&mut self, bound: &KeyBound) -> bool {
+        if bound.counts.is_empty() {
+            return false;
+        }
+        if let Some(own) = self.bounds.iter_mut().find(|own| own.tie == bound.tie) {
+            let mut new = false;
+            for run in bound.counts.iter() {
+                new |= own.counts.add(run);
+            }
+            return new;
+        }
+        if self.bounds.len() < CHOICES {
+            self.bounds.push(bound.clone());
+            return true;
+        }
+        false
+    }
+
+    /// Adds what a symbolic key asks beside what the others ask. True where
+    /// it is new. One past the limit is left to the concrete instance.
+    fn select(&mut self, selection: &Selection) -> bool {
+        let new = !selection.counts.is_empty()
+            && self.selections.len() < CHOICES
+            && !self.selections.iter().any(|own| own.asks_as(selection));
+        if new {
+            self.selections.push(selection.clone());
         }
         new
     }
@@ -81,9 +355,6 @@ impl Part {
     /// Adds what `other` shows.
     fn add(&mut self, other: &Part) {
         self.shown.add(&other.shown);
-        for run in other.atomic.iter() {
-            self.atomic.add(run);
-        }
         for run in other.each.iter() {
             self.each.add(run);
         }
@@ -94,25 +365,32 @@ impl Part {
         if run == ALL {
             return self.clone();
         }
-        let restrict = |places: &Places| {
-            let mut restricted = Places::default();
-            for area in places.iter() {
-                for left in solved(area, &[Line::count(run)]) {
-                    restricted.add(left);
-                }
+        let mut places = Places::default();
+        for area in self.shown.places.iter() {
+            for left in solved(area, &[Line::count(run)]) {
+                places.add(left);
             }
-            restricted
-        };
+        }
         Part {
             shown: Shown {
                 found: self.shown.found.within(run),
                 lost: self.shown.lost.within(run),
-                places: restrict(&self.shown.places),
-                keyed: restrict(&self.shown.keyed),
-                selected: self.shown.selected.within(run),
+                bounds: (self.shown.bounds.iter())
+                    .filter_map(|bound| {
+                        let counts = bound.counts.within(run);
+                        (!counts.is_empty()).then_some(KeyBound {
+                            counts,
+                            tie: bound.tie,
+                        })
+                    })
+                    .collect(),
+                places,
+                selections: (self.shown.selections.iter())
+                    .map(|selection| selection.within(run))
+                    .filter(|selection| !selection.counts.is_empty())
+                    .collect(),
             },
             each: self.each.within(run),
-            atomic: self.atomic.within(run),
         }
     }
 }
@@ -145,6 +423,25 @@ impl Span {
             single: self.single + u64::from(!spread),
             spread: self.spread + u64::from(spread),
         }
+    }
+
+    /// All the arguments, of which `spread` says whether each is an
+    /// expansion; then for each, what is in front of it and what is behind it.
+    fn around(spread: &[bool]) -> (Span, Vec<(Span, Span)>) {
+        let whole = spread
+            .iter()
+            .fold(Span::default(), |sum, &one| sum.with(one));
+        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
+        for &one in spread {
+            let next = front.with(one);
+            let back = Span {
+                single: whole.single - next.single,
+                spread: whole.spread - next.spread,
+            };
+            sides.push((front, back));
+            front = next;
+        }
+        (whole, sides)
     }
 }
 
@@ -190,11 +487,66 @@ impl Scope<'_> {
         }
     }
 
-    /// True where `ty` spreads the struct's pack by its bare name, `...Us`.
+    /// The whole pack, where the struct has one.
+    fn reach(&self) -> Reach {
+        self.shape.pack.map_or_else(Reach::default, |(slot, _)| {
+            let own = self.taken(slot);
+            Reach {
+                front: own.front.0,
+                back: own.back.0,
+                at: None,
+            }
+        })
+    }
+
+    /// How many arguments `span` is, by the number of the struct's own.
+    fn number(&self, span: Span) -> Even {
+        // The pack holds what the other parameters leave.
+        Even {
+            fixed: i128::from(span.single) - i128::from(span.spread) * i128::from(self.fixed()),
+            times: i128::from(span.spread),
+        }
+    }
+
+    /// The least and the greatest offset with which a key selects, by `at`,
+    /// the argument with `beside` between it and that end, in a list of
+    /// `whole`. Then where in the struct's own list the type is, where the
+    /// argument is an expansion of the pack.
+    fn selected(
+        &self,
+        at: Selected,
+        whole: Span,
+        beside: Span,
+        spread: bool,
+    ) -> Option<([Tie; 2], Option<Selected>)> {
+        let less = at.less.of(self.number(whole))?;
+        let first = less.plus(self.number(beside))?;
+        let last = less.plus(self.number(beside.with(spread)))?.and(-1)?;
+        let tie = |least, bound| Tie {
+            key: at.key,
+            least,
+            bound,
+        };
+        let pack = self.reach();
+        let before = match at.side {
+            Side::Front => pack.front,
+            Side::Back => pack.back,
+        };
+        let own = first.and(-i128::from(before));
+        let own = own.filter(|_| spread).map(|less| Selected { less, ..at });
+        Some(([tie(true, first), tie(false, last)], own))
+    }
+
+    /// True where `at` is the struct's first type pack, which absorbs whatever
+    /// arguments the other parameters leave in a flat application (GEN-10d).
+    fn is_first_pack(&self, at: Location) -> bool {
+        matches!(self.shape.pack, Some((pack, _)) if self.shape.read.generics[pack].at == at)
+    }
+
+    /// True where `ty` spreads the struct's first pack by its bare name, `...Us`.
     /// Its lone name in a pattern is written the same (GEN-30).
     fn is_pack(&self, ty: &Type) -> bool {
-        matches!((ty, self.shape.pack), (Type::Parameter { at, .. }, Some((pack, _)))
-            if self.shape.read.generics[pack].at == *at)
+        matches!(ty, Type::Parameter { at, .. } if self.is_first_pack(*at))
     }
 
     /// The numbers of the struct's arguments that make each span as long as
@@ -203,8 +555,7 @@ impl Scope<'_> {
         let lines: Vec<Line> = spans
             .iter()
             .map(|(span, run)| Line {
-                // The pack holds what the other parameters leave.
-                fixed: i128::from(span.single) - i128::from(span.spread) * i128::from(self.fixed()),
+                fixed: self.number(*span).fixed,
                 front: span.spread,
                 back: 0,
                 run: *run,
@@ -215,6 +566,25 @@ impl Scope<'_> {
             back: (0, 0),
         };
         solved(whole, &lines).first().map(|area| area.front)
+    }
+
+    /// The numbers of this struct's arguments for which `whole` falls in one
+    /// of `counts`.
+    fn fitted_runs(&self, whole: Span, counts: &Runs) -> Runs {
+        let mut fitted = Runs::default();
+        for run in counts.iter() {
+            if let Some(run) = self.fitting(&[(whole, run)]) {
+                fitted.add(run);
+            }
+        }
+        fitted
+    }
+
+    /// What a tie of an inner struct says in terms of this struct's arguments,
+    /// where the inner struct takes `whole`.
+    fn outer_tie(&self, whole: Span, inner: &Tie) -> Option<Tie> {
+        let bound = inner.bound.of(self.number(whole))?;
+        Some(Tie { bound, ..*inner })
     }
 }
 
@@ -264,13 +634,26 @@ impl<'p> Fields<'p> {
         self.next_key
     }
 
-    /// The trial shared by all positional uses of the value parameter.
-    pub(super) fn key_trial(&mut self, at: Location) -> Option<KeyTrial> {
+    /// The least offset that each key tried may have, in the order of
+    /// [`Key`].
+    pub(super) fn offsets(&self) -> Vec<u64> {
+        let offsets = self.trials.iter().map(|(_, trial)| match trial {
+            KeyTrial::Front(offset) | KeyTrial::Back(offset) => *offset,
+            // No tie is on a key that is known.
+            KeyTrial::Index(_) => 0,
+        });
+        offsets.collect()
+    }
+
+    /// The trial shared by all positional uses of the value parameter, with
+    /// its place among the trials.
+    pub(super) fn key_trial(&mut self, at: Location) -> Option<(Key, KeyTrial)> {
         let trial = self
             .trials
             .iter()
-            .find(|(key, _)| *key == at)
-            .map(|(_, trial)| *trial);
+            .enumerate()
+            .find(|(_, (key, _))| *key == at)
+            .map(|(place, (_, trial))| (place, *trial));
         if trial.is_none() {
             self.next_key.get_or_insert(at);
         }
@@ -289,9 +672,10 @@ impl<'p> Fields<'p> {
     }
 
     /// The entry of the struct `id` with `given`, read where it is new.
-    /// `None` for constants too long to tell apart.
+    /// `None` for constants too long to tell apart. That is not reported, so it
+    /// is the default bound and no limit of the program (GEN-13).
     fn entry(&mut self, id: Id, given: Vec<Argument>) -> Option<usize> {
-        let key = bounded_instance_key(id, &given, &[], &[])?;
+        let key = bounded_instance_key(&Limits::DEFAULT, id, &given, &[], &[])?;
         if let Some(&at) = self.known.get(&key) {
             return Some(at);
         }
@@ -351,7 +735,8 @@ impl<'p> Fields<'p> {
         if !all.add(&shown) {
             return;
         }
-        self.left = self.left.saturating_sub(all.places.len());
+        let size = all.places.len() + all.selections.len() + all.bounds.len();
+        self.left = self.left.saturating_sub(size);
         self.entries[at].shown = Rc::new(all);
         for &reader in &self.entries[at].readers {
             if !self.waiting.contains(&reader) {
@@ -368,8 +753,10 @@ impl<'p> Fields<'p> {
         match ty {
             Type::Signal => part.shown.found = Runs::of(scope.counts()),
             Type::RollingWindow { value, .. } => {
+                let inner = self.part(scope, value, alone);
                 part.shown.found = Runs::of(scope.counts());
-                part.shown.lost = self.part(scope, value, alone).shown.lost;
+                part.shown.lost = inner.shown.lost;
+                part.shown.bounds = inner.shown.bounds;
             }
             Type::Parameter { .. } if alone && scope.is_pack(ty) => {
                 part.each = Runs::of(scope.counts());
@@ -381,55 +768,7 @@ impl<'p> Fields<'p> {
                 }
             }
             Type::PackMember { pack, key, .. } => {
-                let Some((slot, _)) = scope.shape.pack else {
-                    return part;
-                };
-                if scope.shape.read.generics[slot].at == *pack {
-                    let fixed = scope.fixed();
-                    let index = match key.value {
-                        ConstantValue::Int(index) => index,
-                        ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
-                            Some(KeyTrial::Index(index)) => index,
-                            trial => {
-                                let offset = match trial {
-                                    Some(KeyTrial::Outside(offset)) => offset as u64,
-                                    _ => 0,
-                                };
-                                let last = fixed.saturating_add(offset);
-                                part.shown.lost = Runs::of((fixed, last));
-                                part.shown.selected = Runs::of((last.saturating_add(1), END));
-                                return part;
-                            }
-                        },
-                        _ => return part,
-                    };
-                    let own = scope.taken(slot);
-                    let (area, offset) = if let Ok(index) = u64::try_from(index) {
-                        let front = own.front.0.saturating_add(index);
-                        (
-                            Area {
-                                front: (front, front),
-                                ..own
-                            },
-                            index,
-                        )
-                    } else {
-                        let from_end = index.unsigned_abs() - 1;
-                        let back = own.back.0.saturating_add(from_end);
-                        (
-                            Area {
-                                back: (back, back),
-                                ..own
-                            },
-                            from_end,
-                        )
-                    };
-                    part.shown.places.add(area);
-                    if matches!(key.value, ConstantValue::Parameter { .. }) {
-                        part.shown.keyed.add(area);
-                    }
-                    part.shown.lost = Runs::of((fixed, fixed.saturating_add(offset)));
-                }
+                return self.pack_member(scope, *pack, &key.value);
             }
             Type::Tuple(elements) => {
                 for element in elements {
@@ -437,13 +776,10 @@ impl<'p> Fields<'p> {
                     part.add(&shown.everywhere(scope));
                 }
             }
-            Type::Atomic(inner) => {
-                part = self.part(scope, inner, alone);
-                if !may_be_own_atomic(inner) {
-                    part.atomic = Runs::of(scope.counts());
-                }
-            }
-            Type::List { element: inner, .. }
+            // TYPE-12: an `atomic` that a declaration writes leaves the struct
+            // ordinary, so only what its payload shows counts.
+            Type::Atomic(inner)
+            | Type::List { element: inner, .. }
             | Type::Set(inner)
             | Type::Keyed(inner, _)
             | Type::Nullable(inner) => {
@@ -468,12 +804,15 @@ impl<'p> Fields<'p> {
                 ..
             } => return self.applied(scope, (*module, *declaration), arguments, alone),
             // A `delta` is ordinary whatever its argument is, but the
-            // argument is still a type or none.
+            // argument is still a type or none, so any key upper bound stays
+            // with it (GEN-17a).
             Type::Delta(inner)
             | Type::Endpoint(inner)
             | Type::StripNull(inner)
             | Type::Trace { cell: inner, .. } => {
-                part.shown.lost = self.part(scope, inner, alone).shown.lost;
+                let inner = self.part(scope, inner, alone);
+                part.shown.lost = inner.shown.lost;
+                part.shown.bounds = inner.shown.bounds;
             }
             // The rest hold no type or are the type of no value.
             _ => {}
@@ -481,10 +820,176 @@ impl<'p> Fields<'p> {
         part
     }
 
+    /// What a pack indexing `pack[key]` written in the struct of `scope` shows
+    /// and requires of its key (GEN-10d, GEN-17a, TYPE-12). In a flat
+    /// application, the first pack takes whatever arguments the other
+    /// parameters leave, and every later pack holds one argument.
+    fn pack_member(&mut self, scope: &Scope<'_>, pack: Location, key: &ConstantValue) -> Part {
+        let mut part = Part::default();
+        let Some(slot) = scope.shape.read.generics.iter().position(|generic| {
+            generic.at == pack && matches!(generic.kind, GenericKind::Pack { .. })
+        }) else {
+            return part;
+        };
+        if !scope.is_first_pack(pack) {
+            return self.later_pack_member(scope, slot, key);
+        }
+        let fixed = scope.fixed();
+        let index = match *key {
+            ConstantValue::Int(index) => index,
+            ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
+                Some((_, KeyTrial::Index(index))) => index,
+                trial => {
+                    // GEN-17a: an index counts from one end, so those past a
+                    // tried offset leave out the types up to it at that end.
+                    // The member is as far from it as the index, with the
+                    // parameters beyond the pack, and the offset is below the
+                    // pack's length even inside a `delta`.
+                    let pack = scope.reach();
+                    let selected = |key, side, before: u64| {
+                        let less = Even {
+                            fixed: -i128::from(before),
+                            times: 0,
+                        };
+                        Some(Selected { key, side, less })
+                    };
+                    let (front, back, at) = match trial {
+                        Some((key, KeyTrial::Front(offset))) => {
+                            (offset, 0, selected(key, Side::Front, pack.front))
+                        }
+                        Some((key, KeyTrial::Back(offset))) => {
+                            (0, offset, selected(key, Side::Back, pack.back))
+                        }
+                        _ => (0, 0, None),
+                    };
+                    let reach = Reach {
+                        front: pack.front.saturating_add(front),
+                        back: pack.back.saturating_add(back),
+                        at,
+                    };
+                    let last = fixed.saturating_add(front.max(back));
+                    part.shown.lost = Runs::of((fixed, last));
+                    let counts = Runs::of((last.saturating_add(1), END));
+                    if let Some((key, KeyTrial::Front(_) | KeyTrial::Back(_))) = trial {
+                        part.shown.bounds.push(KeyBound {
+                            counts: counts.clone(),
+                            tie: Tie {
+                                key,
+                                least: false,
+                                bound: Even {
+                                    fixed: -i128::from(fixed) - 1,
+                                    times: 1,
+                                },
+                            },
+                        });
+                    }
+                    part.shown.selections.push(Selection {
+                        counts: counts.clone(),
+                        choices: vec![Choice {
+                            counts,
+                            places: Places::default(),
+                            member: Some(reach),
+                            ties: Vec::new(),
+                        }],
+                    });
+                    return part;
+                }
+            },
+            _ => return part,
+        };
+        let own = scope.taken(slot);
+        let (area, offset) = if let Ok(index) = u64::try_from(index) {
+            let front = own.front.0.saturating_add(index);
+            (
+                Area {
+                    front: (front, front),
+                    ..own
+                },
+                index,
+            )
+        } else {
+            let from_end = index.unsigned_abs() - 1;
+            let back = own.back.0.saturating_add(from_end);
+            (
+                Area {
+                    back: (back, back),
+                    ..own
+                },
+                from_end,
+            )
+        };
+        part.shown.places.add(area);
+        part.shown.lost = Runs::of((fixed, fixed.saturating_add(offset)));
+        part
+    }
+
+    /// What `Ps[key]` shows for a pack after the first, which holds one
+    /// argument in a flat application (GEN-10d, GEN-17a). Only indices `0` and
+    /// `-1` are in bounds, and either selects that argument.
+    fn later_pack_member(&mut self, scope: &Scope<'_>, slot: usize, key: &ConstantValue) -> Part {
+        let mut part = Part::default();
+        let own = scope.taken(slot);
+        let counts = Runs::of(scope.counts());
+        let index = match *key {
+            ConstantValue::Int(index) => index,
+            ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
+                Some((_, KeyTrial::Index(index))) => index,
+                Some((_, KeyTrial::Front(offset) | KeyTrial::Back(offset))) if offset > 0 => {
+                    part.shown.lost = counts;
+                    return part;
+                }
+                Some((key_id, KeyTrial::Front(0) | KeyTrial::Back(0))) => {
+                    let tie = Tie {
+                        key: key_id,
+                        least: false,
+                        bound: Even { fixed: 0, times: 0 },
+                    };
+                    part.shown.bounds.push(KeyBound {
+                        counts: counts.clone(),
+                        tie,
+                    });
+                    let mut places = Places::default();
+                    places.add(own);
+                    part.shown.selections.push(Selection {
+                        counts: counts.clone(),
+                        choices: vec![Choice {
+                            counts,
+                            places,
+                            member: None,
+                            ties: vec![tie],
+                        }],
+                    });
+                    return part;
+                }
+                _ => {
+                    // Any valid key (0 or -1) selects this single argument.
+                    part.shown.places.add(own);
+                    return part;
+                }
+            },
+            _ => return part,
+        };
+        if index == 0 || index == -1 {
+            part.shown.places.add(own);
+        } else {
+            part.shown.lost = counts;
+        }
+        part
+    }
     /// `ty` as an element of a tuple or an argument of a struct.
     fn argument(&mut self, scope: &Scope<'_>, ty: &Type, alone: bool) -> Given {
         let one = match ty {
-            Type::Expansion { pattern, .. } => self.part(scope, pattern, true),
+            Type::Expansion { pack, pattern } if scope.is_first_pack(*pack) => {
+                self.part(scope, pattern, true)
+            }
+            // GEN-10d: a later pack holds one argument in a flat application,
+            // so its expansion produces one type rather than spreading the first pack.
+            Type::Expansion { pattern, .. } => {
+                return Given {
+                    spread: false,
+                    part: self.part(scope, pattern, false),
+                };
+            }
             _ if !alone && scope.is_pack(ty) => Part {
                 each: Runs::of(scope.counts()),
                 ..Part::default()
@@ -518,27 +1023,16 @@ impl<'p> Fields<'p> {
                 Argument::Constant(_) | Argument::NoResult => Given::default(),
             })
             .collect();
-        for run in given.iter().flat_map(|given| given.part.shown.lost.iter()) {
-            part.shown.lost.add(run);
+        for given in &given {
+            for run in given.part.shown.lost.iter() {
+                part.shown.lost.add(run);
+            }
+            for bound in &given.part.shown.bounds {
+                part.shown.bound(bound);
+            }
         }
         let spread: Vec<bool> = given.iter().map(|given| given.spread).collect();
-        let sum = |spread: &[bool]| {
-            spread
-                .iter()
-                .fold(Span::default(), |sum, &one| sum.with(one))
-        };
-        let whole = sum(&spread);
-        // What is in front of each argument, and what is behind it.
-        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
-        for &one in &spread {
-            let next = front.with(one);
-            let back = Span {
-                single: whole.single - next.single,
-                spread: whole.spread - next.spread,
-            };
-            sides.push((front, back));
-            front = next;
-        }
+        let (whole, sides) = Span::around(&spread);
         let mut unfit = Runs::of(scope.counts());
         let constants = shape.constants(arguments, &spread);
         if let Some(constants) = &constants {
@@ -568,80 +1062,138 @@ impl<'p> Fields<'p> {
             self.entries[entry].readers.push(scope.reader);
         }
         let shown = Rc::clone(&self.entries[entry].shown);
-        for run in shown.found.iter() {
-            if let Some(run) = scope.fitting(&[(whole, run)]) {
-                part.shown.found.add(run);
+        for run in scope.fitted_runs(whole, &shown.found).iter() {
+            part.shown.found.add(run);
+        }
+        for run in scope.fitted_runs(whole, &shown.lost).iter() {
+            part.shown.lost.add(run);
+        }
+        for bound in &shown.bounds {
+            if let Some(tie) = scope.outer_tie(whole, &bound.tie) {
+                part.shown.bound(&KeyBound {
+                    counts: scope.fitted_runs(whole, &bound.counts),
+                    tie,
+                });
             }
         }
-        for run in shown.lost.iter() {
-            if let Some(run) = scope.fitting(&[(whole, run)]) {
-                part.shown.lost.add(run);
-            }
+        if !shown.selections.is_empty() {
+            applied_selections(scope, &shown.selections, &given, (whole, &sides), &mut part);
         }
-        if let Some((slot, _)) = shape.pack
-            && shown.selected.iter().next().is_some()
-        {
-            let mut selected = Runs::default();
-            for run in shown.selected.iter() {
-                if let Some(run) = scope.fitting(&[(whole, run)]) {
-                    selected.add(run);
-                }
-            }
-            let behind = read.generics.len() - slot - 1;
-            for (given, &(front, back)) in given.iter().zip(&sides) {
-                let reaches = [
-                    (front.with(given.spread), (slot as u64 + 1, END)),
-                    (back.with(given.spread), (behind as u64 + 1, END)),
-                ];
-                let Some(run) = scope.fitting(&reaches) else {
-                    continue;
-                };
-                let mut without_member = Runs::of(run);
-                for required in given.part.each.iter().chain(given.part.atomic.iter()) {
-                    without_member.remove(required);
-                }
-                for run in without_member.iter() {
-                    selected.remove(run);
-                }
-            }
-            // An ordinary nested choice must show an outer pack member
-            // when every eligible argument either shows one or is atomic.
-            let nonempty = (scope.fixed().saturating_add(1), END);
-            for run in selected.within(nonempty).iter() {
-                part.shown.selected.add(run);
-            }
-        }
-        for (given, &(front, back)) in given.iter().zip(&sides) {
+        for (given, &sides) in given.iter().zip(&sides) {
             if given.shows_nothing() {
                 continue;
             }
-            let projection = |area: Area| {
-                if given.spread {
-                    given.where_seen(scope, (front, back), area)
-                } else {
-                    scope
-                        .fitting(&[(front, area.front), (back, area.back)])
-                        .map_or_else(Part::default, |run| given.part.within(run))
-                }
-            };
             for area in shown.places.iter() {
-                // Keep atomics exposed by ordinary fields available to a
-                // surrounding keyed projection.
-                part.add(&projection(area));
-            }
-            for area in shown.keyed.iter() {
-                let projected = projection(area);
-                // TYPE-12: this atomic is passed to the nested field through
-                // its parameter. A declaration's own atomic remains ordinary.
-                for run in projected.atomic.iter() {
-                    part.shown.found.add(run);
-                }
-                for area in projected.shown.places.iter() {
-                    part.shown.keyed.add(area);
-                }
+                part.add(&project_given(scope, given, sides, area));
             }
         }
         part
+    }
+}
+
+/// Projects an argument `given` at `sides` into `area` of an applied struct.
+fn project_given(
+    scope: &Scope<'_>,
+    given: &Given,
+    (front, back): (Span, Span),
+    area: Area,
+) -> Part {
+    if given.spread {
+        given.where_seen(scope, (front, back), area)
+    } else {
+        scope
+            .fitting(&[(front, area.front), (back, area.back)])
+            .map_or_else(Part::default, |run| given.part.within(run))
+    }
+}
+
+/// Translates each symbolic-key `selection` of an applied struct into `part`
+/// in terms of the outer `scope` and its `given` arguments.
+fn applied_selections(
+    scope: &Scope<'_>,
+    selections: &[Selection],
+    given: &[Given],
+    (whole, sides): (Span, &[(Span, Span)]),
+    part: &mut Part,
+) {
+    // The arguments that a key can select in a part of the pack, each with
+    // the numbers with which it does, where its own types of the pack then
+    // are, and what the key then is.
+    let members = |reach: Reach| -> Vec<(Run, &Part, Reach, Vec<Tie>)> {
+        given
+            .iter()
+            .zip(sides)
+            .filter_map(|(given, &(front, back))| {
+                let run = scope.fitting(&[
+                    (
+                        front.with(given.spread),
+                        (reach.front.saturating_add(1), END),
+                    ),
+                    (back.with(given.spread), (reach.back.saturating_add(1), END)),
+                ])?;
+                let mut own = if given.spread {
+                    Given::reached(scope, (front, back), reach)?
+                } else {
+                    scope.reach()
+                };
+                let tied = reach.at.and_then(|at| {
+                    let beside = match at.side {
+                        Side::Front => front,
+                        Side::Back => back,
+                    };
+                    scope.selected(at, whole, beside, given.spread)
+                });
+                let mut ties = Vec::new();
+                if let Some((ends, at)) = tied {
+                    ties.extend(ends);
+                    own.at = at;
+                }
+                Some((run, &given.part, own, ties))
+            })
+            .collect()
+    };
+    let empty = Part::default();
+    for selection in selections {
+        let mut asked = Selection {
+            counts: scope.fitted_runs(whole, &selection.counts),
+            choices: Vec::new(),
+        };
+        for choice in &selection.choices {
+            // What one choice shows has to be ordinary together.
+            let mut shared = Part::default();
+            for area in choice.places.iter() {
+                for (given, &sides) in given.iter().zip(sides) {
+                    shared.add(&project_given(scope, given, sides, area));
+                }
+            }
+            let members = match choice.member {
+                Some(reach) => members(reach),
+                None => vec![(ALL, &empty, scope.reach(), Vec::new())],
+            };
+            let shared_ties: Vec<Tie> = choice
+                .ties
+                .iter()
+                .filter_map(|inner| scope.outer_tie(whole, inner))
+                .collect();
+            let counts = scope.fitted_runs(whole, &choice.counts);
+            for (run, member, own, own_ties) in counts
+                .iter()
+                .flat_map(|counts| members.iter().map(move |one| (counts, one)))
+                .filter_map(|(counts, (run, member, own, ties))| {
+                    Some((common(counts, *run)?, member, *own, ties))
+                })
+            {
+                let mut all = shared.within(run);
+                all.add(&member.within(run));
+                let mut ties = shared_ties.clone();
+                tie(&mut ties, own_ties);
+                asked.offer(run, &all, own, &ties);
+            }
+        }
+        // An ordinary nested choice must show an outer argument when every
+        // eligible one either shows one or is no ordinary type.
+        let nonempty = (scope.fixed().saturating_add(1), END);
+        part.shown.select(&asked.within(nonempty));
     }
 }
 
@@ -660,9 +1212,8 @@ impl Given {
         let part = &self.part;
         part.shown.places.is_empty()
             && part.shown.found.iter().next().is_none()
-            && part.shown.selected.iter().next().is_none()
+            && part.shown.selections.is_empty()
             && part.each.iter().next().is_none()
-            && part.atomic.iter().next().is_none()
     }
 
     /// What it shows where each type it is written for is seen, as those of
@@ -678,12 +1229,28 @@ impl Given {
         self.where_seen(scope, Default::default(), every)
     }
 
-    /// What an expansion shows where the places in `area` of the list it
-    /// stands in are seen, with `front` and `back` beside it in that list.
-    fn where_seen(&self, scope: &Scope<'_>, (front, back): (Span, Span), area: Area) -> Part {
-        let mut part = Part::default();
+    /// The least part of the struct's pack that holds each type an expansion
+    /// has in `reach` of the list it stands in. `None` where it has none.
+    fn reached(scope: &Scope<'_>, sides: (Span, Span), reach: Reach) -> Option<Reach> {
+        let area = Area {
+            front: (reach.front, END),
+            back: (reach.back, END),
+        };
+        let seen = Self::seen(scope, sides, area).into_iter();
+        seen.map(|area| Reach {
+            front: area.front.0,
+            back: area.back.0,
+            at: None,
+        })
+        .reduce(Reach::or)
+    }
+
+    /// The places of the struct's pack whose types an expansion puts in
+    /// `area` of the list it stands in, with `front` and `back` beside it in
+    /// that list.
+    fn seen(scope: &Scope<'_>, (front, back): (Span, Span), area: Area) -> Vec<Area> {
         let Some((slot, _)) = scope.shape.pack else {
-            return part;
+            return Vec::new();
         };
         let own = scope.taken(slot);
         let fixed = i128::from(scope.fixed());
@@ -706,11 +1273,18 @@ impl Given {
                 run: area.back,
             },
         ];
+        solved(own, &lines)
+    }
+
+    /// What an expansion shows where the places in `area` of the list it
+    /// stands in are seen, with what is beside it in that list as `sides`.
+    fn where_seen(&self, scope: &Scope<'_>, sides: (Span, Span), area: Area) -> Part {
+        let mut part = Part::default();
         let rest = Part {
             each: Runs::default(),
             ..self.part.clone()
         };
-        for seen in solved(own, &lines) {
+        for seen in Self::seen(scope, sides, area) {
             for run in self.part.each.iter() {
                 for area in solved(seen, &[Line::count(run)]) {
                     part.shown.places.add(area);

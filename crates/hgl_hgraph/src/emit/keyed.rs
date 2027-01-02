@@ -13,7 +13,7 @@
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
 //! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::checked_whole(::hglrt::keyed_child(book, key))`, with `read_as::result` for a result: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
-//! | Handlers that can write `out` more than once in one evaluation (TIME-7, END-5) | `::hglrt::KeyedEvaluation`, which stands for `out_` in them: it holds the writes, gives a read of `out` what they have made, and publishes their net change once |
+//! | Handlers that can write `out` more than once in one evaluation (TIME-7, END-5) | `::hglrt::KeyedEvaluation`, which stands for `out_` in them: it holds the writes, those of each part of an entry among them (`parts`), gives a read of `out` what they have made, and publishes their net change once |
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
@@ -49,6 +49,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
 use super::nodes::{Kind, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
@@ -231,37 +232,14 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-// The results whose writes one evaluation holds (TIME-7). A dictionary of
-// tuples, structs, lists or windows, at any depth, still publishes each write
-// through its entry's own form (#2026).
-fn staged_shape(ty: &Type) -> bool {
-    match ty {
-        Type::Dict { value, .. } => staged_shape(value),
-        Type::Atomic(_)
-        | Type::Set(_)
-        | Type::Scalar(_)
-        | Type::Error
-        | Type::Result { .. }
-        | Type::Named {
-            kind: NamedKind::Enum | NamedKind::Native,
-            ..
-        } => true,
-        _ => super::nullables::entry(ty),
-    }
-}
-
-/// Whether `value` is an entry, at any depth, of a dictionary `out` whose
-/// writes an evaluation can hold: `out["a"]`, `out["a"]["b"]` (TIME-1, TIME-7).
-pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
-    path(value).is_some_and(|path| {
-        path.steps
-            .iter()
-            .all(|step| matches!(step.base.ty, Type::Dict { .. }))
-    }) && emitter
+/// Whether the result is a dictionary, whose writes the evaluation holds, so that
+/// its entries and their parts can be read in a handler (TIME-1, TIME-7).
+pub(super) fn holds_out_writes(emitter: &Emitter) -> bool {
+    emitter
         .temporal
         .as_ref()
         .and_then(|context| context.result.as_ref())
-        .is_some_and(staged_shape)
+        .is_some_and(|result| matches!(result, Type::Dict { .. }))
 }
 
 impl Family for Keyed {
@@ -289,7 +267,6 @@ impl Family for Keyed {
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
-        staged_shape(ty).then_some(())?;
         emitter
             .temporal
             .as_ref()?
@@ -387,9 +364,9 @@ impl Family for Keyed {
                     EndpointOperation::LastModified => "keyed_entry_last_modified",
                     EndpointOperation::DeltaValue => "keyed_entry_delta",
                     _ => {
-                        return Some(emitter.missing(
+                        return Some(emitter.missing_reason(
                             value.at,
-                            &format!("`{}` of a dictionary's entry", operation.name()),
+                            reasons::with(&reasons::ENTRY_OPERATION, &[&operation.name()]),
                         ));
                     }
                 };
@@ -542,9 +519,7 @@ fn entry_of(
         if part_of_payload(emitter, scope, read) {
             return None;
         }
-        return Some(Err(
-            emitter.missing(read.at, "an entry of a dictionary's entry")
-        ));
+        return Some(Err(emitter.missing_reason(read.at, &reasons::NESTED_ENTRY)));
     }
     let view = emitter.view(&scope.body.locals, local)?;
     let key = emitter.expression(scope, index);

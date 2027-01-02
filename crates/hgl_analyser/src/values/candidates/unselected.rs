@@ -204,6 +204,7 @@ impl<'a> Typer<'a> {
                 expected
             };
             match self.instance_default_value(
+                crate::values::part_equalities::compare_constants,
                 default.view(),
                 context,
                 (&public.generics, arguments),
@@ -217,7 +218,7 @@ impl<'a> Typer<'a> {
                     }
                     _ => false,
                 },
-                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
+                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(..)) => false,
                 // GEN-6g: a call need not be constant for its result to be known.
                 Err(Fault::NotConstant) => self
                     .default_call_result(&default)
@@ -255,6 +256,9 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         (given, wanted): (&[Given], &Wanted),
     ) -> Diagnostic {
+        if report.code.as_str() == codes::OPERATOR_UNORDERED {
+            return report;
+        }
         // GEN-5b.3: check each excluded candidate in isolation solely
         // to explain a refusal. They cannot tie or become a selection.
         let connection = self.excludes_changing(candidates, given);
@@ -388,6 +392,9 @@ impl<'a> Typer<'a> {
             takes.join(", ")
         };
         if selected.is_empty() {
+            if let Some(report) = self.unordered_comparison(name, at, given) {
+                return report;
+            }
             // GEN-5: "A call in a value function or a runtime body selects
             // among the value candidates"; one in composition or in value
             // code selects among all of them.
@@ -545,7 +552,6 @@ impl<'a> Typer<'a> {
     ) -> Vec<Candidate<'a>> {
         self.selection.candidates(
             self.env.program,
-            self.env.declaration,
             operator,
             temporal,
             self.env.test_candidates,

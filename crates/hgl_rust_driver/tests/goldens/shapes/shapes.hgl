@@ -152,11 +152,12 @@ fn silent_radius(x: i64) -> i64 {
     return pair.left.radius
 }
 
-# TIME-9, CTRL-14. A present wrapper can still hold an absent child.
+# TIME-1, TIME-9, CTRL-14. A present wrapper can still hold an absent child, and
+# `all_valid(w)` is one level deep.
 struct Quote { bid: i64 }
 struct Wrap { q: Quote }
 fn no_quote(x: i64) -> Quote { return }
-fn price(w: Wrap) -> i64 { when all_valid(w) { return w.q.bid } }
+fn price(w: Wrap) -> i64 { when valid(w.q.bid) { return w.q.bid } }
 fn wrapped(x: i64) -> i64 => price(Wrap(q: no_quote(x)))
 
 # GEN-21c. A replacement supplies a wire even under a silent parent.

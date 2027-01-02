@@ -8,11 +8,12 @@
 use std::marker::PhantomData;
 
 use super::{DictDelta, Record, changed, dict_literal, holding, members_text, sorted};
-use crate::composite::{Described, EntryParts, InPlace, Moved, Names};
-use crate::piece::{Fault, Place};
+use crate::composite::{Described, EntryParts, InPlace, Moved, Names, Told};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out};
 
@@ -32,7 +33,12 @@ registered! {
 }
 
 impl<K: Key, P: EntryParts> Publishes<Dict<K, InPlace<P>>> for EntriesEdit<K, P> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, InPlace<P>>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, InPlace<P>>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace_wholes(entries.clone(), at),
             Self::Delta(delta) => out.change(delta.clone(), at),
@@ -112,12 +118,38 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
     }
 
     /// Whether it is what `cell` expects, as [`SetRecord`](super::SetRecord) has it of
-    /// a set.
-    pub fn meets(&self, cell: &EntriesCell<K, P, D>) -> bool {
+    /// a set, each number of an entry `within` the tolerance (TST-4).
+    pub fn meets(&self, cell: &EntriesCell<K, P, D>, within: &mut Tolerance) -> bool {
         match &cell.edit {
-            EntriesEdit::Whole(entries) => self.record.holds(entries),
-            EntriesEdit::Delta(delta) => self.record.changed_by(delta),
+            EntriesEdit::Whole(entries) => {
+                self.record
+                    .holds(entries, within, |seen, expected, within| {
+                        seen.near(expected, D::NAMES, within)
+                    })
+            }
+            EntriesEdit::Delta(delta) => self.changed_by(delta, within),
         }
+    }
+
+    /// The record without what is held, as [`Record`] has it.
+    pub fn change_alone(&self) -> Self {
+        Self {
+            record: self.record.change_alone(),
+            of: PhantomData,
+        }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of an
+    /// entry `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.record.change, within)
+    }
+
+    fn changed_by(&self, delta: &DictDelta<K, P::Change>, within: &mut Tolerance) -> bool {
+        self.record
+            .changed_by(delta, within, |seen, expected, within| {
+                P::close_change(seen, expected, D::NAMES, within)
+            })
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
@@ -131,8 +163,7 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
 
 /// `"VOD": Quote(..)`
 fn entry_text<K: Value>(key: &K, entry: &str) -> String {
-    let mut text = String::new();
-    key.write_text(&mut text, true);
+    let mut text = key.literal();
     text.push_str(": ");
     text.push_str(entry);
     text
@@ -140,7 +171,7 @@ fn entry_text<K: Value>(key: &K, entry: &str) -> String {
 
 fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Value)], names: &Names) -> String {
     let entries = entries.iter();
-    let texts = entries.map(|(key, whole)| entry_text(key, &P::text(whole, names)));
+    let texts = entries.map(|(key, whole)| entry_text(key, &whole.told(names)));
     dict_literal(&sorted(texts.collect()))
 }
 
@@ -165,7 +196,7 @@ fn delta_text<K: Value, P: EntryParts>(delta: &DictDelta<K, P::Change>, names: &
 mod tests {
     use super::*;
     use crate::common::composites::{Quote, quote};
-    use crate::composite::{Both, Kind, Leaf, Row};
+    use crate::composite::{Both, Kind, Leaf, Row, lost};
     use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
@@ -200,7 +231,8 @@ mod tests {
     }
 
     fn published(place: &mut Stamped<Book>, now: Time, edit: &EntriesEdit<i64, Quote>) -> Seen {
-        edit.publish(&mut Evaluation::new(place, now), AT).unwrap();
+        edit.publish(&mut Evaluation::new(place, now), AT, &mut Cx::ending(now))
+            .unwrap();
         Seen::observe(In::new(place, now), true).expect("it ticked")
     }
 
@@ -218,8 +250,8 @@ mod tests {
             "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 9)}), \
              holding {1: m::Quote(bid: 1, ask: 9)}"
         );
-        assert!(seen.meets(&EntriesCell::new(whole(1))));
-        assert!(!seen.meets(&EntriesCell::new(whole(2))));
+        assert!(seen.meets(&EntriesCell::new(whole(1)), &mut Tolerance::default()));
+        assert!(!seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
         let bid = |key| -> EntriesEdit<i64, Quote> {
             EntriesEdit::Delta(DictDelta {
                 updated: vec![(key, change(Moved::Given(2), Moved::Kept))],
@@ -227,15 +259,47 @@ mod tests {
             })
         };
         let seen = published(&mut place, 2, &bid(1));
-        assert!(seen.meets(&EntriesCell::new(bid(1))));
-        assert!(seen.meets(&EntriesCell::new(whole(2))));
+        assert!(seen.meets(&EntriesCell::new(bid(1)), &mut Tolerance::default()));
+        assert!(seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
         assert_eq!(
             EntriesCell::<_, _, Quotes>::new(bid(1)).to_text(),
             "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 2)})"
         );
         let seen = published(&mut place, 3, &bid(5));
         assert!(!seen.to_text().contains("holding"), "{}", seen.to_text());
-        assert!(!seen.meets(&EntriesCell::new(whole(2))));
+        assert!(!seen.meets(&EntriesCell::new(whole(2)), &mut Tolerance::default()));
+    }
+
+    /// TST-5, COLL-2: a dictionary that a test binds to a name is published, and a result is
+    /// held to it, by the expression that generated code has for it.
+    #[test]
+    fn a_dictionary_of_value_code_is_given_and_expected_whole() {
+        let bound = crate::collections::dict(vec![(1, quote(1, 3)), (2, quote(4, 9))]);
+        let whole = || -> EntriesEdit<i64, Quote> { EntriesEdit::Whole(bound.clone().into_vec()) };
+        let mut place = Stamped::never(Book::default());
+        let seen = published(&mut place, 1, &whole());
+        assert!(seen.meets(&EntriesCell::new(whole()), &mut Tolerance::default()));
+        assert_eq!(
+            seen.to_text(),
+            "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 3), \
+             2: delta<m::Quote>(bid: 4, ask: 9)}), \
+             holding {1: m::Quote(bid: 1, ask: 3), 2: m::Quote(bid: 4, ask: 9)}"
+        );
+    }
+
+    /// TYPE-16c, TYPE-16i: a change has the value of a part that it gives, and the place
+    /// of each that it takes away.
+    #[test]
+    fn a_change_says_what_became_of_a_part() {
+        let moved = change(Moved::Given(2), Moved::Lost);
+        assert_eq!(moved.first.update(), Some(2));
+        assert_eq!(moved.rest.first.update(), None);
+        assert_eq!(lost::<Quote>(&moved), [1]);
+        let kept = change(Moved::Kept, Moved::Kept);
+        assert_eq!(kept.first.update(), None);
+        assert!(lost::<Quote>(&kept).is_empty());
+        let row = Row([Moved::Lost, Moved::Given(5), Moved::Lost]);
+        assert_eq!(lost::<Row<Leaf<i64>, 3>>(&row), [0, 2]);
     }
 
     /// TYPE-16c, TYPE-16i: what each kind of composite says of a part that it was
@@ -250,13 +314,31 @@ mod tests {
             given("delta<m::Quote>(bid: 1, removed: {\"ask\",})")
         );
         assert_eq!(text(Moved::Kept, Moved::Lost), Moved::Lost);
+        // TST-16. At the root a remaining bid keeps this result valid.
+        let lost = change(Moved::Kept, Moved::Lost);
+        let record = crate::composite::PartsRecord::<Quote, Quotes>::delta(lost);
+        assert_eq!(record.to_text(), r#"delta<m::Quote>(removed: {"ask",})"#);
         assert_eq!(text(Moved::Kept, Moved::Kept), Moved::Kept);
         let pair = Names {
             ty: "tuple<i64, i64>",
             kind: Kind::Tuple,
             parts: &[("", NUMBER), ("", NUMBER)],
         };
-        assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
+        // TYPE-16d, TYPE-16i. A change takes a part away by its place.
+        let mut taken = change(Moved::Given(1), Moved::Kept);
+        <Quote as EntryParts>::take_part(&mut taken, 1);
+        assert_eq!(taken, change(Moved::Given(1), Moved::Lost));
+        // FMT-5. An empty tuple expectation omits the all-null update.
+        assert_eq!(
+            <Quote as EntryParts>::describe_change(
+                &change(Moved::Kept, Moved::Kept),
+                &pair,
+                true,
+                &[]
+            ),
+            given("delta<tuple<i64, i64>>()")
+        );
+        assert_eq!(quote(1, 2).told(&pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),
             given("delta<tuple<i64, i64>>(updated: (null, 2), removed: {0,})")
@@ -267,10 +349,7 @@ mod tests {
             kind: Kind::List,
             parts: &[("", NUMBER)],
         };
-        assert_eq!(
-            <Three as EntryParts>::text(&Row([1, 2, 3]), &list),
-            "[1, 2, 3]"
-        );
+        assert_eq!(Row([1_i64, 2, 3]).told(&list), "[1, 2, 3]");
         assert_eq!(
             <Three as EntryParts>::change_text(
                 &Row([Moved::Kept, Moved::Given(5), Moved::Lost]),

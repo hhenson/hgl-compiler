@@ -22,13 +22,13 @@ use hgl_lower::pieces::{Found, Reach, Used, blocked};
 
 use crate::emit::provider::{Natives, Provider};
 use crate::emit::{
-    APPLICATION, Piece, RESTORE, Written, module_namespace, restore_after, test_identifier,
-    test_namespace,
+    APPLICATION, Piece, RESTORE, Written, description_constant, module_namespace, restore_after,
+    test_identifier, test_namespace,
 };
 use crate::{
     Application, Entries, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit,
-    application_path, entry_path, header_name, header_path, path_stem, provider_check_path,
-    provider_stem, runtime, test_stem, types_header_name, types_header_path,
+    application_path, entry_path, header_name, path_stem, provider_check_path, provider_stem,
+    runtime, test_stem, types_header_name,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -70,17 +70,12 @@ pub(crate) fn check_entry_boxes(
         Request(usize),
     }
 
-    let shared = hgl_analyser::TestCandidateScope::shared(program);
     let check_declarations = equality.needs_root_check(written);
     for (index, unit) in program.modules.iter().enumerate() {
         let pieces = &*written;
         let module = &pieces[index];
         let mut refusals = Vec::new();
-        let production = if unit.application {
-            hgl_analyser::TestCandidateScope::of(program, unit, false)
-        } else {
-            shared
-        };
+        let production = hgl_analyser::TestCandidateScope::of(program, unit, false);
         let tests = hgl_analyser::TestCandidateScope::of(program, unit, true);
         let mut check = |kind: Root, root: &Piece| {
             if root.reach.broken.is_some() {
@@ -153,9 +148,7 @@ pub(crate) fn check_entry_boxes(
                 Root::Request(position) => &mut module.requests[position],
             };
             root.reach.broken = Some(report.clone());
-            if !diagnostics.as_slice().contains(&report) {
-                diagnostics.emit(report);
-            }
+            diagnostics.emit(report);
         }
     }
 }
@@ -413,22 +406,13 @@ pub(crate) fn output(
         // through nested layouts, even when they live in another part.
         let mut header_providers = BTreeSet::new();
         if !registrations.is_empty() {
-            let mut layouts = BTreeSet::new();
             let roots = defined
                 .iter()
                 .filter(|(_, _, piece)| piece.layout.is_some())
                 .map(|(used, _, _)| used.clone())
                 .chain(consumers().flat_map(|piece| piece.reach.uses.iter().cloned()))
                 .collect();
-            follow_uses(roots, &mut layouts, |used| {
-                let piece = &written[used.0].declarations[used.1];
-                piece
-                    .layout
-                    .as_ref()
-                    .map(|_| &piece.reach)
-                    .into_iter()
-                    .chain(registrations.get(used))
-            });
+            let layouts = reached_layouts(written, roots, &registrations);
             named.extend(registration_modules(
                 written,
                 index,
@@ -457,11 +441,34 @@ pub(crate) fn output(
                     .map(|(_, piece)| *piece),
             )
             .chain(application);
+        // TYPE-3, TYPE-4, TYPE-14: a null field can hide an applied parent
+        // inside a struct of another module. That module's header may never
+        // be read, so look through the layouts that the consumers reach.
+        let hidden = if generic_leaves.is_empty() {
+            BTreeSet::new()
+        } else {
+            let roots = production_consumers
+                .clone()
+                .flat_map(|piece| piece.reach.uses.iter().cloned())
+                .collect();
+            reached_layouts(written, roots, &registrations)
+        };
+        // A layout defined here is a consumer already: read it once.
+        let consumed: BTreeSet<_> = defined
+            .iter()
+            .filter(|(used, testing, _)| !testing && used.2.is_none())
+            .map(|(used, _, _)| (used.0, used.1))
+            .collect();
+        let hidden: BTreeSet<_> = hidden.iter().map(|used| (used.0, used.1)).collect();
+        let hidden = hidden
+            .difference(&consumed)
+            .map(|&(module, declaration)| &written[module].declarations[declaration])
+            .filter(|piece| piece.layout.is_some());
         let mut leaf_roots = BTreeSet::new();
         let leaves = applied_leaves(
             program,
             written,
-            production_consumers,
+            production_consumers.chain(hidden),
             generic_leaves
                 .iter()
                 .copied()
@@ -493,7 +500,7 @@ pub(crate) fn output(
         );
         if !typed.is_empty() {
             header.push_str(&format!("#include \"{}\"\n", types_header_name(path)));
-            let types = types_header_path(path);
+            let types = format!("modules/{}", types_header_name(path));
             let native = provider_of.get(&index).map(|&own| &providers[own]);
             files.push(File {
                 text: restored(types_header(program, index, &typed, native), &types),
@@ -520,7 +527,7 @@ pub(crate) fn output(
             namespace.trim_start_matches("::"),
             &functions,
         ));
-        let module_header = header_path(path);
+        let module_header = format!("modules/{}", header_name(path));
         files.push(File {
             text: restored(header, &module_header),
             path: module_header.clone(),
@@ -1069,6 +1076,27 @@ fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
     }
 }
 
+/// The declarations reached from `roots` through the fields of structs, and
+/// from a parent to the leaves that `registrations` has for it. A function
+/// is reached but not followed: its module's header has what it needs.
+fn reached_layouts(
+    written: &[Written],
+    roots: Vec<Used>,
+    registrations: &BTreeMap<Used, Reach>,
+) -> BTreeSet<Used> {
+    let mut layouts = BTreeSet::new();
+    follow_uses(roots, &mut layouts, |used| {
+        let piece = &written[used.0].declarations[used.1];
+        piece
+            .layout
+            .as_ref()
+            .map(|_| &piece.reach)
+            .into_iter()
+            .chain(registrations.get(used))
+    });
+    layouts
+}
+
 /// The generic leaf specializations of these consumers' applied parents.
 /// A test header can reuse the registrations already in its module header.
 fn applied_leaves<'a>(
@@ -1322,6 +1350,26 @@ fn unit_text(
     }
     for native in natives {
         unit.push_str(&provider_include(native));
+    }
+    // NATIVE-7: each type a call describes, once for the unit. One can name
+    // another that comes after it, or itself, so all are declared first.
+    let descriptions: BTreeMap<_, _> = content
+        .pieces()
+        .flat_map(|piece| &piece.descriptions)
+        .collect();
+    if !descriptions.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for index in descriptions.keys() {
+            unit.push_str(&format!(
+                "extern const ::{}::description {};\n",
+                runtime::NAMESPACE,
+                description_constant(**index)
+            ));
+        }
+        for definition in descriptions.values() {
+            unit.push_str(definition);
+        }
+        unit.push_str("}  // namespace\n");
     }
     if !content.definitions.is_empty() || !headers.is_empty() {
         let namespace = module_namespace(path);

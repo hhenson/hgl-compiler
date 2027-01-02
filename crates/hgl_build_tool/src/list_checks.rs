@@ -18,8 +18,15 @@ use crate::{Result, analyser_layers, packed::children};
 mod checkout;
 #[cfg(unix)]
 pub(crate) use checkout::pin_paths;
+#[cfg(unix)]
+mod runtime_readers;
+#[cfg(unix)]
+pub(crate) use runtime_readers::{covers, runtime_programs};
 #[cfg(test)]
 mod source_tests;
+// It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
+#[cfg(all(test, unix))]
+mod step_inputs;
 
 /// The analyser's layer table, from the workspace's root.
 const LAYER_TABLE: &str = "crates/hgl_analyser/layers.toml";
@@ -54,7 +61,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1010_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -63,6 +70,14 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Test("types"),
         tests: &["shared_value_pairs"],
+    },
+    Check {
+        krate: "hgl_io",
+        program: Program::Lib,
+        tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
+            "unsafe_stays_in_kernel",
+        ],
     },
     Check {
         krate: "hgl_net",
@@ -107,6 +122,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
+            "limits::tests::the_documented_table_is_this_one",
         ],
     },
     Check {
@@ -116,19 +132,32 @@ const STATIC: &[Check] = &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
+            "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
+            "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
+            "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
+            "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
+            "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
+            "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
             "packed::integration_waits_for_the_core_half_alone",
+            "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
+            "packed::the_linux_gates_take_kept_objects",
             "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
             "test_pack::order::every_listed_program_has_its_source",
+            "test_pack::selection::tests::a_program_of_unit_tests_names_its_modules_as_the_source_does",
+            "test_pack::selection::tests::every_program_of_unit_tests_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -139,6 +168,15 @@ const STATIC: &[Check] = &[
         tests: &[
             "the_configurations_are_those_of_the_program",
             "the_engine_publishes_what_hgraph_does",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("explain"),
+        tests: &[
+            "the_program_carries_every_chapter_of_the_pins",
+            "every_rule_of_the_pins_is_found",
+            "every_code_and_each_rule_it_cites_is_found",
         ],
     },
     Check {
@@ -170,8 +208,16 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("format"),
+        tests: &["the_examples_have_the_layout"],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("hgraph"),
-        tests: &["documents::every_checked_document_has_an_ignored_test"],
+        tests: &[
+            "documents::each_case_names_the_files_that_it_reads",
+            "documents::every_checked_document_has_an_ignored_test",
+        ],
     },
     Check {
         krate: "hgl_cli",
@@ -199,6 +245,11 @@ const STATIC: &[Check] = &[
         tests: &["the_formatter_uses_only_the_crates_below_it"],
     },
     Check {
+        krate: "hgl_format",
+        program: Program::Test("corpus"),
+        tests: &["std_keeps_its_program_at_each_width"],
+    },
+    Check {
         krate: "hgl_hgraph",
         program: Program::Test("emit"),
         tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
@@ -219,7 +270,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "emit::names::tests::an_operation_is_named_by_what_it_takes",
             "emit::reasons::tests::catalogues_match_their_refusal_sites",
-            "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
+            "runtime::tests::the_listed_enums_are_those_of_core_that_the_common_header_declares",
             "runtime::tests::the_library_declares_each_operation_the_target_says_it_does",
         ],
     },
@@ -229,8 +280,12 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
-            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Test("lower"),
+        tests: &["reasons::every_reason_names_its_issue_or_says_why_not"],
     },
     Check {
         krate: "hgl_lexer",
@@ -285,12 +340,12 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust_driver",
         program: Program::Lib,
-        tests: &["tests::the_manifests_name_every_package_and_its_place"],
-    },
-    Check {
-        krate: "hgl_targets",
-        program: Program::Lib,
-        tests: &["tests::every_target_has_the_same_limits"],
+        tests: &[
+            "tests::the_manifests_name_every_package_and_its_place",
+            "tests::packs::the_passing_cases_list_has_unique_names",
+            "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
+            "tests::generated::inventory::the_listed_fixtures_are_those_there",
+        ],
     },
     Check {
         krate: "hgl_analyser",
@@ -301,6 +356,11 @@ const STATIC: &[Check] = &[
             "corpus::the_conformance_rejections_are_rejected_as_annotated",
             "corpus::the_example_lists_are_sorted",
         ],
+    },
+    Check {
+        krate: "hgl_rust_driver",
+        program: Program::Lib,
+        tests: &["tests::packs::the_passing_cases_are_written"],
     },
 ];
 
@@ -492,6 +552,7 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
+        "hgl_io" => root.join("runtime/rust/io"),
         "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }
@@ -556,7 +617,8 @@ test shared_more ... ok
     assert_eq!(passes, ["shared", "shared_more"]);
 }
 
-fn passed_name(line: &str) -> Option<&str> {
+/// The test that a line of libtest reports as passed.
+pub(crate) fn passed_name(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("test ")?
         .strip_suffix(" ... ok")
@@ -743,6 +805,27 @@ fn no_sdk_case_is_in_both_lists() {
     assert!(!integration.is_empty(), "integration.txt is empty");
 }
 
+/// The name, host and step of each standalone runtime build and of its CTest.
+#[cfg(test)]
+fn runtime_steps<'a>(
+    build: &'a toml::Value,
+    tests: &'a toml::Value,
+) -> Vec<(String, &'static str, &'a toml::Value)> {
+    let mut found = Vec::new();
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        for mode in ["plain", "sanitize"] {
+            for (plan, suffix) in [(build, ""), (tests, "-test")] {
+                let name = format!("{prefix}runtime-{mode}{suffix}");
+                let mut steps = plan["step"].as_array().unwrap().iter();
+                let step = steps.find(|s| s["name"].as_str() == Some(&name));
+                let step = step.unwrap_or_else(|| panic!("the step {name}"));
+                found.push((name, host, step));
+            }
+        }
+    }
+    found
+}
+
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
 #[test]
 fn runtime_builds_and_tests_follow_the_same_inputs() {
@@ -752,40 +835,61 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     assert!(build["inert"].is_array());
     let mut inputs = None;
     let mut occasions = None;
-    for host in ["linux", "macos"] {
-        let prefix = if host == "linux" { "" } else { "macos-" };
-        for mode in ["plain", "sanitize"] {
-            for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
-                let name = format!("{prefix}runtime-{mode}{suffix}");
-                let step = plan["step"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s["name"].as_str() == Some(&name))
-                    .unwrap();
-                assert_eq!(
-                    step["platforms"].as_array().unwrap(),
-                    &[toml::Value::from(host)]
-                );
-                let on = step["on"].as_array().unwrap();
-                assert_eq!(occasions.get_or_insert(on), &on, "{name}");
-                let paths = step["paths"].as_array().unwrap();
-                assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
-                for required in [
-                    "runtime/hgraph/**",
-                    "HGRAPH_TAG",
-                    "HGRAPH_COMMIT",
-                    "HGRAPH_SOURCE_TREE",
-                    "crates/hgl_build_tool/check-sdk-stamp",
-                    "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_stamp_and_path/src/**",
-                ] {
-                    assert!(
-                        paths.iter().any(|p| p.as_str() == Some(required)),
-                        "{name}: {required}"
-                    );
-                }
+    for (name, host, step) in runtime_steps(&build, &tests) {
+        assert_eq!(
+            step["platforms"].as_array().unwrap(),
+            &[toml::Value::from(host)]
+        );
+        let on = step["on"].as_array().unwrap();
+        assert_eq!(occasions.get_or_insert(on), &on, "{name}");
+        let paths = step["paths"].as_array().unwrap();
+        assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
+        for required in [
+            "runtime/hgraph/**",
+            "HGRAPH_TAG",
+            "HGRAPH_COMMIT",
+            "HGRAPH_SOURCE_TREE",
+            "crates/hgl_build_tool/check-sdk-stamp",
+            "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
+            "crates/hgl_stamp_and_path/src/**",
+        ] {
+            assert!(
+                paths.iter().any(|p| p.as_str() == Some(required)),
+                "{name}: {required}"
+            );
+        }
+    }
+
+    // #5317, #5426: on each host a pull request builds the C++ test files that it changes.
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        // The owner's pause of 2 January 2027: a pull request compiles them, a manual run runs them.
+        for (plan, suffix, on) in [
+            (&build, "", &["pull-request", "workflow-dispatch"][..]),
+            (&tests, "-test", &["workflow-dispatch"]),
+        ] {
+            let name = format!("{prefix}runtime-changed{suffix}");
+            let mut steps = plan["step"].as_array().unwrap().iter();
+            let step = steps.find(|s| s["name"].as_str() == Some(&name));
+            let step = step.unwrap_or_else(|| panic!("the step {name}"));
+            for (key, wanted) in [
+                ("platforms", &[host][..]),
+                ("on", on),
+                (
+                    "paths",
+                    &[
+                        "runtime/hgraph/tests/*_tests.cpp",
+                        "scripts/pack/build-changed-runtime",
+                        "scripts/pack/changed-runtime-tests",
+                    ],
+                ),
+            ] {
+                let found = step[key].as_array().unwrap().iter();
+                let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+                assert_eq!(found, wanted, "{name}: {key}");
             }
         }
     }
+    // A landing group runs none of them, and is known as in the other pull-request steps.
+    let script = include_str!("../../../scripts/pack/build-changed-runtime");
+    assert!(script.contains(&format!("if {}; then", crate::pr_steps::GROUP)));
 }

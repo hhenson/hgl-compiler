@@ -90,12 +90,27 @@ impl Typer<'_> {
                 }
             }
         }
+        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
+        self.bind_unheld(declaration, generics, (packs, &held), found);
+        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
+        // GEN-2d.2, GEN-10b: a default does not stand in for a witness that
+        // only the caller's instances can choose.
+        if (found.iter().zip(defaults)).any(|(found, default)| found.is_none() && default.is_some())
+        {
+            let search = quantifiers::Witnesses {
+                program: self.env.program,
+                declaration,
+                generics,
+                packs,
+                held: &held,
+                typer: Some(self),
+            };
+            let withheld = search.withheld(found);
+            held.extend(withheld.into_iter().map(|slot| generics[slot].at));
+        }
         let bind = |found: &mut [Option<Argument>]| {
             self.bind_unheld(declaration, generics, (packs, &held), found);
         };
-        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
-        bind(found);
-        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
         take_defaults(
@@ -104,9 +119,9 @@ impl Typer<'_> {
                 if held.contains(&generics[index].at) {
                     return None;
                 }
-                let default = defaults.get(index)?.as_ref()?;
-                let argument =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
+                let default = defaults.get(index)?.clone()?;
+                let default = (default, declaration.typing_owner());
+                let argument = defaulted_argument(self, default, index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -126,11 +141,12 @@ impl Typer<'_> {
     }
 
     /// GEN-2d, FN-17d: apply defaults together after inference. A
-    /// list size may still come from a late argument. A member lookup
-    /// consumes its key without supplying a binding for it.
+    /// bare function reference takes only template bindings. A list size may
+    /// still come from a late argument. A member lookup consumes its key
+    /// without supplying a binding for it.
     pub(in crate::values) fn callback_defaults(
         &mut self,
-        at: Location,
+        (at, allow_defaults): (Location, bool),
         declared: &Declaration,
         generics: &[GenericParameter],
         equations: &[(&Type, &Type)],
@@ -156,9 +172,12 @@ impl Typer<'_> {
                     )
             }) {
                 late.insert(at);
-            } else {
+            } else if allow_defaults {
                 defaults[index] = self.default_constant(declared, generic);
             }
+        }
+        if !allow_defaults {
+            return Some((late, Vec::new()));
         }
         // Resolve dependencies in either declaration order, then check
         // the defaults actually taken at their resolved types (GEN-8c).
@@ -204,7 +223,7 @@ impl Typer<'_> {
 
     /// A type equality may supply a value and vice versa. Close both before
     /// choosing a witness and after each offer (GEN-3c).
-    pub(super) fn close_equalities(
+    pub(in crate::values) fn close_equalities(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
@@ -216,7 +235,7 @@ impl Typer<'_> {
         loop {
             let before = state.iter().filter(|argument| argument.is_some()).count();
             quantifiers::bind_type_equalities(
-                self.env.program,
+                (self.env.program, Some(self)),
                 declaration,
                 generics,
                 packs,
@@ -367,11 +386,15 @@ impl Typer<'_> {
                 }
                 let default =
                     crate::values::operands::generic_default(program, declaration, generic)?;
-                // A pending view can still bind this slot before a default.
-                if any.iter().any(|term| {
-                    self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, state, index)
-                }) {
+                // A pending view can still bind this slot before a default,
+                // unless it only tests that default (GEN-6f.3).
+                let tested = quantifiers::tests_default(program, declaration, generic);
+                if !tested
+                    && any.iter().any(|term| {
+                        self.witness_can_supply_value(term, generics, index)
+                            && !witnesses.membership_rules_out_binding(term, found, index)
+                    })
+                {
                     return None;
                 }
                 let place = crate::values::inference::generic_value_place(ty, &own, found);
@@ -379,7 +402,8 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let argument =
+                    defaulted_argument(self, (read.constant, read.writer), index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };
@@ -448,17 +472,36 @@ impl Typer<'_> {
                 && found[slot].is_none()
                 && !held.contains(&generics[slot].at)
             {
-                // GEN-3c.4, GEN-10b.1, UNIT-13: either sign passes the
-                // equality. Let the first fitting type supply the identity
-                // and check this conjunct as a filter on its offer.
+                // GEN-3c.3–4, GEN-13c: leave distinct identities that
+                // compare equal for the witness search. A negated type
+                // test can rule out one sign without offering the other.
                 if let Argument::Constant(constant) = &value
                     && quantifiers::contains_float_zero(&constant.value)
                     && terms.iter().any(|other| {
-                        quantifiers::type_witness_mentions(
+                        if quantifiers::type_witness_mentions(
                             self.env.program,
                             other,
                             generics[slot].at,
                         ) && self.witness_can_supply_value(other, generics, slot)
+                        {
+                            return true;
+                        }
+                        if let Some((left, right)) = self.open_value_pair(generics, other, found)
+                            && (left == slot || right == slot)
+                        {
+                            return true;
+                        }
+                        // GEN-15a.1: a peer such as k == j - 1.0
+                        // may offer the other sign after j settles.
+                        match self.value_equality(declaration, generics, other, found, &[]) {
+                            Some((index, None, _)) => index == slot,
+                            Some((index, Some(Argument::Constant(peer)), _)) => {
+                                index == slot
+                                    && peer != *constant
+                                    && peer.value.equals(&constant.value) == Some(true)
+                            }
+                            _ => false,
+                        }
                     })
                 {
                     continue;
@@ -467,6 +510,23 @@ impl Typer<'_> {
                 found[slot] = Some(value);
             }
         }
+    }
+
+    /// GEN-3c.3, GEN-15a.1: while both ends of k == j are open,
+    /// neither offers a value yet, but either can supply the other.
+    pub(in crate::values) fn open_value_pair(
+        &self,
+        generics: &[GenericParameter],
+        term: &SourceUse,
+        state: &[Option<Argument>],
+    ) -> Option<(usize, usize)> {
+        if term.predicate() != Some(Predicate::Equal) {
+            return None;
+        }
+        let (left, right) = term.predicate_pair()?;
+        let i = self.value_parameter_slot(generics, &left)?;
+        let j = self.value_parameter_slot(generics, &right)?;
+        (i != j && state[i].is_none() && state[j].is_none()).then_some((i, j))
     }
 
     /// GEN-3c, GEN-10b.1: the slot tested by a value equality and the
@@ -541,7 +601,26 @@ impl Typer<'_> {
         {
             return None;
         }
-        self.instance_value_with_keys(constant.view(), expected, bindings, keys)
+        let read = |keys: &[(Location, &Argument)]| {
+            self.instance_value_with_keys(
+                crate::values::part_equalities::compare_constants,
+                constant.view(),
+                expected,
+                bindings,
+                keys,
+            )
+        };
+        read(keys)
+            .or_else(|fault| {
+                // GEN-3c.1, EXPR-7: what the call has resolved is known. A
+                // tuple's index needs its value before its element has a type.
+                if fault != crate::constant::Fault::NotConstant {
+                    return Err(fault);
+                }
+                let own = bindings.0.iter().map(|generic| generic.at);
+                let known: Vec<_> = own.zip(bindings.1).chain(keys.iter().copied()).collect();
+                read(&known)
+            })
             .ok()
             .filter(|value| {
                 !crate::constant::contains_unknown(value)

@@ -24,11 +24,7 @@ impl Typer<'_> {
     /// Forget the instances rejected since there were `kept` of them: a read
     /// whose reports do not stand made them.
     pub(in crate::values) fn keep_rejected(&self, kept: usize) {
-        self.env
-            .program
-            .rejected_instances
-            .borrow_mut()
-            .truncate(kept);
+        self.env.program.keep_rejected_instances(kept);
     }
 
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
@@ -343,7 +339,7 @@ impl Typer<'_> {
             }
             self.keep_rejected(rejected);
             for report in kept.into_iter().filter(|_| asked) {
-                if !self.results.diagnostics.as_slice().contains(&report) {
+                if !self.results.diagnostics.contains(&report) {
                     // An arm around this one keeps what this one's loops said.
                     if self.modes.field_loops().is_some() && !self.modes.admitting_branch() {
                         self.results.record_branch_admission(&report);
@@ -407,6 +403,7 @@ pub(super) fn closed(ty: &Type) -> bool {
                     | Type::StripNull(_)
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| constant.value.key().is_none(),

@@ -1,0 +1,38 @@
+module demo.atomic_lists
+
+# eval-run: compiler, 3 tests: generic, inherited and recursive atomic list fields (TYPE-3, TYPE-5, TYPE-6, TYPE-9)
+
+# TYPE-9: a shorter list or an empty one replaces the entire previous list.
+struct Depth<T> { levels: atomic<list<T>> }
+fn echo(d: Depth<i64>) -> Depth<i64> => d
+fn updates(d: Depth<i64>) -> atomic<list<i64>> {
+    when modified(d.levels) { return delta_value(d.levels) }
+}
+test generic_lists {
+    let empty = Depth<i64>(levels: [])
+    let full = Depth<i64>(levels: [4, 7])
+    assert eval echo([empty, full, empty]) == [empty, full, empty]
+    assert eval updates([full, Depth<i64>(levels: [1]), empty]) == [[4, 7], [1], []]
+}
+
+# TYPE-3, TYPE-9: parent and leaf hold the same field as one endpoint.
+abstract struct Levels<T> { levels: atomic<list<T>> }
+struct Book : Levels<i64> {}
+fn quoted(book: Book) -> Book => book
+test inherited_lists {
+    let empty = Book(levels: [])
+    let full = Book(levels: [3, 8])
+    assert eval quoted([empty, full, empty]) == [empty, full, empty]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: the default ends the recursion at a leaf.
+struct Tree<T> {
+    value: T
+    children: atomic<list<Tree<T>>> = []
+}
+fn echo_tree(tree: Tree<i64>) -> Tree<i64> => tree
+test recursive_lists {
+    let leaf = Tree<i64>(value: 2)
+    let parent = Tree<i64>(value: 1, children: [leaf])
+    assert eval echo_tree([leaf, parent, leaf]) == [leaf, parent, leaf]
+}

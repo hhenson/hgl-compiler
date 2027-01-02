@@ -8,6 +8,11 @@ For somebody who has forgotten the spelling. Each topic has a page, and the code
 Use `hgl run . --optimise full` to build and run at the highest optimisation
 level. See the [checked payments desk example](../examples/payments-desk/README.md).
 
+In `examples/order-validation`, use `hgl test desk_cap.hgl --target hgl-rust --optimise full`
+to run that file's test on the experimental Rust target as a release build, with overflow
+checks on. The default is `none`. See the
+[order validation example](../examples/order-validation/README.md#how-it-works).
+
 ## Which spelling
 
 [Which spelling](cheat-sheet/spelling-and-options.md#which-spelling).
@@ -15,6 +20,10 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 ## Options in braces
 
 [Options in braces](cheat-sheet/spelling-and-options.md#options-in-braces).
+
+## Limits of lowering
+
+[Limits of lowering](cheat-sheet/spelling-and-options.md#limits-of-lowering).
 
 ## Services
 
@@ -62,4 +71,4 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 
 ## Also not yet
 
-By topic: [values](cheat-sheet/values.md#also-not-yet), [time](cheat-sheet/time.md#also-not-yet) and [loops](cheat-sheet/loops.md#also-not-yet).
+By topic: [loops](cheat-sheet/loops.md#also-not-yet).

@@ -1,20 +1,36 @@
 //! Rust for the reads of a list in value code: the whole of a window (TYPE-11),
-//! one element (EXPR-7) and the length (COLL-1).
+//! one element (EXPR-7) and the length (COLL-1). And for a list that a loop makes
+//! (EXPR-17), a pass for each entry, as a `for` has them:
 //!
-//! A window that an input of the node holds is read in place, through the
+//! ```text
+//! [for i in 0..<n: i * i]    { let mut temp101: Vec<i64> = Vec::new();
+//!                              for i in (0)..(n) { let temp3: i64 = ..; temp101.push(temp3); }
+//!                              temp101 }
+//! ```
+//!
+//! A window that is an input of the node, or a part of one, is read in place, through the
 //! engine's view of it. That fails before the window is all valid (ERR-14).
 
 use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Constant, Element, Step, Value, ValueKind};
+use hgl_lower::code::{Call, Collection, Comprehension, Constant, Element, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
-use super::{Updated, Writer, indent};
-use crate::collections::{Keyed, PATH};
-use crate::composites;
+use super::{Writer, indent};
+use crate::collections::Keyed;
+use crate::composites::{self, Shape};
 use crate::program::place;
+use crate::reasons;
+
+/// What holds the entries of a list while a loop makes them. The head of a loop and an entry
+/// use the temporaries below it.
+const ENTRIES: &str = "temp101";
+
+/// The most entries that a list gets room for before its first pass. An entry can fail at
+/// once, so a long loop does not take the memory for all of them first.
+const ROOM: usize = 1 << 16;
 
 impl Writer<'_> {
     /// Whether `local` is a window endpoint.
@@ -24,15 +40,44 @@ impl Writer<'_> {
             && matches!(local.ty, Type::RollingWindow { .. })
     }
 
-    /// The held values of the window `local`, as an iterator over references,
-    /// oldest first. A failure is at `at`.
-    fn held(&self, local: LocalId, at: Location) -> String {
+    /// ERR-14. The window that the name `local` of a `let` holds, a part of an input
+    /// (`let w = d[0]`). `None` for any other local.
+    pub(super) fn held_window(&self, local: LocalId) -> Option<Shape> {
+        match &self.bindings[local].ty {
+            Type::Endpoint(of) => Shape::rolling(self.lowered.program, of),
+            _ => None,
+        }
+    }
+
+    /// The values that the window of the view `view` holds, oldest first, as a list of its
+    /// own. A failure is at `at`.
+    pub(super) fn window_values(&self, view: &str, at: Location) -> String {
         let at = place(self.lowered, self.module, at);
-        format!("{}.read({at})?", self.view(local))
+        format!("{view}.read({at})?.cloned().collect::<::std::vec::Vec<_>>()")
+    }
+
+    /// The view of the window that `value` names: an endpoint by itself, a part of one or
+    /// the name of a `let` for such a part (TYPE-9, TYPE-11). `None` for any other value.
+    pub(super) fn window_view(&mut self, value: &Value, depth: usize) -> Option<String> {
+        if let Some(local) = self.window(value) {
+            return Some(self.view(local).to_owned());
+        }
+        let of = value.part().filter(|of| of.asks.is_none())?;
+        if !matches!(self.part_shape(of), Some(Shape::Rolling(..))) {
+            return None;
+        }
+        self.part_place(of, value.at, depth)
+    }
+
+    /// Whether `value` names the result or a part of it.
+    fn names_out(&self, value: &Value) -> bool {
+        let part = value.part().map(|of| of.root);
+        let root = part.or_else(|| self.window(value));
+        root.is_some_and(|root| self.bindings[root].role == Role::Out)
     }
 
     /// The endpoint that `value` reads, where that is a window.
-    fn window(&self, value: &Value) -> Option<LocalId> {
+    pub(super) fn window(&self, value: &Value) -> Option<LocalId> {
         match value.kind {
             ValueKind::Read(local) if self.is_window(local) => Some(local),
             _ => None,
@@ -45,28 +90,39 @@ impl Writer<'_> {
         if !self.is_window(local) {
             return None;
         }
-        let held = self.held(local, at);
-        Some(format!("{held}.cloned().collect::<::std::vec::Vec<_>>()"))
+        Some(self.window_values(self.view(local), at))
     }
 
     /// TIME-9, END-7, END-9. A window is all valid from its minimum on, an input with
-    /// parts or a dictionary where each of them is valid, and any other where it is
+    /// parts, a dictionary or a growing list where each of them is valid, and any other where it is
     /// valid itself.
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
-        if locals
-            .iter()
-            .any(|&local| self.bindings[local].role != Role::Input && !self.is_window(local))
-        {
+        if locals.iter().any(|&local| match self.bindings[local].role {
+            Role::Input => false,
+            Role::Out => {
+                !self.is_window(local)
+                    && self.edited().is_none()
+                    && self.null_shape(local).is_none()
+            }
+            _ => true,
+        }) {
             return self.missing(at, "the `all_valid` endpoint question of the result");
         }
         let tests: Vec<_> = locals
             .iter()
             .map(|&local| {
                 let view = self.view(local);
-                if self.composite(local).is_some() {
+                if let Some(test) = self.null_test(local, "all_valid_or_null") {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                    format!("{}::all_valid(&{view}.parts())", composites::PATH)
+                } else if self.composite(local).is_some() {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
-                    || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                    || matches!(
+                        self.keyed(local).or_else(|| self.null_keyed(local)),
+                        Some(Keyed::Dict(..) | Keyed::List(_))
+                    )
                     || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")
@@ -87,14 +143,13 @@ impl Writer<'_> {
     pub(super) fn element(&mut self, of: &Element, value: &Value, depth: usize) -> String {
         let index = self.value(&of.index, depth);
         let index = format!("let temp4: i64 = {index}; ");
-        let list = if let Some(local) = self.window(&of.list) {
+        let list = if let Some(view) = self.window_view(&of.list, depth) {
             // EXPR-2, TIME-7. A later index can rewrite out. Keep both the
             // element and the length from the read before that write.
-            if !of.index_first && of.index.changes && self.bindings[local].role == Role::Out {
-                let snapshot = self.window_list(local, of.list.at).unwrap();
+            if !of.index_first && of.index.changes && self.names_out(&of.list) {
+                let snapshot = self.window_values(&view, of.list.at);
                 format!("let temp3 = {snapshot}; ")
             } else {
-                let view = self.view(local);
                 let at = place(self.lowered, self.module, of.list.at);
                 format!("let temp3 = {view}.checked_window({at})?; ")
             }
@@ -123,70 +178,52 @@ impl Writer<'_> {
         )
     }
 
-    /// EXPR-3, EXPR-18, GEN-20a. An assignment to an element of a list or to an entry
-    /// of a dictionary, each in a local. The index or the key is evaluated once, then
-    /// the value, and then the place is looked up. An entry that is not there is added.
-    /// The last of `to` is where a compound assignment reads the place in its value.
-    pub(super) fn set_part(
+    /// EXPR-17. A list with an entry for each pass of a loop. An entry that fails ends the
+    /// whole. One of a fixed length has the form of any other list here (TYPE-10).
+    pub(super) fn made_by_loop(
         &mut self,
-        (local, path, updates): (LocalId, &[Step], Option<Location>),
+        of: &Comprehension,
         value: &Value,
-        at: Location,
         depth: usize,
     ) -> String {
-        let ty = &self.bindings[local].ty;
-        let (step, step_ty, value_ty) = match (path, self.repr(ty)) {
-            ([Step::Position(index)], Some(Repr::Elements(element))) => {
-                (index, Box::new(Repr::Scalar("i64")), element)
-            }
-            ([Step::Key(key)], Some(Repr::Entries(key_ty, value_ty))) => (key, key_ty, value_ty),
-            _ => {
-                let what = format!("an assignment to this part of a local of the type `{ty}`");
-                return self.missing(at, what);
-            }
+        let Some(Repr::Elements(element)) = self.repr(&value.ty) else {
+            let ty = value.ty.to_string();
+            return self.missing_for(value.at, &reasons::MADE_TYPE, Some(&ty));
         };
-        let step = self.fitted(step, Some(&*step_ty), depth + 1);
-        // The value can hold another assignment, which has its own part.
-        let updated = updates.map(|at| Updated { local, at });
-        let around = std::mem::replace(&mut self.updated, updated);
-        let value = self.fitted(value, Some(&*value_ty), depth + 1);
-        if std::mem::replace(&mut self.updated, around).is_some() {
-            return self.missing(at, "a compound assignment that does not read its place");
-        }
-        let write = if matches!(path, [Step::Key(_)]) {
-            format!("{PATH}::put(&mut {}, temp2, temp3)", self.locals[local])
-        } else {
-            format!("*{} = temp3", self.element_at(local, "get_mut", at))
+        let Some(head) = self.loop_head(&of.names, &of.over, value.at, depth + 1) else {
+            return String::new();
         };
-        let (tab, step_ty, value_ty) = (indent(depth), step_ty.text(), value_ty.text());
+        let entry = self.fitted(&of.entry, Some(&*element), depth + 2);
+        let known = of.passes.filter(|count| *count <= ROOM);
+        let room = known.map_or("new()".to_owned(), |count| {
+            format!("with_capacity({count})")
+        });
+        let (ty, outer, tab) = (element.text(), indent(depth), indent(depth + 1));
         format!(
-            "{tab}{{\n{tab}    let temp2: {step_ty} = {step};\n\
-             {tab}    let temp3: {value_ty} = {value};\n{tab}    {write};\n{tab}}}\n"
+            "{{\n{tab}let mut {ENTRIES}: ::std::vec::Vec<{ty}> = ::std::vec::Vec::{room};\n\
+             {head}{tab}    let temp3: {ty} = {entry};\n\
+             {tab}    {ENTRIES}.push(temp3);\n{tab}}}\n{tab}{ENTRIES}\n{outer}}}"
         )
     }
 
-    /// EXPR-18. The read at `at` of the part that a compound assignment updates.
-    pub(super) fn updated_part(&mut self, at: Location) -> String {
-        let Some(Updated { local, .. }) = self.updated.take() else {
-            unreachable!("the caller found the part");
+    /// TYPE-10, EXPR-17. The same in the form of an endpoint, where `value` is made by a loop
+    /// and its type is a fixed list of scalars. `None` for any other value.
+    pub(super) fn row_by_loop(&mut self, value: &Value, depth: usize) -> Option<String> {
+        let Some(Collection::Each(of)) = value.collection() else {
+            return None;
         };
-        if matches!(self.bindings[local].ty, Type::Dict { .. }) {
-            // ERR-6. A compound assignment adds no key.
-            let name = &self.locals[local];
-            let found = format!("{name}.iter().find(|temp5| temp5.0 == temp2)");
-            let found = format!("{found}.map(|temp5| temp5.1.clone())");
-            return self.take(found, "value.missing_key", at);
+        let Shape::List(element, length) = self.shape(&value.ty)? else {
+            return None;
+        };
+        if !element.is_leaf() {
+            return None;
         }
-        format!("{}.clone()", self.element_at(local, "get", at))
-    }
-
-    /// EXPR-7. The element of the list `local` whose index is in `temp2`, by `get` or
-    /// `get_mut`. An index below zero counts from the end.
-    fn element_at(&self, local: LocalId, get: &str, at: Location) -> String {
-        let name = &self.locals[local];
-        let index = format!("if temp2 < 0 {{ temp2 + {name}.len() as i64 }} else {{ temp2 }}");
-        let found = format!("usize::try_from({index}).ok().and_then(|temp5| {name}.{get}(temp5))");
-        self.take(found, "value.index_out_of_range", at)
+        let made = self.made_by_loop(of, value, depth);
+        let ty = Repr::part(&element).text();
+        Some(format!(
+            "{}::row::<{ty}, {length}>(&{made})",
+            composites::PATH
+        ))
     }
 
     /// COLL-1. The length of the one argument of `call`, a list, a set or a
@@ -196,14 +233,16 @@ impl Writer<'_> {
             return self.missing(call.site, "this call of `len`");
         };
         let value = &argument.value;
-        let count = if let Some(local) = self.window(value) {
+        let count = if let Some(view) = self.window_view(value, depth) {
             let at = place(self.lowered, self.module, value.at);
-            format!("{}.checked_window({at})?.len()", self.view(local))
+            format!("{view}.checked_window({at})?.len()")
+        } else if let Some(size) = self.listed_size(value) {
+            size
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(
             self.repr(&value.ty),
-            Some(Repr::Elements(_) | Repr::Entries(..))
+            Some(Repr::Elements(_) | Repr::Members(_) | Repr::Entries(..))
         ) || self.entries(&value.ty).is_some()
         {
             if matches!(value.ty, Type::List { .. }) {
@@ -241,10 +280,12 @@ impl Writer<'_> {
     pub(super) fn list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
         match value.kind {
             ValueKind::Read(local)
-                if !changes && matches!(self.bindings[local].role, Role::Plain | Role::Setting) =>
+                if !changes
+                    && (self.plain(local) || self.bindings[local].role == Role::Setting) =>
             {
-                self.locals[local].clone()
+                self.name(local)
             }
+            _ if !changes && let Some(place) = self.property_place(value) => place,
             _ => self.value(value, depth),
         }
     }

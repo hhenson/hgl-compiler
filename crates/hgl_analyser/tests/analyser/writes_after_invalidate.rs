@@ -945,10 +945,15 @@ fn an_input_that_is_not_passed_on_rejects() {
         );
     }
     // Each read of these is guarded, for the check of a whole read (TIME-1).
-    // A window is not passed on yet (#2417).
     for (inputs, result, value, input) in [
         ("quote: Quote", "Quote?", "quote", "quote"),
         ("quotes: list<Quote, 2>", "Quote", "quotes[0]", "quotes[0]"),
+        (
+            "prices: rolling_window<i64, 3>",
+            "rolling_window<i64, 3>",
+            "prices",
+            "prices",
+        ),
     ] {
         let body = format!("invalidate(out)\nif all_valid({input}) {{ return {value} }}");
         assert_eq!(in_handler(inputs, result, &body), [0; 0], "{value}");
@@ -1043,6 +1048,55 @@ fn a_write_that_gives_an_invalidated_part_a_value_rejects() {
         ("out = delta<list<i64, 2>>(updated: {at: 5})", false),
     ] {
         assert_eq!(after("list<i64, 2>", "out[1]", write), rejects, "{write}");
+    }
+}
+
+/// END-4, TYPE-9 (#1605): a part of a nullable result is a part of its V. A
+/// null gives none of them a value.
+#[test]
+fn a_write_that_gives_a_part_of_a_nullable_a_value_rejects() {
+    let after = |result: &str, part: &str, write: &str| {
+        let body = format!("invalidate({part})\n{write}");
+        in_handler("step: f64, at: i64, held: Quote?", result, &body) == [6]
+    };
+    for (write, rejects) in [
+        ("out.ask = step", true),
+        ("out = Quote(bid: 1.0, ask: 2.0)", true),
+        ("return Quote(bid: 1.0, ask: 2.0)", true),
+        ("out = delta<Quote>(ask: 2.0)", true),
+        ("out = delta<Quote?>(value: delta<Quote>(ask: 2.0))", true),
+        ("out.bid = step", false),
+        ("out = null", false),
+        ("out = delta<Quote?>()", false),
+        ("out = delta<Quote>(bid: 1.0)", false),
+        ("out = delta<Quote?>(value: delta<Quote>(bid: 1.0))", false),
+        (
+            "out = if at > 1 { Quote(bid: 1.0, ask: 2.0) } else { null }",
+            false,
+        ),
+        // An input passed on is left to the run.
+        ("if all_valid(held) { out = held }", false),
+    ] {
+        assert_eq!(after("Quote?", "out.ask", write), rejects, "{write}");
+    }
+    for (write, rejects) in [
+        ("out[1] = at", true),
+        ("out = (1, 2)", true),
+        ("out = delta<tuple<i64, i64>>(updated: (null, 2))", true),
+        ("out[0] = at", false),
+        ("out = null", false),
+        ("out = delta<tuple<i64, i64>>(updated: (1, null))", false),
+    ] {
+        assert_eq!(
+            after("tuple<i64, i64>?", "out[1]", write),
+            rejects,
+            "{write}"
+        );
+    }
+    // A nullable part on the way may hold a null, which leaves its parts out.
+    for (part, rejects) in [("out[0]", true), ("out[0].ask", false)] {
+        let write = "out = (Quote(bid: 1.0, ask: 2.0), 1)";
+        assert_eq!(after("tuple<Quote?, i64>", part, write), rejects, "{part}");
     }
 }
 
@@ -1298,4 +1352,92 @@ fn a_dynamic_key_may_replace_a_known_update() {
     let unset = "k: delta<list<i64>>(size_modified: 2)";
     assert!(check(result, &format!("{gives}, {unset}")).is_empty());
     assert_eq!(check(result, &format!("{unset}, {gives}")), [6]);
+}
+
+/// TYPE-14, TIME-7: a null leaves a field of `V?` out where V is no ordinary
+/// value type, and so gives it no value. A value that may be null is left to
+/// the run. A null of a scalar field is a value.
+#[test]
+fn a_null_gives_a_left_out_field_no_value() {
+    let check = |field: &str, value: &str| {
+        rejected(&format!(
+            "\nfn node(v: list<i64>?) -> Trade {{ inject out\n when {{\n\
+             invalidate(out.{field})\nout.{field} = {value}\n}} }}\n\
+             struct Box<T> {{ value: T }}\n\
+             struct Trade {{\n tags: atomic<list<i64>>?\n note: str?\n \
+             box: Box<atomic<list<i64>>>?\n}}\n"
+        ))
+    };
+    assert!(check("tags", "null").is_empty());
+    assert!(check("tags", "v").is_empty());
+    assert_eq!(check("tags", "[1]"), [6]);
+    assert_eq!(check("note", "null"), [6]);
+    // TYPE-12: the field of the named type says that its `?` marks omission.
+    assert!(check("box", "null").is_empty());
+}
+
+/// TIME-7, CTRL-16: the name of a pack loop is another constant in each pass,
+/// so only the passes, or the writes of one pass, that name one key meet.
+#[test]
+fn a_pack_key_names_the_entry_of_its_own_pass() {
+    let check = |body: &str, call: &str| {
+        rejected(&format!(
+            "fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<str, i64> {{\n\
+             inject out\nwhen valid(x) {{\n{body}\n}}\n}}\n\
+             fn g(x: i64, s: str) -> dict<str, i64> => {call}\n"
+        ))
+    };
+    for (body, call) in [
+        (
+            "for k in arg_keys(Ps) { if Ps[k] is str { invalidate(out[k]) } else { out[k] = x } }",
+            "f(x, a: s, b: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) { if k == \"a\" { out[k] = x } else { invalidate(out[k]) } }",
+            "f(x, b: x, a: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) {\nout[k] = x\ninvalidate(out[k])\n}",
+            "f(x, a: x, b: x)",
+        ),
+    ] {
+        assert!(check(body, call).is_empty(), "{body}");
+    }
+    // In one pass, and in two loops over the same keys, the entries meet.
+    for body in [
+        "for k in arg_keys(Ps) {\ninvalidate(out[k])\nout[k] = x\n}",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\nfor j in arg_keys(Ps) { out[j] = x }",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\nout[\"a\"] = x",
+    ] {
+        assert!(!check(body, "f(x, a: x)").is_empty(), "{body}");
+    }
+}
+
+/// TIME-7, TYPE-16, CTRL-16: a projected key is made from the key of its own
+/// pass, given as a field or worked out for one.
+#[test]
+fn a_projected_pack_key_names_the_entry_of_its_own_pass() {
+    let check = |body: &str, call: &str| {
+        rejected(&format!(
+            "struct Key {{ id: str }}\n\
+             fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<Key with key {{.id}}, i64> {{\n\
+             inject out\nwhen valid(x) {{\n{body}\n}}\n}}\n\
+             fn g(x: i64) -> dict<Key with key {{.id}}, i64> => {call}\n"
+        ))
+    };
+    for id in ["k", "k + \"x\""] {
+        let same = format!(
+            "for k in arg_keys(Ps) {{\ninvalidate(out[Key(id: {id})])\nout[Key(id: {id})] = x\n}}"
+        );
+        assert!(!check(&same, "f(x, a: x)").is_empty(), "{same}");
+        // The write of one pass is not of the entry that another clears.
+        let apart = format!(
+            "for k in arg_keys(Ps) {{\nif k == \"a\" {{ invalidate(out[Key(id: {id})]) }} \
+             else {{ out[Key(id: {id})] = x }}\n}}"
+        );
+        assert!(check(&apart, "f(x, a: x, b: x)").is_empty(), "{apart}");
+    }
+    let fixed = "for k in arg_keys(Ps) { invalidate(out[Key(id: k)]) }\nout[Key(id: \"a\")] = x";
+    assert!(!check(fixed, "f(x, a: x)").is_empty());
+    assert!(check(fixed, "f(x, b: x)").is_empty());
 }

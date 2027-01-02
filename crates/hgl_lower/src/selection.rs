@@ -44,8 +44,8 @@ use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, configured, continued, expression_always_returns, may_return, named_in,
-    nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
+    block_arm, configured, continued, escaping_writes, expression_always_returns, may_return,
+    named_in, nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -435,7 +435,7 @@ pub(crate) fn statement(
     // CTRL-5, CTRL-10: the block's tail supplies the original statement
     // before the rest of the graph, in the same run as the returning branch.
     if let Some((at, arm)) = block_arm(statement) {
-        let statements = continue_block(site.program, arm, rest, at);
+        let statements = continue_block(arm, rest, at);
         return Some(Selected::Again(Box::new(statement_block(statements, at))));
     }
     match statement {
@@ -503,10 +503,9 @@ pub(crate) fn statement(
             let returns = switch_returns(cases, default.as_deref(), *covered);
             // FN-3, FN-9: even an unreachable temporal default wires once.
             match default {
-                Some(body) if *covered => branches.push((
-                    Key::Default,
-                    wired_default(site.program, body, returns, *at),
-                )),
+                Some(body) if *covered => {
+                    branches.push((Key::Default, wired_default(body, returns, *at)))
+                }
                 Some(body) => branches.push((Key::Default, body.clone())),
                 None => branches.push((Key::Unmatched, Vec::new())),
             }
@@ -562,12 +561,7 @@ pub(crate) fn statement(
                 ..
             },
         ) if !rest.is_empty() && temporal_return(std::slice::from_ref(statement)) => {
-            let statements = continue_block(
-                site.program,
-                alternative_statements(Some(block)),
-                rest,
-                block.at,
-            );
+            let statements = continue_block(alternative_statements(Some(block)), rest, block.at);
             Some(Selected::Again(Box::new(statement_block(
                 statements, block.at,
             ))))
@@ -604,18 +598,9 @@ pub(crate) fn statement(
                     widened: false,
                 })
             };
-            let then = continue_block(
-                site.program,
-                alternative_statements(Some(then)),
-                rest,
-                whole.at,
-            );
-            let other = continue_block(
-                site.program,
-                alternative_statements(otherwise.as_deref()),
-                rest,
-                whole.at,
-            );
+            let then = continue_block(alternative_statements(Some(then)), rest, whole.at);
+            let other =
+                continue_block(alternative_statements(otherwise.as_deref()), rest, whole.at);
             let again = Stmt::Expr(Expr {
                 kind: ExprKind::If {
                     condition: condition.clone(),
@@ -652,7 +637,7 @@ pub(crate) fn statement(
                     .map(|case| Case {
                         label: case.label.clone(),
                         value: case.value.clone(),
-                        body: continued(site.program, &case.body, rest),
+                        body: continued(&case.body, rest),
                     })
                     .collect(),
                 // CTRL-6: with no `default`, a selector no case has fails,
@@ -660,7 +645,7 @@ pub(crate) fn statement(
                 default: default
                     .as_deref()
                     .filter(|_| !covered)
-                    .map(|statements| continued(site.program, statements, rest)),
+                    .map(|statements| continued(statements, rest)),
                 at: *at,
             };
             Some(Selected::Again(Box::new(again)))
@@ -690,7 +675,7 @@ pub(crate) fn statement(
                         widened: false,
                     })
                 };
-                let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
+                let [then, other] = arms.map(|arm| continue_block(arm, rest, at));
                 // A run of its own, so the `if` is lowered as a selection.
                 let selected = Stmt::Expr(Expr {
                     kind: ExprKind::If {
@@ -716,14 +701,9 @@ pub(crate) fn statement(
 
 /// CTRL-6, CTRL-14: close a returning child with silence. The default
 /// wires its own nested continuations and never inherits the parent tail.
-pub(crate) fn wired_default(
-    program: &Program,
-    body: &[Stmt],
-    returns: bool,
-    at: Location,
-) -> Vec<Stmt> {
+pub(crate) fn wired_default(body: &[Stmt], returns: bool, at: Location) -> Vec<Stmt> {
     let mut arm = body.to_vec();
-    if (returns || may_return(body)) && !always_returns(program, body) {
+    if (returns || may_return(body)) && !always_returns(body) {
         arm.push(Stmt::Return { value: None, at });
     }
     arm
@@ -783,7 +763,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
                 && *covered
                 && let Some(body) = default
             {
-                arms.push(wired_default(program, body, true, *at));
+                arms.push(wired_default(body, true, *at));
             }
             takes.then_some(arms)
         }
@@ -805,7 +785,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
                 .map(|branch| {
                     let (statements, value) = branch.map_or((&[][..], None), parts);
                     let mut arm = statements.to_vec();
-                    if always_returns(program, statements) {
+                    if always_returns(statements) {
                         return arm;
                     }
                     arm.extend(value.map(|value| Stmt::Declare {
@@ -830,13 +810,8 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
 
 /// CTRL-5, UNIT-12: a continuing arm can capture a block local. Put the
 /// outer statements in their own scope so they can reuse that local's name.
-fn continue_block(
-    program: &Program,
-    mut statements: Vec<Stmt>,
-    rest: &[Stmt],
-    at: Location,
-) -> Vec<Stmt> {
-    if !rest.is_empty() && !always_returns(program, &statements) {
+fn continue_block(mut statements: Vec<Stmt>, rest: &[Stmt], at: Location) -> Vec<Stmt> {
+    if !rest.is_empty() && !always_returns(&statements) {
         match rest {
             // A lone return binds no names. An existing block already scopes its names.
             [
@@ -868,7 +843,7 @@ fn shared(
     at: Location,
 ) -> (Option<Shared>, Option<Vec<Stmt>>) {
     let program = site.program;
-    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(program, own));
+    let goes_on = |own: &Option<&[Stmt]>| own.is_some_and(|own| !always_returns(own));
     let Some(first) = own.iter().position(goes_on) else {
         return (None, None);
     };
@@ -909,7 +884,7 @@ fn shared(
 fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> {
     let mut bound = Vec::new();
     for own in own.iter().flatten() {
-        bound_going_on(site.program, own, None, &mut bound);
+        bound_going_on(own, None, &mut bound);
     }
     bound.retain(|&local| {
         (site.is_connection)(local) && site.locals[local].ty.has_abstract_endpoint(site.program)
@@ -926,17 +901,12 @@ fn settled(site: &Site, own: &[Option<&[Stmt]>], rest: &[Stmt]) -> Vec<LocalId> 
 
 /// CTRL-5: adds to `bound` what `statements` and then `value` bind, less what each
 /// nested branch that always returns does: nothing after such a branch sees it.
-fn bound_going_on(
-    program: &Program,
-    statements: &[Stmt],
-    value: Option<&Expr>,
-    bound: &mut Vec<LocalId>,
-) {
-    if always_returns(program, statements) {
+fn bound_going_on(statements: &[Stmt], value: Option<&Expr>, bound: &mut Vec<LocalId>) {
+    if always_returns(statements) {
         return;
     }
     walk_block_nodes_if(statements, value, &mut |node| match node {
-        Node::Expression(expr) => !expression_always_returns(program, expr),
+        Node::Expression(expr) => !expression_always_returns(expr),
         Node::Statement(Stmt::Switch {
             selector,
             cases,
@@ -944,20 +914,20 @@ fn bound_going_on(
             covered,
             ..
         }) => {
-            bound_going_on(program, &[], Some(selector), bound);
+            bound_going_on(&[], Some(selector), bound);
             for body in cases
                 .iter()
                 .map(|case| &case.body)
                 .chain(default.iter().filter(|_| !covered))
             {
-                bound_going_on(program, body, None, bound);
+                bound_going_on(body, None, bound);
             }
             false
         }
         Node::Statement(statement) => {
             bound.extend(match statement {
                 Stmt::Declare { local, .. } | Stmt::Assign { local, .. } => Some(*local),
-                Stmt::AssignPlace { place, .. } => place.place_root().local_read(),
+                Stmt::AssignPlace { place, .. } => place.assigned_root().local_read(),
                 _ => None,
             });
             true
@@ -1218,8 +1188,8 @@ fn returned(
         .map(|(key, statements)| {
             let statements = match key {
                 Key::Unmatched => Vec::new(),
-                Key::Condition(_) => continue_block(site.program, statements, rest, at),
-                _ => continued(site.program, &statements, rest),
+                Key::Condition(_) => continue_block(statements, rest, at),
+                _ => continued(&statements, rest),
             };
             (key, statements)
         })
@@ -1284,7 +1254,7 @@ fn returned_value(
     for branch in branches {
         let (statements, value) = branch.unwrap_or((&[], None));
         let mut statements = statements.to_vec();
-        if !always_returns(site.program, &statements) {
+        if !always_returns(&statements) {
             let Some(value) = value else {
                 return Err(Unwritten {
                     at,
@@ -1305,7 +1275,7 @@ fn returned_value(
         .into_iter()
         .zip(own)
         .map(|(key, own)| {
-            let statements = continue_block(site.program, own, rest, at);
+            let statements = continue_block(own, rest, at);
             (Key::Condition(key), statements)
         })
         .collect();
@@ -1407,7 +1377,7 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
 
 /// CTRL-10, EXPR-17: the tail sees declarations and definite assignments
 /// of this pass, including first bindings on both arms of a selection.
-pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statement: &Stmt) {
+pub(crate) fn bind_statement(bound: &mut Vec<usize>, statement: &Stmt) {
     // UNIT-12, CTRL-15: ordinary cases bind in the enclosing block,
     // including nested cases. A temporal switch has separate child graphs.
     match statement {
@@ -1422,7 +1392,7 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
                 .iter()
                 .map(|case| case.body.as_slice())
                 .chain(default.as_deref().filter(|_| !*covered));
-            return bind_arms(program, bound, selector, arms);
+            return bind_arms(bound, selector, arms);
         }
         // CTRL-11: a missing `else` reaches the end with the bindings before.
         Stmt::Expr(Expr {
@@ -1439,7 +1409,7 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
                 alternative_statements(Some(then)),
                 alternative_statements(otherwise.as_deref()),
             ];
-            return bind_arms(program, bound, condition, arms.iter().map(Vec::as_slice));
+            return bind_arms(bound, condition, arms.iter().map(Vec::as_slice));
         }
         // CTRL-10: a block's statements run in the graph around it.
         Stmt::Expr(
@@ -1449,7 +1419,7 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
             },
         ) => {
             for statement in &alternative_statements(Some(block)) {
-                bind_statement(program, bound, statement);
+                bind_statement(bound, statement);
             }
             return;
         }
@@ -1474,18 +1444,13 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
 /// CTRL-6, CTRL-11: after one of `arms` is composed for the ordinary value
 /// `on`, a local is bound if every arm that reaches its end binds it. An
 /// unmatched selector without a default fails.
-fn bind_arms<'s>(
-    program: &Program,
-    bound: &mut Vec<usize>,
-    on: &Expr,
-    arms: impl Iterator<Item = &'s [Stmt]>,
-) {
+fn bind_arms<'s>(bound: &mut Vec<usize>, on: &Expr, arms: impl Iterator<Item = &'s [Stmt]>) {
     let mut entry = Cow::Borrowed(bound.as_slice());
     bind_expression(&mut entry, on);
-    let exits = arms.filter(|arm| !always_returns(program, arm)).map(|arm| {
+    let exits = arms.filter(|arm| !always_returns(arm)).map(|arm| {
         let mut bound = entry.to_vec();
         for statement in arm {
-            bind_statement(program, &mut bound, statement);
+            bind_statement(&mut bound, statement);
         }
         bound
     });
@@ -1550,11 +1515,10 @@ fn selection(
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
         }
-        let writes = assigned_outside(&branch.statements, branch.value.as_ref());
         if !continues && !branch.wiring_only {
-            assigned.extend_from_slice(&writes);
+            assigned.extend(escaping_writes(&branch.statements, branch.value.as_ref()));
         }
-        branch_writes.push(writes);
+        branch_writes.push(assigned_outside(&branch.statements, branch.value.as_ref()));
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.
@@ -1583,7 +1547,7 @@ fn selection(
     }
     if returns
         && branches.iter().any(|branch| {
-            !matches!(branch.key, Key::Unmatched) && !always_returns(program, &branch.statements)
+            !matches!(branch.key, Key::Unmatched) && !always_returns(&branch.statements)
         })
     {
         return Err(Unwritten {

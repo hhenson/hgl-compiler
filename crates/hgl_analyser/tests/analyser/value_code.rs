@@ -1276,6 +1276,41 @@ const fn failure(r: result<i64, error>) -> error {
     )]);
 }
 
+/// GEN-7d, FN-17: a specialized operator fits every admitted callback type.
+#[test]
+fn a_specialized_operator_fits_a_pinned_callback() {
+    let checked = module(
+        "struct Stamp<T> { x: T }\n\
+         operator stamp_op<U>(s: Stamp<U>) -> i64\n\
+         impl const fn stamp_op<U>(s: Stamp<U>) -> i64 => 1\n\
+         const fn apply_stamp<T>(s: Stamp<T>, f: const fn(Stamp<T>) -> i64) -> i64 => f(s)\n\
+         const fn via_op<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_op<i64>)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// EXPR-7, GEN-19, ERR-15: a missing projection still reads its operand.
+#[test]
+fn missing_descriptor_and_result_members() {
+    for (source, code) in [
+        (
+            "const fn f(const t: Type) -> i64 => t.foo",
+            "name/member.unknown",
+        ),
+        (
+            "const fn f(r: result<i64, str>) -> i64 => r.foo",
+            "type/result.propagation_type",
+        ),
+    ] {
+        let checked = module(source);
+        assert!(
+            checked.findings.iter().any(|f| f.code == code),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// CTRL-16, GEN-7j: constant projections in a field guard select
 /// only the branch taken with the instance's arguments.
 #[test]

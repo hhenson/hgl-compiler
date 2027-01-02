@@ -8,7 +8,6 @@ use crate::body::terms::{Head, Literal, NameKey, Passing, Primitive, Term, TypeC
 use crate::body::walk;
 use crate::body::{OwnerRole, Policy, Slot, Use, WrittenForm};
 use crate::constant::{Fault, LEFT_OUT, Typed};
-use crate::program::{Binding, LocalKind};
 use crate::types::{
     Constant, ConstantValue, DeltaInput, KeyTypeInput, Member, NativeType, Scalar, Type,
     WrittenType,
@@ -160,7 +159,12 @@ impl Reader<'_> {
             // operator requirement, and a type pack is no type.
             // EXPR-34: outside a `requires` each side of `is` is a type as a
             // local's is: every argument written, and no value or pack.
-            Holds::Relation if body.parents.root(used.term) != Some(Slot::Requires) => {
+            Holds::Relation
+                if !matches!(
+                    body.parents.root(used.term),
+                    Some(Slot::Requires | Slot::OrderCondition)
+                ) =>
+            {
                 Position::PLAIN
             }
             Holds::Relation | Holds::Set | Holds::PredicateCall => Position::OPERAND,
@@ -382,7 +386,10 @@ impl Reader<'_> {
     /// The wrapper is recorded whole, and the pass that judges the
     /// condition applies the strip once T is resolved.
     fn strip_null(&mut self, used: Use) -> Type {
-        let in_requires = self.body().parents.root(used.term) == Some(Slot::Requires);
+        let in_requires = matches!(
+            self.body().parents.root(used.term),
+            Some(Slot::Requires | Slot::OrderCondition)
+        );
         // GEN-13: a generic value parameter is no type to strip.
         let position = Position {
             constant: false,
@@ -677,7 +684,11 @@ impl Reader<'_> {
                 }))
             }
             // TYPE-12 takes precedence over key.form.
-            Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,
+            Type::Atomic(_)
+            | Type::Signal
+            | Type::RollingWindow { .. }
+            | Type::Unknown
+            | Type::Hole => base,
             Type::Nullable(inner) => Type::Nullable(Box::new(Type::Keyed(inner, parts))),
             _ => Type::Keyed(Box::new(base), parts),
         }
@@ -728,21 +739,6 @@ impl Reader<'_> {
         Type::list(element, size)
     }
 
-    /// GEN-17, CTRL-16: a key's type is unknown until its pass. Keep
-    /// arithmetic such as `0 - k` symbolic so TYPE-10 can check each size.
-    fn size_uses_pack_key(&self, used: Use, read: &Typed) -> bool {
-        read.ty().is_none()
-            && walk::references(self.body(), used).any(|reference| {
-                matches!(
-                    self.binding(reference),
-                    Some(Binding::Local {
-                        at,
-                        kind: LocalKind::PackKey | LocalKind::PackIterationKey,
-                    }) if read.value.names_one_of(&[*at])
-                )
-            })
-    }
-
     /// TYPE-10: "fixed sizes are nonnegative constants. `unbounded` is
     /// the size sentinel."
     fn list_size(&mut self, used: Use) -> Constant {
@@ -768,12 +764,16 @@ impl Reader<'_> {
             };
         }
         // Operator expressions (`date + tenor`, `duration // i64`) whose
-        // fallback type is not `i64` may resolve to a user candidate in the
-        // expected count context during `values`.
+        // fallback type is known not to be `i64`, or whose scalar operands are
+        // invalid, may resolve to a user candidate in the expected count
+        // context during `values`. One whose type is still unknown because a
+        // part awaits later passes (a pack key, a dictionary entry, or a
+        // deferred comparison) keeps its symbolic value so TYPE-10 and GEN-7l
+        // can check it once those settle (GEN-17, CTRL-16, #5827).
         let deferred_operator = matches!(
             &read,
             Ok(read) if read.defers_to_expected_operator(Some(&count))
-                && !self.size_uses_pack_key(used, read)
+                && (read.ty().is_some() || read.invalid_operands)
         );
         let problem = match &read {
             Ok(Typed {
@@ -802,6 +802,7 @@ impl Reader<'_> {
         {
             self.size_fails(used, read, ("a list's size", "TYPE-10"));
         }
+        let of_pass = self.range_name_size(used, &read);
         // A size reported, or one whose reading was, says nothing more
         // (ERR-9).
         let value = match read {
@@ -809,8 +810,17 @@ impl Reader<'_> {
             Ok(read) if read.evaluation_failed() => ConstantValue::Unknown,
             Ok(read) => crate::constant::fit(read, Some(&count), self.program)
                 .unwrap_or(ConstantValue::Unknown),
-            Err(Fault::NotConstant) => ConstantValue::Unevaluated,
+            Err(Fault::NotConstant) => of_pass.unwrap_or(ConstantValue::Unevaluated),
             Err(_) => ConstantValue::Unknown,
+        };
+        // TYPE-18, OPS-12: a part that waits for the declarations, as the key
+        // `N > A` of `WIDTHS[N > A]`, keeps the whole size waiting, as it does
+        // a window's ([`Self::held`]).
+        let value = if crate::constant::has_deferred_type_query(&value) {
+            self.program.keep_query_source(self.owner, used);
+            ConstantValue::DeferredTypeQuery(self.location(used))
+        } else {
+            value
         };
         self.note_values_in(used);
         if let ConstantValue::Parameter { at, .. } = &value {
@@ -908,7 +918,9 @@ impl Reader<'_> {
         let ty = read.ty()?;
         match ty {
             Type::Scalar(scalar) if kinds.contains(scalar) => return None,
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => return None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => {
+                return None;
+            }
             _ => {}
         }
         // A lone name: a generic value parameter, or a constant of a
@@ -1006,6 +1018,8 @@ impl Reader<'_> {
                 || self.refused_in_size(node, read).is_some()
             {
                 size.value = ConstantValue::Unknown;
+            } else if let Some(open) = self.range_name_size(node, read) {
+                size.value = open;
             }
             size
         };

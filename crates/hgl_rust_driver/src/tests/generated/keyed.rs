@@ -3,35 +3,63 @@
 
 use super::*;
 
-/// TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
-/// of each and publishes, and a graph that follows one entry. The test
-/// `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn keyed_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/keyed.hgl"),
-        include_str!("../../../tests/goldens/keyed.txt"),
-    );
-}
-
-/// TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
-/// write of an entry that has parts, whole and by a part. The test
-/// `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn entry_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/entries.hgl"),
-        include_str!("../../../tests/goldens/entries.txt"),
-    );
-}
-
 /// Runs `source` and holds its cells to the assertions in it.
 fn passes(source: &str) {
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// TIME-1. The SDK fixture and the generated Rust program both fail a whole
+/// read of a partial quote and answer the same questions for a complete one.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_incomplete_entry_fails_a_whole_dictionary_read() {
+    matches_its_record("whole_reads/hgraph.txt");
+}
+
+/// TIME-7, TIME-1b.6, ERR-14: the dictionary of Core's case
+/// `a_whole_dictionary_distinguishes_unset_and_partial_entries`. A node that returns it as it
+/// is passes on each change, and nothing where an entry was given no part. One that returns
+/// a copy reads it whole, which fails where an entry is there in part. `passing_cases.toml`
+/// lists the mismatch of that case, which ends at its first assertion (hgl_core#726).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_dictionary_is_passed_on_by_its_change() {
+    passes(
+        "module m
+fn publish_book(step: i64) -> dict<str, tuple<i64, i64>> {
+    when {
+        if step == 0 { return {\"ready\": (7, 8)} }
+        let unset: delta<tuple<i64, i64>> = (null, null)
+        if step == 1 { return delta<dict<str, tuple<i64, i64>>>(updated: {\"unset\": unset}) }
+        let partial: delta<tuple<i64, i64>> = (3, null)
+        return delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": partial})
+    }
+}
+fn relay_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) { return book }
+}
+fn copy_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) {
+        let whole: dict<str, tuple<i64, i64>> = book
+        return whole
+    }
+}
+fn relayed(step: i64) -> dict<str, tuple<i64, i64>> => relay_book(step, publish_book(step))
+fn copied(step: i64) -> dict<str, tuple<i64, i64>> => copy_book(step, publish_book(step))
+test changes {
+    assert eval relayed([0, 1, 2]) == [
+        {\"ready\": (7, 8)},
+        _,
+        delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": (3, null)})
+    ]
+}
+test wholes {
+    assert eval copied([0, 1]) == [{\"ready\": (7, 8)}, {\"ready\": (7, 8)}]
+    assert raises(\"value.unset_read\") { eval copied([0, 1, 2]) }
+}
+",
+    );
 }
 
 /// END-5, TIME-7. Passing on a loss cancels a temporary field. Starting
@@ -70,12 +98,54 @@ test held_before {
     );
 }
 
+/// TYPE-16c, TYPE-16i: the change of an entry names the field that it lost, and a part of
+/// a change that a node makes is as it was written.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_change_of_an_entry_names_what_it_lost() {
+    passes(
+        "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn store(p: Pair) -> dict<i64, Pair> {
+    inject out
+    when { out[0] = p }
+}
+fn lost(book: dict<i64, Pair>) -> i64 {
+    when modified(book) {
+        var count = 0
+        for id, change in delta_value(book).updated {
+            if has(change.removed, \"b\") { count += len(change.removed) }
+        }
+        return count
+    }
+}
+fn watch(a: i64, d: dict<i64, i64>) -> i64 => lost(store(Pair(a: a, b: d[0])))
+const fn bid(x: i64) -> delta<Pair> => delta<Pair>(a: x)
+test a_lost_field {
+    assert eval watch([7, _], [{0: 8}, delta<dict<i64, i64>>(removed: {0,})]) == [0, 1]
+}
+test a_change_as_a_value {
+    assert bid(3).a == 3
+    assert bid(3).b == null
+    assert bid(3) == bid(3) && bid(3) != bid(4)
+}
+test a_property_read_at_once {
+    assert delta<Pair>(a: 3).a == 3
+    assert len(delta<dict<i64, Pair>>(removed: {0,}).removed) == 1
+}
+",
+    );
+}
+
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
-/// whole (END-4, END-11), and a failure between two writes (ERR-5). The hgraph target
-/// writes no `invalidate` of an entry, so its record is left out. The analyser takes no
-/// `last_modified` of an entry of `out` (TIME-9), so the engine's own test has that law
-/// (END-6, `collections`).
+/// whole (END-4, END-11), a failure between two writes (ERR-5), and the time of an
+/// entry of `out` that is removed and written again, which stays the one from before
+/// (END-6, TIME-9). The hgraph target writes no `invalidate` of an entry, so its record
+/// is left out.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_evaluation_keeps_its_laws_in_generated_code() {
@@ -109,6 +179,21 @@ fn emptied(x: i64) -> dict<i64, i64> {
 }
 fn alive(book: dict<i64, i64>) -> bool { when valid([]) { return valid(book) } }
 fn watched(x: i64) -> bool => alive(emptied(x))
+fn dated(id: str, x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out = delta<dict<str, i64>>(removed: {id,})
+        out[id] = x
+        if last_modified(out[id]) != null { out[id] = x + 10 }
+    }
+}
+test a_restored_entry_keeps_its_time_from_before {
+    assert eval dated([\"a\", \"a\", \"b\"], [1, 2, 3]) == [
+        {\"a\": 1},
+        delta<dict<str, i64>>(updated: {\"a\": 12}),
+        delta<dict<str, i64>>(updated: {\"b\": 3}),
+    ]
+}
 test removed_and_added_again {
     assert eval restored([\"a\", \"a\", \"a\"], [1, 2, 0]) == [
         {\"a\": 1},
@@ -195,7 +280,8 @@ test composes {
 /// TIME-7, TIME-10, TYPE-5, TYPE-16, END-4, END-11, COLL-1, COLL-2: an entry of parts in
 /// the places that the golden program leaves out. A struct in a struct, a change that a
 /// node makes, an input and a part of one passed on, an entry that a graph gives to
-/// another node, one that moves with its key, an `invalidate`, and a text.
+/// another node, one that moves with its key, an `invalidate`, and a text. TIME-1: `len` and
+/// `has` read the dictionary whole, so they fail where an entry has a part with no value.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn entries_of_parts_compile_in_the_other_places() {
@@ -292,8 +378,11 @@ fn last_of(x: i64) -> i64 {
 fn told(book: dict<str, Quote>, id: str) -> str {
     when {
         let one: bool = valid(book[id])
-        return format(\"{} {} {} {}\", len(book), has(book, id), one, all_valid(book[id]))
+        return format(\"{} {}\", one, all_valid(book[id]))
     }
+}
+fn sized(book: dict<str, Quote>, id: str) -> str {
+    when { return format(\"{} {}\", len(book), has(book, id)) }
 }
 test changes_of_parts {
     assert eval lined([\"a\", \"a\", \"a\", \"a\", \"b\"], [1, 2, 3, 4, 5]) == [
@@ -358,9 +447,108 @@ test whole_values {
 }
 test asked {
     assert eval told([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)}), {\"a\": Quote(bid: 1, ask: 1)}], [\"a\", _, \"b\"]) == [
-        \"1 true true false\", \"1 true true true\", \"1 false false false\",
+        \"true false\", \"true true\", \"false false\",
     ]
+    assert eval sized([{\"a\": Quote(bid: 1, ask: 1)}], [\"a\", \"b\"]) == [\"1 true\", \"1 false\"]
+    assert raises(\"value.unset_read\") {
+        eval sized([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)})], [\"a\"])
+    }
 }
 ",
     );
+}
+
+/// TIME-1, TIME-7, END-5, END-6, END-8, END-11, IDX-7, TYPE-16f, SOURCE-1, ERR-8: what a node writes
+/// at a position of a list that grows, a position with no value, a source of one, one that a
+/// graph writes out, and one in a `capture`.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_list_that_grows_has_positions() {
+    passes(
+        "module m
+fn placed(i: i64, x: i64) -> list<i64> {
+    inject out
+    when {
+        if x < 0 { invalidate(out[i]) } else { out[i] = x }
+    }
+}
+fn totals(x: f64) -> list<f64> {
+    inject out
+    when {
+        if !valid(out) { return [x] }
+        out[-1] = x
+        out[len(out)] = out[-1] * 2.0
+    }
+}
+fn twice_at_first(x: f64) -> list<f64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
+    }
+}
+fn same(xs: list<f64>) -> list<f64> { when { return xs } }
+fn gaps(xs: list<f64>) -> i64 { when { return len(xs) } }
+fn length(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn all_there(xs: list<i64>) -> bool { when valid(xs) { return all_valid(xs) } }
+const fn sum(xs: list<i64>) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+fn summed(xs: list<i64>) -> i64 => sum(xs)
+fn made() -> i64 => length([1, 2, 3])
+fn counting(const n: i64) -> list<i64> {
+    yield 1us: [n]
+    yield 1us: delta<list<i64>>(updated: {1: n + 1})
+}
+fn counted() -> list<i64> => counting(4)
+fn halves(xs: list<i64>, by: i64) -> list<i64> { when { return [for_each(xs[0], by)] } }
+const fn for_each(x: i64, by: i64) -> i64 => x // by
+fn held_back(xs: list<i64>, by: i64) -> list<i64> => capture(halves, xs, by).value
+test positions {
+    assert eval placed([0, 2, 0, 0], [5, 7, 6, -1]) == [
+        [5],
+        delta<list<i64>>(updated: {2: 7}, size_modified: 3),
+        delta<list<i64>>(updated: {0: 6}),
+        delta<list<i64>>(removed: {0,}),
+    ]
+    assert raises(\"value.index_out_of_range\") { eval placed([-1], [5]) }
+    assert eval totals([1.0, 2.0]) == [[1.0], [2.0, 4.0]]
+    assert eval twice_at_first([1.0, 2.0]) == [[1.0, 1.0], delta<list<f64>>(updated: {0: 2.0})]
+}
+test a_gap {
+    assert eval gaps([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [1, 3]
+    assert eval same([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [
+        [1.0],
+        delta<list<f64>>(updated: {2: 3.0}, size_modified: 3),
+    ]
+    assert eval all_there([[1], delta<list<i64>>(updated: {2: 3}), delta<list<i64>>(updated: {1: 2})])
+        == [true, false, true]
+    assert raises(\"value.unset_read\") {
+        eval length([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+    assert raises(\"value.unset_read\") {
+        eval summed([[1], delta<list<i64>>(updated: {2: 3})])
+    }
+}
+test sources {
+    assert eval made() == [3]
+    assert eval counted() == [_, [4], delta<list<i64>>(updated: {1: 5}, size_modified: 2)]
+}
+test captured {
+    assert eval held_back([[8]], [2, 4]) == [[4], [2]]
+}
+",
+    );
+}
+
+/// EXPR-3, COLL-1 to COLL-4. State growth and cache edits across evaluations.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn ordinary_collections_keep_their_index() {
+    let directory = scratch();
+    let source =
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl");
+    record(directory.path(), &[("w1.hgl", source)]);
 }

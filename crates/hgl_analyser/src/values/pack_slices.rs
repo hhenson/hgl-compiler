@@ -14,7 +14,7 @@ use super::written::WrittenSlice;
 use super::{Typer, Written};
 use crate::constant::ConstantSubstitution;
 use crate::hir::{LocalId, PackInput, PackKey};
-use crate::types::{Argument, ConstantValue, Pack, Parameter, Type};
+use crate::types::{Argument, ConstantValue, Detail, GenericParameter, Pack, Parameter, Type};
 
 impl<'a> Typer<'a> {
     /// Whether a name denotes a parameter pack or a computed pack binding.
@@ -27,6 +27,22 @@ impl<'a> Typer<'a> {
         let parameter = self.env.signature.parameters.get(local)?;
         (self.flow.locals()[local].at == parameter.at && parameter.pack.is_some())
             .then_some(parameter)
+    }
+
+    /// FN-19, GEN-17: substitution can erase the type pack's name from
+    /// an instance parameter. Recover it only for the same lexical input.
+    pub(super) fn declared_type_pack(&self, local: LocalId) -> Option<&'a GenericParameter> {
+        let Detail::Callable(signature) =
+            self.env.module.details.get(self.env.declaration_index()?)?
+        else {
+            return None;
+        };
+        let parameter = signature.parameters.get(local)?;
+        if self.env.signature.parameters.get(local)?.at != parameter.at {
+            return None;
+        }
+        let slot = parameter.type_pack(&signature.generics)?;
+        signature.generics.get(slot)
     }
 
     /// The owning parameter or comprehension, through any `let` binding.

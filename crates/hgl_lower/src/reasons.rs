@@ -54,11 +54,44 @@ impl Reason {
         let message = format!("the {target} target does not write {form} yet");
         let mut diagnostic = local(unsupported, message);
         diagnostic.unsupported_form = Some(form.into());
+        diagnostic.unsupported_reason = Some(self.name);
         match self.issue {
             Some(issue) => diagnostic.with_note(format!("tracked by {ISSUES}/{issue}")),
             None => diagnostic,
         }
     }
+}
+
+/// Declares the catalogue of an emitter: a [`Reason`](crate::reasons::Reason) constant for each entry, with the
+/// visibility given, and for the emitter's tests the list `$list` of them all. So a reason
+/// and its place in the list cannot come apart.
+///
+/// An entry is `NAME = "text", rule, issue;`, or `NAME = "text", rule, None, "why";` where
+/// it says why it has no issue ([`Reason::untracked`](crate::reasons::Reason::untracked)).
+/// `#[macro_export]` puts the macro at the root
+/// of this crate, and `$crate` names this crate wherever the macro is used.
+#[macro_export]
+macro_rules! refusal_catalogue {
+    // The last part of an entry, which the arm below asks for.
+    (@untracked) => { None };
+    (@untracked $why:literal) => { Some($why) };
+    ($shown:vis $list:ident: $(
+        $name:ident = $text:literal, $rule:expr, $issue:expr $(, $why:literal)?;
+    )*) => {
+        $(
+            #[doc = $text]
+            $shown const $name: $crate::reasons::Reason = $crate::reasons::Reason {
+                name: stringify!($name),
+                text: $text,
+                rule: $rule,
+                issue: $issue,
+                untracked: $crate::refusal_catalogue!(@untracked $($why)?),
+            };
+        )*
+
+        #[cfg(test)]
+        const $list: &[&$crate::reasons::Reason] = &[$(&$name),*];
+    };
 }
 
 /// UNIT-12: A binding of a case of a `switch` over a connection, read after it.
@@ -162,15 +195,6 @@ pub const WIRE_INSTANCE: Reason = Reason {
     rule: Some("GEN-2"),
     issue: None,
     untracked: Some("a bound of the compiler: a call past its limits on specialization (FN-17)"),
-};
-
-/// TYPE-10: a fixed-size list's connection given to an unsized temporal input.
-pub const WIRE_FIXED_LIST: Reason = Reason {
-    name: "WIRE_FIXED_LIST",
-    text: "a connection of a fixed-size list given to an unsized `list<T>` input",
-    rule: Some("TYPE-10"),
-    issue: Some(1045),
-    untracked: None,
 };
 
 /// GEN-2: a lifted call of an instance that is not written.
@@ -362,15 +386,6 @@ pub const CONNECTION_HERE: Reason = Reason {
     untracked: Some("no issue known: a dropped connection is a warning by ERR-10"),
 };
 
-/// EXPR-3, GEN-21c: an assignment to a place in a connection of a `T?`.
-pub const PLACE_ASSIGNMENT: Reason = Reason {
-    name: "PLACE_ASSIGNMENT",
-    text: "an assignment to this place",
-    rule: Some("EXPR-3"),
-    issue: Some(2598),
-    untracked: None,
-};
-
 /// What a check before lowering rejects. A site gives the rule: see
 /// `wire::Unwritten::ruled_out`.
 pub const RULED_OUT: Reason = Reason {
@@ -415,8 +430,6 @@ pub const WIRE: &[&Reason] = &[
     &COLLECTION_CALL,
     &UNREAD_CALL,
     &WIRE_INSTANCE,
-    &WIRE_FIXED_LIST,
     &CONNECTION_HERE,
-    &PLACE_ASSIGNMENT,
     &RULED_OUT,
 ];

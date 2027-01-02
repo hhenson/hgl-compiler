@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, Local, LocalId,
     Node, Stmt, UnaryOperator, Value, ValueCategory,
 };
-use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type};
+use hgl_analyser::{Detail, EndpointShapes, LocalKind, Program, Type, omission_removed};
 use hgl_diagnostics::Location;
 use std::collections::{BTreeMap, HashMap};
 
@@ -72,7 +72,7 @@ impl Lifted {
                     // FN-17: include the static targets closed over by the
                     // function. An open adapter still has a local identity.
                     hgl_analyser::instance_set::FunctionKey::of(program, &call.callee)
-                        .text()
+                        .text(program)
                         .map(|(text, _)| text)
                         .unwrap_or_else(|| {
                             format!("anonymous {:?} {:?}", function.at, function.specialization)
@@ -81,6 +81,7 @@ impl Lifted {
                 callee => {
                     let declaration = callee.declaration().expect("a named lift");
                     hgl_analyser::instance_set::bounded_instance_key(
+                        &program.limits,
                         declaration,
                         callee.generics(),
                         callee.type_packs(),
@@ -292,7 +293,7 @@ impl Builder<'_, '_> {
             let supplied = given.iter().position(|(pos, _)| *pos == position);
             // EXPR-2, FN-17: count even a static callback in the conservative
             // failure tally, though it supplies no runtime slot.
-            let changing = supplied.is_none() && order.include(arg);
+            let changing = supplied.is_none() && order.include(self.site, arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
@@ -331,7 +332,8 @@ impl Builder<'_, '_> {
                 // FN-12, TYPE-9, TYPE-11: the ordinary view of a window is
                 // a list, and that of an atomic connection is its whole value.
                 // An omission mark is not part of either view (TYPE-14).
-                let mut read = hgl_analyser::held_type(program, ty.omission_removed());
+                let published = omission_removed(program, ty);
+                let mut read = hgl_analyser::held_type(program, published);
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
@@ -348,7 +350,9 @@ impl Builder<'_, '_> {
                     && !matches!(asked.omission_removed(), Type::Nullable(_));
                 let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
-                    LeftOut::Default(default) => default_operand(original(index), default),
+                    LeftOut::Default(default) => {
+                        default_operand(original(index), default, self.steps.len())
+                    }
                     LeftOut::Null => Operand::Null {},
                 });
                 let mut entries = None;
@@ -448,7 +452,7 @@ impl Builder<'_, '_> {
                         input
                     } else {
                         order.failing += usize::from(may_fail(&default));
-                        configuration(default_operand(declared, default))
+                        configuration(default_operand(declared, default, self.steps.len()))
                     };
                     (ty, input)
                 }
@@ -532,6 +536,8 @@ impl Builder<'_, '_> {
             received: None,
             graph: None,
             dispatch: None,
+            fold: None,
+            positions: None,
         };
         let lifted = Box::new(Lifted {
             at: operation,

@@ -493,8 +493,6 @@ struct Instance {
     std::vector<const hgraph::WiringInstance*> senders{};
     std::vector<const hgraph::WiringInstance*> receivers{};
     std::vector<const hgraph::WiringInstance*> children{};
-    /// Of a channel, what sends beside the child its call stands in.
-    std::vector<const hgraph::WiringInstance*> beside{};
     /// Whether a child composed so far holds a client, and one was named.
     bool client_in_child = false;
     bool child_named = false;
@@ -511,10 +509,8 @@ struct ChannelSite {
     /// Says to the instance that the run has a call of it, and how that
     /// receives (SVC-16). A run whose graphs compose none never says it.
     std::function<void()> called{};
-    /// The outermost child that holds the call, and the nodes that send
-    /// beside it, one for each site it holds (SVC-25).
+    /// The outermost child that holds the call.
     const hgraph::WiringInstance* child = nullptr;
-    std::vector<const hgraph::WiringInstance*> beside{};
     /// Whether the call is composed.
     bool composed = false;
 };
@@ -564,10 +560,7 @@ struct Set {
     std::vector<Instance*> group{};
     std::optional<std::size_t> building{};
     std::map<std::size_t, std::set<Instance*>> calls{};
-    /// SVC-40 item 6: sends placed beside children, by potential call
-    /// site until the enclosing adaptor has composed its choices.
-    std::map<std::pair<std::string, std::size_t>, const hgraph::WiringInstance*> sent_beside{};
-    /// Timing alone follows request arguments and the sends of a child.
+    /// Timing alone follows the arguments of requests (SVC-23 item 1).
     std::map<const hgraph::WiringInstance*, std::vector<const hgraph::WiringInstance*>> arguments{};
 };
 
@@ -602,8 +595,6 @@ void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t
 /// The site `site` of the graph that calls the instance `name`; null where that
 /// graph calls the channel at one place.
 [[nodiscard]] CallSite* site_of(std::string_view name, std::size_t site);
-/// Record the argument for timing when the child holding this site is named.
-void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send);
 /// The same, whose call is composed: it is the graph's call. Fails the
 /// construction where another site's is composed too (SVC-13, item 2; RUN-4).
 CallSite* composed_site(std::string_view name, std::size_t site);
@@ -657,12 +648,6 @@ namespace detail {
 
 template <class Book>
 using InstanceOf = hgraph::Scalar<"instance", Shared<Book>>;
-
-/// What says that a call which is the only one of its graph is the call.
-[[nodiscard]] Shared<Chosen> the_one_site();
-/// What says whether the site `site` of the graph that calls the instance `name`
-/// is the call.
-[[nodiscard]] Shared<Chosen> chosen_at(std::string_view name, std::size_t site);
 
 /// `requests` of a `Req` (CSVC-6), and what the adaptor assigns.
 template <class Req>
@@ -1108,11 +1093,13 @@ class Composing {
 /// connect the host to the surrounding graph (TIME-2).
 class SelectionReads {
   public:
-    SelectionReads() : previous_(std::exchange(current_, this)) {
+    explicit SelectionReads(bool members = false) : previous_(std::exchange(current_, this)) {
         if (const auto set = detail::composing()) {
             // Only inspected plans call begin_adaptor. The entry composes
             // after the last end_adaptor, when the current group is empty.
-            tracing_ = set->adaptor_count != 0;
+            // SVC-40: conditional member reads also need tracing when
+            // service ordering itself requires no inspection.
+            tracing_ = members || set->adaptor_count != 0 || (previous_ && previous_->tracing_);
         }
     }
     ~SelectionReads() { current_ = previous_; }
@@ -1507,7 +1494,7 @@ struct Publish {
 /// channel. It holds those that it composed: one
 /// that an ordinary value left out ranks nothing and is no call (CTRL-15). So it
 /// is named once it is composed, and before another is.
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names);
+void holds(const hgraph::WiringInstance* child, std::initializer_list<Held> names);
 
 /// Counts the child that `wiring` composes as a call of each channel among
 /// `names` that an adaptor of HGL serves (`detail::count_call`).
@@ -1522,7 +1509,7 @@ hgraph::Port<S> holding(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
                         std::initializer_list<Held> names) {
     counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
-        holds(wiring, result.node(), names);
+        holds(result.node(), names);
     } else {
         detail::add<detail::Kept<S>>(wiring, result);
     }

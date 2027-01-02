@@ -320,3 +320,39 @@ fn seen(window: rolling_window<{element}, 3>) -> i64 {{
         assert_eq!(reported, refused, "{element}: {:?}", emitted.reported);
     }
 }
+
+/// TYPE-5, TYPE-9, TYPE-14: a template and its leaf retain both omission
+/// marks even though the C++ member alone cannot distinguish a connected null.
+#[test]
+fn generic_and_inherited_fields_keep_their_omission_marks() {
+    for (declaration, leaf, name) in [
+        ("struct Depth<T>", "", "Depth<f64>"),
+        (
+            "abstract struct Depth<T>",
+            "struct Book : Depth<f64> {}",
+            "Book",
+        ),
+    ] {
+        let emitted = emit(&[(
+            "m.hgl",
+            &format!(
+                "module m
+{declaration} {{
+    bid: T
+    levels: atomic<list<i64>?>?
+    prices: rolling_window<f64, 5>?
+}}
+{leaf}
+fn empty(bid: f64) -> {name} => {name}(bid: bid, levels: null)
+fn seen(depth: {name}) -> bool {{ when modified(depth) {{ return valid(depth.levels) }} }}
+"
+            ),
+        )]);
+        assert_eq!(emitted.reported, [] as [&str; 0]);
+        emitted.writes(&[
+            "::hgraph::Field<\"levels\", ::hglrt::omitted_value<::hglrt::whole_value<::std::optional<::hglrt::list<::hgraph::Int>>>>>",
+            "::hgraph::Field<\"prices\", ::hglrt::omitted_value<::hglrt::window_value<::hgraph::Float>>>",
+            "::hgraph::Field<\"prices\", ::hgraph::TSW<::hgraph::Float, 5, 5>>",
+        ]);
+    }
+}

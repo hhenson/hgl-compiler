@@ -161,11 +161,13 @@ fn empty_plan_checks_the_selector_and_never_publishes() {
     emitted.writes(&[
         "struct hgraph::value_schema_descriptor<::hgl::demo_hgl::dispatch_empty_hgl::m_::Item_hgl>",
         r#"::hgraph::NominalBundle<"demo.dispatch_empty", "Item", true, ::hgraph::BundleParents<>"#,
+        r#"using silent_storage = ::hgraph::NominalBundle<"demo.dispatch_empty.$silent", "Item", false, ::hgraph::BundleParents<::hgl::demo_hgl::dispatch_empty_hgl::m_::Item_hgl>"#,
     ]);
     let code = emitted.module_cpp("demo-dispatch_empty");
     for part in [
         "impl.unmatched",
         "leaf_->bundle_local_name()",
+        "::hgraph::value_schema_descriptor<storage_>::value_meta()",
         "::hglrt::keep(wiring_, ::hgraph::wire<choice_>",
         "::hglrt::never<",
     ] {
@@ -187,7 +189,13 @@ fn a_round_forwards_a_window_in_its_result() {
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    for test in ["simple", "parts", "held_count", "held_age"] {
+    for test in [
+        "simple",
+        "parts",
+        "held_count",
+        "held_age",
+        "held_age_in_a_tuple",
+    ] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
     let code = emitted.module_cpp("demo-dispatch_windows");
@@ -196,31 +204,32 @@ fn a_round_forwards_a_window_in_its_result() {
     assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
 }
 
-/// GEN-39g, TYPE-11: forwarding a direct window does not make a composite
-/// that copies its window's changes safe (#4586).
+/// GEN-39g, TYPE-11, CTRL-13: a window at any depth of the result keeps its
+/// endpoint too. A copy of what changes would lose the samples held.
 #[test]
-fn a_round_still_reports_a_window_inside_a_struct() {
-    let source = r#"module m
-abstract struct Instrument { id: str }
-struct Share : Instrument {}
-struct Lent : Instrument { on: atomic<Instrument?> = null }
-struct Book { history: rolling_window<i64, 2> }
-dispatch recent(what: atomic<Instrument>, reading: i64) -> Book {
-    when { return delta<Book>(history: reading) }
-}
-impl fn recent(what: atomic<Lent>, reading: i64) -> Book =>
-    recent(not_null(what.on), reading)
-fn oldest(book: Book) -> i64 {
-    when all_valid(book.history) { return book.history[0] }
-}
-fn check_book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
-test parts {
-    assert eval check_book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
-}
-"#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    let reason = emitted.blocked("parts").expect("a refusal");
-    assert!(reason.contains("across a dispatch on a round"), "{reason}");
+fn a_round_forwards_a_window_inside_its_result() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_window_parts.hgl"
+    );
+    let emitted = emit_with(
+        &[("demo.dispatch_window_parts.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in [
+        "made_in_a_round",
+        "struct_by_count",
+        "struct_from_parts",
+        "fixed_list",
+        "growing_list",
+        "dictionary",
+        "dictionary_entries",
+        "dictionary_keys",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("demo-dispatch_window_parts");
+    assert!(code.contains("::hglrt::round_window("), "{code}");
 }
 
 /// GEN-39e, TYPE-3: a child with no value in hgraph can be in no connection, so no
@@ -291,20 +300,23 @@ test direct { assert eval name(what: [Share(id: "a")]) == ["a"] }
 /// GEN-39e.7, TST-14: only the test's definition mentions its local leaf.
 #[test]
 fn a_production_caller_does_not_reach_test_types() {
-    let source = r#"application m
+    let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 dispatch fee(what: atomic<Instrument>) -> i64 => 1
 fn charged(what: atomic<Instrument>) -> i64 => fee(what)
 fn book(what: atomic<Instrument>) -> i64 => charged(what)
-fn launch() -> i64 => book(Share(id: "a"))
+export fn launch() -> i64 => book(Share(id: "a"))
 test more {
     struct Swap : Instrument {}
     assert eval book(what: [Swap(id: "a")]) == [1]
 }
-eval launch()
 "#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    let application = "application p\nuse m::{launch}\neval launch()\n";
+    let emitted = emit_with(
+        &[("m.hgl", source), ("p.hgl", application)],
+        &hgl_hgraph::runtime::provides,
+    );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     let code = emitted.module_cpp("m");
     assert!(code.contains("::hglrt::switch_<"));
@@ -338,18 +350,62 @@ test quoted { assert eval book([Share(id: "a")]) == [3] }
     );
 }
 
-/// TIME-9a.1: a dispatch switch cannot erase a plain abstract input.
+/// GEN-6, GEN-39b, TYPE-14, TYPE-9 (#2501): a candidate's struct is given for the
+/// public nullable beside a null mark. `demo.nullable_widened.hgl` runs one.
 #[test]
-fn a_plain_abstract_argument_needs_its_source() {
+fn a_candidates_struct_is_widened_to_the_public_nullable() {
+    let code = super::module(
+        r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Bond : Instrument {}
+struct Fill {
+    bought: i64
+    sold: i64
+}
+dispatch fill(what: atomic<Instrument>) -> Fill?
+impl fn fill(what: atomic<Share>) -> Fill { when { return delta<Fill>(bought: 1) } }
+impl fn fill(what: atomic<Bond>) -> Fill? { when { return null } }
+fn book(what: atomic<Instrument>) -> Fill? => fill(what)
+test filled { assert eval book([Share(id: "a"), Bond(id: "b")]) == [delta<Fill>(bought: 1), null] }
+"#,
+    );
+    assert_eq!(
+        code.matches("::hglrt::as_nullable<::hgraph::NativeTSB<")
+            .count(),
+        1,
+        "{code}"
+    );
+}
+
+/// TIME-9a.1, GEN-39e (#5250): a switch keeps the struct given for a plain abstract
+/// input beside its selector. `given.crossings` runs one.
+#[test]
+fn a_plain_abstract_argument_keeps_its_source() {
     let source = r#"module m
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
-dispatch name(what: atomic<Instrument>, other: Instrument) -> str => other.id
+struct Bond : Instrument {}
+dispatch name(what: atomic<Instrument>, other: Instrument) -> str
+impl fn name(what: atomic<Share>, other: Instrument) -> str => other.id
+impl fn name(what: atomic<Bond>, other: Instrument) -> str => what.id
 fn book(what: atomic<Instrument>, other: Share) -> str => name(what, other)
 test names { assert eval book(what: [Share(id: "a")], other: [Share(id: "b")]) == ["b"] }
 "#;
     let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    assert!(emitted.blocked("names").unwrap().contains("plain abstract"));
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("names"), None);
+    let code = emitted.module_cpp("m");
+    super::in_order(
+        &code,
+        &[
+            "::hglrt::GivenBranches<",
+            "branches_.add<",
+            "return branches_.switch_(key_, false);",
+        ],
+    );
+    // A switch over bare ports would lose the struct.
+    assert!(!code.contains("::hglrt::branch_inputs("), "{code}");
 }
 
 /// GEN-39e.7, FN-3, FN-9: only the second program's enclosing branch
@@ -418,4 +474,78 @@ test shapes {
             ").as<::hgraph::TS<::hgraph::Optional<::hglrt::result<::hgraph::Int>>>>()",
         ],
     );
+}
+
+/// TIME-9a.1, TYPE-9, ERR-7, RED-5, GEN-39e: a `Flat?` crosses a capture and a fold,
+/// and enters a dispatch, with the struct it was given.
+#[test]
+fn abstract_nullables_cross_graph_boundaries() {
+    let cases =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/nullable/given.crossings.hgl");
+    let emitted = emit_with(
+        &[("given.crossings.hgl", cases)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in ["a_capture", "an_ordered_fold", "a_dispatch"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("given-crossings");
+    for helper in [
+        "::hglrt::given_capture<",
+        "::hglrt::given_list_reduce<",
+        "::hglrt::GivenBranches<::hglrt::null_or<",
+        "branches_.add<branch_00_>(::hgraph::Value{::hgraph::Int{0}});",
+        "return branches_.switch_(key_, false);",
+        // TIME-9a.1, GEN-39a.4: the call has the struct that is declared.
+        "::hglrt::declared_result(wiring_, ",
+    ] {
+        assert!(code.contains(helper), "missing {helper} in\n{code}");
+    }
+}
+
+/// TIME-9a.1, GEN-39a.4, GEN-39e.5: a concrete selector wires a plain call, and its
+/// result has the declared struct too.
+#[test]
+fn a_plain_call_of_a_dispatch_gives_its_declared_struct() {
+    let code = super::module(
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+abstract struct Order { id: str }
+struct Single : Order {}
+dispatch shown(what: atomic<Order>, shape: Shape) -> Shape => shape
+fn name(what: atomic<Single>, round: Round) -> str => shown(what, round).name
+test names { assert eval name(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["r"] }
+"#,
+    );
+    assert!(
+        code.contains("return ::hglrt::declared_result(wiring_, "),
+        "{code}"
+    );
+    assert!(!code.contains("::hglrt::GivenBranches<"), "{code}");
+}
+
+/// GEN-39g.6, TIME-9a.1: calls of a round that give other structs share one layout,
+/// which cannot say which it was given.
+#[test]
+fn a_round_still_reports_an_abstract_connection_beside_its_selector() {
+    let source = r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+abstract struct Order { id: str }
+struct Single : Order {}
+struct Nested : Order { on: atomic<Order?> = null }
+fn told(shape: Shape?) -> str { when { return "told" } }
+dispatch named(what: atomic<Order>, shape: Shape?) -> str
+impl fn named(what: atomic<Single>, shape: Shape?) -> str => told(shape)
+impl fn named(what: atomic<Nested>, shape: Shape?) -> str => named(not_null(what.on), shape)
+fn begin(what: atomic<Order>, round: Round) -> str => named(what, round as Shape)
+test parts {
+    assert eval begin(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["told"]
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    let reason = emitted.blocked("parts").expect("a refusal");
+    assert!(reason.contains("plain abstract struct"), "{reason}");
 }

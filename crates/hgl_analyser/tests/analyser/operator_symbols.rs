@@ -533,3 +533,66 @@ fn a_local_after_a_ranged_pack_is_the_wrong_kind_alone() {
         ],
     );
 }
+
+/// EXPR-21, GEN-5, COLL-6: membership selects by the collection type.
+/// The local warning records the competing set reading of brackets (#4062).
+#[test]
+fn membership_selects_the_collection_candidate() {
+    let checked = module(
+        r#"const fn listed(n: i64) -> bool => n in [1, 2]
+const fn member(n: i64) -> bool => n in {1, 2}
+const fn known(d: dict<str, i64>, k: str) -> bool => k in d
+const fn entry(d: dict<str, i64>, k: str, n: i64) -> bool => (k, n) in d
+fn closed_on(day: date, closed: set<date>) -> bool => day in closed
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:41 local:warning/operator.sequence_reading GEN-5"],
+        "{}",
+        checked.report
+    );
+    for (function, collection) in [
+        ("listed", "list<"),
+        ("member", "set<"),
+        ("known", "dict<"),
+        ("entry", "tuple<"),
+        ("closed_on", "set<"),
+    ] {
+        let selected = common::selected(&checked, function);
+        let prefix = if function == "closed_on" {
+            "lifted in_("
+        } else {
+            "in_("
+        };
+        assert!(
+            selected
+                .iter()
+                .any(|call| call.starts_with(prefix) && call.contains(collection)),
+            "{selected:?}"
+        );
+    }
+    assert_eq!(
+        codes("const fn bad(n: i64) -> bool => n in 7\n"),
+        ["operator/operator.no_candidate"]
+    );
+}
+
+/// EXPR-10, EXPR-21, GEN-17: a configured user candidate takes the entry
+/// first. Pack membership needs no candidate for the pack keys.
+#[test]
+fn membership_keeps_options_and_pack_reads_separate() {
+    reports(
+        r#"impl const fn in_{strict: bool}(entry: i64, values: str) -> bool => strict
+const fn matches(n: i64, text: str) -> bool => n in{strict: true} text
+const fn by_name(n: i64, text: str) -> bool => in_{strict: true}(n, text)
+const fn has_position<const K: i64, ...Ps>(items: ...Ps) -> bool => K in arg_keys(Ps)
+test pack_keys {
+    assert matches(1, "one") == by_name(1, "one")
+    assert has_position<1>(4, 5)
+    assert !has_position<1>(4)
+}
+"#,
+        &NONE,
+    );
+}

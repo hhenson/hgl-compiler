@@ -212,6 +212,97 @@ fn a_guarded_index_past_the_limit_uses_an_ordinary_loop() {
     ));
 }
 
+/// CTRL-16, EXPR-7, EXPR-17 (#4491): a field guard protects only
+/// its own arm, even when the struct is first bound inside the loop.
+#[test]
+fn a_field_guard_past_the_limit_keeps_the_index_in_its_arm() {
+    for domain in ["q", "row"] {
+        for tail in ["ys[0]", "xs[i]"] {
+            let checked = module(&format!(
+                r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        let ys = [for name in {domain}: if i < 2 && name == "bid" {{ xs[i] }} else {{ xs[0] }}]
+        sum = sum + {tail}
+    }}
+    return sum
+}}
+"#,
+            ));
+            let expected = if tail == "xs[i]" {
+                vec!["type/list.index"]
+            } else {
+                Vec::new()
+            };
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{domain}, {tail}: {}", checked.report);
+        }
+    }
+}
+
+/// CTRL-16, EXPR-7, EXPR-17: i limits j, so the field guard on i
+/// also protects xs[j]. The same index after the guard is still checked.
+#[test]
+fn a_field_guard_protects_an_index_bounded_by_the_guarded_range() {
+    for (tail, expected) in [("ys[0]", None), ("xs[j]", Some("type/list.index"))] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        for j in 0..<i {{
+            let ys = [for name in row: if i <= 2 && name == "bid" {{ xs[j] }} else {{ xs[0] }}]
+            sum = sum + {tail}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, expected.as_slice(), "{tail}: {}", checked.report);
+    }
+}
+
+/// CTRL-16, EXPR-7, EXPR-17: the guard on i reaches k through
+/// j only when j actually bounds k. With 0..<3, k = 2 is reachable.
+#[test]
+fn a_field_guard_follows_only_bounds_that_determine_the_index() {
+    for bound in ["j", "3"] {
+        let checked = module(&format!(
+            r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        for j in 0..<i {{
+            for k in 0..<{bound} {{
+                let ys = [for name in q: if i <= 2 && name == "bid" {{ xs[k] }} else {{ xs[0] }}]
+                sum = sum + ys[0]
+            }}
+        }}
+    }}
+    return sum
+}}
+"#,
+        ));
+        if bound == "j" {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        } else {
+            assert!(
+                checked
+                    .findings
+                    .iter()
+                    .any(|finding| finding.code == "type/list.index"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
 /// A loop needing only index checks still judges the index in every pass.
 #[test]
@@ -224,9 +315,16 @@ fn a_loop_of_too_many_passes_tells_the_limit() {
         "    }\n",
         "    return sum\n",
         "}\n",
-        "fn last(xs: list<f64, 4096>) -> f64 {\n",
+        // CTRL-16, EXPR-17: the list element cannot select an arm.
+        // Requesting separate passes here would lose the index error.
+        "fn last(xs: list<f64, 4096>, names: list<str, 1>) -> f64 {\n",
         "    var sum = xs[0]\n",
-        "    for i in 0..<4097 { sum = sum + xs[i] }\n",
+        "    for i in 0..<4097 {\n",
+        "        let ys = [for n in names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        let local_names = names\n",
+        "        let zs = [for n in local_names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        sum = sum + xs[i]\n",
+        "    }\n",
         "    return sum\n",
         "}\n",
     ));
@@ -359,5 +457,273 @@ fn a_type_written_in_a_pass_is_held_to_its_sizes() {
             codes.dedup();
             assert_eq!(codes, Vec::from_iter(code), "{text}{}", checked.report);
         }
+    }
+}
+
+/// CTRL-16, EXPR-17: the else arm is invalid if checked.
+fn field_pick(end: usize, condition: &str) -> String {
+    format!(
+        r#"struct Q {{ bid: f64 }}
+fn pick(q: Q, x: f64) -> f64 {{
+    var y = x
+    for i in 0..<{end} {{
+        let xs = [for name in q: if {condition} && name == "bid" {{ x }} else {{ x + "bad" }}]
+        y = xs[0]
+    }}
+    return y
+}}
+"#,
+    )
+}
+
+/// CTRL-16, EXPR-17: when the pass limit prevents selection by a
+/// range and field guard, explain why the dead arm was checked.
+#[test]
+fn a_rejected_field_arm_reports_the_range_limit() {
+    let checked = module(&field_pick(4097, "i < 4097"));
+    let mut codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        ["local:type/range.passes", "operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-16, EXPR-17: a temporal input forces both arms to be read
+/// even if the range is short enough to unroll.
+#[test]
+fn a_runtime_field_guard_does_not_report_the_range_limit() {
+    for end in [1, 4097] {
+        let checked = module(&field_pick(end, "x > 0.0 && i < 4097"));
+        let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            ["operator/operator.no_candidate"],
+            "{end}: {}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-16, EXPR-17: the range index and field name are both constant
+/// in the inner pass, so only the selected arm is checked.
+#[test]
+fn a_guard_can_combine_a_range_index_and_a_field_name() {
+    let mut source = field_pick(1, "i == 0");
+    source.push_str("test one { assert eval pick(q: [Q(bid: 1.0)], x: [5.0]) == [5.0] }\n");
+    let checked = module(&source);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// CTRL-16, EXPR-17: an ordinary list element cannot select an arm,
+/// even when the outer range index is constant.
+#[test]
+fn a_range_pass_does_not_make_a_list_element_constant() {
+    let checked = module(
+        r#"fn pick(names: list<str, 1>, x: f64) -> f64 {
+    var y = x
+    for i in 0..<1 {
+        let xs = [for name in names: if i == 0 && name == "bid" { x } else { x + "bad" }]
+        y = xs[0]
+    }
+    return y
+}
+"#,
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-16, TYPE-10, TYPE-18 (#3961): each pass has a type of its own for a
+/// written list that the name sizes, and a message prints the size of the pass.
+#[test]
+fn a_list_the_name_sizes_has_the_size_of_its_pass() {
+    let checked = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 {\n",
+        "        let row: list<f64, i> = if i == 1 { [a] } else { [a, a] }\n",
+        "        debug_print(\"{}\", row)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let rows: Vec<_> = (body(&checked, "rows").locals.iter())
+        .filter(|local| local.name == "row")
+        .map(|local| local.ty.to_string())
+        .collect();
+    assert_eq!(rows, ["list<f64, 1>", "list<f64, 2>"]);
+
+    let wrong = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 { let row: list<f64, i> = [a] }\n",
+        "}\n",
+    ));
+    let message = "this has 1 entry, and a `list<f64, 2>` has 2";
+    assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
+    assert!(wrong.report.contains(message), "{}", wrong.report);
+}
+
+/// CTRL-16, TYPE-10, TYPE-11, ERR-9 (#3961): a size that reads the name is held
+/// to the kinds of a size in its pass, and a wrong one is reported once. A
+/// window's size that reads a connection too is accepted, as it is outside a loop.
+#[test]
+fn a_size_the_name_gives_has_the_kind_of_a_size() {
+    let sized = |parameter: &str, ty: &str| {
+        module(&format!(
+            "fn rows({parameter}) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n"
+        ))
+    };
+    for (parameter, ty, code, message) in [
+        (
+            "a: f64",
+            "list<f64, (i > 0)>",
+            "type/list.size",
+            "a list's size is a count, and this is a bool",
+        ),
+        (
+            "width: i64",
+            "list<f64, (width + i)>",
+            "type/list.size",
+            "a list's size is a compile-time count, and this is a connection",
+        ),
+        (
+            "a: f64",
+            "rolling_window<f64, (i > 0)>",
+            "type/rolling_window.size_kind",
+            "a window's size is a tick count or a duration, and this is a bool",
+        ),
+    ] {
+        let wrong = sized(parameter, ty);
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.message.as_str()))
+            .collect();
+        assert_eq!(found, [(code, message)], "{ty}: {}", wrong.report);
+    }
+    let live = sized("width: i64", "rolling_window<f64, (width + i)>");
+    assert!(live.findings.is_empty(), "{}", live.report);
+}
+
+/// CTRL-16, TYPE-10, TYPE-11, TST-12 (#5757): a fault that a pass gives a size
+/// is reported at that size, as one of a written constant is, and not at the
+/// start of the type. A minimum above its maximum is the minimum's fault.
+#[test]
+fn a_fault_of_a_pass_stands_at_the_size() {
+    for (ty, code, at) in [
+        ("list<f64, i - 2>", "type/list.size", "i - 2"),
+        ("list<list<f64, i - 2>, 3>", "type/list.size", "i - 2"),
+        (
+            "rolling_window<f64, i - 1>",
+            "type/rolling_window.size_bounds",
+            "i - 1",
+        ),
+        (
+            "rolling_window<f64, i - 1, 1>",
+            "type/rolling_window.size_bounds",
+            "i - 1",
+        ),
+        (
+            "rolling_window<f64, 1, i>",
+            "type/rolling_window.size_bounds",
+            "i",
+        ),
+        (
+            "rolling_window<f64, i, 2>",
+            "type/rolling_window.size_bounds",
+            "2",
+        ),
+    ] {
+        let wrong = module(&format!(
+            "fn rows(a: f64) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n"
+        ));
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, [(code, at)], "{ty}: {}", wrong.report);
+    }
+}
+
+/// Constants whose values the compiler does not work out.
+const COMPUTED_SIZES: &str = "const fn length() -> duration {
+    var total = 0us
+    for i in 0..<3 { total = total + 1us }
+    return total
+}
+const fn ticks() -> i64 {
+    var total = 0
+    for i in 0..<3 { total = total + 1 }
+    return total
+}
+const LENGTH: duration = length()
+const TICKS: i64 = ticks()
+";
+
+/// CTRL-16, TYPE-11, UNIT-13 (#5757): a window's other size has the kind of its
+/// type where the compiler does not work its value out, here because the
+/// function that computes it has a loop.
+#[test]
+fn a_computed_size_beside_one_a_pass_gives_has_the_kind_of_its_type() {
+    let computed = |body: &str| module(&format!("{COMPUTED_SIZES}{body}"));
+    for (ty, minimum) in [
+        ("rolling_window<f64, 3us, i>", "i"),
+        ("rolling_window<f64, LENGTH, i>", "i"),
+        ("rolling_window<f64, i, LENGTH>", "LENGTH"),
+    ] {
+        let graph = format!("fn rows(a: f64) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n");
+        let wrong = computed(&graph);
+        assert!(!wrong.findings.is_empty(), "{ty} is accepted");
+        for finding in &wrong.findings {
+            assert_eq!(
+                (finding.code.as_str(), finding.primary.as_str()),
+                ("type/rolling_window.size_kind", minimum),
+                "{ty}: {}",
+                wrong.report
+            );
+            assert_eq!(finding.related.len(), 1, "{ty}: {}", wrong.report);
+        }
+    }
+    let alike = computed(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 { var row: rolling_window<f64, TICKS, i> }\n",
+        "}\n",
+    ));
+    assert!(alike.findings.is_empty(), "{}", alike.report);
+
+    // GEN-7: the instance holds a branch that only it selects.
+    let selected = computed(concat!(
+        "fn rows<T>(a: T) -> i64 {\n",
+        "    if T is i64 {\n",
+        "        for i in 1..<3 { var row: rolling_window<f64, LENGTH, i> }\n",
+        "    }\n",
+        "    return 1\n",
+        "}\n",
+        "fn of_count(a: i64) -> i64 => rows(a)\n",
+    ));
+    assert!(!selected.findings.is_empty(), "the instance is accepted");
+    for finding in &selected.findings {
+        let code = finding.code.as_str();
+        assert_eq!(code, "type/rolling_window.size_kind", "{}", selected.report);
+    }
+}
+
+/// TYPE-10, TST-3 (#5757): a test's own statements are value code, whose loop
+/// has no constant passes. A size that reads the name has the code of a list's
+/// size there too, as in a value function, and not that of a generic argument.
+#[test]
+fn a_size_the_name_gives_in_a_test_is_refused_as_a_size() {
+    for head in ["test rows", "const fn rows()"] {
+        let wrong = module(&format!(
+            "{head} {{\n    for i in 1..<3 {{ let row: list<f64, i>? = null }}\n}}\n"
+        ));
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, [("type/list.size", "i")], "{head}: {}", wrong.report);
     }
 }

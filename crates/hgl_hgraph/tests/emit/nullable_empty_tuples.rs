@@ -5,7 +5,7 @@
 use super::emit_with;
 
 /// TYPE-9, TYPE-14, TYPE-15, TST-5 (#2994): `tuple<>?` is a temporal value
-/// (`TS<Optional<std::tuple<>>>`). Because `delta<tuple<>>` is `tuple<>`
+/// (`null_or` of the bundle with no field). Because `delta<tuple<>>` is `tuple<>`
 /// (TYPE-16), `Cell<std::optional<std::tuple<>>>` is the optional itself
 /// (`publishes_whole`), so replayed cells construct `std::optional<std::tuple<>>`
 /// directly from `std::tuple<>{}` or `std::nullopt` rather than wrapping in
@@ -51,8 +51,7 @@ fn nullable_empty_tuple_connection_and_trace_cells_are_written() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    let payload = "::std::tuple<>";
-    let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
+    let schema = "::hglrt::null_or<::hgraph::UnNamedTSB<>>";
     for written in [
         format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
         format!(
@@ -105,16 +104,14 @@ fn nested_nullable_tuple_with_empty_tuple_position_is_written() {
         .unwrap()
         .text;
     let payload = "::std::tuple<::std::tuple<>, ::hgraph::Int>";
-    let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
-    let projected = "::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::UnNamedTSB<>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Int>>>";
+    let held = "::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::UnNamedTSB<>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Int>>>";
+    let schema = format!("::hglrt::null_or<{held}>");
     for written in [
         format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
         format!(
             "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
         ),
-        format!(
-            "::hglrt::shared_node<::hglrt::ProjectNullablePayload<{schema}, {projected}>>(wiring_"
-        ),
+        "::hglrt::held_port(".to_string(),
         format!(
             "::hglrt::testing::Cell<::std::optional<{payload}>>{{::hglrt::testing::Whole<::std::optional<{payload}>>{{::std::optional<{payload}>{{{payload}{{::std::tuple<>{{}}, 1}}}}}}}}"
         ),
@@ -127,9 +124,9 @@ fn nested_nullable_tuple_with_empty_tuple_position_is_written() {
 }
 
 /// TYPE-14, TYPE-16 (#2994): a non-empty nullable tuple containing `tuple<>`
-/// still refuses partial deltas and still rejects unsupported sibling positions.
+/// takes partial deltas and still rejects unsupported sibling positions.
 #[test]
-fn nested_empty_tuple_nullable_keeps_delta_and_position_guards() {
+fn nested_empty_tuple_nullable_keeps_its_position_guards() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -152,7 +149,6 @@ fn nested_empty_tuple_nullable_keeps_delta_and_position_guards() {
         reported,
         vec![
             "m.hgl:2:11 the hgraph target does not write a temporal value of `tuple<tuple<>, list<i64>>?` yet",
-            "m.hgl:6:16 the hgraph target does not write a delta published to `tuple<tuple<>, i64>?` yet",
         ]
     );
 }

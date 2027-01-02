@@ -71,3 +71,38 @@ fn seen(value: i64) -> bool => present<rolling_window<i64, 3, 2>>(win(value))
         "{unit}"
     );
 }
+
+/// TYPE-14, TIME-9a.3, UNIT-8. A window field makes the outer question
+/// mark mean omission. A generic default supplies a valid empty list.
+#[test]
+fn lists_of_window_structs_keep_their_list_ports() {
+    let source = r#"module m
+struct Live { w: rolling_window<i64, 2> }
+fn count(xs: list<Live, 2>?) -> i64 => len(xs)
+fn absent(p: i64) -> i64 => count(null)
+fn seen<T>(p: i64, a: list<T>? = []) -> bool { when valid([]) { return valid(a) } }
+fn pass<U>(p: i64) -> bool => seen<U>(p, null)
+fn root(p: i64) -> bool => pass<Live>(p)
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    emitted.writes(&[
+        "::hglrt::never<::hgraph::TSL<",
+        "::hglrt::constant<::hglrt::list<",
+    ]);
+}
+
+/// TYPE-14, TYPE-15. A scalar list can publish null. Its port must keep
+/// the null mark even when the hook asks only for validity.
+#[test]
+fn a_nullable_scalar_list_is_not_an_omittable_list_port() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            "module m\nfn seen(xs: list<i64>?) -> bool { when valid([]) { return valid(xs) } }\n",
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    emitted.writes(&["::hglrt::null_or<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>"]);
+}

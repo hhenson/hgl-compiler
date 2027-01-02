@@ -33,7 +33,7 @@ use crate::hir::{
     Argument, Bind, Body, Callee, Expr, ExprKind, Local, Node, Stmt, Value, walk_block_nodes_if,
 };
 use crate::instance_set::Instance;
-use crate::known_constants::Evaluated;
+use crate::known_constants::Outcome;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program, Role};
 use crate::program_tables::Cold;
 use crate::services::signature_of;
@@ -327,8 +327,7 @@ impl Check<'_> {
             }) => {
                 // One of the type `any` would keep the pool as any value.
                 if locals.get(*local).is_some_and(|local| {
-                    local.kind == LocalKind::Let
-                        && (local.ty == self.pool || local.ty == Type::Unknown)
+                    local.kind == LocalKind::Let && (local.ty == self.pool || local.ty.is_untold())
                 }) {
                     taken.insert(std::ptr::from_ref(value));
                 }
@@ -542,11 +541,11 @@ impl Check<'_> {
                 .find(|argument| argument.parameter == Some(index))
                 .map(|argument| &argument.value)
                 .or_else(|| Some(&defaults.get(index)?.as_ref()?.value))?;
-            match evaluated_argument(self.program, value) {
-                Evaluated::Value(Expr {
-                    kind: ExprKind::Literal(Value::Int(value)),
-                    ..
-                }) => Some(value),
+            let Outcome::Value(value) = evaluated_argument(self.program, value) else {
+                return None;
+            };
+            match value.kind {
+                ExprKind::Literal(Value::Int(value)) => Some(value),
                 _ => None,
             }
         };

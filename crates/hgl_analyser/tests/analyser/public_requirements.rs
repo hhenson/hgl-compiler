@@ -549,25 +549,15 @@ fn a_public_requirement_reads_one_nullable_operand_and_keeps_another_whole() {
 /// GEN-2, GEN-5 A6, ERR-12: a public requirement rules out a form of a
 /// candidate parameter only where that parameter decides the public
 /// generic: the call binds one from its place first, then from the first
-/// public parameter that names it. `a` decides `A`, so `b`'s `Y` is read
-/// for `fallback(Y)`; a `list<str?>` place decides `A`, so `X` is read.
-/// A later `b: Parent` widens the `Child` that `a` decides, so `A ==
-/// Parent` does not rule out reading `a: Child?`; with `b: Child` it does.
-/// So does a candidate's own `b: Parent`, or a `Y` that `c: Parent`
-/// widens. Two public generics on one candidate generic are each told
+/// public parameter that names it. A `list<str?>` place decides `A`, so
+/// `X` is read. Two public generics on one candidate generic are each told
 /// with it: `B == Child` holds once `X` is read, and `B == Child?` with
-/// `A == Parent` holds at no reading.
+/// `A == Child` holds at no reading.
 /// A bare `-> A` in a `str?` place does not bind `A`, so `a: X` decides
 /// it there and `A == str?` keeps it whole, as on main (#1834).
 #[test]
 fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
     for (text, accepted) in [
-        (
-            "operator describe<A>(a: A, b: A) -> i64 requires A == str?\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(Y) => 31\n\
-             const fn use_it(a: str?, b: str?) -> i64 => describe(a, b)\n",
-            true,
-        ),
         (
             "operator describe<A>(a: A) -> list<A> requires A == str?\n\
              impl const fn describe<X>(a: X) -> list<str?> requires fallback(X) => []\n\
@@ -577,49 +567,17 @@ fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
         (
             "abstract struct Parent {\n    n: i64\n}\n\
              struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Parent, a: Child?) -> i64? => describe(a, b)\n",
+             operator describe<A, B>(a: A, b: B) -> i64 requires A == Child && B == Child\n\
+             impl const fn describe<X>(a: X, b: X) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(a: Child?, b: Child?) -> i64? => describe(a, b)\n",
             true,
         ),
         (
             "abstract struct Parent {\n    n: i64\n}\n\
              struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
-            false,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
-             impl const fn describe<X>(a: X, b: Parent) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: A, c: B) -> i64 requires A == Parent\n\
-             impl const fn describe<X, Y>(a: X, b: Y, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(b: Child, c: Parent, a: Child?) -> i64? => describe(a, b, c)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child\n\
-             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
-            true,
-        ),
-        (
-            "abstract struct Parent {\n    n: i64\n}\n\
-             struct Child: Parent {\n    b: bool\n}\n\
-             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child?\n\
-             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
-             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
+             operator describe<A, B>(a: A, b: B) -> i64 requires A == Child && B == Child?\n\
+             impl const fn describe<X>(a: X, b: X) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(a: Child?, b: Child?) -> i64? => describe(a, b)\n",
             false,
         ),
         (
@@ -1016,6 +974,66 @@ fn an_operators_equality_decides_a_parameter_only_its_result_names() {
     }
 }
 
+/// GEN-3, GEN-5 A6: the candidate's equality takes the output element
+/// type from the argument, and the operator's condition checks that type.
+#[test]
+fn an_operators_condition_checks_a_type_resolved_by_its_candidate() {
+    let check = |result, arguments| {
+        module(&format!(
+            "operator empty<U, T>(x: U) -> {result} requires T == str\n\
+             impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n\
+             const fn use_empty() -> i64 {{\n    let found = empty({arguments})\n    return 1\n}}\n"
+        ))
+    };
+    let condition = "the operator's requires condition";
+    // GEN-6d.4: the plain candidate result can also supply the success of
+    // a public fallible result.
+    for result in ["list<T>", "result<list<T>, error>"] {
+        let refused = check(result, "1");
+        assert_eq!(
+            refused.summary(),
+            ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+            "{result}: {}",
+            refused.report
+        );
+        assert!(refused.report.contains(condition), "{}", refused.report);
+
+        let admitted = check(result, "\"sample\"");
+        assert!(
+            admitted.findings.is_empty(),
+            "{result}: {}",
+            admitted.report
+        );
+    }
+
+    // GEN-5c.5, GEN-5 A6: listed results come from the public condition.
+    let membership = module(concat!(
+        "operator empty<U, R>(x: U) -> R requires R in {list<str>, list<bool>}\n",
+        "impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n",
+        "const fn use_empty() -> i64 {\n    let found = empty(1)\n    return 1\n}\n",
+    ));
+    assert_eq!(
+        membership.summary(),
+        ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+        "{}",
+        membership.report
+    );
+    assert!(
+        membership.report.contains(condition),
+        "{}",
+        membership.report
+    );
+
+    // GEN-5 A3: an extra argument prevents admission before A6 matters.
+    let wrong_arity = check("list<T>", "1, 2");
+    assert!(wrong_arity.rejected, "{}", wrong_arity.report);
+    assert!(
+        !wrong_arity.report.contains(condition),
+        "{}",
+        wrong_arity.report
+    );
+}
+
 /// GEN-6f, GEN-16: the same of a temporal candidate and of a requirement;
 /// a result place that asks another type, and a condition that names no one
 /// type, select nothing.
@@ -1121,9 +1139,15 @@ fn public_and_candidate_equalities_share_only_resolved_arguments() {
              const fn t() -> list<tuple<str, str>> {{\n    let made = o(1)\n    return made\n}}\n"
         ));
     }
-    // GEN-2: an open public size leaves its type partial too. The candidate
-    // says that X is such a list, as its result must (GEN-6d).
-    for order in ["list<T, 2>, list<i64, N>", "list<i64, N>, list<T, 2>"] {
+    // GEN-6d: U cannot promise a fixed i64 element at declaration.
+    check_candidate_result(
+        "operator o<T, const N: i64>(x: i64) -> list<tuple<list<T, 2>, list<i64, N>>> requires T == i64\n\
+         impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n",
+        false,
+    );
+    // GEN-6d: both elements are T. Only the public equality fixes it
+    // to i64. GEN-2: the occurrence with an open size stays partial.
+    for order in ["list<T, 2>, list<T, N>", "list<T, N>, list<T, 2>"] {
         admitted(&format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
              impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n\
@@ -1160,20 +1184,20 @@ fn a_public_default_is_read_in_the_types_of_a_captured_pack() {
 }
 
 /// GEN-2, GEN-31: a repeated pack takes the occurrence whose entries are
-/// all known, whichever comes first. An open entry alone completes no pack.
+/// all known, whichever comes first.
 #[test]
 fn a_partial_public_capture_does_not_decide_a_repeated_pack() {
-    let source = |public: &str, candidate: &str| {
+    // GEN-6b: the candidate's packs are types that the operator leaves open.
+    let source = |public: &str| {
         format!(
-            "operator o<T, U>(x: list<tuple<{public}>>) -> i64 requires T == str\n\
-             impl const fn o<X, ...Xs>(x: list<tuple<{candidate}>>) -> i64 => 1\n\
+            "operator o<T, P, Q>(x: list<tuple<{public}>>) -> i64\n    \
+             requires T == str && Q == tuple<T, i64>\n\
+             impl const fn o<X, ...Xs>(x: list<tuple<X, tuple<...Xs>, tuple<...Xs>>>) -> i64 => 1\n\
              const fn t() -> i64 => o([])\n"
         )
     };
-    let repeated = "X, tuple<...Xs>, tuple<...Xs>";
-    admitted(&source("T, tuple<U, i64>, tuple<T, i64>", repeated));
-    admitted(&source("T, tuple<T, i64>, tuple<U, i64>", repeated));
-    refused(&source("T, tuple<U, i64>", "X, tuple<...Xs>"), NO_CANDIDATE);
+    admitted(&source("T, P, Q"));
+    admitted(&source("T, Q, P"));
 }
 
 /// GEN-4, GEN-31: the public condition reads the entries that the
@@ -1198,10 +1222,7 @@ fn a_public_condition_reads_the_pack_a_candidate_captured() {
 /// neither decides a type nor keeps another occurrence from deciding it.
 #[test]
 fn an_expression_of_an_open_public_size_decides_no_type() {
-    for order in [
-        "list<i64, N + 1>, list<T, 2>",
-        "list<T, 2>, list<i64, N + 1>",
-    ] {
+    for order in ["list<T, N + 1>, list<T, 2>", "list<T, 2>, list<T, N + 1>"] {
         let operator = format!(
             "operator o<T, const N: i64>(x: i64) -> list<tuple<{order}>> requires T == i64\n\
              impl const fn o<X, U>(x: i64) -> list<tuple<X, X>> requires X == list<U, 2> => []\n"
@@ -1215,7 +1236,7 @@ fn an_expression_of_an_open_public_size_decides_no_type() {
         }
     }
     refused(
-        "operator o<T, const N: i64>(x: i64) -> list<tuple<list<i64, N + 1>, T>> requires T == i64\n\
+        "operator o<T, V, const N: i64>(x: i64) -> list<tuple<list<V, N + 1>, T>> requires T == i64 && V == i64\n\
          impl const fn o<X, Y, U>(x: i64) -> list<tuple<Y, X>> requires Y == list<U, 2> => []\n\
          const fn t() -> i64 {\n    let made = o(1)\n    return 1\n}\n",
         NO_CANDIDATE,
@@ -1364,4 +1385,278 @@ fn a_type_condition_can_exclude_the_boxed_integer_reading() {
         assert!(checked.findings.is_empty(), "{}", checked.report);
         assert_eq!(selected(&checked, "u"), ["q(Box<f64>)"]);
     }
+}
+
+/// GEN-6d.1. Check the declaration alone, including its front-end diagnostics.
+fn check_candidate_result(text: &str, valid: bool) {
+    let checked = module(text);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(
+        checked.findings.len(),
+        usize::from(!valid),
+        "{}",
+        checked.report
+    );
+    if !valid {
+        assert_eq!(checked.findings[0].code, "operator/impl.result");
+    }
+}
+
+/// GEN-1.2, GEN-6d.1. A result-only parameter still has one identity.
+#[test]
+fn repeated_output_parameters_agree_without_a_call() {
+    for (ty, value, valid) in [("i64", "x", true), ("str", "\"a\"", false)] {
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64) -> tuple<R, R>\n\
+                 impl const fn pair(x: i64) -> tuple<i64, {ty}> => (x, {value})\n"
+            ),
+            valid,
+        );
+    }
+}
+
+/// TYPE-14, GEN-1.2, GEN-6d.1. The bare occurrence fixes R even
+/// when the nullable occurrence precedes it.
+#[test]
+fn repeated_nullable_output_uses_the_bare_occurrence() {
+    for pattern in ["R?, R", "R, R?"] {
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64?) -> tuple<{pattern}>\n\
+                 impl const fn pair(x: i64?) -> tuple<i64?, i64?> => (x, x)\n"
+            ),
+            true,
+        );
+        for (bound, valid) in [("i64", true), ("str", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator pair<T, R>(x: T) -> tuple<{pattern}>\n\
+                     impl const fn pair<A>(x: A) -> tuple<A?, i64?> requires A == {bound} => (null, null)\n"
+                ),
+                valid,
+            );
+        }
+    }
+}
+
+/// GEN-3c, GEN-6d.1. The element type can stay open while the list
+/// already rules out a scalar result.
+#[test]
+fn dependent_equalities_constrain_the_candidate_result_shape() {
+    for (ty, value, valid) in [("A", "x", true), ("i64", "0", false)] {
+        check_candidate_result(
+            &format!(
+                "operator keep<T, U>(x: T, y: U) -> T\n\
+                 impl const fn keep<A, B>(x: A, y: B) -> {ty} requires A == list<B> => {value}\n"
+            ),
+            valid,
+        );
+    }
+}
+
+/// GEN-6d.1. Compose dependencies on both sides before comparing the results.
+#[test]
+fn dependent_result_equalities_apply_transitively() {
+    for guard in [
+        "A == list<B> && B == list<C>",
+        "B == list<C> && A == list<B>",
+    ] {
+        for (result, value, valid) in [
+            ("list<B>", "x", true),
+            ("list<list<C>>", "[]", true),
+            ("list<i64>", "[]", false),
+        ] {
+            check_keep_result("T", guard, result, value, valid);
+        }
+    }
+}
+
+/// GEN-3c, GEN-6d.1, TYPE-14. B and C can both be `i64?`. Their
+/// cycle leaves the payload open, but A must have nullable elements.
+#[test]
+fn nullable_cycle_preserves_dependent_result_shape() {
+    for guard in [
+        "A == list<B> && B == C? && C == B?",
+        "C == B? && B == C? && A == list<B>",
+    ] {
+        check_keep_result("T", guard, "i64", "0", false);
+        check_keep_result("T", guard, "list<i64>", "[]", false);
+        check_keep_result("T", guard, "list<B>", "[]", true);
+        check_keep_result("T", guard, "A", "x", true);
+    }
+}
+
+/// GEN-3c, GEN-6d.1. Two shapes for A also equate their elements.
+#[test]
+fn repeated_shapes_constrain_nested_result_parameters() {
+    for guard in [
+        "A == list<B> && A == list<C>",
+        "A == list<C> && A == list<B>",
+    ] {
+        for (result, valid) in [("list<B>", true), ("list<C>", true), ("list<i64>", false)] {
+            check_keep_result("T", guard, result, "[]", valid);
+        }
+    }
+}
+
+fn check_keep_result(expected: &str, guard: &str, result: &str, value: &str, valid: bool) {
+    check_candidate_result(
+        &format!(
+            "operator keep<T, U, V>(x: T, y: U, z: V) -> {expected}\n\
+             impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
+        ),
+        valid,
+    );
+}
+
+/// GEN-6d.1. Equality preserves the nullable wrapper when it binds C.
+#[test]
+fn nested_shape_equality_does_not_adapt_a_nullable_parameter() {
+    for guard in [
+        "A == list<B?> && A == list<C>",
+        "A == list<C> && A == list<B?>",
+    ] {
+        for (result, valid) in [("list<i64>", false), ("list<B?>", true)] {
+            check_keep_result("list<V>", guard, result, "[]", valid);
+        }
+    }
+}
+
+/// TYPE-14, GEN-6d.1. B and C can differ by nullability even when
+/// B? and C? are the same type.
+#[test]
+fn equal_nullable_shapes_do_not_equate_their_payloads() {
+    for guard in [
+        "A == list<B?> && A == list<C?>",
+        "A == list<C?> && A == list<B?>",
+    ] {
+        check_keep_result("list<U>", guard, "list<C>", "[]", false);
+        check_keep_result("list<U?>", guard, "list<C?>", "[]", true);
+        check_keep_result("T", guard, "list<C?>", "[]", true);
+    }
+}
+
+/// TYPE-14, GEN-6d.1. The inner B? == C? also holds under the
+/// enclosing list and nullable wrappers, in either declaration order.
+#[test]
+fn nested_nullable_equalities_normalize_from_the_inside_out() {
+    let inner = "A == list<B?> && A == list<C?>";
+    let outer = "D == list<list<B?>?> && D == list<E?>";
+    for guard in [
+        format!("{inner} && {outer}"),
+        format!("{outer} && {inner}"),
+        "D == list<E?> && D == list<list<B?>?> && A == list<C?> && A == list<B?>".to_string(),
+    ] {
+        for (expected, valid) in [("list<list<V?>?>", true), ("list<list<V>?>", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator keep<T, U, V, W, X>(x: T, y: U, z: V, d: W, e: X) -> {expected}\n\
+                     impl const fn keep<A, B, C, D, E>(x: A, y: B, z: C, d: D, e: E) -> list<E?> requires {guard} => []\n"
+                ),
+                valid,
+            );
+        }
+    }
+}
+
+/// GEN-6d, GEN-31 (#5297): a candidate's result gives an operator's pack that
+/// only the result names its types, as it gives a type parameter its type.
+#[test]
+fn a_candidates_result_binds_a_pack_that_only_the_result_names() {
+    let equal = "operator o<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>\n";
+    admitted(&format!(
+        "{equal}impl const fn o(x: i64) -> list<tuple<i64, str>> => []
+const fn t() -> list<tuple<i64, str>> {{
+    let made = o(1)
+    return made
+}}"
+    ));
+    admitted(&format!(
+        "{equal}impl const fn o<...Zs>(x: i64) -> list<tuple<...Zs>> => []"
+    ));
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<A, str>
+impl const fn o<B, ...Zs>(x: B) -> list<tuple<...Zs>> requires tuple<...Zs> == tuple<B, str> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> tuple<...Rs>
+impl const fn o(x: i64) -> tuple<i64, str> => (x, \"a\")",
+    );
+    // The types it gives are held to the operator's equality and bounds.
+    refused(
+        &format!("{equal}impl const fn o(x: i64) -> list<tuple<i64, i64>> => []"),
+        "operator/impl.requires",
+    );
+    refused(
+        "operator o<...Rs{1}>(x: i64) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+    // A pack that an input names keeps what the input gives it.
+    refused(
+        "operator o<...Rs>(x: tuple<...Rs>) -> list<tuple<...Rs>>
+impl const fn o(x: tuple<i64, i64>) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+}
+
+/// GEN-6d, GEN-31.2 (#5297): a pack that an input resolves counts as the types
+/// it holds, so a pack that only the result names takes the rest.
+#[test]
+fn a_result_only_pack_takes_what_an_input_pack_leaves() {
+    admitted(
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> tuple<...As, ...Bs>
+impl const fn widened_row(x: tuple<i64>) -> tuple<i64, str> => (1, \"a\")",
+    );
+    for (input, given, result) in [
+        ("x: tuple<...As>", "(x: tuple<i64>)", "i64, str"),
+        ("x: tuple<...As>", "(x: tuple<i64, bool>)", "i64, bool"),
+        ("x: tuple<...As>", "<...Zs>(x: tuple<...Zs>)", "...Zs, str"),
+        ("xs: ...As", "(xs: ...i64{2})", "i64, i64, str"),
+        ("xs: ...As", "<...Zs>(xs: ...Zs)", "...Zs, str"),
+        (
+            "f: const fn(...{As}) -> i64",
+            "(f: const fn(i64) -> i64)",
+            "i64, str",
+        ),
+    ] {
+        admitted(&format!(
+            "operator widened_row<...As, ...Bs>({input}) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row{given} -> list<tuple<{result}>> => []"
+        ));
+    }
+    // The pack that is left can stand first.
+    admitted(
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> list<tuple<...Bs, ...As>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<str, bool, i64>> => []",
+    );
+    // The result keeps the types that the input gives, and the bounds hold.
+    for (bounds, result) in [("", "str, str"), ("", ""), ("{1}", "i64, str, str")] {
+        refused(
+            &format!(
+                "operator widened_row<...As, ...Bs{bounds}>(x: tuple<...As>) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<{result}>> => []"
+            ),
+            "operator/impl.result",
+        );
+    }
+}
+
+/// GEN-3, GEN-6d, GEN-31 (#5297): the audit batch of `examples/generic-stats`.
+#[test]
+fn a_call_gives_the_rows_whose_pack_only_the_result_names() {
+    admitted(
+        "operator opening_rows<...Cells>(label: str) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(label: str) -> list<tuple<str, str, i64>> => [(label, \"GBP\", 0)]
+const fn audit_batch(label: str) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(label)
+    return rows
+}",
+    );
 }

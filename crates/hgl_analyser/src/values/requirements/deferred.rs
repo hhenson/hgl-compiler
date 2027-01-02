@@ -3,6 +3,14 @@
 //! [`super`].
 
 use super::*;
+use crate::constant::{Fault, Refused};
+use crate::values::sizes::{GivenSizes, PassSize, pass_fault, written_sizes};
+use crate::values::type_queries::{InstanceQueries, QueryPass, outermost_type_queries};
+
+/// Whether a size is still open: a `type(e)`, or a range's name (CTRL-16).
+fn deferred_size(size: &Constant) -> bool {
+    crate::constant::has_deferred_type_query(&size.value)
+}
 
 impl<'a> Typer<'a> {
     /// Resolves any deferred `type(...)` generic arguments inside `ty` in the
@@ -31,8 +39,17 @@ impl<'a> Typer<'a> {
             Some(Detail::Struct(read)) => Some(read),
             _ => None,
         };
+        // GEN-2d: a struct named bare in a body reads its defaults in their
+        // owner's scope, just as a field or a signature does.
+        let arguments = crate::values::type_queries::applied_defaults(
+            self.env.program,
+            (read, name),
+            arguments,
+            Some(&mut *self.results.diagnostics),
+            &mut QueryPass::default(),
+        );
         let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-        for argument in arguments {
+        for argument in arguments.iter() {
             let next = match argument {
                 Argument::Type(inner) => {
                     Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -57,24 +74,12 @@ impl<'a> Typer<'a> {
                         }
                         None => (None, None),
                     };
-                    let value = if let ConstantValue::DeferredDefaultQuery(default) = constant.value
-                    {
-                        crate::values::type_queries::applied_default(
-                            self.env.program,
-                            default,
-                            &map,
-                            expected.as_ref(),
-                            place.as_deref(),
-                            self.results.diagnostics,
-                        )
-                    } else {
-                        self.resolve_deferred_value(
-                            at,
-                            &constant.value,
-                            expected.as_ref(),
-                            place.as_deref(),
-                        )
-                    };
+                    let value = self.resolve_deferred_value(
+                        at,
+                        &constant.value,
+                        expected.as_ref(),
+                        place.as_deref(),
+                    );
                     Argument::Constant(Constant {
                         text: constant.text.clone(),
                         value,
@@ -87,14 +92,124 @@ impl<'a> Typer<'a> {
         resolved_args
     }
 
-    /// TYPE-11, TYPE-18: both window bounds can contain a deferred query.
-    fn resolve_window_bound(&mut self, at: Location, bound: &Constant, place: &str) -> Constant {
-        if !crate::constant::has_deferred_type_query(&bound.value) {
-            return bound.clone();
+    /// TYPE-10, TYPE-11, TYPE-18: a list's size, which is a count, and both
+    /// window bounds can contain a deferred query, or a range's name.
+    fn resolve_size(
+        &mut self,
+        at: Location,
+        size: &Constant,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> Constant {
+        if !deferred_size(size) {
+            return size.clone();
         }
-        Constant {
-            text: bound.text.clone(),
-            value: self.resolve_deferred_value(at, &bound.value, None, Some(place)),
+        let value = match self.open_size(&size.value, expected, place) {
+            PassSize::Constant => {
+                self.resolve_deferred_value(at, &size.value, expected, Some(place))
+            }
+            PassSize::Live => ConstantValue::Unevaluated,
+            PassSize::Refused(report) => {
+                // ERR-9: `emit` drops the equal fault of another pass.
+                self.results.diagnostics.emit(*report);
+                ConstantValue::Unknown
+            }
+        };
+        let text = size.text.clone();
+        Constant { text, value }
+    }
+
+    /// CTRL-16, TYPE-10, TYPE-11: what `size`, which reads a range's name, is
+    /// here. It is refused where it is of a wrong kind, where the loop has no
+    /// constant passes, and where evaluating it fails in this one. A `type(e)`
+    /// is left to its own reader.
+    fn open_size(
+        &mut self,
+        size: &ConstantValue,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> PassSize {
+        let ConstantValue::DeferredTypeQuery(at) = *size else {
+            return PassSize::Constant;
+        };
+        // TYPE-10: a test has such sizes too, and is no declaration.
+        let Some(node) = self.env.program.deferred_source(at) else {
+            return PassSize::Constant;
+        };
+        let mut queries = Vec::new();
+        outermost_type_queries(&node, &mut queries);
+        if !queries.is_empty() {
+            return PassSize::Constant;
+        }
+        match self.pass_size(node.view(), expected.is_some()) {
+            PassSize::Constant => self
+                .no_constant_size(at, &node, expected, place)
+                .map_or(PassSize::Constant, |report| {
+                    PassSize::Refused(Box::new(report))
+                }),
+            other => other,
+        }
+    }
+
+    /// Why the size `node`, written at `at`, is no constant here, or none that
+    /// evaluates. `None` where it is one.
+    fn no_constant_size(
+        &self,
+        at: Location,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        place: &str,
+    ) -> Option<Diagnostic> {
+        let (code, kind, rule) = if expected.is_some() {
+            (codes::LIST_SIZE, "count", "TYPE-10")
+        } else {
+            let kind = "tick count or duration";
+            (codes::ROLLING_WINDOW_SIZE_KIND, kind, "TYPE-11")
+        };
+        let read = self.source_constant(node, expected);
+        let (code, message) = match self.not_constant(&read, node.view(), expected)? {
+            Refused::NoConstant(_) if matches!(read, Err(Fault::NotConstant)) => {
+                let why = "this is known only when the program runs";
+                (code, format!("{place} is a compile-time {kind}, and {why}"))
+            }
+            Refused::NoConstant(_) => return None,
+            Refused::Fails => (codes::CONSTANT_FAILURE, format!("evaluating {place} fails")),
+        };
+        Some(error(Category::Type, code, at, message, rule))
+    }
+
+    /// CTRL-16, TYPE-10, TYPE-11: holds `resolved`, a list or a window written
+    /// at `at`, to the rules of the sizes that this pass gives it: those of
+    /// `sizes`, as they were before it, that are open. Live window sizes are
+    /// already held to one kind by [`Self::check_written_size_expressions_at`]
+    /// (ERR-9).
+    fn check_pass_sizes(&mut self, at: Location, resolved: &Type, sizes: [Option<&Constant>; 2]) {
+        if self.flow.field_passes().is_empty() {
+            return;
+        }
+        let given = sizes.map(|size| size.is_some_and(deferred_size));
+        let program = self.env.program;
+        let operands = (sizes.into_iter().flatten())
+            .find_map(|size| match size.value {
+                ConstantValue::DeferredTypeQuery(open) => {
+                    written_sizes(program, &program.deferred_source(open)?)
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        // TYPE-11: a size that no pass gives has the kind of its type, also
+        // where this compiler does not work its value out.
+        let kinds = [0usize, 1].map(|slot| {
+            let size = operands[slot].filter(|_| !given[slot])?;
+            self.constant_size_kind(size)
+        });
+        let sizes = GivenSizes {
+            given,
+            kinds,
+            places: operands.map(|size| size.map_or(at, |size| size.at())),
+        };
+        if let Some(report) = pass_fault(resolved, &sizes) {
+            self.results.diagnostics.emit(report);
         }
     }
 
@@ -124,36 +239,38 @@ impl<'a> Typer<'a> {
                 ),
                 kind: *kind,
             },
-            Type::List { element, size } => Type::List {
-                element: Box::new(self.resolve_deferred_in_type_inner(at, element)),
-                size: size.as_ref().map(|size| {
-                    if crate::constant::has_deferred_type_query(&size.value) {
-                        let integer = Type::Scalar(crate::types::Scalar::I64);
-                        Constant {
-                            text: size.text.clone(),
-                            value: self.resolve_deferred_value(
-                                at,
-                                &size.value,
-                                Some(&integer),
-                                Some("a list's size"),
-                            ),
-                        }
-                    } else {
-                        size.clone()
-                    }
-                }),
-            },
+            Type::List { element, size } => {
+                let integer = Type::Scalar(crate::types::Scalar::I64);
+                let element = Box::new(self.resolve_deferred_in_type_inner(at, element));
+                let open = [size.as_ref(), None];
+                let size = size
+                    .as_ref()
+                    .map(|size| self.resolve_size(at, size, Some(&integer), "a list's size"));
+                let resolved = Type::List { element, size };
+                self.check_pass_sizes(at, &resolved, open);
+                resolved
+            }
             Type::RollingWindow {
                 value,
                 maximum,
                 minimum,
-            } => Type::RollingWindow {
-                value: Box::new(self.resolve_deferred_in_type_inner(at, value)),
-                maximum: self.resolve_window_bound(at, maximum, "a window's size"),
-                minimum: minimum.as_ref().map(|minimum| {
-                    self.resolve_window_bound(at, minimum, "a window's minimum size")
-                }),
-            },
+            } => {
+                let value = Box::new(self.resolve_deferred_in_type_inner(at, value));
+                let open = [Some(maximum), minimum.as_ref()];
+                let maximum = self.resolve_size(at, maximum, None, "a window's size");
+                // TYPE-11: a minimum equal to the maximum is an omitted one.
+                let minimum = minimum
+                    .as_ref()
+                    .map(|minimum| self.resolve_size(at, minimum, None, "a window's minimum size"))
+                    .filter(|minimum| *minimum != maximum);
+                let resolved = Type::RollingWindow {
+                    value,
+                    maximum,
+                    minimum,
+                };
+                self.check_pass_sizes(at, &resolved, open);
+                resolved
+            }
             Type::PackMember {
                 pack,
                 name,
@@ -249,6 +366,38 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// ERR-9, GEN-7j: in a default read with a call's arguments, a written
+    /// type in a selected arm whose size is at fault in the current loop pass
+    /// is read as unknown so no follow-on `type.mismatch` is told beside the
+    /// size fault (#5925). Eligible keys were retained once during
+    /// `Projected::forget_faulty_sizes` so pass reads only check membership
+    /// and evaluate the pass-dependent size.
+    fn pass_size_at_fault(&self, owner: OwnerId, used: Use) -> bool {
+        if self.flow.bound().is_empty() && self.flow.field_passes().is_empty() {
+            return false;
+        }
+        let Some(candidates) = self.env.inputs.branch_size_candidates else {
+            return false;
+        };
+        let key = self.env.tree().annotation_key(owner, used);
+        if !candidates.contains(&key) {
+            return false;
+        }
+        let program = self.env.program;
+        let Some(raw) = program.written_of(owner, used) else {
+            return false;
+        };
+        let given: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .chain(self.flow.bound())
+            .chain(self.flow.field_passes())
+            .map(|(at, arg)| (*at, arg))
+            .collect();
+        crate::values::sizes::branch_size(program, raw, &given, "").is_some()
+    }
+
     /// A type annotation or an explicitly typed constructor in a body.
     pub(in crate::values) fn written_type_at(
         &mut self,
@@ -257,8 +406,14 @@ impl<'a> Typer<'a> {
     ) -> Option<Cow<'a, Type>> {
         let written = self.env.written_of(owner, used)?;
         self.check_written_type(owner, used);
-        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies() {
+        // TYPE-10, TYPE-11: check written size expressions in instances too so
+        // a live window size in a branch selected only by an instance is judged
+        // there (GEN-7, #5719).
+        if !self.modes.lexical_default_dependencies() {
             self.check_written_size_expressions_at(owner, used);
+        }
+        if !matches!(written, Type::Unknown) && self.pass_size_at_fault(owner, used) {
+            return Some(Cow::Owned(Type::Unknown));
         }
         if !crate::constant::type_has_deferred_query(written) {
             return Some(Cow::Borrowed(written));

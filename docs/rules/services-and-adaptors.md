@@ -12,8 +12,8 @@ analyser: done
 
 parser: done
 
-- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`.
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
+- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`. The formatter leaves the comma out when it wraps interface inputs (SVC-51).
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line. Recovery after a missing parameter type preserves a multiline interface header (LEX-5, tests in `services.rs`).
 
 analyser: done
 
@@ -90,7 +90,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
+- The hand-wired book counts valid arguments of any key type, sharing a stream per key. Generation remains.
 
 ## SVC-6
 
@@ -154,7 +154,7 @@ parser: done
 
 analyser: done
 
-- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (`node.in_composition` for a node's construct, local `adaptor.body` for a `return` or a `yield`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
 - A `publish` gives SVC-52's member alone, and is owed no output (item 6).
 - An option may be a `BufferPool` or a `BufferPool?` (item 1, TIME-13, #2825). The body reads neither for anything, a comparison with `null` included. An adaptor of HGL is given a `null` as it is written, and a native one the run's own pool.
@@ -186,10 +186,11 @@ lowering: partial
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way, in a bound adaptor or in any implementation of a called mesh (MESH-8).
 - Item 7: admission reads the specialized callbacks of native `map` and `reduce` even for forms without a lowering adapter (CTRL-7, FN-17).
+- Item 7: selection includes the entry expression and immutable locals in block initializers. A selected arm that always returns ends the search along that path, including in a graph without an instance (CTRL-5, CTRL-6, CTRL-10, #4148).
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the command's limits decline it (FN-17, `--instance-size-limit` and the others).
 - Item 7: the same check covers unmade mesh and dispatch implementations. Inside a graph without an instance, the search includes candidate bodies. A dispatch alone needs no service plan if its choices reach no service or mesh and the run binds nothing.
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
@@ -197,7 +198,8 @@ hgraph: partial
 
 - Composes each bound adaptor with the run, called or not, for a test's runs and for an application's, in simulation and in real time. Its options are evaluated before the run's graph is built.
 - A test or an application with a run that fails admission is not written: `hgl test` and `hgl run` give the report at its place, and the program's other tests run.
-- Left: item 4 for a generic binding. Its options are evaluated once for each instantiation, and not at all where nothing uses it.
+- Item 4 for a generic binding: its options are evaluated once for all its instantiations, and where nothing uses it. Where nothing uses it, an option whose type or default names a generic parameter has no value, as there is no instantiation to give one (item 10), and is left out. The bounds of a native adaptor's queues are evaluated once too. Tests: `demo.unused_binding.hgl`, `emit/services.rs`.
+- Left: item 4 for an option of a generic binding whose type, or whose default, names a generic parameter, `seed: T?` or `own: i64 = size<T>()`. It is evaluated once for each type or value that the instantiations in use give it (#5338).
 
 ## SVC-12
 
@@ -215,6 +217,7 @@ hgraph: done
 analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
+- A definite read of `status` or `error` without a possible call rejects with local `channel.call`. A callback reads its captured member where the callback is used (FN-17). A missing call is reported at the selected callback, even when callbacks share a capture. Wiring checks choices that depend on adaptor options.
 - Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
 - Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). List and tuple projections retain known entries beside unknown ones. A dictionary projection uses the last matching entry where no later key could replace it (EXPR-9). The walk counts calls in all composed operands. The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
@@ -227,12 +230,12 @@ lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
 - Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). A guard uses the results of nested blocks while retaining their calls (CTRL-10).
-- A required pass guarantees a channel call only if every path through the enclosing choices calls it. When no call is guaranteed, a skipped first site keeps its existing fallback member input without registering a caller, pending clarification (#4862).
+- A required pass guarantees a channel call only if every path through the enclosing choices calls it. A conditional read keeps a port even when a known choice erases all calls. A silent port registers no caller.
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
 
-- Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
+- Item 2: fails the graph's construction on a second call that only building it shows, of one instance or two (RUN-4). A member read without a composed call also fails construction. Where an ordinary value chooses one of several calls, the form, the bound and the members are those of the one composed.
 - Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14
@@ -336,7 +339,7 @@ hgraph: partial
 lowering: done
 
 - Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. A mesh call carries dependence from key to result even when the member ignores its key.
-- Timing uses `Children::Whole` (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
+- A temporal child is one step (TIME-2). A temporal branch takes an outer connection passed to a helper even if the helper ignores it. Each input reaches every result of the selection, including a binding forwarded by an arm that leaves it unchanged (CTRL-14). Tests: `service_timing`.
 - A selection with a return keeps its continuation inside the child. Assignments in continuing arms export no bindings, so a value overwritten before the continuation reads it adds no input (CTRL-5).
 - Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
 - An unmade adaptor or graph retains conditions known from its generic arguments, including nested aggregates and value parameters whose type is inferred (EXPR-6, EXPR-7, GEN-8, GEN-13) and implicit null inputs (UNIT-8, GEN-6g). Tests: `service_timing`.
@@ -372,7 +375,7 @@ lowering: done
 hgraph: done
 
 - Gives what serves the channel each value in the cycle it is sent, and takes each arrival in a later one.
-- A call is a node that takes and one that sends, with no edge between. What is made outside a temporal child is sent beside it (`services::beside`), ranked after the child, and only while the call is live.
+- A call is a node that takes and one that sends, with no edge between. In a temporal child both are the child's (SVC-40 item 6).
 
 ## SVC-27
 
@@ -482,7 +485,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+- Hand-wired clients use the engine dictionary resolver for keys of any key type and copyable entries. Window samples and generation remain.
 
 ## SVC-38
 
@@ -496,44 +499,46 @@ analyser: done
 
 ## SVC-39
 
-lowering: partial
+lowering: done
 
 - Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`. Joined meshes count as one adaptor that serves a `subscribe` to outside callers (MESH-8).
 - An ordinary choice inside a temporal child leaves a read confined to one arm conditional, including on return paths (CTRL-1). Construction decides a cycle that depends on that read.
 - A cycle through an unmade pass-through graph can be certain where known generic arguments or omitted nullable inputs select its branch, as for SVC-23. Tests: `service_timing`.
-- Left: an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
+- Item 6: a temporal child is one node, in the one graph that SVC-23 is judged on too. The report of a cycle that a child closes names its `if`, or the `return` that what follows is a child of, and says what is accepted instead. Tests: `service_timing`, `flow`.
 
 hgraph: partial
 
 - Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
 - A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- With several split lists, the integer-keyed map hosts the clients. The adaptor runs before the map reads its feed, including for a sink. Only returned results pass through the list writer (MAP-6, TIME-2, `demo.map_no_result_services.hgl`).
 
 ## SVC-40
 
 analyser: done
 
-- Items 1 to 3: a channel call may stand in a temporal `if` or `switch`; two sites reject in two branches of one as anywhere else (local `channel.call`), and none stands in a `map`'s function (SVC-13). Members are read anywhere in the body.
+- Items 1 to 3: a channel call may stand in a temporal `if` or `switch`; two sites reject in two branches of one as anywhere else (local `channel.call`), and none stands in a `map`'s function (SVC-13). A member read may precede its call. A temporal child supplies the call even if never selected.
 - Items 4 and 5, what a branch that is not selected sends, are the target's.
 
 lowering: done
 
 - Item 1: a site in a temporal child is one call, listed with the child it stands in (`ChannelCall::child`).
-- Item 6: the argument of a channel call in a child counts for service timing even when the send is wired beside the child. Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`.
+- Item 6: a channel call in a child sends there, wherever its argument is made, so the argument is an input of the child for timing and for cycles (SVC-23, SVC-39). Selecting only the argument keeps the call outside. Tests: `flow`, `service_timing`, `service_bodies`.
 
 hgraph: done
 
 - Items 1 to 5: a call in a child is live while the child is, sends its argument at each start, takes what waited (CSVC-19), and is the same call when the child starts again.
-- Item 6: when wiring decides timing, `services::holds` links the child to the send of the composed site for the SVC-23 walk alone. Every branch is wired before the run, so each chooses its own calls first (CTRL-1, FN-3). Tests: `demo.service_timing`.
+- Item 6: the child takes the argument of the call it composes, and sends it. When wiring decides timing, the SVC-23 walk follows it as any input of the child. Every branch is wired before the run, so each chooses its own calls first (CTRL-1, FN-3). Tests: `demo.service_timing`.
 
 ## SVC-41
 
-analyser: done
+analyser: partial
 
 - No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). An `atomic` that remains after normalization at any depth of T makes it none, a `delta`'s argument aside, and a struct is judged by its fields and arguments (TYPE-12, `ordinary`, #2578).
 - The analyser accepts a generic channel with parameter `atomic<T>?` and checks each instance after substitution. It accepts `i64` because the parameter becomes `i64?` and rejects a struct because the `atomic` remains (TYPE-9, TYPE-14, #3074). It rejects `atomic<list<T>>?` at declaration because the list stays composite.
 - A type that names type packs rejects where it is declared only when it does for every length they may have, one for each pack in the whole channel (GEN-10, GEN-30, #3055). Each instantiation a call, a `serves` or a `bind` gives is tested.
-- A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member. The declaration check tries positional keys consistently across fields and applications, counting from both ends. The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
+- A symbolic pack key requires a nonempty pack wherever the member is written. Only for a nullable input does a struct field selecting a member by such a key need an ordinary candidate: `Us[k]` of atomic structs alone is `channel.type`, and `delta<Us[k]>` is accepted, since a delta is ordinary. Tests: `channels::symbolic_pack_keys_need_a_selectable_member`. Forwarded arguments can supply that member, also those that a struct puts before or behind the pack it forwards, its own types and the ones given for its other parameters. An `atomic` that the struct's own declaration writes does not itself make such a member nonordinary, but what its payload shows still counts, and so does a window there (TYPE-12, `channels::symbolic_pack_keys_follow_forwarding_and_agree`, #5585). A member built from several arguments needs each of them ordinary (`channels::a_symbolic_key_sees_what_stands_before_a_forwarded_pack`, #4131). Each use of a key needs an ordinary member of its own, also one inside a member (`channels::each_symbolic_key_finds_its_own_ordinary_member`, #4131). The declaration check tries positional keys consistently across fields and applications, counting from both ends. What is left untried at one end leaves out the types there, so fields that need different ends of one pack are rejected whatever its length (`channels::symbolic_pack_keys_do_not_select_both_ends`, #5755). The search checks successive offsets while the pack lengths permit them and the work budget remains. Each concrete instance checks its key (GEN-13, GEN-17a, GEN-17b.5, TYPE-12, TYPE-14, #3184).
+- An index from one end selects one place there, so fields that need different places at the same end of a pack of unknown length are rejected too, including where a `delta` holds the pack indexing and its key upper bound constrains the same key. The places that a key selects are solved together with the pack lengths (GEN-10d, GEN-17a, `channels::symbolic_pack_keys_select_one_place_at_an_end`, #5761, #6020). A struct declaring several packs follows every pack, not only the first: in a flat application each pack after the first holds one argument, so indexing or expanding it still exposes a non-ordinary argument (`channels::a_channel_follows_every_pack_of_a_struct`, #6021). Left: what is ruled out only between whole numbers, or past the work limits, is accepted at the declaration, and each instantiation is checked (GEN-13).
 
 ## SVC-42
 
@@ -653,7 +658,7 @@ lowering: done
 hgraph: done
 
 - Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`). A key with no value crosses at any depth, also where the dictionaries around it have no value (SET-1).
-- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. A value that only left by its age crosses as nothing, and leaves the far window of itself.
+- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. One that crosses to a window with no value brings what the near one held, and what left it in that cycle (END-9, #4240). A value that only left by its age crosses as nothing, and leaves the far window of itself.
 
 ## SVC-54
 

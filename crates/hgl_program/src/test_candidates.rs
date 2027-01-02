@@ -1,21 +1,21 @@
-//! Which operator candidates a call sees (GEN-5, TST-1, UNIT-14).
+//! Which operator candidates a call sees (GEN-5, TST-1), and which types a
+//! comparison can meet (OPS-14, UNIT-14).
 //!
-//! Selection is program-wide, but some candidates are private to one use
-//! of the program. The candidates of all named tests are visible within
-//! their module's test runs alone (TST-1). An application's "declarations
-//! are private" (UNIT-14): each application is a program of its own, made
-//! of the modules and that application.
+//! Selection is program-wide, but the candidates of a module's named tests are
+//! visible within its test runs alone (TST-1). An application declares no
+//! candidate (UNIT-14). Its types are private to it: each application is a
+//! program of its own, made of the modules and that application.
 
 use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program, Role};
 use crate::types::Type;
 
-/// The view a body is read in, where it is not the ordinary one: a
-/// module's testing run, one application, or the modules alone.
+/// The view a body is read in, where it is not the ordinary one: a module's
+/// testing run, or an application whose own types a comparison can meet or
+/// the search for ties can try.
 ///
-/// The ordinary view, written `None`, has the candidates of the modules
-/// and those of the program's first application. A program with one
-/// application, or whose applications declare no candidate, needs no
-/// other view for them.
+/// The ordinary view, written `None`, has the candidates of the modules. All
+/// that a module works out where it is declared, a constant's value among it,
+/// is read in that view (UNIT-13, TST-1).
 ///
 /// It records candidate visibility only. An operator, type or helper that
 /// a named test declares still belongs to that lexical test.
@@ -28,12 +28,11 @@ pub struct TestCandidateScope {
 /// What a scope's module is read for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum View {
-    /// Only module candidates, for a definition shared by entries (UNIT-14).
-    Shared,
     /// Its tests: the candidates they declare are visible (TST-1), and a
     /// comparison of two values of an abstract struct can meet their types.
     Tests,
-    /// Its run, for an application (UNIT-14).
+    /// Its run, for an application with types of its own that a comparison can
+    /// meet (OPS-14, UNIT-14), or that can witness a tie (GEN-6h).
     Application,
 }
 
@@ -63,21 +62,15 @@ impl TestCandidateScope {
                 view: View::Tests,
             });
         }
-        // The ordinary view differs from this module's own by the candidates of
-        // the first application and of this one.
-        let first = &program.modules[first_application(program)?];
-        let ordinary = std::ptr::eq(first, module);
-        let candidates = !ordinary
-            && (declares_candidates(first) || module.application && declares_candidates(module));
         // OPS-14: a comparison can meet the types of the application, which
         // the modules' own code has not, and no other application has.
-        let types = || {
-            module.application
-                && declares_types(module, false)
-                && (!ordinary || declares_modules(program))
-                && compares_held_types(program)
-        };
-        if !candidates && !types() {
+        let ordinary = first_application(program)
+            .is_some_and(|first| std::ptr::eq(&program.modules[first], module));
+        let meets_types = module.application
+            && declares_types(module, false)
+            && (!ordinary || declares_modules(program))
+            && compares_held_types(program);
+        if !meets_types {
             return None;
         }
         Some(Self {
@@ -86,54 +79,51 @@ impl TestCandidateScope {
         })
     }
 
-    /// UNIT-14: check shared code without attributing the first
-    /// application's private candidates to all callers. With none, the
-    /// ordinary candidate view already has exactly the module candidates.
-    pub fn shared(program: &Program) -> Option<Self> {
-        let first = first_application(program)?;
-        if !declares_candidates(&program.modules[first]) {
-            return None;
+    /// TST-1, TST-26: the view in which a default or a const expression that
+    /// `declared` of `module` writes is worked out for a reader in the view
+    /// `scope`. What a module writes has its own, "also where a call that a
+    /// test makes leaves the argument out"; what a test writes has the tests'.
+    pub fn of_writer(
+        program: &Program,
+        scope: Option<Self>,
+        module: &Module,
+        declared: &Declaration,
+    ) -> Option<Self> {
+        match scope {
+            Some(view) if view.is_tests() && !declared.test_only => {
+                Self::of(program, module, false)
+            }
+            scope => scope,
         }
-        Some(Self {
-            module: first,
-            view: View::Shared,
-        })
     }
 
-    /// The views of the program's applications but the first, whose candidates
-    /// the ordinary view has.
+    /// GEN-6h: the views in which the search for ties meets the types of the
+    /// program's applications, leaving out the first only where the ordinary
+    /// view already has its types (`Self::of` gives it no view of its own). A
+    /// type can witness a tie where no comparison meets it, so an application
+    /// has one here also where [`Self::of`] gives it none.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
-        program
-            .modules
-            .iter()
-            .filter(|module| module.application)
-            .skip(1)
-            .filter_map(|module| Self::of(program, module, false))
-    }
-
-    /// The view of the module at `module` as it is released: the candidates
-    /// of the modules, and no application's or test's. `None` where the
-    /// ordinary view is that one.
-    pub fn released(program: &Program, module: usize) -> Option<Self> {
-        let first = first_application(program)?;
-        // `sees` admits an application's candidate to that application's
-        // own view alone, and `module` is none.
-        (!program.modules[module].application && declares_candidates(&program.modules[first]))
-            .then_some(Self {
+        let first = first_application(program);
+        (program.modules.iter().enumerate())
+            .filter(|(_, module)| module.application && declares_types(module, false))
+            .filter(move |&(index, module)| {
+                Some(index) != first || Self::of(program, module, false).is_some()
+            })
+            .map(|(module, _)| Self {
                 module,
                 view: View::Application,
             })
     }
 
-    /// Whether a call read in the view `scope` sees `candidate`, a
-    /// candidate that the module at `module` declares.
+    /// Whether what is read in the view `scope` sees `declared`, a candidate
+    /// or a type that the module at `module` declares.
     pub fn sees(
         program: &Program,
         scope: Option<Self>,
         module: usize,
-        candidate: &Declaration,
+        declared: &Declaration,
     ) -> bool {
-        if candidate.test_owner.is_some() {
+        if declared.test_owner.is_some() {
             return scope
                 == Some(Self {
                     module,
@@ -148,7 +138,7 @@ impl TestCandidateScope {
     fn sees_module(program: &Program, scope: Option<Self>, module: usize) -> bool {
         !program.modules[module].application
             || match scope {
-                Some(scope) => scope.view != View::Shared && scope.module == module,
+                Some(scope) => scope.module == module,
                 None => first_application(program) == Some(module),
             }
     }
@@ -156,6 +146,12 @@ impl TestCandidateScope {
     /// True for the view of a module's testing run (TST-1).
     pub fn is_tests(self) -> bool {
         self.view == View::Tests
+    }
+
+    /// True where this view is a module's testing run and that module's tests
+    /// declare operator candidates (TST-1).
+    pub fn has_test_candidates(self, program: &Program) -> bool {
+        self.is_tests() && declares_test_candidates(&program.modules[self.module])
     }
 
     /// Whether the view `scope` has each type that `ty` names, at any depth: a
@@ -181,27 +177,18 @@ impl TestCandidateScope {
     }
 
     /// The position of the testing module or application in
-    /// `Program::modules`. For a shared view this is the first
-    /// application whose private candidates are being excluded.
+    /// `Program::modules`.
     pub fn module(self) -> usize {
         self.module
     }
 
     /// The part of an instance's key and name that tells the view apart.
-    pub fn text(self) -> String {
-        self.describe(self.module)
-    }
-
-    /// Names the view without depending on the order of the program's modules.
-    pub(crate) fn source_text(self, program: &Program) -> String {
-        self.describe(&program.modules[self.module].path)
-    }
-
-    fn describe(self, module: impl std::fmt::Display) -> String {
+    /// It does not depend on the order of the program's modules.
+    pub fn text(self, program: &Program) -> String {
+        let module = &program.modules[self.module].path;
         match self.view {
-            View::Shared => "module candidates".to_string(),
             View::Tests => format!("test candidates[{module}]"),
-            View::Application => format!("application candidates[{module}]"),
+            View::Application => format!("application types[{module}]"),
         }
     }
 }
@@ -226,7 +213,7 @@ pub fn operator_candidates(
     })
 }
 
-/// The application whose candidates the ordinary view has.
+/// The application whose types the ordinary view has.
 fn first_application(program: &Program) -> Option<usize> {
     program.modules.iter().position(|module| module.application)
 }
@@ -277,13 +264,6 @@ fn compares_held_types(program: &Program) -> bool {
             && declaration
                 .owner
                 .is_some_and(|id| owner(id).abstract_struct)
-    })
-}
-
-/// Whether `module` declares a candidate outside its tests.
-fn declares_candidates(module: &Module) -> bool {
-    module.declarations.iter().any(|declaration| {
-        declaration.test_owner.is_none() && declaration.kind.candidate().is_some()
     })
 }
 

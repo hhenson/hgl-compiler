@@ -2,12 +2,11 @@
 //! use, including a group's origin, across calls to other readers and
 //! candidate trials.
 
-use super::Typer;
 use crate::body::terms::{
     Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Role,
 };
-use crate::body::{Site, Term, TokenSite, Use, walk};
-pub(super) use crate::written_use::{OperandUses, Written};
+use crate::body::{Term, TokenSite, walk};
+pub(super) use crate::written_use::{OperandUses, Written, modifier, same_operand};
 
 /// The parts of a slice as they are written, in brackets or in a call.
 #[derive(Clone, Copy)]
@@ -40,44 +39,6 @@ impl<'w> WrittenSlice<'w> {
     /// is an `i64?` (EXPR-35).
     pub(super) fn is_step(&self, part: Written<'_>) -> bool {
         self.step.is_some_and(|step| step.site() == part.site())
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// ERR-7 and ERR-8: this application supplies the boundary's callable
-    /// and options. An application nested inside an argument does not.
-    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
-        self.modes.callable().is_some_and(|site| {
-            call.arguments()
-                .next()
-                .is_some_and(|(_, first)| first.site() == site)
-        })
-    }
-
-    /// EXPR-2: omit the callable already supplied by a capture.
-    pub(super) fn supplied<'b>(
-        &self,
-        call: Written<'b>,
-    ) -> impl Iterator<Item = (Option<&'b TokenSite>, Written<'b>)> + use<'b> {
-        let callable = self.modes.callable();
-        call.arguments()
-            .filter(move |(_, value)| callable != Some(value.site()))
-    }
-
-    /// The outermost site with the extent of `source`: the argument or the
-    /// statement an expression is the whole of (EXPR-2, CTRL-10). In
-    /// preorder it immediately precedes its child. A read of the
-    /// expression itself starts at its own site, [`Self::operation`].
-    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
-        let root = self.env.read_root();
-        source.map(|site| self.env.tree().outer_site(root, site))
-    }
-    /// The operation at an exact written occurrence, without unwrapping it.
-    /// ERR-7, TIME-1: an argument or statement can have exactly the same
-    /// span, but it has no argument list or base of its own.
-    pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
-        let value = self.env.program.at_site(site)?.own();
-        (value.body().term_site(value.used.term) == site.origin).then_some(value)
     }
 }
 
@@ -228,155 +189,10 @@ impl<'a> Written<'a> {
 
     /// ERR-13: an unqualified tag selects the result side through EXPR-1 grouping.
     pub(super) fn tagged_payload(self) -> Option<(bool, Self)> {
-        let Term::Apply {
-            head: Head::Callable(callee),
-            ..
-        } = self.term()
-        else {
-            return None;
-        };
-        if walk::written_callee(self.body(), self.used).is_some() {
-            return None;
-        }
-        let callee = self.to(*callee).ungrouped();
-        if callee.used.at != self.body().term_site(callee.used.term) {
-            return None;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = callee.term() else {
-            return None;
-        };
-        let [tag] = path.as_slice() else { return None };
-        let success = match tag.text.as_ref() {
-            "ok" => true,
-            "err" => false,
-            _ => return None,
-        };
+        let success = crate::constant_terms::result_tag(self.body(), self.used)?;
         let mut arguments = self.arguments();
         let (name, payload) = arguments.next()?;
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))
-    }
-}
-
-impl Typer<'_> {
-    /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
-    /// has already been reported and supplies no local value. ERR-14: the
-    /// name of a `let` that holds a whole input is that input.
-    pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
-        let local = self.name_use(node)?;
-        Some(self.held_input(local).unwrap_or(local))
-    }
-
-    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
-    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
-        match self.flow.locals()[local].holds? {
-            crate::hir::Held::Input(input) => self.flow.declared().get(&input).copied(),
-            crate::hir::Held::Child => None,
-        }
-    }
-
-    /// The local whose name is written, a `let` that holds a whole input
-    /// among them ([`Typer::held_input`]).
-    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
-        let crate::program::Binding::Local { at, kind } =
-            self.env.program.binding_of(node.owner, node.used)?
-        else {
-            return None;
-        };
-        self.flow.declared().get(at).copied().filter(|&local| {
-            !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
-        })
-    }
-}
-
-/// Compare two operands by their lowered terms and lexical name paths,
-/// ignoring source spans, spacing and interior comments (GEN-3).
-pub(super) fn same_operand(left: Written<'_>, right: Written<'_>) -> bool {
-    if !left.store.origin(left.site()).is_written()
-        || !right.store.origin(right.site()).is_written()
-        || wrap_depth(left) != wrap_depth(right)
-    {
-        return false;
-    }
-    let left = left.own();
-    let right = right.own();
-    match (left.term(), right.term()) {
-        (Term::Atom(a), Term::Atom(b)) => a == b,
-        (Term::Ref(a), Term::Ref(b)) => same_name_key(a, b),
-        (
-            Term::Apply {
-                head: left_head,
-                inputs: left_inputs,
-            },
-            Term::Apply {
-                head: right_head,
-                inputs: right_inputs,
-            },
-        ) => {
-            same_head(left, left_head, right, right_head)
-                && left_inputs.len() == right_inputs.len()
-                && left_inputs.iter().zip(right_inputs).all(|(a, b)| {
-                    same_role(&a.role, &b.role)
-                        && a.mode == b.mode
-                        && same_operand(left.to(a.value), right.to(b.value))
-                })
-        }
-        _ => false,
-    }
-}
-
-/// Count transparent grouping wrappers so `(T)` does not equal `T`.
-fn wrap_depth(mut node: Written<'_>) -> usize {
-    let mut depth = 0;
-    loop {
-        let own = node.own();
-        match own.body().origin(own.used.at).wrapped {
-            Some(inner) if inner != own.used.at => {
-                depth += 1;
-                node = own.to(Use {
-                    term: own.used.term,
-                    at: inner,
-                });
-            }
-            _ => return depth,
-        }
-    }
-}
-
-fn same_name_key(left: &NameKey, right: &NameKey) -> bool {
-    match (left, right) {
-        (NameKey::Builtin(a), NameKey::Builtin(b)) => a == b,
-        (NameKey::Lexical(a), NameKey::Lexical(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|(x, y)| x.is_qualifier() == y.is_qualifier() && x.text == y.text)
-        }
-        _ => false,
-    }
-}
-
-fn same_head(left: Written<'_>, a: &Head, right: Written<'_>, b: &Head) -> bool {
-    match (a, b) {
-        (Head::Callable(ca), Head::Callable(cb)) => same_operand(left.to(*ca), right.to(*cb)),
-        (Head::Identity(a), Head::Identity(b)) => a == b,
-        (Head::Primitive(a), Head::Primitive(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn same_role(left: &Role, right: &Role) -> bool {
-    match (left, right) {
-        (Role::Positional, Role::Positional)
-        | (Role::Spread, Role::Spread)
-        | (Role::Generic, Role::Generic)
-        | (Role::Binder, Role::Binder) => true,
-        (Role::Labelled(a), Role::Labelled(b))
-        | (Role::Configuration(a), Role::Configuration(b)) => a.text == b.text,
-        (Role::Param(a, _), Role::Param(b, _)) => {
-            a.as_ref().map(|token| &token.text) == b.as_ref().map(|token| &token.text)
-        }
-        (Role::Operand(a), Role::Operand(b)) => a == b,
-        _ => false,
     }
 }
 

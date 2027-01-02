@@ -16,6 +16,7 @@ use crate::hir::{
 };
 use crate::program::LocalKind;
 use crate::types::{Constant, ConstantValue, NamedKind, Type};
+use crate::values::children;
 use crate::values::list_extent::{Extent, Key, ListConstant, Step};
 use crate::{codes, error};
 
@@ -154,6 +155,9 @@ pub(super) struct Node<'t> {
     pub(super) relay_matches: &'t dyn Fn(Type, &Type) -> bool,
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
+    /// The type under a `?` that only says that a field may be left out, which a
+    /// struct's fields can decide (TYPE-12, TYPE-14); any other type as it is.
+    pub(super) omission_removed: &'t dyn Fn(&Type) -> Type,
     /// The declared type of the temporal input that a read of an entry of
     /// an argument pack names (FN-19); none where the read names no
     /// temporal input, and unknown where only an instance says which.
@@ -589,7 +593,7 @@ impl Handler<'_> {
                 },
             ),
             ExprKind::Index { base, index } => {
-                let of = self.place(base)?;
+                let of = self.parent(base, &|root| self.result(root))?;
                 let step = match &of {
                     Type::List { .. } | Type::Tuple(_) => Step::Position {
                         part: self.position(&of, index),
@@ -600,7 +604,10 @@ impl Handler<'_> {
                 };
                 (base, step)
             }
-            ExprKind::CheckedChild { read, .. } => return self.steps(read),
+            // TYPE-9: the places of a nullable are those of its V.
+            ExprKind::CheckedChild { read, .. } | ExprKind::NullRead { value: read, .. } => {
+                return self.steps(read);
+            }
             ExprKind::PresentChild(inner)
             | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
@@ -661,7 +668,7 @@ impl Handler<'_> {
         }
         // What is not read, or has an error of its own, is not judged as
         // well (ERR-9).
-        if matches!(value.kind, ExprKind::Unread) || (value.ty == Type::Unknown && !null(value)) {
+        if matches!(value.kind, ExprKind::Unread) || (value.ty.is_untold() && !null(value)) {
             return;
         }
         let held = match steps {
@@ -725,6 +732,16 @@ impl Handler<'_> {
             if matches!(not_null(place), Type::Delta(_)) {
                 return true;
             }
+            // TYPE-14: a null leaves a field out where its `?` says only that it
+            // may be, and gives it no value. A window takes a null as an arrival
+            // (TYPE-11).
+            let declared = (self.node.omission_removed)(place);
+            if &declared != place
+                && !matches!(declared, Type::RollingWindow { .. })
+                && null_or_nullable(value)
+            {
+                return false;
+            }
             return match (&value.kind, not_null(&value.ty)) {
                 (ExprKind::Delta { arguments }, Type::Delta(of)) => {
                     self.delta_gives(arguments, of, held)
@@ -734,6 +751,14 @@ impl Handler<'_> {
                 _ => arm || !self.passes_on(value, place),
             };
         };
+        // TYPE-16g: the delta of a nullable gives what its `value` gives the V,
+        // and one with none is a null.
+        if let (ExprKind::Delta { arguments }, Type::Delta(of)) = (&value.kind, not_null(&value.ty))
+            && let Type::Nullable(payload) = of.as_ref()
+        {
+            return property(arguments, 0)
+                .is_some_and(|given| self.supplies(given, payload, held, below, false));
+        }
         match (&value.kind, not_null(&value.ty)) {
             (ExprKind::Delta { arguments }, Type::Delta(of)) => match step {
                 Step::Dictionary(Some(wanted)) => {
@@ -752,14 +777,41 @@ impl Handler<'_> {
             (_, Type::Delta(_)) => false,
             // A complete value gives one to each part that its type always
             // has. Growing lists and dictionaries may omit any given entry,
-            // so whole writes of them are left to the run.
+            // so whole writes of them are left to the run. A null gives no
+            // part of a V a value (TIME-9).
             _ => {
-                below
-                    .iter()
-                    .all(|step| matches!(step, Step::Position { grows: false, .. }))
+                !null_or_nullable(value)
+                    && self.always_has(place, below)
                     && (arm || !self.passes_on(value, place))
             }
         }
+    }
+
+    /// Whether every V of `ty`, a V or a `V?`, has the part that `below` leads
+    /// to (TIME-7): no growing list, dictionary or nullable part on the way to
+    /// it may leave it out.
+    fn always_has(&self, ty: &Type, below: &[Step]) -> bool {
+        let Some((step, rest)) = below.split_first() else {
+            return true;
+        };
+        let Step::Position { part, grows: false } = step else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let at = part.and_then(|at| usize::try_from(at).ok());
+        let part = match not_null(ty) {
+            Type::List { element, .. } => Some(element.as_ref().clone()),
+            Type::Tuple(positions) => at.and_then(|at| positions.get(at).cloned()),
+            of @ Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => at.and_then(|at| (self.node.fields)(of)?.get(at).cloned()),
+            _ => None,
+        }
+        .unwrap_or(Type::Unknown);
+        !matches!(part, Type::Nullable(_)) && self.always_has(&part, rest)
     }
 
     /// END-11, EXPR-9: the last update for this key wins. Each
@@ -1165,9 +1217,12 @@ impl Handler<'_> {
     /// The declared type of the place `value` in `out`. What a read of it
     /// is typed as is what the place holds (TYPE-9, TYPE-11).
     fn place(&self, value: &Expr) -> Option<Type> {
-        self.declared(value, &|root| {
-            (root.local_read() == Some(self.node.out)).then(|| self.node.result.clone())
-        })
+        self.declared(value, &|root| self.result(root))
+    }
+
+    /// The declared type of `out`, where `root` reads it.
+    fn result(&self, root: &Expr) -> Option<Type> {
+        (root.local_read() == Some(self.node.out)).then(|| self.node.result.clone())
     }
 
     /// The declared type of the temporal input, or the child of one, that
@@ -1181,11 +1236,11 @@ impl Handler<'_> {
     }
 
     /// The declared type of what `value` reads from the root whose declared
-    /// type `root` gives. TIME-9: an atomic, a window and a `T?` have no
-    /// child; what is read from one is a value.
+    /// type `root` gives. TIME-9: an atomic, a window and the `T?` of a scalar
+    /// have no child; what is read from one is a value.
     fn declared(&self, value: &Expr, root: &dyn Fn(&Expr) -> Option<Type>) -> Option<Type> {
         match &value.kind {
-            ExprKind::Field { base, member } => match self.declared(base, root)? {
+            ExprKind::Field { base, member } => match self.parent(base, root)? {
                 ty @ Type::Named {
                     kind: NamedKind::Struct,
                     ..
@@ -1196,7 +1251,7 @@ impl Handler<'_> {
                 ),
                 ty => undeclared(&ty),
             },
-            ExprKind::Index { base, index } => match self.declared(base, root)? {
+            ExprKind::Index { base, index } => match self.parent(base, root)? {
                 Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
                 ref of @ Type::Tuple(ref positions) => {
                     let position = self.position(of, index);
@@ -1233,6 +1288,17 @@ impl Handler<'_> {
         }
     }
 
+    /// The declared type whose parts are read through `base`: the V of a `V?`
+    /// that has V's children (TYPE-9), checked against null or proved.
+    fn parent(&self, base: &Expr, root: &dyn Fn(&Expr) -> Option<Type>) -> Option<Type> {
+        let mut base = base;
+        while let ExprKind::NullRead { value, .. } = &base.kind {
+            base = value;
+        }
+        let ty = self.declared(base, root)?;
+        Some(children::of_nullable(&ty).clone())
+    }
+
     /// Whether `value` may be an input passed on, which writes the delta the
     /// input received and nothing where it received none (TIME-7): it names
     /// an input whose type has children, membership or arrivals, and the
@@ -1242,20 +1308,10 @@ impl Handler<'_> {
         let Some(input) = self.endpoint(value) else {
             return false;
         };
-        let relayed = matches!(
-            not_null(&input),
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } | Type::Tuple(_)
-                | Type::List { .. }
-                | Type::Dict { .. }
-                | Type::Set(_)
-                | Type::RollingWindow { .. }
-        );
         // GEN-7q.5: decide eligibility before substituting T. An input
         // declared as T may pass on even when this instance gives it i64.
-        (relayed || unsettled(not_null(&input))) && (self.node.relay_matches)(input, place)
+        (input.passes_delta() || unsettled(not_null(&input)))
+            && (self.node.relay_matches)(input, place)
     }
 }
 
@@ -1263,7 +1319,7 @@ impl Handler<'_> {
 fn unsettled(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     )
 }
 

@@ -4,15 +4,14 @@
 //! The analyser has read and checked the pattern (FMT-3), so a program reads
 //! none as it runs. Both writers read [`Value::format`].
 
-use super::{Pending, Value, Values, locals};
+use super::{Value, Values, isolated};
 use crate::Lowered;
 use crate::calls::{LeftOut, left_out, runtime_arguments};
-use crate::copies::Copies;
 use crate::nodes::Local;
 use crate::wire::Lifted;
 use hgl_analyser::Type;
 use hgl_analyser::formatting::{self, Piece};
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
 
 /// What remains of a renderer whose arguments could not be bound.
@@ -104,6 +103,17 @@ pub struct FormatArgument {
     pub conversion: Option<Box<FormatConversion>>,
     /// What is evaluated, once, however many places name it.
     pub value: Value,
+}
+
+impl FormatArgument {
+    /// FMT-7, TIME-9. The endpoint that the argument names whole, if it does: a place
+    /// then reads it, and nothing is evaluated before.
+    pub fn endpoint(&self) -> Option<LocalId> {
+        match self.value.expression()?.kind {
+            ExprKind::EndpointOf(local) => Some(local),
+            _ => None,
+        }
+    }
 }
 
 /// One piece of a pattern (FMT-2).
@@ -282,20 +292,7 @@ impl Lifted {
         if !matches!(call.kind, ExprKind::Call { text: Some(_), .. }) {
             return None;
         }
-        let copies = Copies::of(lowered.program, &self.body);
-        let pending = Pending::default();
-        let values = Values::settled(
-            lowered.program,
-            &self.body,
-            &lowered.instances,
-            &lowered.operations,
-            &copies,
-            &pending,
-        );
-        let value = values.value(call);
-        value
-            .format()
-            .is_some()
-            .then(|| (locals(&self.body), value))
+        let (locals, value) = isolated(lowered, &self.body, call);
+        value.format().is_some().then_some((locals, value))
     }
 }

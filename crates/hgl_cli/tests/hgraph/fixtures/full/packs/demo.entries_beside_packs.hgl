@@ -1,0 +1,25 @@
+module demo.entries_beside_packs
+
+# GEN-7c, FN-19b: two different packs given on in one call, each beside a
+# written entry. What the caller states of each pack answers what the callee
+# asks of the pack that takes it. The cheat sheet has the case of one pack.
+const fn charged<...As, ...Fs>(lots: ...As, fees: ...{Fs}) -> i64
+    requires each A in types(As) { A == i64 } && each F in types(Fs) { F == i64 }
+    => lots[0] * 1000 + lots[1] * 100 + fees["fee"] * 10 + fees["duty"]
+
+const fn with_charges<...Us{1:*}, ...Ks>(sizes: ...Us, costs: ...{Ks}) -> i64
+    requires each U in types(Us) { U == i64 } && each K in types(Ks) { K == i64 }
+    => charged(7, ...sizes, fee: 1, ...costs)
+
+test each_pack_keeps_its_own_entries {
+    assert with_charges(2, duty: 3) == 7213
+    assert with_charges(2, 5, duty: 4, tax: 6) == 7214
+}
+
+# The statement of one pack says nothing of the other.
+const fn costs_unstated<...Us{1:*}, ...Ks>(sizes: ...Us, costs: ...{Ks}) -> i64
+    requires each U in types(Us) { U == i64 }
+{
+    # expect-error(constraint, "requires.unmet")
+    return charged(7, ...sizes, fee: 1, ...costs)
+}

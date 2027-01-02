@@ -406,20 +406,29 @@ dependencies = [
  "ctrlc",
  "hgl_driver",
  "hgl_engine",
+ "hgl_hgraph",
+ "hgl_parser",
  "hgl_release_notes",
  "hgl_runner",
+ "hgl_rust",
+ "hgl_source",
  "hgl_stamp_and_path",
  "hgl_test_host",
  "hgl_test_paths",
+ "nix",
  "proc-macro2",
+ "pulldown-cmark",
  "regex",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "syn",
  "tempfile",
  "toml",
+ "wait4",
  "walkdir",
 ]
 
@@ -460,6 +469,7 @@ dependencies = [
  "codespan-reporting",
  "hgl_source",
  "hgl_test_paths",
+ "strsim",
 ]
 
 [[package]]
@@ -483,6 +493,7 @@ dependencies = [
 name = "hgl_driver"
 version = "2026.12.18"
 dependencies = [
+ "blake3",
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_lexer",
@@ -490,6 +501,7 @@ dependencies = [
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
+ "hgl_stamp_and_path",
  "hgl_test_paths",
  "nix",
  "same-file",
@@ -540,6 +552,7 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_hgraph_plan",
  "hgl_lexer",
  "hgl_lower",
  "hgl_parser",
@@ -559,6 +572,7 @@ dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_driver",
+ "hgl_fetch",
  "hgl_hgraph",
  "hgl_lower",
  "hgl_runner",
@@ -574,6 +588,13 @@ dependencies = [
  "tempfile",
  "walkdir",
  "which",
+]
+
+[[package]]
+name = "hgl_hgraph_plan"
+version = "2026.12.18"
+dependencies = [
+ "hgl_lower",
 ]
 
 [[package]]
@@ -604,7 +625,6 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
- "hgl_lexer",
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
@@ -716,6 +736,7 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "hgl_value_rules",
+ "petgraph",
  "proc-macro2",
  "toml",
 ]
@@ -729,12 +750,16 @@ dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_driver",
+ "hgl_engine",
+ "hgl_fetch",
  "hgl_lower",
  "hgl_parser",
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "hgl_test_host",
  "hgl_test_paths",
+ "hgl_value_rules",
  "serde",
  "serde_json",
  "tempfile",
@@ -1313,6 +1338,16 @@ name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
+name = "wait4"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2d6eb47d02e051093f3c8106983ed385e5c07700370f14dde91d14864cf12f"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
 
 [[package]]
 name = "walkdir"

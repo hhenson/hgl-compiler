@@ -195,8 +195,8 @@ fn scheduled_takes_no_generic_argument() {
     );
 }
 
-/// UNIT-10 and TIME-9: the wake selector keeps its meaning when a
-/// declaration or a local binds the same name.
+/// UNIT-10, UNIT-12 and TIME-9: the wake selector keeps its meaning beside
+/// a rejected declaration or parameter. The bare name is unbound.
 #[test]
 fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
     let declared = module(concat!(
@@ -232,6 +232,7 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
         parameter.summary(),
         [
             "m.hgl:2:15 name/name.duplicate UNIT-12",
+            "m.hgl:2:43 name/name.unknown UNIT-10",
             "m.hgl:3:12 name/name.duplicate UNIT-12",
             "m.hgl:4:19 injectable/inject.no_scheduler TIME-9",
         ]

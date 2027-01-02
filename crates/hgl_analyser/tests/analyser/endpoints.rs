@@ -147,7 +147,8 @@ fn an_endpoint_operation_with_a_generic_argument_is_the_same_form() {
 /// the enclosing node by its name, or `out`, and nothing else ... Every
 /// other function takes the payload". TYPE-12: "`endpoint<T>` is the
 /// endpoint of a temporal value of T, for a function that takes the
-/// endpoint and not its payload".
+/// endpoint and not its payload". Core's LIFT-15 keeps the view borrowed:
+/// a held payload cannot supply the endpoint.
 #[test]
 fn an_endpoint_parameter_takes_an_input_by_its_name() {
     let checked = module(concat!(
@@ -241,7 +242,6 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         "native const fn observe(input: endpoint<i64> = null) -> bool\n",
         "const ordinary: i64 = 1\nnative const fn observe(input: endpoint<i64> = ordinary) -> bool\n",
         "native const fn observe<T>(input: endpoint<T> = 1) -> bool\n",
-        "operator observe<T>(input: T) -> bool\nnative impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
     ] {
         let checked = module(source);
         assert_eq!(checked.findings.len(), 1, "{source}\n{}", checked.report);
@@ -252,6 +252,21 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         );
         assert_eq!(checked.findings[0].rule, "TIME-9");
     }
+    // GEN-6c.5: a candidate takes no plain endpoint (#5479), and the default
+    // that it writes for one is still judged.
+    let checked = module(concat!(
+        "operator observe<T>(input: T) -> bool\n",
+        "native impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:30 operator/impl.parameter GEN-6",
+            "m.hgl:3:53 phase/endpoint.argument TIME-9",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TIME-9 and UNIT-8: an explicitly supplied endpoint is still borrowed,
@@ -701,7 +716,7 @@ fn the_whole_requires_decides_what_all_valid_takes() {
     }
 }
 
-/// TIME-9, GEN-7 D1: a child of a type parameter is judged in each type the
+/// TIME-9, GEN-7 D1, GEN-7b.2: a child of a type parameter is judged in each type the
 /// `requires` leaves for its receiver, with no call. A receiver it leaves
 /// open is judged in the instance.
 #[test]
@@ -713,7 +728,7 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
              struct C {{\n    bid: list<i64, 2>\n}}\n\
              struct D {{\n    bid: A\n}}\n\
              struct E<V> {{\n    bid: V\n}}\n\
-             fn held<T, U>(q: T, other: U) -> bool requires {requires} {{\n    \
+             fn held<T, U, V>(q: T, other: U, third: V) -> bool requires {requires} {{\n    \
                  when valid([]) {{ return all_valid(q.bid) }}\n\
              }}\n{call}"
         ))
@@ -725,12 +740,16 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, B, C} && T != C",
         "U == T && U in {A, B}",
         "T == A || T in abstract struct",
+        "(!(U != A) && U == T) || T in abstract struct",
+        "U == A && (T == U || T in abstract struct)",
         "T in abstract struct || (T == U && U == A)",
         "T in {A, C} && T != C || T in abstract struct",
         "!(T != A)",
         "T == E<U> && U == i64 || T == C",
         "(T == E<U> && U in {i64, A} && T != E<A>) || T == C",
         "(T in {E<i64>, E<A>} && T == E<U> && U != A) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != i64 && U != V) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(
@@ -745,17 +764,25 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, C} && T != A",
         "T in struct",
         "T == C || T in abstract struct",
+        "(!(U != C) && U == T) || T in abstract struct",
+        "U == C && (T == U || T in abstract struct)",
+        "(U == C && U == T) || T in abstract struct",
+        "!(C != T)",
         "T in {A, C} && T != A || T in abstract struct",
         "T == E<U> && U == A || T == C",
         "(T == E<U> && U in {i64, A} && T != E<i64>) || T == C",
         "T == E<U> && U in {i64, A} && T != E<i64>",
         "(T in {E<i64>, E<A>} && T == E<U> && U != i64) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
+        "(T == E<U> && U in {i64, A} && V in {i64, B} && V != B && U != V) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: neither V can coexist with U = i64.
+        "(T == E<U> && U in {i64, A} && V in {i64, E<i64>} && U != V && T != V) || T == C",
         "(T == E<U> && T in {E<A>, E<C>}) || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
     }
-    let call = "fn scalar(q: A) -> bool => held(q, 1)\n";
+    let call = "fn scalar(q: A) -> bool => held(q, 1, 2)\n";
     let open = checked("T in struct", call);
     assert_eq!(open.findings.len(), 1, "{}", open.report);
     assert_eq!(open.findings[0].code, "phase/endpoint.argument");

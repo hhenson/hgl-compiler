@@ -49,6 +49,7 @@ struct Form {
     ty: Type,
     schema: String,
     notes: SchemaNotes,
+    children: BTreeSet<String>,
 }
 
 impl Emitter<'_> {
@@ -60,21 +61,66 @@ impl Emitter<'_> {
             .extend(ty.omission_removed().identity());
     }
 
+    /// FN-3, TIME-9a.1: the constant needs registrations for the
+    /// abstract leaves, which may have been made in other modules.
+    pub(super) fn composite_constant(&mut self, ty: &Type, value: &str) -> Option<String> {
+        let schema = self.temporal_schema_of(ty)?;
+        let parents = self.constant_parents(ty)?;
+        self.piece.constants.parents.extend(parents);
+        let wiring = super::graphs::WIRING;
+        Some(format!(
+            "::{}::composite_constant<{schema}>({wiring}, {value})",
+            crate::runtime::NAMESPACE
+        ))
+    }
+
+    /// The parent types reachable through fields, positions and entries.
+    fn constant_parents(&self, ty: &Type) -> Option<BTreeSet<String>> {
+        let mut parents = BTreeSet::new();
+        let mut pending = vec![ty.clone()];
+        let mut visited = BTreeSet::new();
+        while let Some(part) = pending.pop() {
+            if !self.keeps_given(&part) {
+                continue;
+            }
+            if self.plain_abstract(&part) {
+                parents.insert(part.identity()?);
+                continue;
+            }
+            match part {
+                Type::List { element, .. }
+                | Type::Dict { value: element, .. }
+                | Type::Nullable(element) => pending.push(*element),
+                Type::Tuple(parts) => pending.extend(parts),
+                Type::Named { .. } if visited.insert(part.identity()?) => {
+                    pending.extend(
+                        hgl_lower::types::fields_of(self.program, &part)?
+                            .into_iter()
+                            .map(|(_, ty)| ty),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Some(parents)
+    }
+
     /// Finds the form of each struct that `piece` makes. It is kept apart from
     /// the piece, which names it only where [`register`] finds a use.
     pub(super) fn struct_constant_forms(&mut self, piece: &mut Piece) {
         for ty in std::mem::take(&mut piece.constants.made).into_values() {
-            // A struct with an abstract field has the struct of that field's
-            // value too, which its own constant does not carry.
-            if self.keeps_given(&ty) {
-                continue;
-            }
             let outer = std::mem::take(&mut self.piece);
             let schema = self.temporal_schema_of(&ty);
             let notes = SchemaNotes::replace(&mut self.piece, SchemaNotes::default());
             self.piece = outer;
             if let Some(schema) = schema {
-                piece.constants.forms.push(Form { ty, schema, notes });
+                let children = self.constant_parents(&ty).unwrap_or_default();
+                piece.constants.forms.push(Form {
+                    ty,
+                    schema,
+                    notes,
+                    children,
+                });
             }
         }
     }
@@ -89,6 +135,25 @@ pub(crate) fn register(program: &Program, written: &mut [Written]) {
     }
     if parents.is_empty() {
         return;
+    }
+    // A selected descendant may itself contain abstract fields. Follow
+    // only registrations reached from a constant that is actually wired.
+    loop {
+        let before = parents.len();
+        for piece in written.iter_mut().flat_map(pieces) {
+            for form in &piece.constants.forms {
+                if !form.children.is_empty()
+                    && hgl_lower::types::applied_ancestors(program, &form.ty)
+                        .filter_map(|parent| parent.identity())
+                        .any(|parent| parents.contains(&parent))
+                {
+                    parents.extend(form.children.iter().cloned());
+                }
+            }
+        }
+        if parents.len() == before {
+            break;
+        }
     }
     for piece in written.iter_mut().flat_map(pieces) {
         for form in std::mem::take(&mut piece.constants.forms) {

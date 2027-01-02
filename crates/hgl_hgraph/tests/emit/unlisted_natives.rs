@@ -14,7 +14,7 @@ fn core() -> impl Iterator<Item = (&'static str, String)> {
 /// The C++ of `user` and what is reported, with the bundled core after each
 /// replacement of `patches`, a part `extra` of it, and a runtime that has
 /// `supplied` beside what the bundled one has.
-fn emitted(
+pub(super) fn emitted(
     patches: &[(&str, &str)],
     extra: &str,
     user: &str,
@@ -147,6 +147,98 @@ fn a_native_log_message_is_the_librarys() {
     );
     assert_eq!(reported, Vec::<String>::new());
     assert!(text.contains("::hglrt::fn_log_message("));
+}
+
+/// TYPE-2, LEX-12: the bundled library has the natives of core's conversions
+/// to a time and in a zone, for a core that declares them (hgl_core#1046).
+#[test]
+fn the_natives_of_conversions_in_a_zone_are_the_librarys() {
+    let (text, reported) = emitted(
+        &[],
+        "native const fn time_after_midnight(since: duration) -> time
+native const fn zoned_at(instant: datetime, zone: timezone) -> zoned_datetime
+native const fn zoned_from_local(local: civil_datetime, zone: timezone) -> zoned_datetime
+native const fn zoned_instant(value: zoned_datetime) -> datetime
+native const fn zoned_zone(value: zoned_datetime) -> timezone
+native const fn timezone_name(zone: timezone) -> str
+native const fn timezone_named(name: str) -> result<timezone, error>
+export const fn clock(since: duration) -> time => time_after_midnight(since)
+export const fn at_zone(at: datetime, zone: timezone) -> zoned_datetime => zoned_at(at, zone)
+export const fn from_local(at: civil_datetime, zone: timezone) -> zoned_datetime =>
+    zoned_from_local(at, zone)
+export const fn instant_of(value: zoned_datetime) -> datetime => zoned_instant(value)
+export const fn zone_name(value: zoned_datetime) -> str => timezone_name(zoned_zone(value))
+export const fn find_zone(name: str) -> result<timezone, error> => timezone_named(name)",
+        "module m
+const fn a(since: duration) -> time => clock(since)
+const fn b(at: datetime, zone: timezone) -> zoned_datetime => at_zone(at, zone)
+const fn c(at: civil_datetime, zone: timezone) -> zoned_datetime => from_local(at, zone)
+const fn d(value: zoned_datetime) -> datetime => instant_of(value)
+const fn e(value: zoned_datetime) -> str => zone_name(value)
+const fn f(name: str) -> result<timezone, error> => find_zone(name)
+",
+        &[],
+    );
+    assert_eq!(reported, Vec::<String>::new());
+    for name in [
+        "time_after_midnight",
+        "zoned_at",
+        "zoned_from_local",
+        "zoned_instant",
+        "zoned_zone",
+        "timezone_name",
+        "timezone_named",
+    ] {
+        assert!(text.contains(&format!("::hglrt::fn_{name}(")), "{name}");
+    }
+}
+
+/// NATIVE-7: a call gives the library's function each generic argument of the
+/// declaration. A declaration with one that the library's does not take is
+/// reported, be it called by name, as a candidate or wired, and not left to
+/// the C++ compiler.
+#[test]
+fn a_generic_argument_that_the_library_does_not_take_is_reported() {
+    for (patch, extra, user, provider, refused) in [
+        (
+            None,
+            "export native const fn timezone_name<const N: i64>(zone: timezone) -> str",
+            "const fn f(zone: timezone) -> str => timezone_name<1>(zone)",
+            "fn_timezone_name",
+            "`timezone_name`",
+        ),
+        (
+            Some((
+                "native impl const fn sqrt(value: f64)",
+                "native impl const fn sqrt<const N: i64 = 1>(value: f64)",
+            )),
+            "",
+            "const fn f(x: f64) -> f64 => sqrt(x)",
+            "sqrt_f64",
+            "sqrt(f64)",
+        ),
+        (
+            Some((
+                "native impl fn keys<K, V>(",
+                "native impl fn keys<K, V, const N: i64 = 1>(",
+            )),
+            "",
+            "fn f(x: dict<str, i64>) -> set<str> => keys(x)",
+            "wire_keys_dict_K__V_",
+            "this call of connections",
+        ),
+    ] {
+        if let Some((from, _)) = patch {
+            assert!(core().any(|(_, text)| text.contains(from)), "{from}");
+        }
+        let user = format!("module m\n{user}\n");
+        let (text, reported) = emitted(patch.as_slice(), extra, &user, &[provider]);
+        assert!(!text.contains(&format!("::hglrt::{provider}")), "{text}");
+        assert!(
+            reported.iter().any(|said| said.contains(refused)),
+            "{reported:?}"
+        );
+    }
 }
 
 /// GEN-8, NATIVE-7: a type parameter is what stands at its position. A core

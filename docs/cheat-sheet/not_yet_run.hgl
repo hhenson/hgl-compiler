@@ -10,35 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-fn twice(value: i64) -> i64 => value * 2
-
-# TST-4, CTRL-10: each branch gives a recorded trace.
-test a_trace_chosen_by_an_if {
-    let first = true
-    let seen = eval twice(value: [7, _])
-    let other = eval twice(value: [8, _])
-    assert (if first { seen } else { other }) == [14, _]
-}
-
-fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
-}
-fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return held }
-}
-fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last_two(price))
-
-test a_window_given_whole {
-    let seen = eval relayed(price: [1, 2])
-}
-
-fn first_price(prices: list<f64>) -> f64 => prices[0]
-fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
-
-test a_fixed_list_at_an_unsized_input {
-    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
-}
-
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).
 fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
     [for item in xs: {
@@ -83,16 +54,15 @@ test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
 
-# GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
-struct Boxed<T> { v: T }
-operator make<T>() -> T
-impl const fn make() -> i64 => 1
-impl const fn make() -> str => "x"
-const fn pass<T>(v: T) -> T => v
-const fn boxed_default<T, const x: Boxed<T> = Boxed(v: make())>() -> T => x.v
-const fn passed_default<T, const x: T = pass<T>(make())>() -> T => x
+# TYPE-14, GEN-10d, GEN-17: `Split` declares two packs; `Ps[0]` exposes the
+# given atomic, so `?` marks omission. hgraph has no form of a second struct
+# pack.
+struct Split<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+fn split_arrives(xs: Split<0, i64, atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
 
-test defaults_chosen_by_their_result {
-    assert boxed_default<i64>() == 1 && boxed_default<str>() == "x"
-    assert passed_default<i64>() == 1 && passed_default<str>() == "x"
+test a_second_pack_gives_an_atomic {
+    assert eval split_arrives(xs: null) == []
 }

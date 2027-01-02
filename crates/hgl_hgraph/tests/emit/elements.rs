@@ -34,6 +34,60 @@ fn hook(word: str) -> str {
     }
 }
 
+/// EXPR-2, EXPR-7. When either index can fail, evaluate the row
+/// before the column and read each operand once.
+#[test]
+fn nested_elements_hold_the_row_before_the_column() {
+    let unit = module(
+        r#"module m
+const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][cols[i]]
+"#,
+    );
+    let row = "::hglrt::item(rows_hgl, i_hgl)";
+    let column = "::hglrt::item(cols_hgl, i_hgl)";
+    assert_eq!(unit.matches(row).count(), 1, "{unit}");
+    assert_eq!(unit.matches(column).count(), 1, "{unit}");
+    super::in_order(
+        &unit,
+        &[
+            "const auto& list_",
+            row,
+            "const auto index_",
+            column,
+            "return ::hglrt::item(",
+        ],
+    );
+}
+
+/// EXPR-2, EXPR-7, FN-15. Read 7 from the original list even though
+/// evaluating the index replaces the list with [0].
+#[test]
+fn a_var_call_in_the_index_runs_after_the_list_copy() {
+    let unit = module(
+        r#"module m
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn pick() -> i64 {
+    var items: list<i64> = [7]
+    return items[replace(items, 0)]
+}
+"#,
+    );
+    super::in_order(
+        &unit,
+        &[
+            "const auto list_",
+            " = items_hgl;",
+            "const auto index_",
+            "m_::replace_hgl(items_hgl, 0)",
+            "return ::hglrt::item(list_",
+            ", index_",
+        ],
+    );
+}
+
 /// TYPE-9, TYPE-14, EXPR-7: the optional input publishes a whole
 /// collection. Lowering selects the same position as on a required input.
 #[test]

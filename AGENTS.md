@@ -18,7 +18,9 @@
 - Cite the specification rule (for example `LEX-8`) where code implements one
   and where a test checks one. A diagnostic uses the catalogued category and
   code when the specification has one, and is marked local when it has not.
-- Keep `docs/rules.md` and its chapter files under `docs/rules/` current.
+- Keep `docs/rules.md` and the files under `docs/rules/` current: a rule is in
+  `docs/rules/CHAPTER/RULE.md`, a core rule in `docs/rules/core/FAMILY.md`, and
+  a rule of a chapter with no folder in `docs/rules/CHAPTER.md`.
   They list each rule of the pinned specification and core against the stage
   that implements it. Mark an entry `done` in the change that implements the
   rule and tests it, or `partial`, saying what is left, in one that
@@ -43,12 +45,14 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
-- **Until the open changes are in** (owner, 31 December 2026): a build of a
-  single change only checks the format and compiles all code and tests with
-  clippy. So does the build of a landing group. Ask for no test run.
-  Send Ready when the change is written, and name the tests that did not run.
-  The tests run on main afterwards. Reviews and fixes go on as before. This
-  takes the place of the test rules below for that time.
+- **Until the open changes are in** (owner, 2 January 2027): the build of a
+  single change and of a landing group only checks the format and compiles all
+  code and tests with clippy. What compiles and is reviewed joins the next
+  group. Each landed group is then tested in full on one fixed main, and what
+  it breaks is mended in the next group. Still add or edit the test that shows
+  your change, and do not wait for a test run: ask for none. In the Ready name
+  the tests that the change can break. This takes the place of the test rules
+  below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed

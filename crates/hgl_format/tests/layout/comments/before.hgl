@@ -23,4 +23,10 @@ const fn moves() -> i64 {
         let c = 3 # longer than the width, which is no reason to break the line: nothing breaks for a comment, and a comment is never wrapped
         return a
 }
+
+const fn narrow() -> i64 {
+    let a = 1 # This comment reaches the end of the line when the two spaces follow the short name and the value.
+    let longer_name = 2 # short
+    return a
+}
 # At the end of the file.

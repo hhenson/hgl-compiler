@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::config::Bounds;
-use crate::failure::{Failure, Failures};
+use crate::failure::{Failure, Failures, Phase};
 use crate::given::{CLOCK, Given};
 use crate::instance::Instance;
 use crate::plan::Plan;
@@ -36,7 +36,7 @@ pub enum ClockSource {
 ///     while let Next::Cycle(now) = run.next(Driver::Simulation) {
 ///         run.cycle(now)?;
 ///     }
-///     run.end().map_err(|first| Failures { first, stop: None })
+///     run.finish()
 /// }
 /// ```
 #[must_use = "a run that is dropped calls no `stop`"]
@@ -66,11 +66,11 @@ impl Run {
     /// A simulation or an incompatible clock gives no time and reads no
     /// clock. As in a cycle, a clock panic ends the run (CRUN-6).
     pub fn wall_clock(&mut self, source: ClockSource) -> Result<Option<Time>, Failures> {
-        use crate::failure::{Phase, caught};
-        if source == ClockSource::System && !self.sched.given().uses_system_clock() {
+        use crate::failure::caught;
+        if source == ClockSource::System && !self.sched.given().given.uses_system_clock() {
             return Ok(None);
         }
-        caught(|| self.sched.given().wall_clock()).map_err(|said| {
+        caught(|| self.sched.given().given.wall_clock()).map_err(|said| {
             let first = Failure::panicked(said, CLOCK, Phase::Run);
             Failures::new(first, self.end())
         })
@@ -92,13 +92,41 @@ impl Run {
         }
         let begun = self.sched.begin(&mut self.root, now);
         let done = begun.and_then(|()| self.root.cycle(now, &mut self.sched));
-        done.map_err(|first| Failures::new(first, self.end()))
+        done.map_err(|first| {
+            let ended = self.end();
+            self.failures(first, ended)
+        })
     }
 
     /// Ends the run, and gives the first failure of a `stop`. After a cycle
     /// that failed it does nothing.
     pub fn end(&mut self) -> Result<(), Failure> {
         self.root.end(self.sched.given())
+    }
+
+    /// Ends the run as [`end`](Self::end) does, and gives a later failure of a `stop` as
+    /// well (ERR-17.6).
+    pub fn finish(&mut self) -> Result<(), Failures> {
+        self.end().map_err(|first| self.failures(first, Ok(())))
+    }
+
+    /// `first`, and the first failure of a `stop` after it. Where `first` is itself that of
+    /// a `stop`, the next one may have failed before the end, in the same cycle.
+    fn failures(&self, first: Failure, ended: Result<(), Failure>) -> Failures {
+        let mut failures = Failures::new(first, ended);
+        if failures.first.phase == Phase::Stop
+            && let Some(later) = self.sched.given().state.later_stop()
+        {
+            failures.stop = Some(later);
+        }
+        failures
+    }
+
+    /// How much work the run did since it was made, its end included. Only with the
+    /// feature `work-counts`.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub fn work(&self) -> crate::Work {
+        self.sched.given().state.work.get()
     }
 
     /// The graph, to read its result.

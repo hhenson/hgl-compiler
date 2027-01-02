@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::body::{OwnerId, Site, Slot, TermKey};
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
@@ -77,7 +77,7 @@ fn selected_part(program: &Program, base: &Type, path: &str) -> Result<Option<Ty
     )
     .map_err(|error| match error {
         KeyPathError::Form => KeyProblem::Form,
-        KeyPathError::Missing(name) => KeyProblem::Missing(name),
+        KeyPathError::Missing(name, of) => KeyProblem::Missing(name, of),
     })?;
     if selected.is_some() {
         program.record_key_order(base, path, order);
@@ -123,9 +123,23 @@ pub(crate) fn has_invalid_parts(program: &Program, ty: &Type) -> bool {
 }
 
 /// SVC-42 applies the collection rules to the declared subscription key.
-pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static str> {
-    form_problem(program, ty).map(|problem| problem.code().0)
+///
+/// With the code, the field a path names and the struct that lacks it.
+pub(crate) fn subscription_form(
+    program: &Program,
+    ty: &Type,
+) -> Option<(&'static str, Option<MissingField>)> {
+    form_problem(program, ty).map(|problem| {
+        let code = problem.code().0;
+        match problem {
+            KeyProblem::Missing(name, of) => (code, Some((name, of))),
+            _ => (code, None),
+        }
+    })
 }
+
+/// A field's name, and the module and declaration of the struct without it.
+pub(crate) type MissingField = (String, (usize, usize));
 
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
@@ -587,7 +601,7 @@ fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
             order.push(index);
             let is_stable = *stable
                 .entry(type_key(&field))
-                .or_insert_with(|| field != Type::Unknown && is_stable_part(program, &field));
+                .or_insert_with(|| !field.is_untold() && is_stable_part(program, &field));
             if is_stable {
                 found.push((order, path));
                 if found.len() == SUGGESTED_PARTS {
@@ -958,10 +972,8 @@ pub(crate) fn storage_limit(at: Location) -> Diagnostic {
         Category::Type,
         codes::INSTANCE_LIMIT,
         at,
-        format!(
-            "checking stored generic types exceeds the compiler's {}-instance or type-size bound",
-            crate::INSTANCES
-        ),
+        "checking stored generic types exceeds the compiler's instance or type-size bound"
+            .to_string(),
         "GEN-13",
     )
 }
@@ -993,7 +1005,8 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
 #[derive(Clone, PartialEq, Eq)]
 enum KeyProblem {
     Form,
-    Missing(String),
+    /// The struct of this module and declaration has no field of this name.
+    Missing(String, (usize, usize)),
     /// It may be null (TYPE-14).
     Nullable,
     /// It is or holds an `f64` (TYPE-1).
@@ -1019,7 +1032,7 @@ impl KeyProblem {
     }
 
     fn category(&self) -> Category {
-        if matches!(self, Self::Missing(_)) {
+        if matches!(self, Self::Missing(..)) {
             Category::Name
         } else {
             Category::Type
@@ -1029,9 +1042,20 @@ impl KeyProblem {
     fn code(&self) -> (&'static str, &'static str) {
         match self {
             Self::Form => (codes::KEY_FORM, "TYPE-25"),
-            Self::Missing(_) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
+            Self::Missing(..) => (codes::MEMBER_UNKNOWN, "TYPE-25"),
             Self::Nullable => (codes::NULLABLE_KEY, "TYPE-14"),
             Self::Unstable => (codes::KEY_UNSTABLE, "TYPE-1"),
+        }
+    }
+
+    /// `report`, with the struct whose field was probably meant where a path
+    /// names one it has not.
+    fn seeking(&self, report: Diagnostic) -> Diagnostic {
+        match self {
+            Self::Missing(name, (module, declaration)) => {
+                report.seeking(name, Among::Members(*module, *declaration))
+            }
+            _ => report,
         }
     }
 
@@ -1040,7 +1064,7 @@ impl KeyProblem {
             Self::Form => {
                 format!("invalid key in `{ty}`: choose distinct, non-overlapping parts of a struct")
             }
-            Self::Missing(name) => {
+            Self::Missing(name, _) => {
                 format!("the key path in `{ty}` names an unknown field `{name}`")
             }
             Self::Nullable if dict => {
@@ -1058,6 +1082,7 @@ fn reject_key(
     program: &Program,
     (written, ty): (Option<&Type>, &Type),
     (at, dict): (Location, bool),
+    source: Option<TermKey>,
     diagnostics: &mut Diagnostics,
 ) -> bool {
     let problem = match KeyProblem::of(program, written, ty) {
@@ -1072,24 +1097,32 @@ fn reject_key(
         return false;
     };
     let (code, rule) = problem.code();
-    diagnostics.emit(error(
+    let report = error(
         problem.category(),
         code,
-        at,
+        // GEN-7s.2, GEN-7p: keep the written selector as the body
+        // label when the instance report moves to the making call.
+        source.map_or(at, |key| selector_location(program, key, at, ty, &problem)),
         problem.message(ty, dict),
         rule,
-    ));
+    );
+    diagnostics.emit(problem.seeking(report));
     true
 }
 
 /// Keep diagnostics in written order even when identity has sorted the
 /// paths. A missing name points at the failed step, a duplicate at its
 /// later occurrence, and an unstable selection at the complete path.
-fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProblem) -> Location {
+fn selector_location(
+    program: &Program,
+    key: TermKey,
+    mut location: Location,
+    projected: &Type,
+    problem: &KeyProblem,
+) -> Location {
     use crate::body::terms::{Literal, Term};
-    let body = program.body_tree.owner(input.key.owner());
-    let root = input.key.term();
-    let mut location = input.at;
+    let body = program.body_tree.owner(key.owner());
+    let root = key.term();
     let mut nodes = crate::body::walk::reached(
         body,
         [crate::body::Use {
@@ -1144,8 +1177,8 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
             );
             match (problem, selected) {
                 (
-                    KeyProblem::Missing(name),
-                    Err(crate::canonical::KeyPathError::Missing(missing)),
+                    KeyProblem::Missing(name, _),
+                    Err(crate::canonical::KeyPathError::Missing(missing, _)),
                 ) if missing == *name => {
                     span = *spans.get(2 * order.len() + 1)?;
                     return Some(span);
@@ -1167,7 +1200,7 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
         }
         None
     };
-    let mut parts = vec![&input.ty];
+    let mut parts = vec![projected];
     while let Some(ty) = parts.pop() {
         if let Some(span) = visit(ty) {
             location.span = span;
@@ -1186,17 +1219,7 @@ pub(crate) fn subscription_location(
     ty: &Type,
 ) -> Location {
     let problem = form_problem(program, ty).unwrap_or(KeyProblem::Unstable);
-    selector_location(
-        program,
-        &KeyTypeInput {
-            key,
-            at,
-            ty: ty.clone(),
-            generic: false,
-            dict: false,
-        },
-        &problem,
-    )
+    selector_location(program, key, at, ty, &problem)
 }
 
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
@@ -1243,18 +1266,25 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 let (code, rule) = problem.code();
-                pending.push(error(
+                let report = error(
                     problem.category(),
                     code,
-                    selector_location(program, input, &problem),
+                    selector_location(program, input.key, input.at, &input.ty, &problem),
                     problem.message(&input.ty, input.dict),
                     rule,
-                ));
+                );
+                pending.push(problem.seeking(report));
             } else if holds_or_report(program, &input.ty, input.at, diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(
-                    selector_location(program, input, &KeyProblem::Unstable),
+                    selector_location(
+                        program,
+                        input.key,
+                        input.at,
+                        &input.ty,
+                        &KeyProblem::Unstable,
+                    ),
                     &input.ty,
                     input.dict,
                 ));
@@ -1410,7 +1440,7 @@ pub(crate) fn check_inferred_key(
         _ => return false,
     };
     // GEN-7: a known component can already disqualify the whole key.
-    !reject_key(program, (None, key), (at, dict), diagnostics) && names_a_parameter(key)
+    !reject_key(program, (None, key), (at, dict), None, diagnostics) && names_a_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -1568,7 +1598,13 @@ pub(crate) fn instance_key_types(
                 match &projected {
                     Type::Set(key) | Type::Dict { key, .. } => {
                         let dict = matches!(projected, Type::Dict { .. });
-                        if reject_key(program, (written, key), (expression.at, dict), diagnostics) {
+                        if reject_key(
+                            program,
+                            (written, key),
+                            (expression.at, dict),
+                            None,
+                            diagnostics,
+                        ) {
                             rejected.push(expression.at);
                         }
                     }
@@ -1598,7 +1634,7 @@ pub(crate) fn instance_key_types(
 pub(crate) fn written_keys(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Location> {
@@ -1633,6 +1669,7 @@ pub(crate) fn written_keys(
                 program,
                 (Some(&input.ty), &projected),
                 (input.at, input.dict),
+                Some(input.key),
                 diagnostics,
             )
         {
@@ -1750,13 +1787,14 @@ impl KeyFault {
             (None, None) => "a type".to_string(),
         };
         let (code, rule) = problem.code();
-        error(
+        let report = error(
             problem.category(),
             code,
             at,
             format!("{what} makes {place} a `{holder}`: {detail}"),
             rule,
-        )
+        );
+        problem.seeking(report)
     }
 }
 
@@ -1764,6 +1802,11 @@ impl KeyFault {
 /// can stand. An `atomic` or a window does not hide one (TYPE-1).
 fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-1: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -1800,7 +1843,8 @@ fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => Vec::new(),
+        | Type::Unknown
+        | Type::Hole => Vec::new(),
     }
 }
 
@@ -1973,12 +2017,14 @@ impl KeyWalk {
         };
         // GEN-13d bounds instances per declaration. Count a repeated
         // application once, including a recursive return to the root.
-        if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
+        let key =
+            crate::instance_set::bounded_instance_key(&program.limits, id, arguments, &[], &[]);
+        if let Some(key) = key {
             let instances = self.seen.entry(id).or_default();
             if !instances.insert((key, widths.clone())) {
                 return None;
             }
-            if instances.len() > crate::INSTANCES {
+            if instances.len() > program.most_instances() {
                 return Some(KeyFault::Limit);
             }
         } else if !self.path.is_empty() {
@@ -2051,7 +2097,7 @@ impl KeyWalk {
                 // from a parameter. A permutation of whole parameters is legal.
                 let id = (*module, *declaration);
                 if self.path.iter().any(|(parent, _)| *parent == id)
-                    && crate::declared::grown(declared, own, &|next| next == id).is_some()
+                    && crate::declared::grown(program, declared, own, &|next| next == id).is_some()
                 {
                     return None;
                 }

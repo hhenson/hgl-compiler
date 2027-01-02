@@ -17,6 +17,32 @@ fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
     when { return reading }
 }
 
+/** One reading that a window `T` took in, with the sensor that sent it (GEN-1a, TYPE-16). */
+struct Arrival<T> {
+    sensor: str
+    reading: delta<T>
+}
+
+/** Whether the arrival is above `limit`. */
+const fn is_above(arrival: Arrival<rolling_window<f64, 3, 2>>, limit: f64) -> bool =>
+    arrival.reading > limit
+
+test an_arrival_is_one_reading {
+    let arrival = Arrival<rolling_window<f64, 3, 2>>(sensor: "hall", reading: 21.5)
+    assert arrival.reading == 21.5
+    assert is_above(arrival, limit: 20.0)
+}
+
+/** Keep the first reading as a baseline (TIME-9, END-6). */
+fn baseline(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+
+test a_baseline_window_keeps_its_first_arrival {
+    assert eval baseline(reading: [1, 2]) == [1, _]
+}
+
 /** Counts the samples of an optional sensor window once it is ready (TYPE-11, TYPE-14, FN-12). */
 fn sample_count(readings: rolling_window<f64, 3, 2>?) -> i64 => len(readings)
 
@@ -53,6 +79,79 @@ fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64
     when { out.kept = batch }
 }
 
+/** Count connected feeds. An omitted pair stays silent (TYPE-14, TIME-9a.3). */
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
+}
+
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+
+/** A mean that no short decimal gives exactly is compared within a tolerance (TST-4, NUM-4). */
+test a_mean_is_close_to_its_rounded_value {
+    let means = eval accepted_mean([1.0, 2.0, 2.0], [true, true, true])
+    let close = means =={abs: 0.01} [1.0, 1.5, 1.67]
+    assert close && means != [1.0, 1.5, 1.67]
+}
+
+# TIME-7, TYPE-11. The same for a window by itself.
+fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
+    when { if take { return readings } }
+}
+
+fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
+
+test a_skipped_reading_stays_out_of_its_window {
+    assert eval accepted_average([2.0, 30.0, 6.0], [true, false, true]) == [_, _, 4.0]
+}
+
+/** A place with a sensor, or a relay that passes on the readings of another place. */
+abstract struct Place { name: str }
+
+struct Hall : Place {}
+struct Garden : Place {}
+struct Relay : Place { source: atomic<Place?> = null }
+
+/** The feed of `place`. A relay gives the feed of its source (GEN-39g, TYPE-11). */
+dispatch feed_of(place: atomic<Place>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => hall
+
+impl fn feed_of(place: atomic<Garden>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => garden
+
+impl fn feed_of(place: atomic<Relay>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> =>
+    feed_of(not_null(place.source), hall, garden)
+
+fn followed_mean(place: atomic<Place>, hall: f64, garden: f64) -> f64 =>
+    mean_of(feed_of(place, feed(hall), feed(garden)).kept)
+
+test a_relay_gives_the_readings_its_source_already_has {
+    let to_hall = Relay(name: "desk", source: Hall(name: "hall"))
+    let to_garden = Relay(name: "desk", source: Garden(name: "garden"))
+    assert eval followed_mean(
+        place:  [to_hall,    _, to_garden,    _],
+        hall:   [    2.0,  4.0,         _,  6.0],
+        garden: [   10.0, 20.0,         _, 30.0],
+    ) ==        [    2.0,  3.0,      15.0, 20.0]
+}
+
 /** How much warmer it is indoors, over every pair of `batches`. */
 const fn mean_gap(batches: list<list<tuple<f64, f64>>>) -> f64 {
     var sum = 0.0
@@ -75,7 +174,10 @@ export fn indoor_gap(batch: atomic<list<tuple<f64, f64>>>) -> f64 => gap_of(rece
 
 test a_batch_of_pairs_is_one_value_of_the_window {
     assert eval indoor_gap(batch: [
-        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+        [(20.0, 10.0)],
+        [(21.0, 11.0), (24.0, 8.0)],
+        [(20.0, 16.0)],
+        [(10.0, 10.0), (12.0, 12.0)],
     ]) == [10.0, 12.0, 10.0, 6.0]
 }
 
@@ -89,11 +191,6 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 /** The mean of the readings of the last five seconds. */
 export fn timed_average(reading: f64) -> f64 => mean_of(last_5s(reading))
-
-/** A window of any type and sizes, which the call writes (GEN-8). */
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
 
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
@@ -125,6 +222,21 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 
 /** Each reading as it leaves the last three. */
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
+
+/** The reading that arrives as `ask` ticks, or null where none does (END-3, ERR-14). */
+fn arrived(ask: bool, readings: rolling_window<f64, 3, 2>) -> f64? {
+    when modified(ask) && valid(readings) {
+        let fresh: result<f64?, error> = delta_value(readings)
+        if is_ok(fresh) { return fresh.value }
+        return null
+    }
+}
+
+fn asked(ask: bool, reading: f64) -> f64? => arrived(ask, last_three(reading))
+
+test an_answer_is_the_new_reading_or_null {
+    assert eval asked(ask: [true, _, true, true], reading: [1.0, 2.0, 3.0, _]) == [1.0, _, 3.0, null]
+}
 
 /** How far the newest of the last three readings is above the oldest. */
 export fn trend(reading: f64) -> f64 {
@@ -167,12 +279,65 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 export fn sensor_average(name: str, reading: f64) -> f64 =>
     latest_average(name, by_sensor(name, reading))
 
+/** TIME-7, ERR-14. The hall's window alone: what arrives for it arrives here. */
+fn hall_window(readings: dict<str, rolling_window<f64, 3, 2>>) -> rolling_window<f64, 3, 2> {
+    when valid(readings["hall"]) {
+        let hall = readings["hall"]
+        return hall
+    }
+}
+
+fn hall_readings(name: str, reading: f64) -> rolling_window<f64, 3, 2> =>
+    hall_window(by_sensor(name, reading))
+
+test another_sensor_adds_no_reading_to_the_hall {
+    assert eval hall_readings(name: ["hall", "lab", "hall"], reading: [1.0, 9.0, 3.0]) == [1.0, _, 3.0]
+}
+
+/** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
+fn corrected_by_sensor(
+    name: str,
+    reading: f64,
+    correction: f64,
+) -> dict<str, rolling_window<f64, 3, 2>> {
+    inject out
+    when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
+    when modified(correction) && valid(name) && valid(correction) { out[name] = correction }
+}
+
+/** The average for the sensor, with each reading corrected before it counts. */
+fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
+    latest_average(name, corrected_by_sensor(name, reading, correction))
+
+test a_correction_takes_the_place_of_its_reading {
+    assert eval corrected_average(
+        name:       ["hall", "hall", "hall"],
+        reading:    [   2.0,   30.0,    6.0],
+        correction: [     _,    4.0,      _],
+    ) ==            [     _,    3.0,    4.0]
+}
+
 /** FN-12, TYPE-11. The hall average once every sensor has warmed up. */
 const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
 
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 
+/** GEN-5c, FN-12. Give the hall window to the same helper by name. */
+fn recent_hall(reading: f64) -> f64 => hall_mean({"hall": recent(reading)})
+
+/** EXPR-33, FN-12. The last three readings under the name of the sensor now selected. */
+fn recent_by_sensor(name: str, reading: f64) -> dict<str, list<f64>> =>
+    {name: last_three(reading)}
+
+test the_latest_readings_go_by_the_sensors_name {
+    assert eval recent_by_sensor(
+        name:    ["hall",   _, "lab"],
+        reading: [   1.0, 2.0,   3.0],
+    ) == [_, {"hall": [1.0, 2.0]}, {"lab": [1.0, 2.0, 3.0]}]
+}
+
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 
@@ -183,6 +348,14 @@ test a_steady_sensor_averages_its_reading {
     let mean = sum / 2.0
     assert mean == steady
     assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
+}
+
+# TST-4, CTRL-10: compare the recording for the chosen readings.
+test the_selected_readings_set_the_average {
+    let rising = eval moving_average(reading: [1.0, 2.0, 3.0])
+    let steady = eval moving_average(reading: [2.0, 2.0, 2.0])
+    let use_rising = false
+    assert (if use_rising { rising } else { steady }) == [_, 2.0, 2.0]
 }
 
 test a_full_window_drops_its_oldest {
@@ -211,13 +384,26 @@ test a_reading_leaves_five_seconds_after_it_arrived {
 
 test each_sensor_warms_up_independently {
     assert eval sensor_average(
-        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
-    ) == [_, _, 3.0, 12.0]
+        name:    ["hall", "lab", "hall", "lab"],
+        reading: [   2.0,  10.0,    4.0,  14.0],
+    ) ==         [     _,     _,    3.0,  12.0]
     assert eval hall_average(
-        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
-    ) == [_, _, _, 3.0]
+        name:    ["hall", "lab", "hall", "lab"],
+        reading: [   2.0,  10.0,    4.0,  14.0],
+    ) ==         [     _,     _,      _,   3.0]
 }
 
 test a_call_writes_the_sizes_of_its_window {
     assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
+}
+
+/** Publish a single reading after a delay or at an absolute time (SOURCE-2, GEN-7). */
+fn sample_at<T>(const t: T, const reading: f64) -> f64
+    requires duration == T || datetime == T
+{
+    yield t: reading
+}
+
+test a_delayed_sample {
+    assert eval sample_at(t: 1us, reading: 2.0) == [_, 2.0]
 }

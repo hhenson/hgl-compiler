@@ -2352,6 +2352,20 @@ fn empty_braced_default_ends_recursive_collection_fields() {
             "type/type.mismatch",
         ]
     );
+    // EXPR-9: the diagnostic names the empty literal for the field's
+    // collection type, including for an inherited field.
+    assert_eq!(
+        wrong
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "type/field.recursive")
+            .map(|finding| finding.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "`entries` is a recursive field, and its default is `null` or the empty collection `{:}`",
+            "`members` is a recursive field, and its default is `null` or the empty collection `{,}`",
+        ]
+    );
 }
 
 // ---- Inherited defaults (UNIT-9) ----
@@ -2924,4 +2938,160 @@ PHASE c() -> i64 => every(false, true)
         .replace("PHASE", phase);
         crate::common::marked(&[("m.hgl", &source)]);
     }
+}
+
+/// CTRL-16, GEN-7j: a selected type branch can still contain a loop
+/// with no pass. Its annotations are checked once a key is supplied.
+#[test]
+fn a_type_branch_checks_annotations_only_in_actual_pack_passes() {
+    for (annotation, fault) in [
+        ("list<i64, N - 3>", "type/list.size TYPE-10"),
+        ("set<T>", "type/key.unstable TYPE-1"),
+    ] {
+        let source = r#"module m
+const fn check<T, const N: i64, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Us) { let xs: ANNOTATION? = null }
+    }
+    return 0
+}
+const fn empty() -> i64 => check<f64, 2>(1.5)
+const fn one() -> i64 => check<f64, 2>(1.5, true) #! FAULT
+"#
+        .replace("ANNOTATION", annotation)
+        .replace("FAULT", fault);
+        crate::common::marked(&[("m.hgl", &source)]);
+    }
+
+    let source = r#"module m
+const fn check<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Us) { let xs: delta<T>? = null }
+    }
+    return 0
+}
+const fn empty() -> i64 => check(type(1))
+const fn one() -> i64 => check(type(1), true) #! shape/delta.unsupported_shape TYPE-16
+"#;
+    crate::common::marked(&[("m.hgl", source)]);
+}
+
+/// CTRL-16, GEN-7j, GEN-17: a loop inside the selected branch supplies
+/// the key for both a size expression and a pack member type.
+/// UNIT-12: the branch local must not hide the module function d.
+#[test]
+fn branch_annotations_use_the_key_of_the_reaching_pass() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn widths<T, const N: i64, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        for k in arg_keys(Us) { let xs: list<i64, (N - 2 * k)>? = null }
+    }
+    return 0
+}
+const fn changes<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        for k in arg_keys(Us) { if k == 1 { let change: delta<Us[k]>? = null } }
+    }
+    return 0
+}
+const fn a() -> i64 => widths<i64, 1>(1, true)
+const fn b() -> i64 => widths<i64, 1>(1, true, false) #! type/list.size TYPE-10
+const fn c() -> i64 => changes(1, type(1), 2)
+const fn d() -> i64 => changes(1, 2, type(1)) #! shape/delta.unsupported_shape TYPE-16
+"#,
+    )]);
+}
+
+/// TYPE-4, GEN-17: a wrapper and a function pass on the whole pack even
+/// when the shared field kept the concrete parent's type.
+#[test]
+fn forwarded_packs_settle_parent_agreements() {
+    for arguments in ["1,", "1, true", "1, 2"] {
+        let checked = module(&format!(
+            "const SECOND: i64 = 1
+abstract struct Left<...Ts> {{ value: Ts[SECOND] }}
+abstract struct Right {{ value: bool }}
+struct Both<...Us> : Right, Left<...Us, str> {{}}
+struct Wrap<...Vs> {{ inner: Both<...Vs>? }}
+const fn hidden<...Vs>(items: tuple<...Vs>) {{ let held: Wrap<...Vs>? = null }}
+const fn call() {{ hidden(({arguments})) }}"
+        ));
+        if arguments == "1, true" {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        } else {
+            assert!(
+                checked.judging().any(|f| f.code == "type/field.conflict"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TYPE-6, TYPE-1, TYPE-10, GEN-10c: types supplied after a forwarded
+/// pack still contribute recursive edges, keys, sizes and applications.
+#[test]
+fn inherited_pack_sequences_keep_structural_checks() {
+    for (declaration, application, code) in [
+        (
+            "Cycle<...Us> : Base<...Us, Cycle<...Us>>",
+            "Cycle<i64>",
+            "field.recursive",
+        ),
+        (
+            "Growing<...Us> : Optional<...Us, Growing<...list<Us>>>",
+            "Growing<i64>",
+            "field.recursive",
+        ),
+        (
+            "Keys<T, ...Us> : Base<...Us, set<T>>",
+            "Keys<f64, i64>",
+            "key.unstable",
+        ),
+        (
+            "Sized<const N: i64, ...Us> : Base<...Us, list<i64, N>>",
+            "Sized<-1, i64>",
+            "list.size",
+        ),
+        (
+            "Arity<...Us> : Base<...Us, Pair<...Us>>",
+            "Arity<i64>",
+            "generic.argument_count",
+        ),
+    ] {
+        let checked = module(&format!(
+            "const SECOND: i64 = 1
+abstract struct Base<...Ts> {{ second: Ts[SECOND] }}
+abstract struct Optional<...Ts> {{ next: Ts[SECOND]? = null }}
+struct Pair<A, B> {{ a: A
+    b: B }}
+struct {declaration} {{}}
+const fn use_field(x: {application}?) -> i64 => 0"
+        ));
+        assert!(
+            checked.judging().any(|f| f.code == format!("type/{code}")),
+            "{application}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10d, GEN-17, TYPE-6: an optional selected type can end a cycle and an
+/// entry beyond the index cannot make one.
+#[test]
+fn only_selectable_recursive_fields_need_an_exit() {
+    let checked = module(
+        "const SECOND: i64 = 1
+abstract struct Base<...Ts> { second: Ts[SECOND] }
+struct Link<...Us> : Base<...Us, Link<...Us>?> {}
+struct Last<...Us> : Base<...Us, i64, bool, Last<...Us>> {}
+struct Repeated<...Us> : Base<...Us, ...Us, Repeated<...Us>, bool> {}
+abstract struct Snapshot<...Ts> { next: atomic<Ts[SECOND]> }
+struct Boxed<...Us> : Snapshot<...Us, Boxed<...Us>?> {}
+abstract struct Optional<...Ts> { next: Ts[SECOND]? = null }
+struct Stable<...Us> : Optional<...Us, Stable<...Us>, bool, Stable<...list<Us>>> {}",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

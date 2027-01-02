@@ -1,11 +1,12 @@
 //! The construction of a struct: its fields and generic arguments against the
 //! declaration (TYPE-5, TYPE-3, GEN-2).
 
+use super::settling::has_tails;
 use super::*;
 use crate::declared::is_optional;
-use crate::program::Declaration;
 use crate::types::{NamedKind, StructWidths};
 use crate::values::arguments::applies;
+use crate::values::fit::abstract_construction;
 use crate::values::held::{holds_trace, ordinary_place};
 use hgl_source::FileId;
 
@@ -30,6 +31,27 @@ pub(in crate::values) fn unresolved_construction(
     ))
 }
 
+/// The names of the `generics` of a struct that a construction leaves
+/// unresolved, for a report: nothing is `found` for them. `packs` are those its
+/// fields give, or `None` while a graph instance has still to say.
+fn unresolved_parameters(
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+    packs: Option<&[hir::TypePackArgument]>,
+) -> Vec<String> {
+    generics
+        .iter()
+        .zip(found)
+        .enumerate()
+        .filter(|(index, (generic, found))| {
+            let given =
+                |packs: &[hir::TypePackArgument]| packs.iter().any(|pack| pack.parameter == *index);
+            found.is_none() && !(is_pack(generic) && packs.is_none_or(given))
+        })
+        .map(|(_, (generic, _))| format!("`{}`", generic.name))
+        .collect()
+}
+
 /// Where a construction by `name` with the fields of `list` is written.
 fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location {
     if list.view().keyed() {
@@ -40,29 +62,43 @@ fn construction_at(file: FileId, name: &TokenSite, list: &SourceUse) -> Location
 }
 
 impl<'a> Typer<'a> {
-    /// Reports the parameters of a struct, of `generics`, that its
-    /// constructor `name` leaves unresolved (GEN-2, GEN-2e): nothing is
-    /// `found` for them. `packs` are those its fields give, or `None` while
-    /// a graph instance has still to say.
-    fn report_unresolved_construction(
+    /// Reports what a construction by `name`, with the fields of `list`, of
+    /// the struct `callee` leaves unresolved, or the reason for it. True where
+    /// there is a report. `packs` are those its fields give, `pending` where a
+    /// graph instance has still to say what they are.
+    fn unresolved_construction_rejects(
         &mut self,
-        name: &TokenSite,
+        (name, list): (&TokenSite, &SourceUse),
+        callee: (usize, usize),
         generics: &[GenericParameter],
         found: &[Option<Argument>],
-        packs: Option<&[hir::TypePackArgument]>,
+        (packs, pending): (&[hir::TypePackArgument], bool),
     ) -> bool {
-        let unresolved: Vec<String> = generics
-            .iter()
-            .zip(found)
-            .enumerate()
-            .filter(|(index, (_, found))| {
-                let given = |packs: &[hir::TypePackArgument]| {
-                    packs.iter().any(|pack| pack.parameter == *index)
-                };
-                found.is_none() && !(is_pack(&generics[*index]) && packs.is_none_or(given))
-            })
-            .map(|(_, (generic, _))| format!("`{}`", generic.name))
-            .collect();
+        let at = construction_at(self.env.file, name, list);
+        let unresolved = unresolved_parameters(generics, found, (!pending).then_some(packs));
+        // EXPR-7, ERR-9: an index that the fields put outside a tuple comes
+        // first, as at a call. With every parameter known, the check of the
+        // whole application reports it.
+        if !unresolved.is_empty()
+            && let Some(report) = self.outside_written_tuple(at, callee, generics, (found, packs))
+        {
+            if let Some(report) = report {
+                self.results.diagnostics.emit(report);
+            }
+            return true;
+        }
+        // GEN-10b, ERR-9: an `any` known to be false is why, as at a call, and
+        // not the parameter it leaves unresolved.
+        if found.iter().any(Option::is_none) && self.pack_requires_rejects(at, callee, found, packs)
+        {
+            return true;
+        }
+        self.report_unresolved_construction(name, &unresolved)
+    }
+
+    /// Reports the parameters, `unresolved`, that the constructor `name` of a
+    /// struct leaves so (GEN-2, GEN-2e). False where there is none.
+    fn report_unresolved_construction(&mut self, name: &TokenSite, unresolved: &[String]) -> bool {
         if unresolved.is_empty() {
             return false;
         }
@@ -72,27 +108,6 @@ impl<'a> Typer<'a> {
             &unresolved.join(", "),
         ));
         true
-    }
-
-    /// TYPE-3: report construction of an abstract struct at its written site.
-    pub(in crate::values) fn report_abstract_construction(
-        &mut self,
-        declared: &Declaration,
-        at: Location,
-    ) {
-        self.results.diagnostics.emit(
-            error(
-                Category::Type,
-                codes::STRUCT_ABSTRACT,
-                at,
-                format!(
-                    "`{}` is an abstract struct and is not constructed",
-                    declared.name
-                ),
-                "TYPE-3",
-            )
-            .with_related(declared.at, "declared here"),
-        );
     }
 
     /// The construction of the struct `declaration` of `module`. `given`
@@ -129,7 +144,9 @@ impl<'a> Typer<'a> {
             } else {
                 Location::new(self.env.file, name.span)
             };
-            self.report_abstract_construction(declared, at);
+            self.results
+                .diagnostics
+                .emit(abstract_construction(declared, at));
         }
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
@@ -242,7 +259,8 @@ impl<'a> Typer<'a> {
                         .map(|generic| self.default_constant(declared, generic))
                         .collect(),
                 };
-                let found = vec![None; read.generics.len()];
+                let count = read.generics.len();
+                let found = (vec![None; count], Sources::new(count));
                 let Inferred {
                     mut arguments,
                     mut found,
@@ -279,6 +297,10 @@ impl<'a> Typer<'a> {
                 {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
+                    // GEN-2e, CTRL-10: a field that widens late gives the tails
+                    // of the others their place, also where no field is kept.
+                    pending.tails = !reopened.is_empty()
+                        && arguments.iter().any(|field| has_tails(&field.value));
                     pending.width = read.generics.iter().any(is_pack)
                         && self.modes.graph()
                         && !type_packs
@@ -320,21 +342,13 @@ impl<'a> Typer<'a> {
                     && reopened.is_empty()
                     && self.results.diagnostics.len() == before
                 {
-                    // GEN-10b, ERR-9: an `any` known to be false is why, as
-                    // at a call, and not the parameter it leaves unresolved.
-                    reported = found.iter().any(Option::is_none)
-                        && self.pack_requires_rejects(
-                            construction_at(self.env.file, name, list),
-                            (module, declaration),
-                            &found,
-                            &type_packs,
-                        )
-                        || self.report_unresolved_construction(
-                            name,
-                            &read.generics,
-                            &found,
-                            pending.contextual.is_empty().then_some(&type_packs[..]),
-                        );
+                    reported = self.unresolved_construction_rejects(
+                        (name, list),
+                        (module, declaration),
+                        &read.generics,
+                        &found,
+                        (&type_packs, !pending.contextual.is_empty()),
+                    );
                 }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its
@@ -358,7 +372,7 @@ impl<'a> Typer<'a> {
                             {
                                 pack.types.iter().cloned().map(Argument::Type).collect()
                             }
-                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                            _ => vec![found.unwrap_or_else(|| uninferred(&read.generics[index]))],
                         };
                         if taken.contains(&index) {
                             defaulted.push(position);
@@ -370,6 +384,10 @@ impl<'a> Typer<'a> {
                 (arguments, found)
             }
         };
+        // A literal in braces does not write the struct's name (EXPR-9).
+        let call = crate::near_names::call_site(list.owner, list.used);
+        let reports = &mut self.results.diagnostics;
+        reports.name_callee(before, call, (module, declaration));
         let ty = if reported {
             Type::Unknown
         } else {
@@ -438,14 +456,19 @@ impl<'a> Typer<'a> {
             defaulted,
             pending,
         };
-        // TYPE-9: outside a graph what is made is an ordinary value, so a
+        // TYPE-9, TST-5: outside composition, including an eval cell, a
         // `Box<atomic<Order>>(...)` is a `Box<Order>`.
-        let ty = if self.modes.graph() {
+        let ty = if self.in_composition() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
         };
-        (kind, ty)
+        // ERR-9: a parameter that the fields left open is not reported beside
+        // another error, and is then no more to be inferred than a call's.
+        let reported = self.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+        (kind, if reported { rejected(ty) } else { ty })
     }
 
     /// TYPE-5, ERR-9: the fields of a construction whose field types are all

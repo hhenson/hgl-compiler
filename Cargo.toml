@@ -47,6 +47,7 @@ hgl_runner = { path = "crates/hgl_runner" }
 hgl_driver = { path = "crates/hgl_driver" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 hgl_hgraph_driver = { path = "crates/hgl_hgraph_driver" }
+hgl_hgraph_plan = { path = "crates/hgl_hgraph_plan" }
 hgl_stamp_and_path = { path = "crates/hgl_stamp_and_path" }
 hgl_rust = { path = "crates/hgl_rust" }
 hgl_rust_driver = { path = "crates/hgl_rust_driver" }
@@ -69,8 +70,12 @@ easy-ext = "1"
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 # More stack where the analyser runs low, as it tests requirements in turn.
 stacker = "0.1"
+# How near an unknown rule or code is to a known one.
+strsim = "0.11"
 rowan = "0.17"
 tempfile = "3.27"
+# The processor time of one child, where others run beside it.
+wait4 = "0.2"
 walkdir = "2.5"
 same-file = "1"
 # A child process that one thread can end while another waits for it.

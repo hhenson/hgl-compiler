@@ -7,7 +7,7 @@
 # root with its private children.
 
 # Files that hold their private children: one unit each.
-families = ["hgl_program", "values/calls", "values/candidates", "values/forwarded_packs", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
+families = ["hgl_program", "known_constants", "values/calls", "values/operators", "values/candidates", "values/forwarded_packs", "values/inference", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "written", "ordinary"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
 # R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
@@ -81,9 +81,9 @@ reason = "R2: a symbol's operator left open is chosen once its operands settle (
 from = "values/lifting"
 function = "record_with"
 to = "values/members"
-call = "Typer::settle_member"
+call = "Typer::settle_projection"
 uses = 1
-reason = "R2: a member left open is read once its base settles (FN-3)"
+reason = "R2: a member or brackets left open are read once what they read settles (FN-3, GEN-7)"
 
 [[doors]]
 from = "values/lifting"
@@ -105,12 +105,12 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 80
+functions_over_150 = 83
 functions_over_400 = 0
-largest_cycle = 107
-largest_cycle_without_doors = 57
+largest_cycle = 108
+largest_cycle_without_doors = 19
 modes_writers = 1
-program_writers = 21
+program_writers = 20
 results_writers = 1
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
@@ -121,15 +121,23 @@ results_writers = 1
 # 5 Constants
 "brackets" = 5
 "constant" = 5
+"constant/comparisons" = 5
 "constant/computed" = 5
+"constant/configuration" = 5
+"constant/equality" = 5
+"constant/given" = 5
 "constant/left_out" = 5
 "constant/operator_calls" = 5
 "constant/parts" = 5
+"constant/refusals" = 5
+"constant/scalars" = 5
+"constant/written_out" = 5
 "constant_terms" = 5
 "known_constants" = 5
 "substitution" = 5
 "written_use" = 5
 # 6 Declarations
+"bindings" = 6
 "forms" = 6
 "phases" = 6
 "read" = 6
@@ -150,6 +158,7 @@ results_writers = 1
 "values/env" = 7
 "values/equal_types" = 7
 "values/modes" = 7
+"values/place" = 7
 "values/read_flow" = 7
 "values/read_results" = 7
 "values/read_state" = 7
@@ -158,11 +167,15 @@ results_writers = 1
 "values/operands" = 7
 "values/requirement_solver" = 7
 "values/selection" = 7
+"values/trial" = 7
 "values/typer" = 7
 "values/list_extent" = 7
 # 8 Typing: type relations
+"relation" = 8
 "values/fit" = 8
+"values/callback_bindings" = 8
 "values/held" = 8
+"values/held_entries" = 8
 "values/forms" = 8
 "values/deltas" = 8
 "values/sizes" = 8
@@ -195,6 +208,8 @@ results_writers = 1
 "values/callback_evidence" = 9
 "values/nullable_ties" = 9
 "values/quantifiers" = 9
+"values/quantifiers/alternatives" = 9
+"values/quantifiers/doubts" = 9
 "values/operator_defaults" = 9
 "values/reports" = 9
 "values/law_calls" = 9
@@ -206,6 +221,8 @@ results_writers = 1
 "values/readings" = 9
 "values/pack_entries" = 9
 "values/sliced_operands" = 9
+"values/switch_judge" = 9
+"values/label_values" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10
@@ -249,7 +266,6 @@ results_writers = 1
 # 13 Typing: driver
 "values" = 13
 "values/instantiations" = 13
-"values/application_views" = 13
 "values/defaults" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
@@ -282,6 +298,7 @@ results_writers = 1
 # 17 Entry
 "core_base" = 17
 "pipeline" = 17
+"rejection_cases" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
@@ -306,6 +323,3 @@ results_writers = 1
 
 [exceptions."values/operands"]
 "values/expression_reader" = 1
-
-[exceptions."values/requirements"]
-"const_inputs" = 1

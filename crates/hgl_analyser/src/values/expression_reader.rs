@@ -31,6 +31,13 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 use std::borrow::Cow;
 
+#[cfg(test)]
+thread_local! {
+    /// How many expressions were read from their source, each time one is read
+    /// again too, on this test thread.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Typer<'a> {
     /// Read an expression whose control-flow context may discard its result.
     pub(super) fn expression_in_flow(
@@ -55,7 +62,8 @@ impl<'a> Typer<'a> {
     ) -> (Expr, Use) {
         // FN-12, GEN-5c condition 6: a call here is one the lifted function
         // takes. A block or conditional says so of its tails instead.
-        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+        let lifted_call = fit
+            .lifts()
             .then(|| node.ungrouped())
             .filter(|inner| !inner.block() && !inner.conditional())
             .map(|inner| match super::symbols::symbol_span(&inner) {
@@ -63,13 +71,28 @@ impl<'a> Typer<'a> {
                 None => inner.construction().at(),
             });
         // EXPR-1, TYPE-10: a block or conditional passes its own
-        // place through to the tail. Literal entries get ordinary places.
+        // place through to the tail. GEN-5c.6 also reaches literal and EXPR-17 loop entries,
+        // but never looks through a delta at its payload.
         let fit = if matches!(
             fit,
-            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
+            ExpressionFit::ListParameter
+                | ExpressionFit::LiftedParameter
+                | ExpressionFit::LiftedPattern(_)
         ) {
             let inner = node.ungrouped();
-            if inner.block() || inner.conditional() {
+            if inner.block()
+                || inner.conditional()
+                || fit.lifts()
+                    && (inner.view().aggregate().is_some()
+                        || matches!(
+                            inner.term(),
+                            Term::Iterate {
+                                collect: CollectionMode::List,
+                                ..
+                            }
+                        ))
+                    && !matches!(not_null(expected), Some(Type::Delta(_)))
+            {
                 fit
             } else {
                 ExpressionFit::Value
@@ -77,10 +100,10 @@ impl<'a> Typer<'a> {
         } else {
             fit
         };
-        // TYPE-9: outside a graph a place takes an ordinary value, and a
-        // literal written there is one.
+        // TYPE-9, TST-5: eval selects a graph target, but its trace cells
+        // hold ordinary values, like places outside composition.
         let ordinary = expected.map(|expected| {
-            if self.modes.graph() {
+            if self.in_composition() {
                 Cow::Borrowed(expected)
             } else {
                 ordinary_place(self.env.program, expected)
@@ -121,6 +144,8 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         let shape = if self.modes.reporting_default_slots() {
             super::reports::open_shape(node.view(), expected)
         } else {
@@ -140,7 +165,7 @@ impl<'a> Typer<'a> {
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
-            && value.ty == Type::Unknown
+            && value.ty.is_untold()
             && self.results.diagnostics.len() == reported
             && let ExprKind::Call { callee, .. } = &value.kind
             && self.call_has_no_result(callee)
@@ -306,28 +331,36 @@ impl<'a> Typer<'a> {
             } => {
                 let reported = self.results.diagnostics.len();
                 // GEN-7d.2: a dependent list type supplies each entry's place.
+                // Keep the equality classes alive while trying a context
+                // mutates the reader. Retain only the first for diagnostics.
+                let equal = self.flow.equal_types();
                 let mut contexts = expected
                     .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
-                    .map_or_else(Vec::new, |ty| self.symbolic_conversion_types(ty));
-                contexts.retain(|ty| {
-                    whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
-                });
-                // Each equality gives a context that holds. The entries need
-                // one that they fit; the first reports where they fit none.
-                let fitting = if contexts.len() > 1 {
-                    contexts.iter().position(|context| {
+                    .zip(equal.as_ref())
+                    .into_iter()
+                    .flat_map(|(ty, equal)| equal.projections([ty]))
+                    .map(|[ty]| ty)
+                    .filter(|ty| whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. })))
+                    .peekable();
+                let first = contexts.next();
+                let context = if contexts.peek().is_some() {
+                    let mut fits = |context: &Type| {
                         let mark = self.mark();
                         self.sequence(node, Some(context), fit);
                         self.take_back(mark, false)
-                    })
+                    };
+                    if first.as_ref().is_some_and(&mut fits) {
+                        first
+                    } else {
+                        contexts.find(fits).or(first)
+                    }
                 } else {
-                    None
+                    first
                 };
-                let context = contexts.get(fitting.unwrap_or(0));
                 if context.is_some() {
                     self.results.defer_type_fit();
                 }
-                let expected = context.or(expected);
+                let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
                 self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)
@@ -413,7 +446,11 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem),
                 ..
-            } => self.index(node.view()),
+            } => self.index(
+                node.view(),
+                expected,
+                fit == ExpressionFit::FixedListPublication,
+            ),
             Term::Apply {
                 head: Head::Identity(CoreName::Slice),
                 ..
@@ -559,16 +596,18 @@ impl<'a> Typer<'a> {
             match expected {
                 // An `any` place makes it an `any?` (TYPE-8), and a
                 // type not known leaves it unknown.
-                Some(expected) => value.ty = nullable(expected.clone()),
-                None => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::NULL_CONTEXT,
-                    at,
-                    "this is null when its condition does not hold, and nothing here \
+                Some(expected) => type_null_tails(&mut value, &nullable(expected.clone())),
+                None => {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::NULL_CONTEXT,
+                        at,
+                        "this is null when its condition does not hold, and nothing here \
                      gives that a type: write the type"
-                        .to_string(),
-                    "TYPE-14",
-                )),
+                            .to_string(),
+                        "TYPE-14",
+                    ));
+                }
             }
             return (value, source);
         }
@@ -593,7 +632,7 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         let at = node.site();
         let key = Expected::Closed(result.clone(), value_use, fit);
-        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
+        let agreeing = expected.is_none_or(|ty| ty.is_untold() || *ty == result);
         let trial = self.readings.trials > 0;
         if agreeing {
             if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {
@@ -692,13 +731,7 @@ impl<'a> Typer<'a> {
             return None;
         };
         self.selection
-            .candidates(
-                program,
-                self.env.declaration,
-                operator,
-                true,
-                self.env.test_candidates,
-            )
+            .candidates(program, operator, true, self.env.test_candidates)
             .iter()
             .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
             .then(|| result.clone())
@@ -1003,4 +1036,26 @@ impl SourceUse {
                     }
                 ))
     }
+}
+
+/// CTRL-16, TYPE-14: gives `ty` to `value`, which is null alone, and to the
+/// null at each tail of its blocks and branches. A branch that returns has no
+/// value (CTRL-5), and keeps its own type.
+fn type_null_tails(value: &mut Expr, ty: &Type) {
+    match &mut value.kind {
+        ExprKind::Block { returns: true, .. } => return,
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => type_null_tails(tail, ty),
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            type_null_tails(then, ty);
+            if let Some(otherwise) = otherwise {
+                type_null_tails(otherwise, ty);
+            }
+        }
+        _ => {}
+    }
+    value.ty.clone_from(ty);
 }

@@ -2,7 +2,7 @@
 //! It prepares the SDK toolchain once, builds the emitted sources in a
 //! locked workspace, and records the successful artifacts by their input
 //! content. A matching build can launch its application or its selected
-//! tests without the frontend or Ninja.
+//! tests without Ninja. Rejection owners are checked for each selection.
 
 mod application;
 mod build;
@@ -37,10 +37,8 @@ use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{BuildPlan, COMPILE_COMMANDS, Interrupt, Workspace, write_if_changed};
-use hgl_driver::cases::{Action, TestCase};
-use hgl_driver::launch::{
-    Host, TestRuns, print_cases, print_cases_with_stop, select_tests, write_record,
-};
+use hgl_driver::cases::Action;
+use hgl_driver::launch::{Host, TestRuns, print_cases, print_cases_with_stop, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::Warnings;
@@ -63,29 +61,17 @@ fn library_source(trees: &SourceTrees, at: Location) -> bool {
 pub struct Hgraph;
 
 impl TargetDriver for Hgraph {
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        hgl_hgraph::CALLABLE_LIMITS
-    }
-
-    fn returning_passes(&self) -> usize {
-        hgl_hgraph::RETURNING_PASSES
-    }
-
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
         trees: &SourceTrees,
+        limits: &hgl_lower::Limits,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
-        let lowered = hgl_lower::lower(
-            program,
-            self.callable_limits(),
-            self.returning_passes(),
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(program, limits, &mut diagnostics);
         let kept = ProviderFiles {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
@@ -492,27 +478,38 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(interrupt) => interrupt,
         Err(reason) => return commands::build_error(reason),
     };
-    let (inputs, session) =
-        match commands::BuildRequest::tests(arguments).start(paths, &interrupt, Some(selection)) {
-            Ok(commands::BuildStart::Hit(session, built)) => {
-                if let Err(status) = built.program.warnings.show() {
-                    return status;
-                }
-                let cases = built.program.tests.as_deref().unwrap_or_default();
-                let ready = interrupt.finish();
-                return match ready {
-                    Ok(()) => session.hosted(&built.description, |host| {
-                        show_tests(cases, selection, Ok(host), record, json, &runs)
-                    }),
-                    Err(reason) => show_tests(cases, selection, Err(&reason), record, json, &runs),
-                };
+    let request = commands::BuildRequest::tests(arguments);
+    let (inputs, session) = match request.start(paths, &interrupt, Some(selection)) {
+        Ok(commands::BuildStart::Hit(session, built, inputs)) => {
+            let rejections = match request.recheck(
+                &inputs,
+                &built.program,
+                Some(selection),
+                commands::TestFailure::Summary,
+            ) {
+                Ok(rejections) => rejections,
+                Err(status) => return status,
+            };
+            let chosen = built.program.chosen(&rejections, selection);
+            if chosen.is_empty() {
+                let shown =
+                    super::print_empty_test_selection(selection.source_files.is_some(), json);
+                return write_record(record, &[], shown);
             }
-            Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
-            Err(status) => return status,
-        };
+            return match interrupt.finish() {
+                Ok(()) => session.hosted(&built.description, |host| {
+                    print_cases_with_stop(&chosen, Ok(host), record, json, Some(&runs))
+                }),
+                Err(reason) => print_cases(&chosen, Err(&reason), record, json),
+            };
+        }
+        Ok(commands::BuildStart::Miss(inputs, session)) => (inputs, session),
+        Err(status) => return status,
+    };
     let super::Parsed {
         sources,
         files,
+        kept,
         diagnostics,
         trees,
         ..
@@ -520,16 +517,23 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let mut prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
-    let Some(program) = prepared.program else {
+    let mut prepared = hgl_runner::prepare_all(
+        &sources,
+        &files,
+        &kept,
+        &diagnostics,
+        selection,
+        &arguments.denied,
+    );
+    let Some(program) = prepared.program.take() else {
         return super::print_report(&sources, &prepared.report, None);
     };
+    let owner_warnings = Warnings::new(&sources, &prepared.rejection_warnings);
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
-        let (limits, passes) = (hgl_hgraph::CALLABLE_LIMITS, hgl_hgraph::RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+        Warnings::checked_under(&sources, &program, analysed, &arguments.limits.lowering)
+            .show_with(&owner_warnings)
     };
     if (arguments.keep.is_none() || selection.rejections_only)
         && let Some(shown) = hgl_driver::report::checked_selection(
@@ -542,9 +546,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     {
         return write_record(record, &[], shown);
     }
-    // TST-14, TST-15: prepare_all checked every owner. Restrict only
-    // registration and native links, using qualified identities even
-    // when the caller gave a bare name shared by several modules.
+    // TST-14, TST-15: the complete executable inventory can serve later
+    // selections. Register and link only the requested native entries.
     let named = (!selection.tests.is_empty()).then(|| {
         let mut names = BTreeSet::new();
         if let Ok((session, key)) = &session
@@ -577,12 +580,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         header: &providers::committed,
     };
     let (output, warnings) = {
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &arguments.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(&sources, &diagnostics);
         let entries = named
             .as_ref()
@@ -598,18 +597,14 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         );
         (output, warnings)
     };
-    if let Err(status) = warnings.show() {
+    if let Err(status) = warnings.show_with(&owner_warnings) {
         return status;
     }
     let providers = Providers::new(&output, &sources, &trees);
     let written = Written { output, providers };
     let output = &written.output;
-    let program = plan::Program::new(output, Some(&prepared.report), &sources, warnings);
-    let cases = program.tests.as_deref().unwrap_or_default();
-    let chosen = match select_tests(cases, selection) {
-        Ok(chosen) => chosen,
-        Err(problems) => return super::print_problems(&sources, &problems),
-    };
+    let program = plan::Program::new(output, Some(prepared), &sources, warnings);
+    let chosen = program.chosen(&program.rejections, selection);
     if chosen.is_empty() {
         let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
@@ -654,27 +649,59 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     }
 }
 
-fn show_tests(
-    cases: &[TestCase],
-    selection: &Selection,
-    run: Result<&Host, &str>,
-    record: Option<RecordFile>,
-    json: Option<&Path>,
-    runs: &TestRuns,
-) -> ExitCode {
-    match select_tests(cases, selection) {
-        Ok(chosen) if chosen.is_empty() => {
-            let shown = super::print_empty_test_selection(selection.source_files.is_some(), json);
-            write_record(record, &[], shown)
-        }
-        Ok(chosen) => print_cases_with_stop(&chosen, run, record, json, Some(runs)),
-        Err(problems) => super::print_problems(&SourceMap::new(), &problems),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CTRL-5: a build with tests and `emit` lower under the limits that the
+    /// command gives. The loop's two passes fit the default limit, and not a
+    /// limit of one.
+    #[test]
+    fn the_commands_limits_reach_lowering() {
+        let source = "module m\n\
+            fn first(open: bool) -> i64 {\n    \
+                for item in 0..<2 { if open { return item } }\n    \
+                return -1\n\
+            }\n\
+            test picks { assert eval first([true]) == [0] }\n";
+        let inputs = ProgramSources {
+            files: vec![("m.hgl".into(), source.as_bytes().to_vec())],
+            trees: SourceTrees::default(),
+        };
+        let default = hgl_lower::Limits::default();
+        let limited = hgl_lower::Limits {
+            returning_passes: 1,
+            ..default
+        };
+        let text = hgl_lower::reasons::PASS_EXPANSION_LIMIT.text;
+        let blocked = |lowering| {
+            let mut arguments = commands::tests::test_args(None, false);
+            arguments.limits = LimitArgs {
+                nesting_limit: 100,
+                tree_depth_limit: 500,
+                lowering,
+            };
+            let request = commands::BuildRequest::tests(&arguments);
+            let Ok((written, ..)) = request.prepare(&inputs, None) else {
+                panic!("the program is accepted");
+            };
+            written.output.tests[0].blocked.clone()
+        };
+        assert_eq!(blocked(default), None);
+        let refusal = blocked(limited).unwrap();
+        assert!(refusal.message.contains(text), "{refusal:?}");
+
+        let (parsed, _, program) = plan::tests::accepted(&inputs, true);
+        let directory = tempfile::tempdir().unwrap();
+        let writes = |name: &str, limits: &hgl_lower::Limits| {
+            let out = directory.path().join(name);
+            let (sources, trees) = (&parsed.sources, &inputs.trees);
+            let _ = Hgraph.emit(&program, sources, trees, limits, Diagnostics::new(), &out);
+            out.exists()
+        };
+        assert!(writes("default", &default));
+        assert!(!writes("limited", &limited));
+    }
 
     #[test]
     fn the_option_comes_before_the_variable_and_then_neither() {

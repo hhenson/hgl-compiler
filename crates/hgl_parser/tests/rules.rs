@@ -13,6 +13,10 @@
 
 mod common;
 mod expectations;
+#[path = "rules/key_parts.rs"]
+mod key_parts;
+#[path = "rules/recovery.rs"]
+mod recovery;
 
 use common::run;
 use expectations::{accepted, declarations, statements};
@@ -181,6 +185,11 @@ fn a_line_break_in_an_incomplete_statement_is_ignored() {
         (Declarations, "fn f() =>\n    1", "fn f() => 1"),
         (Declarations, "fn\nf()\n-> i64 => 1", "fn f() -> i64 => 1"),
         (Declarations, "use a.b\n    as c", "use a.b as c"),
+        (
+            Declarations,
+            "dispatch\n    f(a: atomic<A>) -> f64",
+            "dispatch f(a: atomic<A>) -> f64",
+        ),
         (
             Declarations,
             "struct S { a:\n    i64 }",
@@ -792,6 +801,74 @@ fn a_return_value_can_start_with_a_contextual_switch_name() {
             tree.contains(r#"ReturnStmt["return" NameExpr["case"]]"#),
             "{tree}"
         );
+    }
+}
+
+/// CTRL-6: a `return` of a name with a label behind it on its line is found by
+/// that form alone, whichever name it is.
+#[test]
+fn a_returned_name_before_a_label_on_its_line_is_found() {
+    use hgl_parser::name_before_label;
+
+    let found = |text: &str| -> Vec<(String, String)> {
+        let parsed = run(Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let nodes = parsed.tree.descendants();
+        nodes
+            .filter_map(|node| name_before_label(&node))
+            .map(|(name, label)| (name.text().to_string(), label))
+            .collect()
+    };
+    for (text, expected) in [
+        (
+            "switch x { case 1: return case case -1: return 5 default: return 0 }",
+            &[("case", "case -1:")][..],
+        ),
+        (
+            "switch x { case 1: return /* a */ case /* b */ default: return 0 }",
+            &[("case", "default:")][..],
+        ),
+        (
+            "switch x { case 1: return case case 2: return 0 }",
+            &[("case", "case 2:")][..],
+        ),
+        (
+            "switch x { case 1: return default case 2: return 0 }",
+            &[("default", "case 2:")][..],
+        ),
+        (
+            "switch x { case 1: return total default: return 0 }",
+            &[("total", "default:")][..],
+        ),
+        // LEX-26: the line break of a continuation is none.
+        (
+            "switch x { case 1: return case \\\n default: return 0 }",
+            &[("case", "default:")][..],
+        ),
+        // Each `return` is found, in an inner `switch` too.
+        (
+            "switch x { case 1: return a case 2: switch y { case 3: return b default: {} }\nreturn c default: return d }",
+            &[("a", "case 2:"), ("b", "default:"), ("c", "default:")][..],
+        ),
+    ] {
+        let expected: Vec<_> = (expected.iter())
+            .map(|&(name, label)| (name.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(found(text), expected, "{text}");
+    }
+    for text in [
+        "switch x { case 1: return (case) default: return 0 }",
+        "switch x { case 1: return case\n default: return 0 }",
+        "switch x { case 1: return case # a\n default: return 0 }",
+        "switch x { case 1: return case /* a\n b */ default: return 0 }",
+        "switch x { case 1: return case 2: return 0 }",
+        "switch x { case 1: return default: return 0 }",
+        "switch x { case 1: return a.b default: return 0 }",
+        "switch x { case 1: return 1 default: return 0 }",
+        "switch x { case 1: { return a } default: return 0 }",
+        "switch x { case 1: return case }",
+    ] {
+        assert!(found(text).is_empty(), "{text}");
     }
 }
 
@@ -2933,6 +3010,79 @@ fn a_constraint_call_names_its_options_in_braces() {
 }
 
 #[test]
+fn an_argument_of_a_constraint_call_states_a_modifier() {
+    // GEN-16g: "An argument of a requirement may state a modifier, `var`
+    // or `const`, before its type".
+    assert_eq!(
+        declarations("fn f() requires bump(var T, const list<T>, T) {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"bump\" \"(\" ConstraintArg[\"var\" NamedType[\"T\"]] \",\" \
+         ConstraintArg[\"const\" ListType[\"list\" \"<\" NamedType[\"T\"] \">\"]] \",\" \
+         NamedType[\"T\"] \")\"]] Block[\"{\" \"}\"]]"
+    );
+    // LEX-5: line breaks do not count inside the parentheses.
+    same_tree(
+        Entry::Declarations,
+        "fn f() requires bump(\n    var T,\n    var\n    T) {}",
+        "fn f() requires bump(var T, var T) {}",
+    );
+    // LEX-9: `const` is a name where no operand follows it.
+    for text in [
+        "fn f() requires bump(const, T) {}",
+        "fn f() requires bump(const) {}",
+        "fn f() requires bump(const + 1) {}",
+        "fn f() requires bump(const{by: 1}(1)) {}",
+    ] {
+        let tree = declarations(text);
+        assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
+    }
+    // GEN-3: braces that no call follows are a set, after a modifier too.
+    let tree = declarations("fn f() requires bump(const {i64, str}) {}");
+    assert!(
+        tree.contains("ConstraintArg[\"const\" ConstraintSet["),
+        "{tree}"
+    );
+    // One modifier, and an operand after it.
+    for text in [
+        "fn f() requires bump(var) {}",
+        "fn f() requires bump(var var T) {}",
+        "fn f() requires bump(ref T) {}",
+    ] {
+        assert!(
+            !run(Entry::Declarations, text).findings.is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_compound_assignment_takes_a_configuration() {
+    // EXPR-3: "assignment = place, ( "=" | compound_operator,
+    // [ operator_configuration ] ), expression". EXPR-18: it "may carry
+    // configuration after its token, `count //={zero: .fail} step`".
+    assert_eq!(
+        statements("count //={zero: .fail} step"),
+        "AssignStmt[NameExpr[\"count\"] \"//=\" OperatorConfig[\"{\" \
+         ConfigArg[\"zero\" \":\" ImpliedMember[\".\" \"fail\"]] \"}\"] NameExpr[\"step\"]]"
+    );
+    for operator in ["+=", "-=", "*=", "/=", "//=", "%="] {
+        let tree = statements(&format!("a.b[0] {operator}{{mode: 1}} {{ 2 }}"));
+        assert!(tree.contains("OperatorConfig["), "{operator}: {tree}");
+        assert!(tree.contains("Block["), "{operator}: {tree}");
+    }
+    // "A brace after the token is read as one after a symbol is (EXPR-10)".
+    let keyed = statements("point += ({x: 1.0})");
+    assert!(!keyed.contains("OperatorConfig["), "{keyed}");
+    assert!(!statements("a += { b }").contains("OperatorConfig["));
+    assert_eq!(
+        rejected(Entry::Statements, "a +={} b"),
+        ["EXPR-10 1:5: an operator configuration has at least one entry"]
+    );
+    // A plain assignment has none: the brace is its value.
+    assert!(!statements("a = {x: 1}").contains("OperatorConfig["));
+}
+
+#[test]
 fn a_brace_after_a_requires_opens_options_only_before_a_call() {
     // The grammar's note: a `{` opens `constraint_options` only where a
     // `(` directly follows its `}`. Any other opens the body.
@@ -4191,6 +4341,25 @@ fn angle_readings_respect_the_expression_slot() {
         let tree = declarations(source);
         assert!(tree.contains("TypedConstructor"), "{tree}");
     }
+    // EXPR-16, GEN-14c: the shorter call would put a comparison in
+    // the upper bound. Only parentheses admit that reading.
+    for (source, allowed) in [
+        ("for i in 0..<f<n<3>() >(y) {}", false),
+        ("for i in 0..<(f<n<3>() >(y)) {}", true),
+    ] {
+        let parsed = run(Entry::Statements, source);
+        assert!(parsed.findings.is_empty(), "{}", parsed.report);
+        let inner = parsed
+            .tree
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::TypedConstructor && node.text() == "n<3>()")
+            .expect("nested call");
+        assert_eq!(
+            parsed.comparisons.fork(&inner).is_some(),
+            allowed,
+            "{source}"
+        );
+    }
     // Parentheses reset the grammar. A plain iterable is unrestricted.
     for source in ["for i in 0..<(a<b>(c)) {}", "for i in a<b>(c) {}"] {
         assert!(statements(source).contains("UndecidedConstructor"));
@@ -4640,143 +4809,66 @@ fn broken_angle_types_leave_outer_closers_and_parameters() {
     }
 }
 
-/// TYPE-25.9, GEN-2b, GEN-40, SVC-42. A key can occupy a nested value position.
+/// EXPR-1, EXPR-21, LEX-10: only the word between operands is an operator.
 #[test]
-fn key_parts_follow_only_key_positions_and_generic_arguments() {
-    let tree =
-        declarations("fn prices(x: dict<tuple<str, Bond? with key {type, .what.id,}>, i64>) {}");
-    assert!(tree.contains("KeyedType[NullableType[NamedType"));
-    declarations("fn f(x: set<list<result<dict<i64, Bond with key {.type}>, error>>>) {}");
-    declarations("subscribe prices(key: atomic<Bond> with key {.id}) -> i64");
-    declarations("mesh price(key: atomic<Bond> with key {type, .id}) -> result<f64, error>");
-    // GEN-40: a candidate, a dispatch and a mesh's option do not take the parts.
-    for head in [
-        "impl fn price(key: atomic<Bond> with key {.id})",
-        "dispatch price(key: atomic<Bond> with key {.id})",
-        "mesh price{by: Bond with key {.id}}(key: str)",
-    ] {
-        rejected(
-            Entry::Declarations,
-            &format!("{head} -> result<f64, error>"),
-        );
-    }
-    statements("let listed = members<Bond with key {.id}>(held)");
-    for ty in [
-        "Bond with key {.id}",
-        "list<tuple<str, Bond with key {.id}>>",
-        "dict<i64, Bond with key {.id}>",
-        "set<Bond with key {}>",
-        "set<Bond with key {id}>",
-        "set<Bond with key {.what.}>",
-    ] {
-        rejected(Entry::Declarations, &format!("fn f(x: {ty}) {{}}"));
-    }
-}
-
-#[test]
-fn case_can_start_a_statement_in_a_switch_arm() {
-    // LEX-10, CTRL-6: only a complete label ends the arm.
-    let tree = declarations(
-        "const fn f() -> i64 {\nvar case = 0\nswitch true { case true: case = 1 }\nreturn case\n}",
-    );
-    assert!(tree.contains(r#"AssignStmt[NameExpr["case"]"#));
-    let calls = statements("switch x { case 1: case(2) case (3): case() }");
-    assert_eq!(calls.matches("SwitchCase[").count(), 2);
-    assert_eq!(calls.matches("CallExpr[").count(), 2);
-}
-
-#[test]
-fn a_later_switch_label_can_recover_its_missing_colon() {
-    // CTRL-6, LEX-10: the second value cannot follow a name in a statement.
-    let outcome = run(
-        Entry::Statements,
-        "switch x { case 1: return 1\ncase 2\nreturn 2 }",
-    );
-    assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+fn membership_binds_as_a_comparison() {
     assert_eq!(
-        outcome.findings[0].message,
-        "expected `:`, found end of line"
+        statements("a + 1 in s == in"),
+        r#"ExprStmt[BinaryExpr[BinaryExpr[BinaryExpr[NameExpr["a"] "+" Literal["1"]] "in" NameExpr["s"]] "==" NameExpr["in"]]]"#
     );
-    assert_eq!(outcome.outline().matches("SwitchCase[").count(), 2);
+    assert_eq!(
+        statements("!x in s"),
+        r#"ExprStmt[BinaryExpr[UnaryExpr["!" NameExpr["x"]] "in" NameExpr["s"]]]"#
+    );
+    statements("for in in items { use_item(in) }");
+    declarations("const fn f<T>(in: T) -> bool requires T in {i64} => in in {1, 2}");
 }
 
+/// LEX-10, GEN-17, EXPR-21: other calls of `arg_keys` supply the collection.
 #[test]
-fn contextual_headers_continue_to_the_name_at_file_scope() {
-    // LEX-5, LEX-10, GEN-39a, MESH-1.
-    for (word, rest) in [
-        ("dispatch", "magnitude(sample: atomic<Reading>) -> f64"),
-        (
-            "mesh",
-            "heading<T>(row: T) -> result<str, error> => ok(\"batch\")",
-        ),
-    ] {
-        same_tree(
-            Entry::SourceFile,
-            &format!("module m\n{word}\n{rest}"),
-            &format!("module m\n{word} {rest}"),
+fn pack_membership_requires_exactly_one_pack_name() {
+    assert!(statements("in in arg_keys(Ps)").contains("PackKeyMembership["));
+    assert!(statements("x in arg_keys").contains("BinaryExpr["));
+    for arguments in ["", "a, b", "1", "a + b"] {
+        let tree = statements(&format!("x in arg_keys({arguments})"));
+        assert!(
+            tree.contains(r#""in" CallExpr[NameExpr["arg_keys"]"#),
+            "{tree}"
         );
-        rejected(Entry::SourceFile, &format!("module m\n{word}\n\n{rest}"));
-        declarations(&format!("test names {{\n{word}\nstep()\n}}"));
     }
 }
 
+/// EXPR-21, LEX-5, LEX-26: a leading name starts a new logical line.
 #[test]
-fn pack_key_membership_obeys_blank_lines() {
-    // GEN-17, LEX-5.
+fn membership_continues_only_on_its_logical_line() {
+    use Entry::Statements;
+    same_tree(Statements, "day in\nclosed", "day in closed");
+    same_tree(Statements, "day \\\nin closed", "day in closed");
+    same_tree(Statements, "(day\nin closed)", "(day in closed)");
+    same_tree(Statements, "[day\nin closed]", "[day in closed]");
     same_tree(
-        Entry::Statements,
-        "if SECOND in\narg_keys(Ps) { return 1 }",
-        "if SECOND in arg_keys(Ps) { return 1 }",
+        Statements,
+        "let s = {day\nin closed,}",
+        "let s = {day in closed,}",
     );
-    rejected(
-        Entry::Statements,
-        "if SECOND in\n\narg_keys(Ps) { return 1 }",
-    );
-    statements("if (SECOND in\n\narg_keys(Ps)) { return 1 }");
+    // GEN-14, LEX-5: only the generic reading encloses the newline in a list.
+    let split = statements("f<day\nin closed>()");
+    let plain = statements("f<day in closed>()");
+    let argument = plain.strip_prefix("ExprStmt[UndecidedConstructor").unwrap();
+    assert_eq!(split, format!("ExprStmt[TypedConstructor{argument}"));
+    same_tree(Statements, "(f<day\nin closed>())", "(f<day in closed>())");
+    statements("let found = day\nin = closed");
+    rejected(Statements, "if day\nin closed { return false }");
+    rejected(Statements, "day in\n\nclosed");
 }
 
+/// EXPR-10, EXPR-21, CTRL-9: braces after the operator have the usual roles.
 #[test]
-fn list_recovery_leaves_the_next_named_function() {
-    // FN-10, LEX-5.
-    let outcome = run(Entry::Declarations, "fn bad(x: i64\nfn keep() {}");
-    assert!(!outcome.findings.is_empty());
-    assert!(outcome.tree.children().any(|node| {
-        node.kind() == SyntaxKind::FnDecl && node.text().to_string().trim() == "fn keep() {}"
-    }));
-    assert!(statements("apply(\nfn(x) => x)").contains("FnExpr["));
-}
-
-#[test]
-fn an_encoding_error_keeps_the_prefix_without_parser_reports() {
-    // LEX-16: the prefix may end in the middle of a declaration.
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources
-        .add_bytes("m.hgl", b"module m\nfn f(\xff) {}".to_vec())
-        .unwrap();
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = hgl_parser::parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::SourceFile,
-        hgl_parser::Limits::DEFAULT,
-        &mut diagnostics,
-    );
-    assert_eq!(parsed.syntax().text().to_string(), "module m\nfn f(");
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(
-        diagnostics.as_slice()[0].code.as_str(),
-        "syntax.invalid_encoding"
-    );
-}
-
-#[test]
-fn only_closed_documentation_needs_an_attachment() {
-    // LEX-2, SDOC-1.
-    for (end, code) in [("", "comment.unclosed"), (" */", "doc.unattached")] {
-        let outcome = run(Entry::SourceFile, &format!("module m\n/** unfinished{end}"));
-        assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
-        assert_eq!(outcome.findings[0].code, code);
+fn membership_distinguishes_options_from_operands() {
+    assert!(statements("x in{strict: true} s").contains("OperatorConfig["));
+    for source in [r#"x in {"key": 1}"#, "x in ({key: 1})"] {
+        assert!(statements(source).contains("KeyedExpr["));
     }
+    statements("if n in ({1, 2}) { return true }");
+    rejected(Entry::Statements, "if n in {1, 2} { return true }");
 }

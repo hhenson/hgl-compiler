@@ -20,8 +20,8 @@ The examples are found by listing `examples/`, and the release notes by
 listing `docs/releases/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
 as a `Checked::new(document, sources)` pair. Every checked document gets
-an entry `test_name: "DOCUMENT";` in the `sdk_tests!` list of
-`crates/hgl_cli/tests/hgraph/documents.rs`, which makes it an ignored test
+an entry `test_name: "DOCUMENT" reads ["FILE", "FOLDER/**"];` in the list of
+`crates/hgl_cli/tests/hgraph/document_cases.rs`, which makes it an ignored test
 that runs the document's commands in a copy of the pair's sources.
 
 The document is the declaration. There is no manifest and no file of
@@ -102,7 +102,8 @@ expected output.
 7. **The cheat sheet.** `docs/cheat-sheet.md` is the index, and links each
    topic's page. The pages share the sources, and are one entry in
    `checked_documents`. On each page, the code in the first cell of each
-   table row is in a source, line breaks aside. What the release refuses or the target
+   table row is in a source or an `hgl.toml` of the sources, line breaks
+   aside. What the release refuses or the target
    declines is in the sources named `not_yet_*.hgl`, and a row says "not
    yet" where its code is only there. The pages show no command: the tests
    of their sources run on `hgraph`, where each passes but those of the
@@ -125,11 +126,31 @@ where it runs no test, as with no target it runs none. A rejection case
   the program lists as ignored.
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
+- A pull request runs, of each document of which it changes a file, what that
+  file reaches there (#5379). An example or a release note runs whole, once. So an
+  example's README has commands over the whole folder that run all its tests,
+  which `the_commands_of_an_example_run_all_its_tests` checks. The whole cheat
+  sheet takes longer than the step has, so it runs the cases that the change adds
+  or edits in its sources: a test, a runnable fence of a documentation comment
+  (SDOC-9), or a rejection case with its `# expect-error`. A change that removes
+  the `# expect-error` of a test or of a whole file adds each case that this
+  uncovers. An integration test is among them. Each rejection case of a
+  declaration, an import or a file in the same sources runs with them, as no name
+  leaves one out (TST-14). Where only such cases changed, the tests with an
+  expected error in those sources run too. Where a source changed and none of its
+  cases did, as in a helper, all its cases run but the integration tests. Cases in
+  other sources that use it run on main. A page of the cheat sheet runs nothing,
+  and a change of a manifest or the lock in its folder runs all of it. This comes
+  after the changed SDK fixtures, in the ten minutes that both share, the
+  documents with an edited case first. A document that does not fit fails the step
+  and is named.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
   them locally with
   `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
+- `crates/hgl_cli/tests/hgraph/document_cases.rs` lists each document's test
+  with the files that it reads: a new document gets its line there.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or

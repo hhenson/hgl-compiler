@@ -2,7 +2,7 @@
 //! integer literal is taken as an `f64` is settled among the candidates
 //! that read the fewest `result` operands (ERR-15, EXPR-5).
 
-use crate::common::{Checked, module, selected, visit_selected};
+use crate::common::{Checked, check, module, selected, selected_in_instances, visit_selected};
 use hgl_analyser::Role;
 
 /// `text` beside `made()`, a `result<i64, error>`, with the errors found.
@@ -440,4 +440,116 @@ const fn three() -> list<f64, 3> => fill(1)
 "#,
     );
     assert_eq!(errors, ["operator/operator.no_candidate"]);
+}
+
+/// GEN-5i, GEN-5j, GEN-18: a law that the callback lacks for `i64` counts
+/// with the types, so it excludes the integer reading also beside an
+/// option, and the literal is the `f64` of the other candidate (#4159).
+#[test]
+fn a_law_beside_an_option_can_exclude_the_integer_reading() {
+    for condition in [
+        "associative(f)",
+        "on && associative(f)",
+        "associative(f) && on",
+        "!(on || !associative(f))",
+    ] {
+        let (checked, errors) = checked(&format!(
+            r#"operator plus<T>(a: T, b: T) -> T properties<f64> {{ associative }}
+impl const fn plus(a: i64, b: i64) -> i64 => a + b
+impl const fn plus(a: f64, b: f64) -> f64 => a + b
+operator combine<T>(f: const fn(T, T) -> T, x: T) -> str
+impl const fn combine<T, const on: bool = false>(f: const fn(T, T) -> T, x: T) -> str requires {condition} => "law"
+impl const fn combine(f: const fn(f64, f64) -> f64, x: f64) -> str => "real"
+const fn calls() -> str => combine(plus, 1)
+"#
+        ));
+        assert!(errors.is_empty(), "{condition}: {}", checked.report);
+        let chosen = selected(&checked, "calls");
+        assert_eq!(chosen.len(), 1, "{condition}: {chosen:?}");
+        assert!(chosen[0].ends_with(", f64)"), "{condition}: {chosen:?}");
+    }
+}
+
+/// Two candidates of `sized`, the one that takes an `i64` under `condition`
+/// with the generic parameters `option` beside its size, and `calls`, whose
+/// `requires` is `stated`.
+fn sized_candidates(option: &str, condition: &str, stated: &str) -> String {
+    format!(
+        r#"operator sized<X, Y>(xs: X, n: Y) -> str
+impl const fn sized<const N: i64{option}>(xs: list<i64, N>, n: i64) -> str requires {condition} => "none"
+impl const fn sized<const N: i64>(xs: list<i64, N>, n: f64) -> str => "real"
+const fn calls<const N: i64>(xs: list<i64, N>) -> str requires {stated} => sized(xs, 1)
+"#
+    )
+}
+
+/// Asserts that the `1` in `calls` of [`sized_candidates`] is an `f64`.
+fn assert_widens(option: &str, condition: &str, stated: &str) {
+    let declared = sized_candidates(option, condition, stated);
+    let (checked, errors) = checked(&format!(
+        "{declared}const fn used(xs: list<i64, 2>) -> str => calls(xs)\n"
+    ));
+    let case = format!("{condition} under {stated}");
+    assert!(errors.is_empty(), "{case}: {}", checked.report);
+    // The body leaves the candidate to its instance.
+    let chosen = selected_in_instances(&checked, "calls");
+    assert_eq!(chosen.len(), 1, "{case}: {chosen:?}");
+    assert!(chosen[0].ends_with(", f64)"), "{case}: {chosen:?}");
+}
+
+/// GEN-5i, GEN-5j, GEN-7b: what the caller's `requires` states of a size
+/// holds in its body, so a candidate's condition that it contradicts
+/// excludes the integer reading, whatever the option is (#4159).
+#[test]
+fn a_stated_size_beside_an_option_can_exclude_the_integer_reading() {
+    for condition in ["!(N != 0)", "on && !(N != 0)", "!(on || N != 0)"] {
+        assert_widens(", const on: bool = false", condition, "N != 0");
+    }
+}
+
+/// GEN-5j, GEN-7b: a candidate's relation fails for every size that the
+/// caller admits where the caller's `requires` states its opposite, so the
+/// integer literal is the `f64` of the other candidate (#5244).
+#[test]
+fn the_opposite_of_a_stated_size_excludes_the_integer_reading() {
+    for (condition, stated) in [
+        ("N == 0", "N != 0"),
+        ("0 == N", "N != 0"),
+        ("N == 0", "!(N == 0)"),
+        ("N != 2", "N == 2"),
+        ("N == 0", "N != 0 && N != 1"),
+        ("N == 0", "!(N == 0 || N == 1)"),
+        ("N == 0", "N != 0 && N != 1 || N != 0 && N != 3"),
+        ("N == 0 || N == 1", "N != 0 && N != 1"),
+        ("N in {0, 1}", "!(N in {1, 0})"),
+    ] {
+        assert_widens("", condition, stated);
+    }
+}
+
+/// GEN-5j, GEN-7b: a caller that still admits the size leaves the candidate's
+/// condition unknown, so the literal keeps its integer reading (#5244).
+#[test]
+fn a_size_that_the_caller_admits_keeps_the_integer_reading() {
+    for stated in ["N != 1", "N != 0 || N != 1", "!(N == 0 && N == 1)"] {
+        let (checked, errors) = checked(&sized_candidates("", "N == 0", stated));
+        assert_eq!(
+            errors,
+            ["operator/operator.no_candidate"],
+            "{stated}: {}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5j, GEN-7b: the sized-batches example, whose `raised_mean` excludes
+/// the size that the candidate counting in ticks asks for, is accepted.
+#[test]
+fn the_sized_batches_example_is_accepted() {
+    let source = include_str!("../../../../examples/sized-batches/sized_batches.hgl");
+    let checked = check(&[("sized_batches.hgl", source)]);
+    let errors: Vec<_> = (checked.summary().into_iter())
+        .filter(|found| !found.contains("warning/"))
+        .collect();
+    assert!(errors.is_empty(), "{}", checked.report);
 }

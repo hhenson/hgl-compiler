@@ -529,7 +529,7 @@ fn debug_launches_group_tests_and_build_only_missing_modules() {
 
     let results = Path::new(launch["resultsFile"].as_str().unwrap());
     assert!(!results.exists());
-    let output = super::run_debug_launch(launch);
+    let output = super::debugger::run_debug_launch(launch);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let content = fs::read_to_string(results).unwrap();
     let lines: Vec<_> = content.lines().collect();

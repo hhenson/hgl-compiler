@@ -16,17 +16,20 @@ use hgl_source::SourceMap;
 use crate::replace::Replacement;
 use crate::tree::{SourcePath, SourceTrees};
 
-/// The compiler's source limits supplied to a command.
+/// The compiler's limits supplied to a command: of its sources and of lowering.
 #[derive(Clone, Copy)]
 pub struct LimitArgs {
     /// Maximum nesting of expressions, types, and blocks.
     pub nesting_limit: usize,
     /// Maximum syntax tree depth.
     pub tree_depth_limit: usize,
+    /// How much lowering writes out (FN-17, CTRL-5), from the command's
+    /// options. Each driver lowers under it.
+    pub lowering: hgl_lower::Limits,
 }
 
 impl LimitArgs {
-    /// The options as the parser takes them.
+    /// The source limits, as the parser takes them.
     pub fn limits(self) -> Limits {
         Limits {
             nesting: self.nesting_limit,
@@ -162,20 +165,15 @@ pub struct TestArgs {
 /// The target operations used by the CLI. Each driver reports its command's
 /// result and returns the exit status.
 pub trait TargetDriver {
-    /// Returns the target's limits for instancing static function arguments (FN-17).
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits;
-
-    /// Returns how many passes the target writes of a graph's loops that
-    /// return (CTRL-5).
-    fn returning_passes(&self) -> usize;
-
-    /// Transpiles the checked program and writes the emitted files.
+    /// Transpiles the checked program, lowered under the command's `limits`
+    /// (FN-17, CTRL-5), and writes the emitted files.
     /// `trees` gives the tree of each file of `sources`.
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
         trees: &SourceTrees,
+        limits: &hgl_lower::Limits,
         diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode;

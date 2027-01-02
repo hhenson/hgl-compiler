@@ -1,5 +1,5 @@
 # `x[a:b:c]` of a connection, or by one, on the SDK (GEN-21h; #3720).
-# eval-run: compiler, 13 tests: the wiring that this compiler makes of brackets
+# eval-run: compiler, 14 tests: the wiring that this compiler makes of brackets
 module demo.graph_slices
 
 const LEAST: i64 = -9223372036854775807 - 1

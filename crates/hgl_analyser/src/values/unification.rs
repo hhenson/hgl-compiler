@@ -1,19 +1,38 @@
 //! Matches a type against a pattern that names generic parameters, and binds them (GEN-2, GEN-10).
 
 use super::Typer;
-use super::fit::{not_null, whole};
+use super::fit::{named_place, not_null, whole};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
-use crate::substitution::collect_key_bindings;
+use crate::substitution::{Finding, collect_key_bindings};
 pub(super) use crate::substitution::{
-    TupleSplit, bare_parameter, binding_pattern, expanded_pack, incomplete, infer,
-    infer_with_parts, tuple_split,
+    MayBind, TupleSplit, bare_parameter, binding_pattern, expanded_pack, incomplete, infer,
+    infer_allowed, infer_with_parts, tuple_split,
 };
 use crate::types::{
     Argument, ConstantValue, GenericKind, GenericParameter, Parameter, Signature, Type,
 };
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
+
+/// GEN-6: a candidate can give the plain value of a fallible or nullable
+/// result. Read what it binds of the public result through those.
+pub(super) fn infer_candidate_result(
+    pattern: &Type,
+    own: &Type,
+    public: &Signature,
+    given: &mut [Option<Argument>],
+) {
+    match (pattern, own) {
+        (Type::Result { .. }, Type::Result { .. }) | (Type::Nullable(_), Type::Nullable(_)) => {
+            infer(pattern, own, &public.generics, given);
+        }
+        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => {
+            infer_candidate_result(inner, own, public, given);
+        }
+        _ => infer(pattern, own, &public.generics, given),
+    }
+}
 
 /// GEN-6: an open public type or size cannot complete a candidate.
 pub(super) fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
@@ -99,7 +118,8 @@ fn in_key_position(program: &Program, pattern: &Type, at: Location, in_key: bool
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => false,
+        | Type::Unknown
+        | Type::Hole => false,
     }
 }
 
@@ -118,7 +138,8 @@ pub(super) fn infer_key_parts(
         return;
     }
     let mut keys = vec![None; generics.len()];
-    collect_key_bindings(pattern, actual, generics, &mut keys, false);
+    let known = &mut Finding::new(&mut keys, MayBind::default());
+    collect_key_bindings(pattern, actual, generics, known, false);
     for (index, key) in keys.into_iter().enumerate() {
         if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
             && !fixed.contains(&generics[index].at)
@@ -299,6 +320,10 @@ pub(super) fn result_match<'r, 'p>(
     };
     let place = if written || matches!(result, Type::Nullable(_)) {
         requested
+    } else if matches!(result, Type::Named { .. }) {
+        // GEN-2b, TYPE-16: a result declared as the delta itself still
+        // matches the whole delta, as does a bare result parameter.
+        named_place(requested)
     } else {
         not_null(Some(requested)).unwrap_or(requested)
     };

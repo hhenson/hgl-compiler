@@ -230,8 +230,8 @@ class Scheduler {
     /// The borrowed node in the wake log provides the SDK's pending events.
     void cancel_untagged() const;
 
-    /// Record a stale dated request unless it is to be handled by the wall clock.
-    [[nodiscard]] bool record_drop(datetime at, bool on_wall_clock) const;
+    /// TIME-8 drops stale dated requests on either clock.
+    void record_drop(datetime at) const;
 
   private:
     hgraph::NodeScheduler view_;
@@ -239,13 +239,9 @@ class Scheduler {
     DroppedWakeLog drop_log_;
 };
 
-// The wall-clock option, `on_wall_clock: true`, is hgraph's own, as CAP-4
-// has it: in a run in real time the request "is measured from ... the later
-// of the evaluation time and `clock.now`", and "A wake of the option that is
-// already due where it is asked for ... is not dropped: it comes in the next
-// cycle, at the later of that time and the evaluation time plus the engine's
-// smallest step, and in `start` at that time"; "In simulation the option
-// changes nothing".
+// TIME-8 checks the requested datetime against evaluation time first.
+// CAP-4 then lets hgraph handle a surviving request already due on the
+// wall clock. In simulation the option changes nothing.
 
 /// `schedule(capability: Scheduler, at: duration, tag: str? = null,
 /// on_wall_clock: bool = false)` (CAP-4): asks for a wake `at` after the
@@ -265,10 +261,10 @@ void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration
                                            std::source_location where = std::source_location::current());
 
 /// `schedule(capability: Scheduler, at: datetime, tag: str? = null,
-/// on_wall_clock: bool = false)` (CAP-4): asks for a wake at `at`. In graph
-/// time, an earlier wake or one at the current time outside `start` is
+/// on_wall_clock: bool = false)` (CAP-4): asks for a wake at `at`. On either
+/// clock, an earlier wake or one at the current time outside `start` is
 /// dropped and logged (TIME-8). An equal time in `start` requests the node's
-/// first evaluation. Real-time wall-clock requests are handled by hgraph.
+/// first evaluation. hgraph handles the remaining wall-clock requests.
 void schedule_Scheduler_datetime_str__bool(const Scheduler& capability, datetime at,
                                            const std::optional<str>& tag = std::nullopt,
                                            bool on_wall_clock = false);

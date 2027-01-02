@@ -200,7 +200,8 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
          native const fn fixed(value: list<i64, 2>) -> i64\n\
          native const fn nested(value: list<i64?>) -> i64\n\
          native const fn fails(value: i64) -> result<i64, error>\n\
-         native const fn zone(value: timezone) -> i64\n",
+         native const fn zone(value: timezone) -> i64\n\
+         native const fn lend(var target: endpoint<i64>, value: i64)\n",
     )]);
     let of = |place: &str, what: &str| {
         format!(
@@ -216,7 +217,10 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
             ),
             of("5:22", "candidate `weld`"),
             of("7:11", "function `tick` (temporal)"),
-            of("8:17", "function `same` (generic)"),
+            of(
+                "8:17",
+                "function `same` (a parameter of a generic type, `value`)"
+            ),
             of("9:17", "function `change` (a `var` parameter, `value`)"),
             of("10:17", "function `change_it` (a `var` parameter, `value`)"),
             of(
@@ -234,6 +238,8 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
                 "function `fails` (a value of `result<i64, error>`)"
             ),
             of("16:17", "function `zone` (a value of `timezone`)"),
+            // FN-15: an output for the function to write (#1051).
+            of("17:17", "function `lend` (a `var` parameter, `target`)"),
         ]
     );
     let [provider] = found.as_slice() else {
@@ -253,6 +259,280 @@ namespace hgl_native::mixed_hgl::n_
 }
 "
     );
+}
+
+/// NATIVE-7: a generic function is one for every type, and takes the description
+/// of each before its own parameters. The rest of what can be generic is left out.
+#[test]
+fn a_header_gives_a_generic_function_descriptions() {
+    let (found, reported) = provided(&[(
+        "shapes.hgl",
+        "module demo.shapes\n\
+         struct Point { x: i64 }\n\
+         native const fn outline<R>() -> str requires R in struct\n\
+         native const fn both<A, B>(left: str, at: Point) -> i64\n\
+         native const fn made<R>(line: str) -> R\n\
+         native const fn each<R>(values: list<R>) -> i64\n\
+         native const fn sized<const n: i64>() -> i64\n\
+         native const fn all<...Ts>() -> i64\n",
+    )]);
+    let of = |place: &str, what: &str| {
+        format!(
+            "shapes.hgl:{place} the hgraph target does not write a provider of the native \
+             function {what} yet"
+        )
+    };
+    assert_eq!(
+        reported,
+        [
+            of("5:17", "`made` (a generic result, `R`)"),
+            of("6:17", "`each` (a parameter of a generic type, `values`)"),
+            of("7:17", "`sized` (a `const` generic parameter, `n`)"),
+            of("8:17", "`all` (a pack, `Ts`)"),
+        ]
+    );
+    let [provider] = found.as_slice() else {
+        panic!("one module has a provider: {found:?}");
+    };
+    let text = &provider.text;
+    assert_eq!(marked(text.as_bytes()), Some(7));
+    for line in [
+        "#include <hglrt/described.h>\n",
+        "\n::hgraph::Str outline_hgl(const ::hglrt::description& R_hgl);\n",
+        "\n::hgraph::Int both_hgl(const ::hglrt::description& A_hgl, const ::hglrt::description& \
+         B_hgl, const ::hgraph::Str& left_hgl, const ::hgl_native::demo_hgl::shapes_hgl::n_::\
+         Point_hgl& at_hgl);\n",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+}
+
+/// NATIVE-7, TYPE-6, TYPE-9: a call gives a constant of its unit. Each type is
+/// described once, and one that holds itself names its own.
+#[test]
+fn a_call_gives_the_description_of_its_type() {
+    let source = "module demo.shapes\n\
+         native const fn outline<R>() -> str requires R in struct\n\
+         enum Side { buy, sell = 5 }\n\
+         struct Node {\n    side: Side = .buy\n    price: atomic<f64>\n    next: Node?\n}\n\
+         test one { assert outline<Node>() == outline<Node>() }\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let unit = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("constinit const ::hglrt::description "))
+        .expect("a unit holds the description");
+    for (line, count) in [
+        ("extern const ::hglrt::description hgl_described_0_;\n", 1),
+        (
+            "const ::hglrt::description::field hgl_described_0_fields_[] = {\n    \
+             {\"side\", hgl_described_1_, true},\n    \
+             {\"price\", hgl_described_2_, false},\n    \
+             {\"next\", hgl_described_3_, true},\n};\n\
+             constinit const ::hglrt::description hgl_described_0_{.kind = \
+             ::hglrt::kind::structure, .text = \"Node\", .fields = hgl_described_0_fields_};\n",
+            1,
+        ),
+        ("{.kind = ::hglrt::kind::f64, .text = \"f64\"};\n", 1),
+        (
+            "hgl_described_3_{.kind = ::hglrt::kind::nullable, .text = \"Node?\", .inner = \
+             &hgl_described_0_};\n",
+            1,
+        ),
+        ("    {\"sell\", 5},\n", 1),
+        ("outline_hgl>(::hgl_described_0_)", 2),
+    ] {
+        assert_eq!(
+            unit.text.matches(line).count(),
+            count,
+            "{line} in {}",
+            unit.text
+        );
+    }
+}
+
+/// NATIVE-7, TYPE-5, TYPE-9, TYPE-16, TYPE-25.6: nullable fields (including
+/// atomic and generic nullable fields) report `has_default = true`, generic
+/// struct type arguments strip `atomic<...>` except where used inside `delta`,
+/// and reflected `with key {...}` arguments keep declaration order.
+#[test]
+fn a_description_normalizes_defaults_atomic_arguments_and_keyed_spelling() {
+    let source = "module demo.shapes\n\
+         native const fn outline<R>() -> str\n\
+         struct Leg { qty: i64 }\n\
+         struct Fill {\n    price: f64\n    note: str?\n    held: atomic<Leg?>\n}\n\
+         struct Box<T> { item: T }\n\
+         struct Change<T> { value: delta<T> }\n\
+         struct Pair {\n    b: i64\n    a: i64\n}\n\
+         const KEYED: Type = type({ var x: set<Pair with key {.a, .b}>\n    x })\n\
+         struct Tagged<const K: Type> { x: i64 }\n\
+         const fn f() -> str => outline<Fill>()\n\
+         const fn g() -> str => outline<Box<i64?>>()\n\
+         const fn a() -> str => outline<Box<atomic<Leg>>>()\n\
+         const fn a2() -> str => outline<Box<Leg>>()\n\
+         const fn c() -> str => outline<Change<atomic<Leg>>>()\n\
+         const fn b() -> str => outline<Tagged<KEYED>>()\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    for expected in [
+        "{\"price\", hgl_described_",
+        "{\"note\", ",
+        "{\"held\", ",
+        "{\"value\", ",
+        ".text = \"Box<i64?>\"",
+        ".text = \"Box<Leg>\"",
+        ".text = \"Change<atomic<Leg>>\"",
+        ".text = \"Tagged<set<Pair with key {.b, .a}>>\"",
+    ] {
+        assert!(text.contains(expected), "`{expected}` in {text}");
+    }
+    assert!(
+        !text.contains("Box<atomic<Leg>>"),
+        "atomic wrapper remained in {text}"
+    );
+    assert!(
+        !text.contains("delta<Leg>"),
+        "delta-aware atomic argument stripped in {text}"
+    );
+    assert!(
+        !text.contains("{.a, .b}"),
+        "raw sorted key paths remained in {text}"
+    );
+    assert_eq!(text.matches(".text = \"Box<Leg>\"").count(), 1, "{text}");
+    // Every nullable field (`note`, `held`, and `Box<i64?>.item`) has `has_default = true`.
+    assert!(
+        text.lines()
+            .any(|line| line.contains("{\"price\", ") && line.ends_with(", false},")),
+        "{text}"
+    );
+    for field in ["\"note\"", "\"held\"", "\"item\""] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(field) && line.ends_with(", true},")),
+            "`{field}` default in {text}"
+        );
+    }
+}
+
+/// TIME-9a.1, NATIVE-6, NATIVE-7: a concrete descendant struct made only
+/// across a native function or native type property boundary still registers
+/// its constant connection form when its abstract parent is wired.
+#[test]
+fn a_descendant_from_a_native_boundary_registers_its_constant() {
+    let source = "module demo.shapes\n\
+         export abstract struct Shape { id: i64 }\n\
+         export struct Round : Shape { radius: f64 }\n\
+         export struct Square : Shape { side: f64 }\n\
+         export native const fn load_round() -> Round\n\
+         export native type Feed { square: Square }\n\
+         fn sink(s: Shape) -> i64 => s.id\n\
+         fn from_fn() -> i64 {\n    let s: Shape = load_round()\n    return sink(s)\n}\n\
+         fn from_prop(const feed: Feed) -> i64 {\n    let s: Shape = feed.square\n    return sink(s)\n}\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    assert!(text.contains("::hglrt::given_constant<"), "{text}");
+    for leaf in ["Round_hgl>", "Square_hgl>"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("::hglrt::register_constant<") && line.contains(leaf)),
+            "`{leaf}` registration in {text}"
+        );
+    }
+}
+
+/// NATIVE-7, FN-6, GEN-7: a call lifted onto a connection gives the description
+/// too, and one in a generic function that of each instance's own type.
+#[test]
+fn a_lifted_and_a_generic_call_give_descriptions() {
+    let source = "module demo.shapes\n\
+         native const fn named<R>(left: str) -> str\n\
+         struct Leg { price: f64 }\n\
+         fn labelled(left: str) -> str => named<Leg>(left)\n\
+         const fn within<S>(value: S) -> str requires S in struct => named<S>(\"a\")\n\
+         test lifted { assert eval labelled(left: [\"a\"]) == [\"b\"] }\n\
+         test instance { assert within(Leg(price: 1.0)) == \"b\" }\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    assert!(output.tests.iter().all(|test| test.blocked.is_none()));
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let calls = text.matches("named_hgl>(::hgl_described_0_, ").count();
+    assert!(calls >= 2, "{calls} calls in {text}");
+}
+
+/// NATIVE-7: a type with no description is refused at the call, with the path
+/// of the field that has it, where the function's own `requires` admits it.
+#[test]
+fn a_type_with_no_description_is_refused_with_its_path() {
+    for (name, subject) in [
+        ("Fill", "`Fill.legs[].zone` is a `timezone`, which"),
+        ("Book", "`keys(Book.rows)[]` is a `timezone`, which"),
+        ("Pair", "`Pair.both[1]` is a `set<i64>`, which"),
+        ("timezone", "`timezone`"),
+        // TYPE-3: the abstract struct itself has no value.
+        ("Event", "`Event`"),
+    ] {
+        let source = format!(
+            "module demo.shapes\n\
+             native const fn outline<R>() -> str\n\
+             abstract struct Event {{ at: datetime }}\n\
+             struct Leg {{\n    price: f64\n    zone: timezone?\n}}\n\
+             struct Fill {{ legs: list<Leg> }}\n\
+             struct Book {{ rows: dict<timezone, i64> }}\n\
+             struct Pair {{ both: tuple<i64, set<i64>> }}\n\
+             test one {{ assert outline<{name}>() == \"\" }}\n"
+        );
+        let (said, output) = written(&source, kept());
+        let wanted = format!(
+            "the hgraph target does not write the native function `outline` for this type \
+             ({subject} has no description for a native function) yet"
+        );
+        assert_eq!(said, [wanted]);
+        assert!(output.tests[0].blocked.is_some());
+    }
+}
+
+/// NATIVE-7: how many structs stand side by side in a type has no limit.
+#[test]
+fn a_wide_struct_has_a_description() {
+    const FIELDS: usize = 250;
+    let each = |write: &dyn Fn(usize) -> String| (0..FIELDS).map(write).collect::<String>();
+    let source = format!(
+        "module demo.shapes\n\
+         native const fn outline<R>() -> str\n\
+         {}struct Wide {{\n{}}}\n\
+         test one {{ assert outline<Wide>() == \"\" }}\n",
+        each(&|at| format!("struct Part{at} {{ held: i64 }}\n")),
+        each(&|at| format!("    part{at}: Part{at}\n")),
+    );
+    let (said, output) = written(&source, kept());
+    assert_eq!(said, [""; 0]);
+    assert!(output.tests[0].blocked.is_none());
+}
+
+/// NATIVE-7, TYPE-6: nor has how many stand one inside another. The type at the
+/// end of a long chain is described, or is the one that is refused.
+#[test]
+fn a_deep_struct_has_a_description() {
+    const LINKS: usize = 220;
+    for (leaf, refused) in [("i64", false), ("timezone", true)] {
+        let mut source = "module demo.shapes\nnative const fn outline<R>() -> str\n".to_string();
+        for link in 0..LINKS {
+            source.push_str(&format!("struct Link{link} {{ next: Link{} }}\n", link + 1));
+        }
+        source.push_str(&format!("struct Link{LINKS} {{ end: {leaf} }}\n"));
+        source.push_str("test one { assert outline<Link0>() == \"\" }\n");
+        let (said, output) = written(&source, kept());
+        assert_eq!(output.tests[0].blocked.is_some(), refused, "{said:?}");
+        let path = format!(
+            "`Link0{}.end` is a `timezone`, which",
+            ".next".repeat(LINKS)
+        );
+        assert_eq!(said.len(), usize::from(refused), "{said:?}");
+        assert!(said.iter().all(|said| said.contains(&path)), "{said:?}");
+    }
 }
 
 /// SVC-30, CSVC-9: the class of an adaptor that offers and takes nothing, as
@@ -1068,12 +1348,8 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
     let run = |source: &str, committed: Committed| {
         let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let files = ProviderFiles {
             root: &|_| Ok("/lib".to_string()),
             header: &|path| {
@@ -1172,12 +1448,8 @@ fn a_call_that_receives_deltas_is_written() {
         ] {
             let (_, program, mut diagnostics) = analysed(&[("m.hgl", &source(result, call))]);
             assert!(!diagnostics.has_errors(), "{result}: {diagnostics:?}");
-            let lowered = hgl_lower::lower(
-                &program,
-                hgl_hgraph::CALLABLE_LIMITS,
-                hgl_hgraph::RETURNING_PASSES,
-                &mut diagnostics,
-            );
+            let lowered =
+                hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
             let name = |_| "m.hgl".to_string();
             let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
             assert!(
@@ -1209,12 +1481,7 @@ fn a_build_asks_for_an_adaptors_make() {
          native adaptor socket serves ticks\n\
          test nothing { assert true }\n",
     )]);
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |_| "m.hgl".to_string();
     let output = hgl_hgraph::transpile(&lowered, &name, kept(), &mut diagnostics);
     assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
@@ -1297,12 +1564,7 @@ fn a_call_is_of_the_providers_function() {
         ),
     ]);
     let before = diagnostics.as_slice().len();
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let files = ProviderFiles {
         root: &|_| Ok("/lib/native/hgraph".to_string()),
         ..kept()
@@ -1393,12 +1655,8 @@ fn a_call_with_no_provider_says_why() {
         (false, "`flags` (a value of `set<i64>`) yet"),
     ] {
         let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let root = |at| {
             if given {
                 no_provider(at)
@@ -1429,12 +1687,7 @@ fn a_call_with_no_provider_says_why() {
 fn written(source: &str, files: ProviderFiles) -> (Vec<String>, hgl_hgraph::Output) {
     let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let name = |_| "m.hgl".to_string();
     let output = hgl_hgraph::transpile(&lowered, &name, files, &mut diagnostics);
     let said = diagnostics.as_slice().iter();
@@ -1816,12 +2069,7 @@ eval present(values: [1])
 "#,
         ),
     ]);
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let output = hgl_hgraph::transpile_project(
         &lowered,
         &|_, _| None,
@@ -1923,12 +2171,8 @@ eval present(probe: Probe())
 "#,
             ),
         ]);
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
         let output = hgl_hgraph::transpile_project(
             &lowered,
             &|_, _| None,

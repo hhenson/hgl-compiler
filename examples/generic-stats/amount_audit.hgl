@@ -16,6 +16,15 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     return names
 }
 
+# GEN-10, TYPE-12. Audit the whole list of fees as one field.
+struct Fees { amounts: atomic<list<i64>> }
+
+test audit_fees {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert changed_fields(before, after) == "amounts;"
+}
+
 /** Read the changed field names from an audit row with any trailing values. */
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
@@ -27,12 +36,16 @@ export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => ro
 
 /** Whether one cell of an audit row holds a value. */
 operator cell_filled<T>(cell: T) -> bool
+
 impl const fn cell_filled(cell: str) -> bool => cell != ""
 impl const fn cell_filled(cell: i64) -> bool => cell != 0
 
+# GEN-16, GEN-17b: position zero in Ts follows the changed field names.
+const FIRST_CELL: i64 = 0
+
 /** Whether the first cell after the changed field names holds a value. */
 export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
-    requires each T in types(Ts) { cell_filled(T) -> bool }
+    requires cell_filled(Ts[FIRST_CELL]) -> bool
 {
     let cells = audit_cells(row)
     return cell_filled(cells[0])
@@ -43,6 +56,14 @@ export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 
 /** An audit row held as a value: the changed field names, then the cells. */
 export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+
+/** One column of an audit row, chosen by its position in the type pack. */
+export struct AuditColumn<const at: i64, ...Ts> { value: Ts[at] }
+
+/** Publish the selected audit column as a temporal struct. */
+export fn audit_minor_column(minor: i64) -> AuditColumn<1, str, i64> {
+    when { return AuditColumn<1, str, i64>(value: minor) }
+}
 
 /** The changed field names of an audit row, whatever cells follow them. */
 export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
@@ -96,6 +117,7 @@ test an_audit_row_is_held_in_a_struct {
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
     assert first_cell_filled(row.cells)
+    assert first_cell_filled(("minor;", 250, true))
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 
@@ -109,12 +131,32 @@ test audit_rows_are_published_for_each_change {
     ]
 }
 
+test an_indexed_audit_column_publishes_its_selected_type {
+    let first = AuditColumn<1, str, i64>(value: 150)
+    let second = AuditColumn<1, str, i64>(value: 250)
+    assert eval audit_minor_column(minor: [150, 250]) == [first, second]
+}
+
 /** Publish a named field as soon as it becomes valid. */
-fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+fn observed_field<S, const name: str>(sample: S) -> i64
+    requires S in struct
+{
     when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
 }
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+# GEN-19b, TIME-9. An invoice has two Money fields.
+struct Invoice {
+    net: Money
+    tax: Money
+}
+
+fn invoice_minor<const name: str>(bill: Invoice) -> i64 {
+    when valid(getattr_(bill, name).minor) && valid([]) { return getattr_(bill, name).minor }
+}
+
+fn tax_minor(bill: Invoice) -> i64 => invoice_minor<"tax">(bill)
 
 # CTRL-15, CTRL-16: select the numeric field of the whole amount.
 fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
@@ -130,6 +172,8 @@ test compares_the_published_amount {
 }
 
 test publishes_the_named_field {
+    let bill = Invoice(net: Money(currency: "GBP", minor: 750), tax: Money(currency: "GBP", minor: 150))
+    assert eval tax_minor(bill: [bill]) == [150]
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
 
@@ -148,8 +192,24 @@ test audits_only_the_chosen_amount_field {
     assert !amount_field_changed<"currency">(before, after)
 }
 
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64>
+    => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
+
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
 
 /** Apply a check to the cells of an amount's audit row. */
@@ -162,4 +222,40 @@ test an_audit_row_passes_a_check_of_its_cells {
     let unnamed = Money(currency: "", minor: 250)
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+
+# GEN-10, FN-17c. Keep the warnings beside the cells a check returns.
+const fn check_cells<...Ts, ...Us>(
+    cells: tuple<...Ts>,
+    check: const fn(tuple<...Ts>) -> tuple<list<str>, ...Us>,
+) -> tuple<list<str>, ...Us> => check(cells)
+
+test missing_currency_keeps_the_amount {
+    let checked = check_cells(("", 250), fn(row) {
+        if row[0] == "" {
+            return if row[1] == 0 { ([], 0) } else { (["missing currency"], row[1]) }
+        }
+        return ([], row[1])
+    })
+    assert checked[0] == ["missing currency"]
+    assert checked[1] == 250
+}
+
+# GEN-7b, GEN-16. Each side of a condition makes the use in the body known.
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
 }

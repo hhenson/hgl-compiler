@@ -8,14 +8,15 @@
 use super::fields::field_view;
 use super::pack_predicates::{PackPredicate, quantified_type};
 use super::solving::{RED_ZONE, STACK_GROWTH};
-use super::{Categories, Requirement, RequirementSource, pack_view};
-use crate::body::terms::{CollectionMode, Predicate};
+use super::{Categories, Requirement, RequirementSource, condition_arms, pack_view};
+use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::declared::{names_parameter, same_type};
 use crate::program::{Binding, OperatorRef};
 use crate::types::{Argument, Type};
 use crate::values::candidates::{Given, GivenOperands, is_integer_written, typed_by_place};
 use crate::values::fit::whole;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
+use crate::values::read_state::ExpressionFit;
 use crate::values::typer::ReadOnlyType;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -30,6 +31,9 @@ pub(in crate::values) struct PartUse<'r> {
     pub(in crate::values) operator: Option<OperatorRef>,
     /// The type of the index, or the `str` that a member's name is.
     pub(in crate::values) key: &'r Type,
+    /// The type that the place of a read expects, which its call is asked for
+    /// (GEN-5).
+    pub(in crate::values) expected: Option<&'r Type>,
     /// Whether it is a member, which a field of a struct answers.
     pub(in crate::values) member: bool,
     /// Whether the part is assigned: the call then gives the value too.
@@ -121,7 +125,7 @@ impl<'a> Typer<'a> {
         judge: &mut Judge<'_, 'a>,
     ) -> HasPart {
         let program = self.env.program;
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return HasPart::No;
         };
         let left = self.finite_part_types(part.of);
@@ -138,12 +142,69 @@ impl<'a> Typer<'a> {
                 HasPart::ReadOnly(_) if settled => Said::Lacks,
                 has => typer.listed_says(has, part.of, &condition, &mut read_only),
             };
-            said = said.both_say(self.term_says(&condition, part.of, part, &mut listed));
+            said = said.both_say(self.term_says(&condition, true, part.of, part, &mut listed));
+            // GEN-3b.5, GEN-7b.2: a term can list a type that lacks the
+            // part but another term rules out. Conversely, a struct bound
+            // can hide a type fixed through another parameter (GEN-19).
+            if !settled
+                && matches!(said, Said::Nothing | Said::Struct | Said::Lacks)
+                && let Type::Parameter { at, .. } = part.of
+            {
+                let surviving = self.arms_say(&condition, *at, part, &mut listed);
+                if surviving != Said::Nothing {
+                    said = surviving;
+                }
+            }
         }
         match said {
             Said::Has | Said::Struct => HasPart::Yes,
             Said::ReadOnly => HasPart::ReadOnly(read_only),
             Said::Lacks | Said::Nothing => HasPart::No,
+        }
+    }
+
+    /// GEN-7b.2: a receiver can be fixed through another parameter.
+    /// Each alternative inherits the surrounding conjunctions and the
+    /// equalities established by denying inequalities.
+    fn arms_say(
+        &mut self,
+        condition: &SourceUse,
+        at: Location,
+        part: &PartUse<'_>,
+        listed: &mut Listed<'_, 'a>,
+    ) -> Said {
+        let expanded = condition_arms(condition);
+        let surviving = expanded
+            .arms
+            .iter()
+            .filter_map(|arm| {
+                let facts = self.arm_facts(arm)?;
+                let types = facts.listed(part.of, at, &mut Vec::new());
+                let mut said = self.types_say(types, part, listed);
+                if said == Said::Nothing {
+                    said = part.of_struct(facts.all_structs_or(at, |_| false));
+                }
+                // GEN-16: one alternative can state the operator while
+                // another establishes it through the receiver's type.
+                for (term, holds) in arm {
+                    if *holds
+                        && (term.predicate() == Some(Predicate::Call)
+                            || term.quantifier() == Some(CollectionMode::All))
+                    {
+                        said = said.both_say(self.term_says(term, true, part.of, part, listed));
+                    }
+                }
+                Some(said)
+            })
+            .reduce(Said::either_says)
+            .unwrap_or(Said::Nothing);
+        // GEN-19, GEN-20b: retained equalities can still establish a
+        // missing or read-only part. Dropped terms may contain another
+        // such receiver, so partial evidence cannot justify acceptance.
+        if expanded.complete || matches!(surviving, Said::Lacks | Said::ReadOnly) {
+            surviving
+        } else {
+            Said::Nothing
         }
     }
 
@@ -240,7 +301,8 @@ impl<'a> Typer<'a> {
         }
         match &given.node {
             Some(node) if typed_by_place(node) || is_integer_written(node) => {
-                self.fits_place(node, ty, true)
+                let tried = self.operand_fit(node, None, ty, ExpressionFit::Value, true);
+                tried.value.admitted()
             }
             _ => !whole(given.ty()),
         }
@@ -343,38 +405,54 @@ impl<'a> Typer<'a> {
         distinct
     }
 
-    /// What `node` says of the part where it holds, with `subject` what it
-    /// calls the type used: an `each` over the pack of that type has a name of
-    /// its own. Each term is read once, and none that decides nothing more.
+    /// What `node` says where it holds, or where it fails if `positive` is
+    /// false. The `subject` is the name used here for the receiver type.
+    /// An `each` over its pack has a name of its own.
     fn term_says(
         &mut self,
         node: &SourceUse,
+        positive: bool,
         subject: &Type,
         part: &PartUse<'_>,
         listed: &mut Listed<'_, 'a>,
     ) -> Said {
         let node = &node.condition_term();
-        if node.quantifier() == Some(CollectionMode::All) {
-            return self.each_says(node, subject, part, listed);
-        }
+        // GEN-3, GEN-10: a denied inequality states equality, including
+        // inside an each where the subject is the bound pack element.
+        let predicate = match (node.predicate(), positive) {
+            (Some(Predicate::Not), _) => {
+                let Some(inner) = node.operand(Operand::Sole) else {
+                    return Said::Nothing;
+                };
+                return self.term_says(&inner, !positive, subject, part, listed);
+            }
+            (Some(Predicate::NotEqual), false) => Some(Predicate::Equal),
+            (Some(Predicate::And), false) => Some(Predicate::Or),
+            (Some(Predicate::Or), false) => Some(Predicate::And),
+            (_, false) => return Said::Nothing,
+            (_, true) if node.quantifier() == Some(CollectionMode::All) => {
+                return self.each_says(node, subject, part, listed);
+            }
+            (predicate, true) => predicate,
+        };
         let env = std::rc::Rc::clone(&self.env);
         let written = |node: &SourceUse| env.written_of(node.owner, node.used).cloned();
         let names = |node: &SourceUse| {
             written(node).is_some_and(|ty| same_type(&ty, subject) == Some(true))
         };
-        let types: Option<Vec<Type>> = match node.predicate() {
+        let types: Option<Vec<Type>> = match predicate {
             Some(connective @ (Predicate::And | Predicate::Or)) => {
                 let Some((left, right)) = node.predicate_pair() else {
                     return Said::Nothing;
                 };
-                let first = self.term_says(&left, subject, part, listed);
+                let first = self.term_says(&left, positive, subject, part, listed);
                 let both = connective == Predicate::And;
                 // A type that is only read decides an assignment wherever it
                 // is listed.
                 if !part.assigned && first == if both { Said::Has } else { Said::Lacks } {
                     return first;
                 }
-                let second = self.term_says(&right, subject, part, listed);
+                let second = self.term_says(&right, positive, subject, part, listed);
                 return if both {
                     first.both_say(second)
                 } else {
@@ -449,7 +527,7 @@ impl<'a> Typer<'a> {
         };
         let keys_of = (!each.of_types).then_some((*pack, name.as_str()));
         let bound = quantified_type((&each.name, each.bound), keys_of);
-        self.term_says(&each.body, &bound, part, listed)
+        self.term_says(&each.body, true, &bound, part, listed)
     }
 }
 

@@ -103,7 +103,12 @@ impl<'a> Typer<'a> {
                 self.binding_sources(declaration, generics, (&read.bound, &fixed), found, packs);
             // GEN-3c: a source whose inputs are fixed has already had its chance.
             sources.retain(|(_, inputs)| inputs.iter().any(|&i| !fixed[i]));
-            self.unstated_from_sources(call, read, possible.clone(), sources)
+            self.waiting_from_sources(
+                call,
+                (&read.bound, &read.unstated),
+                possible.clone(),
+                sources,
+            )
         };
         if !has_forwarded {
             return check(&read.read.found, packs);
@@ -199,7 +204,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let caller = &self.env.signature.generics;
-        let inputs = match self.env.declaration.written_condition(self.env.program) {
+        let inputs = match self.env.declaration.stated_condition(self.env.program) {
             Some(own) => self.related_parameters(&own, caller, forwarded.iter().copied()),
             None => forwarded.clone(),
         };
@@ -228,12 +233,12 @@ impl<'a> Typer<'a> {
         self.admitted_trials(&domains, &choices)
     }
 
-    /// GEN-2d, GEN-8: follow dependencies in one possible instance,
-    /// first with the call's own inputs, then with defaults.
-    fn unstated_from_sources(
+    /// GEN-2d, GEN-8d, GEN-18b: follow dependencies from result parameters
+    /// or unstated laws, first through equalities and then through defaults.
+    pub(super) fn waiting_from_sources(
         &self,
         call: FunctionCall<'_, 'a>,
-        read: &ReadCall<'_>,
+        (bound, roots): (&[bool], &[usize]),
         mut possible: Vec<bool>,
         mut sources: Vec<(usize, Vec<usize>)>,
     ) -> Unstated {
@@ -258,8 +263,8 @@ impl<'a> Typer<'a> {
         // a parameter without a default. Keep its other links for GEN-8
         // so a cycle beside an unstated law is reported with that law.
         let mut affected = vec![false; generics.len()];
-        for &index in &read.unstated {
-            affected[index] = !read.bound[index];
+        for &index in roots {
+            affected[index] = !bound[index];
         }
         let equalities = sources.len();
         let mut defaulted = vec![false; generics.len()];
@@ -287,7 +292,7 @@ impl<'a> Typer<'a> {
                     possible[*slot] = true;
                     changed = true;
                 }
-                if !affected[*slot] && !read.bound[*slot] && inputs.iter().any(|&i| affected[i]) {
+                if !affected[*slot] && !bound[*slot] && inputs.iter().any(|&i| affected[i]) {
                     affected[*slot] = true;
                     changed = true;
                 }

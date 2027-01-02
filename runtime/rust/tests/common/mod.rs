@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Cx, FOREVER, Failure, Fault, In, Instance, NodeDesc, NodeId, Out, Parts, Piece, Place, Plan,
-    Sched, Stored, Time, Wakes, Wire, Wiring, stored,
+    Sched, Shared, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
 pub mod keyed;
@@ -17,12 +17,14 @@ pub mod keyed;
 pub mod members;
 pub mod given;
 pub mod keys;
+pub mod mesh;
 pub mod reduce;
 pub mod refs;
 pub mod refs_model;
 pub mod refs_ways;
 pub mod said;
 pub mod selects;
+pub mod source_audit;
 #[macro_use]
 pub mod sources;
 pub mod timed;
@@ -31,6 +33,7 @@ pub mod waiting;
 pub mod waits;
 pub mod activity;
 pub mod activity_model;
+pub mod branch_parts;
 pub mod branches;
 pub mod composites;
 pub mod waits_model;
@@ -339,6 +342,11 @@ impl Alone {
 
     pub fn result<T: Stored>(&self) -> Option<In<'_, T>> {
         self.instance.result()
+    }
+
+    /// What its run is given, with what it noted so far.
+    pub fn given(&self) -> &Shared {
+        self.sched.given()
     }
 
     pub fn stop(mut self) -> Result<(), Failure> {

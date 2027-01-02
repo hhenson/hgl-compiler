@@ -20,6 +20,7 @@ analyser: partial
 
 - Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
 - Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Parameter and result types keep the same generic type and value positions through renaming, including list sizes (GEN-8).
 - Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either order, and finite memberships in any type order (GEN-3, GEN-8).
 - Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
 - Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters carries the known type to both (GEN-3, #4477).
@@ -105,8 +106,9 @@ analyser: done
 
 lowering: partial
 
-- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
+- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core. Rows for providers that land first are marked `ahead`, as for `log_message` (#2359) and `_set_insert` (#4950).
 - Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
+- Matches the generic parameters that no type of the declaration names, such as a policy, by their types. A declaration with one that the row lacks has no row, and the target reports its provider as missing (#5831). Tests: `unlisted_natives::a_generic_argument_that_the_library_does_not_take_is_reported`, `operations::tests::a_generic_parameter_that_the_row_lacks_is_another_operation`.
 - Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`), whatever provides it, and a form of core's `map` or `reduce` with none (`COLLECTION_CALL`, #370).
 
 hgraph: partial
@@ -127,6 +129,8 @@ hgraph: partial
   cannot claim a handwritten header later reached through a provider link.
 - A value function takes and gives a native type of its module and a struct. One that gives an empty native value fails the call.
 - A native type with no provider is reported where it is used, as a function without one is.
+- A generic value function takes a constant description of each type it is called with (`hglrt/described.h`). A type with none at any depth is refused at the call, with the path of the field. Tests: `providers::a_header_gives_a_generic_function_descriptions`, `providers::a_type_with_no_description_is_refused_with_its_path`, `described::a_provider_reads_the_description_of_a_type`.
+- Left: a parameter or a result of a generic type (#5915, #5916), and a setting in braces (#5917).
 - A generic leaf registered by a header contributes the providers of its
   nested field layouts and applied parent arguments to the executable that
   uses the registration.
@@ -139,5 +143,7 @@ hgl-rust: partial
 - Lifted scalar calls and written node handlers select a Rust body from the
   checked core operation identity and policy. The table test matches each
   native body to one checked operation.
+- `time_after_midnight` has its body, in value code and lifted, ahead of the core pin (hgl_core#1046, #5738). The six zoned natives
+  beside it wait for zone data (V3b).
 - The target reports unsupported operations by name. User providers and
   composite argument and result types remain open.

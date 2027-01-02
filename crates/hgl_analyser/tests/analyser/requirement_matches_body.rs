@@ -764,8 +764,8 @@ fn a_mixed_guard_checks_both_branches() {
     );
 }
 
-/// FN-17, GEN-6g, UNIT-8, ERR-9: a bare reference uses the operator's
-/// generic value default. An explicit argument can avoid the failure.
+/// FN-17d.3–4, GEN-2d: a bare reference leaves N unresolved.
+/// GEN-6g, UNIT-8, ERR-9: an application can use the public default.
 #[test]
 fn inherited_callback_default_uses_the_public_value_default() {
     let mut lines = vec![
@@ -776,6 +776,8 @@ fn inherited_callback_default_uses_the_public_value_default() {
     ];
     assert_found(&lines, &[]);
     lines.push("const BAD: i64 = apply(divide, true)");
+    assert_found(&lines, &["m.hgl:6:24 type/generic.unresolved FN-17"]);
+    lines[4] = "const BAD: i64 = apply(divide<bool>, true)";
     assert_found(&lines, &["m.hgl:3:49 type/constant.failure UNIT-8"]);
 }
 

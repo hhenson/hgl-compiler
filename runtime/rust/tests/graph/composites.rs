@@ -1,10 +1,12 @@
 //! Structs and lists of a fixed length between nodes, each part in place
 //! (TYPE-5, TIME-7, TIME-9).
 
-use hgl_engine::composite::{Both, position};
+use hgl_engine::composite::{Both, Moved, position, slot};
 use hgl_engine::{In, Time, Wire, Wiring};
 
-use crate::common::composites::{Ladder, Losing, Nested, Split, Spread, Sum, Total, Watch};
+use crate::common::composites::{
+    Changed, Ladder, Losing, Nested, Split, Spread, Sum, Total, Watch,
+};
 use crate::common::members::drive;
 
 /// What the graph that `wire` makes gives, with the time of each.
@@ -155,4 +157,45 @@ fn a_position_counts_from_either_end() {
         None,
     ];
     assert_eq!(found, expected);
+    // TYPE-16f. A position of a change counts from the start alone.
+    let found = [0, 2, 3, -1, i64::MIN, i64::MAX].map(|at| slot(3, at));
+    assert_eq!(found, [Some(0), Some(2), None, None, None, None]);
+}
+
+/// END-3, TYPE-16h, TYPE-16i: a trace takes one part away, then one that is not there, which
+/// is no tick, then the last one, which leaves nothing published, and gives one again.
+#[test]
+fn a_trace_takes_parts_away() {
+    let made = values(|wiring| {
+        let bid = wiring.replay_moves(vec![
+            (0, Moved::Given(1)),
+            (3, Moved::Lost),
+            (4, Moved::Given(3)),
+        ]);
+        let ask = wiring.replay_moves(vec![
+            (0, Moved::Given(2)),
+            (1, Moved::Lost),
+            (2, Moved::Lost),
+            (5, Moved::Kept),
+        ]);
+        let rest = Both {
+            first: ask,
+            rest: (),
+        };
+        wiring.node::<Changed>((), (Both { first: bid, rest },))
+    });
+    assert_eq!(made, [(0, 102), (1, 7), (3, -1), (4, 300)]);
+}
+
+/// TIME-3, TIME-7, END-4, END-11. Watch publishes zero on a spurious
+/// visit, even where the ask still holds its previous value.
+#[test]
+fn a_bid_alone_never_visits_the_ask_reader() {
+    let made = values(|wiring| {
+        let x = wiring.replay(vec![(0, 1), (1, 2), (2, 3), (3, -1), (4, -2), (5, 4)]);
+        let quote = wiring.node::<crate::common::composites::PartialQuote>((), (x,));
+        let parts = wiring.parts(quote);
+        wiring.node::<Watch>((), (parts.rest.first,))
+    });
+    assert_eq!(made, [(1, 1), (3, -1), (5, 1)]);
 }

@@ -1161,3 +1161,410 @@ const fn size<U>(v: U) -> i64 => 3
         );
     }
 }
+
+/// GEN-7 condition 4, UNIT-8, GEN-8d, EXPR-6: skipping evaluation still
+/// requires a candidate for the operand type supplied by the omitting call.
+#[test]
+fn a_written_type_decides_an_operator_operand_in_a_default() {
+    let head = "\
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+";
+    let declared = format!(
+        "{head}const fn n<T, const on: bool = true || probe(nothing<T>())>() -> bool => on\n"
+    );
+    let checked = module(&format!(
+        "{declared}const fn good() -> bool => n<i64>()\n\
+         const fn given() -> bool => n<str, false>()\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(&format!("{declared}const fn bad() -> bool => n<str>()\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert!(finding.at.starts_with("m.hgl:6:"), "{}", checked.report);
+
+    // UNIT-8: neither a concrete argument nor a fixed result depends on T.
+    for operand in [
+        "nothing<str>()",
+        "fixed<T>()",
+        "keep<str, T>(nothing<T>())",
+        "nothing<list<T>>()",
+    ] {
+        let checked = module(&format!(
+            "{head}const fn fixed<U>() -> str? => null\n\
+             const fn keep<A, B>(v: B?) -> A? => null\n\
+             const fn n<T, const on: bool = true || probe({operand})>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "probe", "{}", checked.report);
+    }
+}
+
+/// UNIT-8, GEN-8b,d, TYPE-10: a later pack entry or a list extent in a
+/// written type can decide whether a candidate takes the operand.
+#[test]
+fn default_operands_keep_pack_entries_and_list_extents() {
+    for (parameter, input, operand, good, bad) in [
+        ("T", "tuple<i64, str>?", "blank<i64, T>()", "str", "i64"),
+        (
+            "const N: i64",
+            "list<i64, 2>?",
+            "nothing<list<i64, N>>()",
+            "2",
+            "3",
+        ),
+        ("const N: i64", "list<i64, 2>?", "blank_size<N>()", "2", "3"),
+    ] {
+        let declared = format!(
+            "operator probe<U>(v: U) -> bool\n\
+             impl const fn probe(v: {input}) -> bool => true\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn blank_size<const M: i64>() -> list<i64, M>? => null\n\
+             const fn n<{parameter}, const on: bool = true || probe({operand})>() -> bool => on\n"
+        );
+        let checked = module(&format!(
+            "{declared}const fn good() -> bool => n<{good}>()\n"
+        ));
+        assert!(checked.findings.is_empty(), "{operand}\n{}", checked.report);
+        let checked = module(&format!("{declared}const fn bad() -> bool => n<{bad}>()\n"));
+        assert_eq!(checked.findings.len(), 1, "{operand}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:8:"),
+            "{operand}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, GEN-5, GEN-1c: one candidate must fit the whole call with one
+/// binding per parameter, even when no call takes the default.
+#[test]
+fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
+    for (public, candidate, call) in [
+        (
+            "<A, B>(x: A, y: B) -> bool",
+            "(x: i64, y: i64?) -> bool => true",
+            "probe(\"x\", nothing<T>())",
+        ),
+        (
+            "<A>(x: A) -> bool",
+            "(x: tuple<i64, str>?) -> bool => true",
+            "probe(blank<T, T>())",
+        ),
+        (
+            "<R, A>(x: A) -> R",
+            "(x: i64?) -> str => \"x\"",
+            "probe<bool>(nothing<T>())",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator probe{public}\n\
+             impl const fn probe{candidate}\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || {call}>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{call}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:6:"),
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, TYPE-10, TYPE-14: the same fixed list fits both nullable
+/// inputs, regardless of which parameter names its extent first.
+#[test]
+fn a_default_can_use_the_common_fixed_list_in_either_order() {
+    for (x, y) in [
+        ("list<i64>?", "list<i64, 2>?"),
+        ("list<i64, 2>?", "list<i64>?"),
+    ] {
+        let declared = format!(
+            "operator probe<A, B>(x: A, y: B) -> bool\n\
+             impl const fn probe(x: {x}, y: {y}) -> bool => true\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || probe(nothing<T>(), nothing<T>())>() -> bool => on\n"
+        );
+        let good = module(&format!(
+            "{declared}const fn good() -> bool => n<list<i64, 2>>()\n"
+        ));
+        assert!(good.findings.is_empty(), "{x}, {y}\n{}", good.report);
+        let bad = module(&format!(
+            "{declared}const fn bad() -> bool => n<list<i64, 3>>()\n"
+        ));
+        assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+        assert_eq!(bad.findings[0].code, "operator/operator.no_candidate");
+        assert!(bad.findings[0].at.starts_with("m.hgl:6:"), "{}", bad.report);
+    }
+}
+
+/// UNIT-8, GEN-5e: crossing inputs tie for every matching T unless
+/// another substitution selects a unique candidate.
+#[test]
+fn a_default_needs_a_unique_winner_for_some_operand_type() {
+    let tied = "\
+operator probe<A, B, C>(x: B, y: C, v: A) -> bool
+impl const fn probe(x: i64, y: any, v: i64?) -> bool => true
+impl const fn probe(x: any, y: i64, v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn n<T, const on: bool = true || probe(1, 1, nothing<T>())>() -> bool => on
+";
+    // ERR-9: an omission that matches neither candidate adds no second error.
+    for suffix in ["", "const fn missing() -> bool => n<str>()\n"] {
+        let checked = module(&format!("{tied}{suffix}"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+        assert_eq!(checked.findings[0].primary, "probe");
+    }
+
+    let possible = format!("{tied}impl const fn probe(x: i64, y: i64, v: str?) -> bool => true\n");
+    let good = module(&format!("{possible}const fn good() -> bool => n<str>()\n"));
+    assert!(good.findings.is_empty(), "{}", good.report);
+    let bad = module(&format!("{possible}const fn bad() -> bool => n<i64>()\n"));
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "operator/operator.ambiguous");
+    assert!(bad.findings[0].at.starts_with("m.hgl:8:"), "{}", bad.report);
+}
+
+/// GEN-2a.4, GEN-2d.8 (#5324): a struct's default that a value function or an
+/// `if` computes has its one value where the struct is named bare, where it is
+/// constructed and beside the same argument written out.
+#[test]
+fn a_struct_default_that_a_call_computes_is_its_value() {
+    for default in ["three()", "if C3 == 3 { 3 } else { 4 }", "(three() + 0)"] {
+        let shared = format!(
+            "const C3: i64 = 3\n\
+             const fn three() -> i64 => 3\n\
+             struct K<const n: i64 = {default}> {{ v: list<i64, n> }}\n\
+             struct G<const n: i64 = {default}> {{ v: i64 }}\n\
+             const fn gn<const n: i64>(x: G<n>) -> i64 => n\n"
+        );
+        let accepted = module(&format!(
+            "{shared}const fn bare() -> K => K(v: [1, 2, 3])\n\
+             const fn written(x: K<three()>) -> K => x\n\
+             const fn literal(x: K) -> K<3> => x\n\
+             const fn constructed() -> G<3> {{\n    let g = G(v: 1)\n    return g\n}}\n\
+             const fn inferred() -> i64 => gn(G(v: 1))\n"
+        ));
+        assert!(
+            accepted.summary().is_empty(),
+            "{default}\n{}",
+            accepted.report
+        );
+        let rejected = module(&format!(
+            "{shared}const fn bare(x: K) -> K<4> => x\n\
+             const fn constructed() -> G<4> {{\n    let g = G(v: 1)\n    return g\n}}\n"
+        ));
+        let lines: Vec<_> = rejected
+            .findings
+            .iter()
+            .map(|finding| (finding.at.as_str(), finding.code.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("m.hgl:7:32", "type/type.mismatch"),
+                ("m.hgl:10:12", "type/type.mismatch")
+            ],
+            "{default}\n{}",
+            rejected.report
+        );
+    }
+}
+
+/// GEN-2d.8, TST-26 (#5324): a struct's default has the value its declaration
+/// gives it, where a test that declares a candidate of its own names the
+/// struct bare and where it constructs one.
+#[test]
+fn a_tests_candidate_does_not_change_a_struct_default() {
+    let checked = module(concat!(
+        "operator kind<T>(value: T) -> i64\n",
+        "impl const fn kind(value: any) -> i64 => 3\n",
+        "struct G<const n: i64 = kind(7)> { v: i64 }\n",
+        "const fn bare(x: G) -> G<3> => x\n",
+        "test t {\n",
+        "    impl const fn kind(value: i64) -> i64 => 1\n",
+        "    let made = G(v: 1)\n",
+        "    let named: G = made\n",
+        "    let three: G<3> = named\n",
+        "    assert bare(three).v == 1\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-2d.8, TST-1 (#5543): so has one that compares two struct constants,
+/// which are compared once their fields are read, also where another default
+/// names it, before or after it, where the two are parameters that it names,
+/// and within a list, beside a comparison of two scalars too. An argument that
+/// the test writes sees the test's candidate.
+#[test]
+fn a_tests_compare_does_not_change_a_struct_default() {
+    let shared = concat!(
+        "struct T { x: i64 }\n",
+        "const A: T = T(x: 1)\n",
+        "const B: T = T(x: 2)\n",
+        "struct G<const b: bool = (A == B)> { v: i64 }\n",
+        "struct H<const b: bool = (A == B), const c: bool = !b> { v: i64 }\n",
+        "struct W<const b: bool> { v: i64 }\n",
+        "struct R<const c: bool = !b, const b: bool = (A == B)> { v: i64 }\n",
+        "struct X<const x: T = A, const y: T = B, const b: bool = (x == y)> { v: i64 }\n",
+        "struct Y<const x: T = A, const y: T = B, const b: bool = (x == y)> {\n",
+        "    v: i64\n    w: W<b>\n}\n",
+        "struct L<const b: bool = (A == B), const xs: list<bool> = [b]> { v: i64 }\n",
+        "struct M<const xs: list<bool> = [A == B]> { v: i64 }\n",
+        "struct V<const xs: list<bool>> { v: i64 }\n",
+        // GEN-5: what the declaration sees for two scalars is read at once.
+        "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater\n",
+        "struct Mix<const xs: list<bool> = [A == B, 1 < 2]> { v: i64 }\n",
+    );
+    let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
+    for (ty, given, findings) in [
+        ("G", "G<false>(v: 1)", 0),
+        ("G", "G<true>(v: 1)", 1),
+        ("G<false>", "G(v: 1)", 0),
+        ("G<true>", "G(v: 1)", 1),
+        ("H", "H<false, true>(v: 1)", 0),
+        ("H", "H<true, false>(v: 1)", 1),
+        ("H<false, true>", "H(v: 1)", 0),
+        ("H<true, false>", "H(v: 1)", 1),
+        ("R", "R<true, false>(v: 1)", 0),
+        ("R", "R<false, true>(v: 1)", 1),
+        ("R<true, false>", "R(v: 1)", 0),
+        ("R<false, true>", "R(v: 1)", 1),
+        ("X", "X(v: 1)", 0),
+        // The field says what `b` is of the constructed one.
+        ("Y", "Y(v: 1, w: W<false>(v: 1))", 0),
+        ("Y", "Y(v: 1, w: W<true>(v: 1))", 1),
+        ("L", "L<false, [false]>(v: 1)", 0),
+        ("L", "L<true, [true]>(v: 1)", 1),
+        ("L", "L(v: 1)", 0),
+        ("M", "M<[false]>(v: 1)", 0),
+        ("M", "M<[true]>(v: 1)", 1),
+        ("M", "M(v: 1)", 0),
+        ("M<[false]>", "M(v: 1)", 0),
+        ("M<[true]>", "M(v: 1)", 1),
+        ("Mix<[false, false]>", "Mix(v: 1)", 0),
+        ("Mix<[true, false]>", "Mix(v: 1)", 1),
+        ("Mix", "Mix(v: 1)", 0),
+        ("Mix", "Mix<[false, false]>(v: 1)", 0),
+        ("Mix", "Mix<[true, false]>(v: 1)", 1),
+        ("V<[(A == B)]>", "V<[true]>(v: 1)", 0),
+        ("V<[true]>", "V<[(A == B)]>(v: 1)", 0),
+        ("V<[(A == B)]>", "V<[(A == B)]>(v: 1)", 0),
+        ("V<[(A == B)]>", "V<[false]>(v: 1)", 1),
+        ("W<(A == B)>", "W<true>(v: 1)", 0),
+        ("W<(A == B)>", "W<false>(v: 1)", 1),
+    ] {
+        // GEN-2: a place would give a construction its arguments.
+        let checked = module(&format!(
+            "{shared}test t {{\n    {compare}\n    let made = {given}\n    \
+             let x: {ty} = made\n    assert x.v == 1\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary().len(),
+            findings,
+            "{ty} = {given}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// TST-1, EXPR-9, ERR-9 (#5543): a generic function's argument has distinct
+/// keys where it is declared, and repeats one with the test's candidate. The
+/// instance that the test makes tells it once, whether or not the argument
+/// names a parameter of the function.
+#[test]
+fn a_tests_compare_repeats_a_key_in_a_called_function() {
+    for entry in ["1", "N"] {
+        for (compare, findings) in [
+            ("", &[][..]),
+            (
+                "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent",
+                &["type/dict.duplicate_key"][..],
+            ),
+        ] {
+            let checked = module(&format!(
+                "struct T {{ x: i64 }}\n\
+                 const A: T = T(x: 1)\n\
+                 const B: T = T(x: 2)\n\
+                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                 const fn relay<const N: i64>() -> i64 => \
+                 N + flags<{{(A == B): {entry}, true: 2}}>()\n\
+                 test t {{\n    {compare}\n    assert relay<1>() == 3\n}}\n"
+            ));
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(codes, findings, "{entry} {compare}\n{}", checked.report);
+        }
+    }
+}
+
+/// EXPR-9, ERR-9, GEN-7p (#5543): one call leads to two instances. Where a key
+/// repeats another one in each, both are told. Where both repeat the same one,
+/// it is told once and names both instances, in a test and outside one.
+#[test]
+fn two_instances_of_one_call_tell_each_repeated_key_once() {
+    let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
+    let told = |(ty, keys, other): (&str, &str, &str), call: &str| {
+        let checked = module(&format!(
+            "struct T {{ x: i64 }}\n\
+             const A: T = T(x: 1)\n\
+             const B: T = T(x: 2)\n\
+             const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+             const fn relay<const N: {ty}>() -> i64 => flags<{{{keys}}}>()\n\
+             const fn both<const X: {ty}>() -> i64 => relay<X>() + relay<({other})>()\n\
+             {call}\n"
+        ));
+        for finding in &checked.findings {
+            assert_eq!(
+                finding.code, "type/dict.duplicate_key",
+                "{}",
+                checked.report
+            );
+        }
+        (checked.findings.len(), checked.report)
+    };
+    let tested = |compare: &str, given: &str| {
+        format!("test t {{\n    {compare}\n    assert both<{given}>() > 0\n}}")
+    };
+    let names = |report: &str, instances: [&str; 2]| {
+        for instance in instances {
+            assert!(report.contains(instance), "{instance}\n{report}");
+        }
+    };
+    // The last key is `N` in one instance and `!N` in the other, whichever of
+    // the two values the comparison has.
+    let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X");
+    let outside = "const fn trigger() -> i64 => both<true>()".to_string();
+    for call in [tested("", "true"), tested(compare, "true"), outside] {
+        let (count, report) = told(apart, &call);
+        assert_eq!(count, 2, "{call}\n{report}");
+        names(&report, ["relay<true>", "relay<false>"]);
+    }
+    let same = ("i64", "(A == B): N, true: 2", "X + 1");
+    let (count, report) = told(same, &tested(compare, "1"));
+    assert_eq!(count, 1, "{report}");
+    names(&report, ["relay<1>", "relay<2>"]);
+    let (count, report) = told(same, &tested("", "1"));
+    assert_eq!(count, 0, "{report}");
+    // No test reads the body again here: the call with the instance's
+    // arguments finds the repeat.
+    let forwarded = ("i64", "(A == B): 1, (N < 0): 2", "X + 1");
+    let (count, report) = told(forwarded, "const fn trigger() -> i64 => both<1>()");
+    assert_eq!(count, 1, "{report}");
+    names(&report, ["relay<1>", "relay<2>"]);
+}

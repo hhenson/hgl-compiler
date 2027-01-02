@@ -49,7 +49,7 @@
 //! broken rule; `cargo test --workspace` runs the check over every
 //! fixture and golden. A release build checks nothing.
 
-use hgl_analyser::EndpointShapes;
+use hgl_analyser::{EndpointShapes, Program, Type};
 use std::fmt;
 
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, walk_block_nodes_if};
@@ -347,6 +347,35 @@ pub(crate) fn debug_graph(value: &Graph, site: &Site) {
     }
 }
 
+/// TYPE-3: whether a struct `of` may stand where a `wanted` is expected: it is
+/// one, or inherits from it. Any other pair of types is for the checker of the
+/// converted value, which has no program to ask for the parents.
+pub(crate) fn widens(program: &Program, of: &Type, wanted: &Type) -> bool {
+    use hgl_analyser::NamedKind;
+    let is_struct = |ty: &Type| {
+        matches!(
+            ty,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+    };
+    !is_struct(of)
+        || !is_struct(wanted)
+        || of == wanted
+        || crate::types::inherits(program, of, wanted)
+}
+
+/// In a debug build, panics where a struct is converted to one that is not its
+/// parent.
+pub(crate) fn debug_widening(program: &Program, of: &Type, wanted: &Type) {
+    debug_assert!(
+        widens(program, of, wanted),
+        "{of:?} does not inherit from {wanted:?}"
+    );
+}
+
 fn fail(checked: Result<(), Vec<Violation>>, printed: impl FnOnce() -> String) {
     if let Err(violations) = checked {
         let lines: Vec<_> = violations.iter().map(ToString::to_string).collect();
@@ -607,7 +636,7 @@ impl Checker {
                         self.result(space, key);
                     }
                     Selector::At { index, .. } => self.value(space, index),
-                    Selector::Member { .. } => {}
+                    Selector::Member { .. } | Selector::Payload { .. } => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {
@@ -661,9 +690,10 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.result(space, of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.result(space, of),
             Wired::Call { call } => self.call(space, call),
             Wired::Ask { ask } => {
                 // MESH-9, condition 2: each option is fixed as the graph is
@@ -958,7 +988,16 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
         for hook in node.start.iter().chain(&node.stop) {
             block(Code::of(node), &hook.code, false).map_err(|reason| (index, reason))?;
         }
-        let Work::Handlers(handlers) = &node.work;
+        let handlers: &[crate::nodes::Handler] = match &node.work {
+            Work::Handlers(handlers) => handlers.as_slice(),
+            Work::Source(body) => {
+                if !node.inputs.is_empty() || node.output.is_none() {
+                    return Err((index, "a source with an input or no result"));
+                }
+                stages(Code::of(node), body).map_err(|reason| (index, reason))?;
+                &[]
+            }
+        };
         for handler in handlers {
             if let Selects::Named(named) = &handler.selects
                 && !named.iter().all(input)
@@ -1015,6 +1054,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if !check.reads.iter().all(input) {
                 return Err((index, "check names a non-input"));
             }
+            if !is_condition(&check.holds) {
+                return Err((index, "non-boolean check"));
+            }
         }
         for input in &node.inputs {
             if input.active
@@ -1041,10 +1083,76 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
     Ok(())
 }
 
+/// SOURCE-1 to SOURCE-4. Each stage leads to one that is there, and a local is held
+/// only where the body binds it.
+fn stages(code: Code, body: &crate::nodes::Stages) -> Result<(), &'static str> {
+    use crate::code::Over;
+    use crate::nodes::{Next, Role};
+    let plain = |local: &usize| {
+        let binding = code.locals.get(*local);
+        binding.is_some_and(|binding| binding.role == Role::Plain)
+    };
+    if !body.held.iter().all(plain) {
+        return Err("a source holds what its body does not bind");
+    }
+    for stage in &body.stages {
+        block(code, &stage.code, true)?;
+        let leads = match &stage.next {
+            Next::End => vec![],
+            Next::Go(next) => vec![*next],
+            Next::Choose {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if !is_condition(cond) {
+                    return Err("non-boolean choice of a stage");
+                }
+                expression(code, cond, true)?;
+                vec![*then, *otherwise]
+            }
+            Next::Yield {
+                time, change, then, ..
+            } => {
+                expression(code, time, true)?;
+                expression(code, change, true)?;
+                vec![*then]
+            }
+            Next::Enter { over, pass, .. } => {
+                match over {
+                    Over::Range { from, to } => {
+                        expression(code, from, true)?;
+                        expression(code, to, true)?;
+                    }
+                    Over::Values { value, .. } => {
+                        expression(code, value, true)?;
+                    }
+                }
+                vec![*pass]
+            }
+            Next::Pass {
+                binds, body, after, ..
+            } => {
+                if !binds.iter().all(plain) {
+                    return Err("invalid loop binding of a stage");
+                }
+                vec![*body, *after]
+            }
+        };
+        if leads.iter().any(|next| *next >= body.stages.len()) {
+            return Err("a stage leads nowhere");
+        }
+    }
+    Ok(())
+}
+
 // TYPE-8, CTRL-10, TIME-3. Only an unresolved condition can still be open.
 fn is_condition(value: &crate::code::Value) -> bool {
     use hgl_analyser::{Scalar, Type};
-    matches!(value.ty, Type::Unknown | Type::Scalar(Scalar::Bool))
+    matches!(
+        value.ty,
+        Type::Unknown | Type::Hole | Type::Scalar(Scalar::Bool)
+    )
 }
 
 /// What the code of a hook or of a default reads by index: each has locals
@@ -1226,6 +1334,7 @@ fn block(
                 }
             }
             StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
+            StatementKind::Designate { .. } => return Err("a designation has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1267,6 +1376,7 @@ fn open_type(ty: &hgl_analyser::Type) -> bool {
     matches!(
         ty,
         Type::Unknown
+            | Type::Hole
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::Scalar(Scalar::Any)
@@ -1398,7 +1508,7 @@ fn expression(
     evaluating: bool,
 ) -> Result<bool, &'static str> {
     use crate::code::{self, Constant, Taken, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{NamedKind, Scalar, Type, hir::Value as Literal};
     let mut exits = false;
     let child = |part: &code::Value| expression(code, part, evaluating);
     let boolean = Type::Scalar(Scalar::Bool);
@@ -1467,7 +1577,19 @@ fn expression(
                 Type::Result { value, error } => **error == Type::Error && **value == of.ty,
                 _ => false,
             };
-            if !numeric && !boxed && !wrapped {
+            // TYPE-3: a struct given where its parent is expected. Whether it
+            // is its parent is asked as it is lowered ([`debug_widening`]).
+            let inherited = of.ty != value.ty
+                && [&of.ty, &value.ty].into_iter().all(|ty| {
+                    matches!(
+                        ty,
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        }
+                    )
+                });
+            if !numeric && !boxed && !wrapped && !inherited {
                 return Err("invalid widening");
             }
             exits |= child(of)?;
@@ -1508,7 +1630,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
+            if value.ty != boolean || *test != of.tested_as(|id| code.locals[id].published()) {
                 return Err("invalid null test");
             }
         }
@@ -1558,15 +1680,8 @@ fn expression(
                     continue;
                 };
                 // UNIT-7. A default reads the locals of its own expression.
-                let locals: Vec<_> = (scoped.body.locals.iter())
-                    .map(|local| crate::nodes::Local {
-                        name: local.name.clone(),
-                        ty: local.ty.clone(),
-                        role: crate::nodes::Role::Plain,
-                    })
-                    .collect();
                 let scope = Code {
-                    locals: &locals,
+                    locals: &scoped.locals,
                     output: None,
                     // A block of a default may end its own evaluation.
                     gives: code.gives,
@@ -1577,6 +1692,14 @@ fn expression(
             // FN-17: a call that was not bound keeps only this of its arguments.
             exits |= call.exits;
             arguments(call)?;
+        }
+        K::Element(of) => {
+            // EXPR-7, TYPE-11. A window supplies its held list.
+            if !matches!(of.list.ty, Type::List { .. }) {
+                return Err("invalid element container");
+            }
+            exits |= child(&of.list)?;
+            exits |= child(&of.index)?;
         }
         K::Format(Err(failure)) => exits = failure.exits,
         K::Format(Ok(plan)) => {

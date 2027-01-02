@@ -1,6 +1,6 @@
 //! TST-12, TST-13, TST-14: the commands that check or build a program
 //! leave each rejection owner out of it and check its case, as `hgl test`
-//! does (owner report on #1940; hgl_spec#504 asks TST-14 to say so).
+//! does (owner report on #1940).
 //!
 //! The programs mix a library, an application and a module of rejection
 //! cases, written by each test into a scratch directory of its own.
@@ -352,24 +352,30 @@ fn build_leaves_matched_cases_out_and_rejects_a_failed_one() {
     );
 }
 
+/// `hgl run` of `application` in the tree at `root`, with an SDK named that
+/// is not there: an accepted program gets as far as its build, status 2.
+fn run_without_sdk(root: &std::path::Path, application: &str) -> std::process::Output {
+    let missing = argument(&root.join("no-such-sdk"));
+    hgl_with(
+        &[
+            "run",
+            &argument(root),
+            "--application",
+            application,
+            "--target",
+            "hgraph",
+        ],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    )
+}
+
 /// TST-13: one rejection case on the path does not reject an unrelated
 /// application (#1940): `hgl run` gets as far as its build, which here
 /// has no SDK, status 2, and does not say the program is rejected.
 #[test]
 fn run_is_not_stopped_by_a_matched_case_elsewhere() {
     let (root, _) = tree("run_matches", CASES);
-    let missing = argument(&root.join("no-such-sdk"));
-    let output = hgl_with(
-        &[
-            "run",
-            &argument(&root),
-            "--application",
-            "demo.ticks.backtest",
-            "--target",
-            "hgraph",
-        ],
-        &[("HGL_HGRAPH_SDK", &missing)],
-    );
+    let output = run_without_sdk(&root, "demo.ticks.backtest");
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
     assert!(
@@ -690,6 +696,18 @@ fn a_case_meets_another_modules_native_candidate_of_a_core_operator() {
     );
 }
 
+/// A module with an operator, and a test whose candidate of it declares the
+/// option `mode` as a generic value parameter (GEN-6, TST-1).
+const TEST_CANDIDATE: &str = concat!(
+    "module demo.a\n\n",
+    "export operator taste<T>(value: T) -> i64\n",
+    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
+    "test generic_option {\n",
+    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+    "    assert true\n",
+    "}\n",
+);
+
 /// GEN-6, TST-1: a module's candidate and a candidate in another
 /// module's test share an option, and the case of the importing module is
 /// checked beside that test (TST-13).
@@ -698,18 +716,7 @@ fn a_case_meets_another_modules_test_candidate() {
     let (status, stdout, stderr) = check_files(
         "test_candidate_across_modules",
         &[
-            (
-                "a.hgl",
-                concat!(
-                    "module demo.a\n\n",
-                    "export operator taste<T>(value: T) -> i64\n",
-                    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
-                    "test generic_option {\n",
-                    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
-                    "    assert true\n",
-                    "}\n",
-                ),
-            ),
+            ("a.hgl", TEST_CANDIDATE),
             (
                 "b.hgl",
                 concat!(
@@ -991,13 +998,113 @@ const TESTS_REJECTED: &str = concat!(
     "}\n",
 );
 
-/// TST-1, TST-14: what only the tests' view rejects rejects `hgl check`
-/// and runs no case of `hgl test`, but not a production build, which
-/// reads no test: it gets as far as its build, here with no SDK.
+/// An application of its own, that no module of a test's tree is part of.
+const UNRELATED: &str = concat!(
+    "application demo.unrelated\n\n",
+    "fn started() -> i64 => 1\n\n",
+    "eval started()\n",
+);
+
+/// `hgl build` of the tree at `root`, with an SDK named that is not there:
+/// an accepted program gets as far as its build, status 2.
+fn build_without_sdk(root: &std::path::Path) -> std::process::Output {
+    let missing = argument(&root.join("no-such-sdk"));
+    hgl_with(
+        &["build", &argument(root), "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    )
+}
+
+/// `hgl emit` of the tree at `root`, into a directory of it.
+fn emit(root: &std::path::Path) -> std::process::Output {
+    let out = argument(&root.join("emitted"));
+    hgl(&["emit", &argument(root), "--out", &out])
+}
+
+/// TST-24, GEN-6: an error that only the candidates of tests cause rejects
+/// `build` and `run` as it does `check` and `emit`, here with an application
+/// that has no part of the module, and runs no case of `hgl test` (#5707).
 #[test]
-fn a_production_build_is_not_rejected_by_its_tests_view() {
+fn what_the_candidates_of_tests_reject_rejects_every_command() {
     let root = scratch("tests_view_rejected");
     write(&root, "tasting.hgl", TESTS_REJECTED);
+    write(&root, "unrelated.hgl", UNRELATED);
+    for (command, output) in [
+        ("check", hgl(&["check", &argument(&root)])),
+        ("emit", emit(&root)),
+        ("build", build_without_sdk(&root)),
+        ("run", run_without_sdk(&root, "demo.unrelated")),
+    ] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command}: {stderr}");
+        assert_eq!(
+            stderr.matches("error[operator/impl.option_kind]").count(),
+            1,
+            "{command}: {stderr}"
+        );
+    }
+    let tested = hgl(&["test", &argument(&root), "--rejections-only"]);
+    assert_eq!(tested.status.code(), Some(1));
+    assert_eq!(text(&tested.stdout), "no case was run\n");
+}
+
+/// TST-1, TST-24: the candidates of two modules' tests are never in one
+/// view, so an option may have another kind in each, and a build goes on.
+#[test]
+fn a_build_accepts_the_option_kinds_of_two_modules_tests() {
+    let root = scratch("tests_view_accepted");
+    write(&root, "a.hgl", TEST_CANDIDATE);
+    write(
+        &root,
+        "b.hgl",
+        concat!(
+            "module demo.b\n\n",
+            "use demo.a::{taste}\n\n",
+            "test parameter_option {\n",
+            "    impl const fn taste{mode: i64 = 4}(value: i64) -> i64 => mode\n",
+            "    assert true\n",
+            "}\n",
+        ),
+    );
+    let built = build_without_sdk(&root);
+    let stderr = text(&built.stderr);
+    assert_eq!(built.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("no-such-sdk"), "{stderr}");
+}
+
+/// TST-14, TST-24: an error that a named test has with every owner left out
+/// is the surviving source's for a build too, and no case is then checked:
+/// the unmet annotation beside it is not reported.
+#[test]
+fn a_rejected_tests_view_stops_the_cases_of_a_build() {
+    let root = scratch("tests_view_rejected_unmet");
+    write(&root, "tasting.hgl", TESTS_REJECTED);
+    write(&root, "other.hgl", UNMET);
+    let built = build_without_sdk(&root);
+    let stderr = text(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("impl.option_kind"), "{stderr}");
+    assert!(!stderr.contains("annotation.unmet"), "{stderr}");
+}
+
+/// A module of one case, whose annotation no error meets.
+const UNMET: &str = concat!(
+    "module demo.other\n\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "const fn correct() -> i64 => 42\n",
+);
+
+/// SDOC-6, TST-13: an error that only an example causes, here at a candidate
+/// outside it, rejects `check` and not a build. The build still checks its
+/// cases, each by its own errors: an unmet annotation beside it rejects.
+#[test]
+fn a_build_checks_its_cases_beside_a_view_its_examples_reject() {
+    let root = scratch("examples_view_rejected");
+    write(&root, "a.hgl", EXAMPLE_CANDIDATE);
+    let surviving =
+        EXAMPLE_CANDIDATE_CASE.replace("# expect-error(operator, \"impl.option_kind\")\n", "");
+    assert_ne!(surviving, EXAMPLE_CANDIDATE_CASE);
+    write(&root, "b.hgl", &surviving);
     let checked = hgl(&["check", &argument(&root)]);
     assert_eq!(checked.status.code(), Some(1));
     assert!(
@@ -1005,48 +1112,150 @@ fn a_production_build_is_not_rejected_by_its_tests_view() {
         "{}",
         text(&checked.stderr)
     );
-    let tested = hgl(&["test", &argument(&root), "--rejections-only"]);
-    assert_eq!(tested.status.code(), Some(1));
-    assert_eq!(text(&tested.stdout), "no case was run\n");
-
-    let missing = argument(&root.join("no-such-sdk"));
-    let built = hgl_with(
-        &["build", &argument(&root), "--target", "hgraph"],
-        &[("HGL_HGRAPH_SDK", &missing)],
-    );
+    let built = build_without_sdk(&root);
     assert_eq!(built.status.code(), Some(2), "{}", text(&built.stderr));
-    assert!(
-        text(&built.stderr).contains("no-such-sdk"),
-        "{}",
-        text(&built.stderr)
-    );
-}
 
-/// TST-1, TST-13: a production build checks its cases though its tests'
-/// view is rejected, each by its own errors: an unmet annotation of a
-/// module beside it rejects the build.
-#[test]
-fn a_production_build_checks_its_cases_beside_a_rejected_tests_view() {
-    let root = scratch("tests_view_rejected_unmet");
-    write(&root, "tasting.hgl", TESTS_REJECTED);
-    write(
-        &root,
-        "other.hgl",
-        concat!(
-            "module demo.other\n\n",
-            "# expect-error(type, \"type.mismatch\")\n",
-            "const fn correct() -> i64 => 42\n",
-        ),
-    );
-    let missing = argument(&root.join("no-such-sdk"));
-    let built = hgl_with(
-        &["build", &argument(&root), "--target", "hgraph"],
-        &[("HGL_HGRAPH_SDK", &missing)],
-    );
+    write(&root, "other.hgl", UNMET);
+    let built = build_without_sdk(&root);
     let stderr = text(&built.stderr);
     assert_eq!(built.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("error[type/annotation.unmet]"), "{stderr}");
     assert!(!stderr.contains("impl.option_kind"), "{stderr}");
+}
+
+/// `examples.owner_breaks_example` of TST-24: the rejected candidate makes
+/// the call of the operator's example ambiguous.
+const OWNER_BREAKS_EXAMPLE: &str = concat!(
+    "module examples.owner_breaks_example\n\n",
+    "/**\nName the candidate that a call selects.\n\nExamples:\n    ~~~hgl\n",
+    "    let n: i64 = 1\n",
+    "    assert both(n, n) == \"first\"\n",
+    "    ~~~\n*/\n",
+    "operator both<A, B>(a: A, b: B) -> str\n\n",
+    "impl const fn both<T>(a: T, b: any) -> str => \"first\"\n\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "impl const fn both(a: any, b: i64) -> str => 2\n",
+);
+
+/// Asserts that the tree at `root`, which has [`UNRELATED`] beside a module,
+/// is rejected with `code` by the commands that read examples, and by none of
+/// `emit`, `build` and `run` (TST-24, SDOC-6). Gives what each of the first
+/// printed.
+fn only_readers_of_examples_report(root: &std::path::Path, code: &str) -> Vec<String> {
+    let out = argument(&root.join("doc.json"));
+    let tree = argument(root);
+    let readers = [
+        vec!["check", &tree],
+        vec!["doc", &tree, "--format", "json", "--out", &out],
+        vec!["test", &tree, "--rejections-only"],
+    ];
+    let printed = readers.map(|arguments| {
+        let output = hgl(&arguments);
+        let printed = format!("{}{}", text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {printed}");
+        assert!(printed.contains(code), "{arguments:?}: {printed}");
+        printed
+    });
+    for (command, output, status) in [
+        ("emit", emit(root), 0),
+        ("build", build_without_sdk(root), 2),
+        ("run", run_without_sdk(root, "demo.unrelated"), 2),
+    ] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
+        assert!(!stderr.contains(code), "{command}: {stderr}");
+    }
+    printed.into()
+}
+
+/// TST-24, SDOC-6: an error that a rejection owner causes in an example of
+/// the surviving source is its case's for `check`, `doc` and `test`, and
+/// nobody's for `emit`, `build` and `run` (#5660).
+#[test]
+fn an_owner_that_breaks_an_example_rejects_only_readers_of_examples() {
+    let root = scratch("owner_breaks_example");
+    write(&root, "module.hgl", OWNER_BREAKS_EXAMPLE);
+    write(&root, "unrelated.hgl", UNRELATED);
+    let printed = only_readers_of_examples_report(&root, "operator.ambiguous");
+    for stderr in &printed[..2] {
+        assert!(
+            stderr.contains("error[operator/operator.ambiguous]"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("reported by the rejection case"),
+            "{stderr}"
+        );
+    }
+}
+
+/// TST-24, SDOC-6: what the cheat sheet's row of `matched` says of its source.
+/// The example's call is accepted as written, and with two integers the
+/// rejected candidate makes it ambiguous (#5839).
+#[test]
+fn the_cheat_sheets_example_is_ambiguous_as_its_row_says() {
+    let sheet = include_str!("../../../docs/cheat-sheet/tests.hgl").replace("\r\n", "\n");
+    let last = "impl const fn matched<T>(a: T, b: i64) -> str => 2\n";
+    let end = sheet.find(last).expect("the row's candidate") + last.len();
+    let operator = sheet[..end]
+        .find("operator matched<")
+        .expect("its operator");
+    let start = sheet[..operator].rfind("/**\n").expect("its comment");
+    let shown = format!("module demo.sheet\n\n{}", &sheet[start..end]);
+    let root = scratch("cheat_sheet_example");
+    write(&root, "unrelated.hgl", UNRELATED);
+    write(&root, "module.hgl", &shown);
+    let checked = hgl(&["check", &argument(&root)]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+
+    let broken = shown.replace("matched(1, \"tea\")", "matched(1, 1)");
+    assert_ne!(broken, shown);
+    write(&root, "module.hgl", &broken);
+    only_readers_of_examples_report(&root, "operator.ambiguous");
+}
+
+/// GEN-6, TST-24, SDOC-6: a conflict that an example's candidate causes is the
+/// example's, though the other candidate is a named test's and the report
+/// stands there (#5839).
+#[test]
+fn an_examples_option_kind_against_a_named_test_rejects_only_readers_of_examples() {
+    let root = scratch("example_against_test");
+    let module = format!(
+        "{EXAMPLE_CANDIDATE}\ntest parameter_option {{\n    \
+         impl const fn taste{{mode: i64 = 4}}(value: str) -> i64 => mode\n    \
+         assert true\n}}\n"
+    );
+    write(&root, "module.hgl", &module);
+    write(&root, "unrelated.hgl", UNRELATED);
+    only_readers_of_examples_report(&root, "impl.option_kind");
+}
+
+/// TST-24, TST-13: an error that an owner causes in a named test that is no
+/// example is its case's for every command.
+#[test]
+fn an_owner_that_breaks_a_named_test_rejects_every_command() {
+    let root = scratch("owner_breaks_test");
+    let module = format!(
+        "{OWNER_BREAKS_EXAMPLE}\ntest selects {{\n    let n: i64 = 1\n    \
+         assert both(n, n) == \"first\"\n}}\n"
+    );
+    write(&root, "module.hgl", &module);
+    write(&root, "unrelated.hgl", UNRELATED);
+    for (command, output, errors) in [
+        // The example's call and the test's.
+        ("check", hgl(&["check", &argument(&root)]), 2),
+        ("emit", emit(&root), 1),
+        ("build", build_without_sdk(&root), 1),
+        ("run", run_without_sdk(&root, "demo.unrelated"), 1),
+    ] {
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command}: {stderr}");
+        assert_eq!(
+            stderr.matches("error[operator/operator.ambiguous]").count(),
+            errors,
+            "{command}: {stderr}"
+        );
+    }
 }
 
 /// SDOC-9, TST-13: a production build and `hgl emit` check each case with
@@ -1071,6 +1280,96 @@ fn build_and_emit_check_cases_with_the_examples() {
     let emitted = root.join("emitted");
     let output = hgl(&["emit", &argument(&root), "--out", &argument(&emitted)]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+}
+
+/// TST-23, TST-19: a case is checked beside every module of the source,
+/// though no `use` connects its file to one. Here a module has the path that
+/// the annotated application takes (`examples.shared_path`).
+#[test]
+fn a_case_meets_a_module_that_no_use_connects() {
+    let (status, stdout, stderr) = check_files(
+        "case_beside_an_unconnected_module",
+        &[
+            (
+                "module.hgl",
+                "module examples.shared_path\n\nexport const fn one() -> i64 => 1\n",
+            ),
+            (
+                "application.hgl",
+                concat!(
+                    "# expect-error(module, \"application.duplicate_path\")\n",
+                    "application examples.shared_path\n\n",
+                    "fn started() -> i64 => 1\n\n",
+                    "eval started()\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// TST-25: a file whose annotation no error matches rejects the run of an
+/// application whose program does not have that file
+/// (`examples.unrelated_application`).
+#[test]
+fn a_failed_file_rejects_the_run_of_an_unrelated_application() {
+    let root = scratch("failed_file_elsewhere");
+    write(
+        &root,
+        "case.hgl",
+        concat!(
+            "module examples.unrelated_case\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => 1\n",
+        ),
+    );
+    write(
+        &root,
+        "application.hgl",
+        concat!(
+            "application examples.unrelated_application\n\n",
+            "fn started() -> i64 => 1\n\n",
+            "eval started()\n",
+        ),
+    );
+    let output = run_without_sdk(&root, "examples.unrelated_application");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("error[type/annotation.unmet]"), "{stderr}");
+}
+
+/// TST-24, SDOC-6: an example that the analyser rejects, here an assertion
+/// that is no `bool` (TST-4), rejects `hgl check` and not `hgl emit`
+/// (`examples.test_outside_run`).
+#[test]
+fn an_example_of_the_wrong_type_rejects_check_and_not_emit() {
+    let root = scratch("example_outside_run");
+    write(
+        &root,
+        "one.hgl",
+        concat!(
+            "module examples.test_outside_run\n\n",
+            "/**\nGive one.\n\nExamples:\n    ~~~hgl\n    assert one()\n    ~~~\n*/\n",
+            "export const fn one() -> i64 => 1\n\n",
+            "test fails { assert one() == 2 }\n",
+        ),
+    );
+    let checked = hgl(&["check", &argument(&root)]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked.stdout));
+    let stderr = text(&checked.stderr);
+    // The fence is parsed, and its assertion is what rejects.
+    assert!(stderr.contains("error[type/type.mismatch]"), "{stderr}");
+    assert!(
+        stderr.contains("an `assert` takes a `bool`, and this is `i64`"),
+        "{stderr}"
+    );
+    let out = argument(&root.join("emitted"));
+    let emitted = hgl(&["emit", &argument(&root), "--out", &out]);
+    assert_eq!(emitted.status.code(), Some(0), "{}", text(&emitted.stderr));
 }
 
 /// `hgl check --json` keeps one source order, expected entries among the
@@ -1186,7 +1485,9 @@ fn a_broken_example_rejects_check_but_not_build_emit_or_a_case() {
 
 /// TST-13: a parser error in the documentation example of a rejection
 /// owner is its case's, for a production build as for `hgl check`: no
-/// annotation expects it, and the case fails.
+/// annotation expects it, and the case fails. The example goes with its
+/// owner (SDOC-9), so it is none of the surviving source's that TST-24
+/// passes over.
 #[test]
 fn a_broken_example_of_an_owner_fails_its_case() {
     let root = scratch("broken_example_owned");

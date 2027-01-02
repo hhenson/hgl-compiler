@@ -14,14 +14,16 @@ use std::rc::Rc;
 use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
+use super::callback_bindings::{map_bindings, native_collection_callback, splits};
 use super::fit::{nullable, open, whole};
 use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
 use super::{CapturedOutput, Typer, non_null_read};
+use crate::declared::names_parameter;
 use crate::hir::{
-    AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue,
-    Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes,
-    walk_statement_nodes_mut, walk_statements_mut,
+    AnonymousFunction, Argument as CallArgument, BinaryOperator, Body, Callee, Expr, ExprKind,
+    Form, IfInference, LabelValue, Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
@@ -623,6 +625,7 @@ fn check_const_arguments(
     let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
         return;
     };
+    check_map_constants(program, callee, arguments, category, diagnostics);
     for argument in arguments {
         let parameter = argument
             .parameter
@@ -644,6 +647,65 @@ fn check_const_arguments(
                 "FN-3",
             ));
         }
+    }
+}
+
+/// MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no body that
+/// calls its callback. Its arguments are held here to what the callback's `const`
+/// parameters take.
+fn check_map_constants(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[CallArgument],
+    category: impl Fn(&Expr) -> ValueCategory,
+    diagnostics: &mut Diagnostics,
+) {
+    let Some((map, callback, _)) = native_collection_callback(program, callee, arguments, "map")
+    else {
+        return;
+    };
+    let Type::Function(function) = &callback.ty else {
+        return;
+    };
+    let Some(bindings) = map_bindings(map, &function.parameters, arguments) else {
+        return;
+    };
+    for binding in bindings {
+        let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
+            continue;
+        };
+        let Some((_, argument)) = binding.given else {
+            continue;
+        };
+        let name = &parameter.name;
+        let given = &argument.value;
+        let message = if category(given) == ValueCategory::Connection {
+            format!(
+                "the `map` gives this to `{name}`, a `const` parameter, and it is a \
+                 connection: it has no value while the graph is built"
+            )
+        } else if splits(&parameter.ty, &given.ty) {
+            // An entry is a connection, whatever the collection is.
+            format!(
+                "the `map` splits this for `{name}`, a `const` parameter: each child \
+                 has its entry when it starts, after the graph is built"
+            )
+        } else {
+            continue;
+        };
+        diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::CONNECTION_AS_CONSTANT,
+                given.at,
+                message,
+                "FN-3",
+            )
+            .with_related(
+                parameter.at,
+                "this `const` parameter needs a fixed value (FN-1)",
+            ),
+        );
     }
 }
 
@@ -669,6 +731,13 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     reports
 }
 
+/// Whether the first report tells the second one already at a call.
+type ToldAt = fn(&Diagnostic, &Diagnostic, Location) -> bool;
+
+/// Tells a report at the call at an index, with the instances that the call
+/// makes (GEN-7p).
+type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize, &mut Diagnostics);
+
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
 /// in the body. ERR-9: `told_at` says whether an existing report tells a
@@ -679,24 +748,23 @@ pub(super) fn report_instance_checks(
     from: &[Location],
     diagnostics: &mut Diagnostics,
     message: &str,
-    told_at: fn(&Diagnostic, &Diagnostic, Location) -> bool,
+    (told_at, named): (ToldAt, NamesInstances<'_>),
 ) {
     for report in reports.as_slice() {
-        if diagnostics.as_slice().contains(report)
+        if diagnostics.contains(report)
             || crate::key_types::call_key_already_reported(report, diagnostics)
         {
             continue;
         }
-        for &root in from {
+        for (index, &root) in from.iter().enumerate() {
             let told = |existing: &Diagnostic| told_at(existing, report, root);
-            if diagnostics.as_slice().iter().any(told) {
+            if let Some(index) = diagnostics.as_slice().iter().position(told) {
+                diagnostics.note(index);
                 continue;
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            if !diagnostics.as_slice().contains(&here) {
-                diagnostics.emit(here);
-            }
+            named(here, index, diagnostics);
         }
     }
 }
@@ -784,8 +852,10 @@ fn category_with_facts(
         // (UNIT-7, UNIT-13).
         ExprKind::Local(local)
         | ExprKind::Narrowed(local)
-        | ExprKind::DeferredPresent(local)
-        | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
+        | ExprKind::DeferredPresent(local) => local_category(*local),
+        // MAP-7, FN-1: a fixed map passes an ordinary const input through its pack.
+        ExprKind::PackEntry { ordinary: true, .. } => Value,
+        ExprKind::PackEntry { pack, .. } => local_category(*pack),
         // FMT-6, FMT-9: the cycle clock makes the selected value call
         // temporal even when the user supplied only scalar arguments.
         ExprKind::Call { text: Some(plan), .. } if plan.needs_cycle => Connection,
@@ -850,12 +920,10 @@ fn category_with_facts(
                     module,
                     declaration,
                     ..
-                } if matches!(
-                    program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Mesh | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(Role::Temporal)
-                        | DeclarationKind::Interface(_)
-                ) =>
+                } if program.modules[*module].declarations[*declaration]
+                    .kind
+                    .binding_role()
+                    == Some(Role::Temporal) =>
                 {
                     Connection
                 }
@@ -1053,18 +1121,144 @@ pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
     record_with(program, body, composition, None, None);
 }
 
-/// True for a construction with fields still to read again (GEN-2b).
-fn pending_fields(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
+/// FN-14, ERR-7: placement can visit a closure before the enclosing
+/// graph knows whether a captured local is a connection. Revisit only
+/// bodies whose ordinary lexical captures have just settled.
+fn settle_captures(program: &Program, locals: &[Local], value: &mut Expr) {
+    // Inspect shared references before making a private copy for placement.
+    let Some(Callee::Anonymous(function)) = crate::instance_set::called_or_referenced(value) else {
+        return;
+    };
+    if function.given || function.template.value || function.captures.is_empty() {
+        return;
+    }
+    let start = function.template.parameters.len();
+    let mut settled = Vec::new();
+    for (offset, &outer) in function.captures.iter().enumerate() {
+        let slot = start + offset;
+        if function.body.locals[slot].category == ValueCategory::Unsettled
+            && function.capture_pack_key(offset).is_none()
+            && locals[outer].category != ValueCategory::Unsettled
+        {
+            settled.push((slot, locals[outer].category));
+        }
+    }
+    if settled.is_empty() {
+        return;
+    }
+    let target = match &mut value.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(target) => std::sync::Arc::make_mut(target),
+        _ => unreachable!(),
+    };
+    let Callee::Anonymous(function) = target else {
+        unreachable!()
+    };
+    for (slot, category) in settled {
+        function.body.locals[slot].category = category;
+    }
+    record(program, &mut function.body, true);
 }
 
-/// EXPR-9: whether a value of the dictionary `value`, whose type has settled,
-/// has another type than its values share. The values are read before it.
-fn pending_entries(value: &Expr) -> bool {
-    let (ExprKind::Pairs(entries), Type::Dict { value: of, .. }) = (&value.kind, &value.ty) else {
+/// True for a construction with fields, or tails of them, still to read
+/// again (GEN-2b, GEN-2e).
+fn pending_fields(kind: &ExprKind) -> bool {
+    matches!(kind, ExprKind::Construct { pending, .. } if pending.rereads())
+}
+
+/// GEN-8, EXPR-9: an unread entry of a list, a set or a dictionary, kept for
+/// the type that its siblings settle as, offers no type of its own. The settled
+/// type must read it once.
+pub(super) fn waiting_entry(entry: &Expr) -> bool {
+    matches!(entry.kind, ExprKind::Unread) && entry.ty.is_untold()
+}
+
+/// GEN-7, EXPR-9: whether the source of `entry` is kept for the instance to read
+/// again (`Typer::retain_entry`).
+fn kept_entry(typer: &Typer<'_>, entry: &Expr) -> bool {
+    (typer.sources.entries.as_ref())
+        .is_some_and(|kept| kept.contains_key(&(typer.env.read_root().owner, entry.at)))
+}
+
+/// EXPR-9: whether a key or value of a dictionary differs from its settled
+/// column type, or an entry of a settled list or set still waits for it.
+fn pending_entries(typer: &Typer<'_>, collection: &Expr) -> bool {
+    if let ExprKind::Sequence(entries) = &collection.kind {
+        let waits = |entry: &Expr| waiting_entry(entry) && kept_entry(typer, entry);
+        return whole(&collection.ty) && entries.iter().any(waits);
+    }
+    let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&collection.kind, &collection.ty)
+    else {
         return false;
     };
-    whole(&value.ty) && (entries.iter()).any(|(_, entry)| whole(&entry.ty) && entry.ty != **of)
+    if !whole(&collection.ty) {
+        return false;
+    }
+    let key = key.without_key_parts();
+    let needs =
+        |entry: &Expr, place: &Type| waiting_entry(entry) || whole(&entry.ty) && entry.ty != *place;
+    entries
+        .iter()
+        .any(|(k, v)| needs(k, &key) || needs(v, value))
+}
+
+/// CTRL-10, CTRL-13: whether `value` is an `if`, in a block or not, that takes
+/// its type from two branches of which one has no whole type yet.
+pub(super) fn branch_is_open(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail),
+            returns: false,
+            ..
+        } => branch_is_open(tail),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } => [then, otherwise]
+            .into_iter()
+            .any(|branch| !whole(&branch.ty) || branch_is_open(branch)),
+        _ => false,
+    }
+}
+
+/// CTRL-10, CTRL-13 (#2152): an `if` that had a type while a branch still
+/// waited, `if c { [1.5] } else { [chosen] }`, took it from the other branch.
+/// Each such `if`, at a location in `open`, has its branches held to one type
+/// now that both have settled. A call that read it again in its place has
+/// judged it there.
+fn judge_late_branches(typer: &mut Typer<'_>, statements: &mut [Stmt], open: &HashSet<Location>) {
+    let from = typer.results.diagnostics.len();
+    walk_statements_mut(statements, &mut |value| {
+        if !open.contains(&value.at) {
+            return;
+        }
+        let ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } = &mut value.kind
+        else {
+            return;
+        };
+        let told = |report: &Diagnostic| report.primary == otherwise.at;
+        if !whole(&then.ty)
+            || !whole(&otherwise.ty)
+            || typer.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(told)
+        {
+            return;
+        }
+        let (mut first, mut second) = (then.clone(), otherwise.clone());
+        // Keep the branches as they are where the type that the `if` already
+        // gave its users would change.
+        if typer.one_type(&mut first, &mut second) == value.ty {
+            (*then, *otherwise) = (first, second);
+        }
+    });
 }
 
 /// Settle a concrete graph with source branch and field inference available.
@@ -1079,10 +1273,20 @@ pub(super) fn record_with(
     let Body { locals, statements } = body;
     let mut first = first_values(locals, statements);
     let mut capture_types = HashMap::new();
+    let mut open_branches = HashSet::new();
     let mut settling = true;
     while settling {
         settling = false;
         walk_statement_nodes_mut(statements, &mut |node| {
+            if composition
+                && typer.is_some()
+                && let NodeMut::Expression(value) = &node
+                && matches!(value.kind, ExprKind::If { .. })
+                && whole(&value.ty)
+                && branch_is_open(value)
+            {
+                open_branches.insert(value.at);
+            }
             let (local, value, at, declares) = match node {
                 NodeMut::Statement(Stmt::Declare {
                     local,
@@ -1112,7 +1316,7 @@ pub(super) fn record_with(
                 }) => {
                     settling |= settle_loop_bindings(program, locals, sequence, names);
                     match ty {
-                        Type::Unknown => {
+                        Type::Unknown | Type::Hole => {
                             let over = category(program, locals, sequence);
                             let result = join_categories(over, category(program, locals, entry));
                             if result == Unsettled {
@@ -1181,11 +1385,12 @@ pub(super) fn record_with(
                 NodeMut::Expression(value)
                     if composition
                         && (pending_function_inference(&value.kind)
-                            // TYPE-5: so for the fields kept with a type pack.
+                            // TYPE-5, CTRL-10: so for the fields, and the tails of
+                            // fields, kept with a construction.
                             || pending_fields(&value.kind)
-                            // EXPR-9: and for the values kept with a dictionary.
+                            // EXPR-9: and for the entries kept with a collection.
                             || typer.as_deref().is_some_and(|typer| {
-                                typer.sources.entries.is_some() && pending_entries(value)
+                                typer.sources.entries.is_some() && pending_entries(typer, value)
                             })) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
@@ -1262,34 +1467,29 @@ pub(super) fn record_with(
                         }
                         return;
                     }
-                    if let ExprKind::DeferredMember {
-                        base,
-                        name,
-                        at,
-                        variant_proven,
-                        instance_name: None,
-                        expected,
-                        lifted_call,
-                        writing,
-                    } = &value.kind
+                    let brackets = matches!(value.kind, ExprKind::Index { .. });
+                    if (brackets
+                        || matches!(
+                            value.kind,
+                            ExprKind::DeferredMember {
+                                instance_name: None,
+                                ..
+                            }
+                        ))
                         && let Some(typer) = typer.as_deref_mut()
                     {
-                        let member = typer.with_graph_locals(locals, |typer| {
-                            typer.settle_member(
-                                base,
-                                name,
-                                *at,
-                                *variant_proven,
-                                (expected.as_deref(), *writing),
-                                *lifted_call,
-                            )
-                        });
-                        if let Some((kind, ty)) = member {
+                        let read =
+                            typer.with_graph_locals(locals, |typer| typer.settle_projection(value));
+                        let settled = read.is_some();
+                        if let Some((kind, ty)) = read {
                             value.kind = kind;
                             value.ty = ty;
                             settling = true;
                         }
-                        return;
+                        // The language's own brackets settle by type below.
+                        if settled || !brackets {
+                            return;
+                        }
                     }
                     if let Some(ty) =
                         settled_type(program, locals, &capture_types, value, typer.as_deref_mut())
@@ -1331,7 +1531,15 @@ pub(super) fn record_with(
             first = first_values(locals, statements);
         }
     }
+    if let Some(typer) = typer
+        && !open_branches.is_empty()
+    {
+        judge_late_branches(typer, statements, &open_branches);
+    }
     walk_statements_mut(statements, &mut |value| {
+        if composition {
+            settle_captures(program, locals, value);
+        }
         recorded(program, locals, composition, value);
     });
 }
@@ -1401,7 +1609,7 @@ fn first_values(locals: &[Local], statements: &[Stmt]) -> Vec<Option<Location>> 
 /// previously known positions, including members typed by an annotation.
 pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
     match (current, inferred) {
-        (current @ Type::Unknown, inferred) if inferred != Type::Unknown => {
+        (current @ (Type::Unknown | Type::Hole), inferred) if !inferred.is_untold() => {
             *current = inferred;
             true
         }
@@ -1409,6 +1617,14 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         | (Type::Set(current), Type::Set(inferred))
         | (Type::Atomic(current), Type::Atomic(inferred))
         | (Type::Delta(current), Type::Delta(inferred)) => fill_type(current, *inferred),
+        // TYPE-11, GEN-2, FN-17: a temporal callback can supply part of
+        // the window's element type. Keep the bounds from the template.
+        (
+            Type::RollingWindow { value, .. },
+            Type::RollingWindow {
+                value: inferred, ..
+            },
+        ) => fill_type(value, *inferred),
         // TYPE-9: a payload that settles to a whole publication can
         // lose its provisional atomic wrapper.
         (current @ Type::Atomic(_), inferred) => {
@@ -1551,6 +1767,20 @@ pub(super) fn settle_type(value: &mut Expr, inferred: Type) -> bool {
     changed
 }
 
+/// Visits `value` and the parts whose types it can still wait for (GEN-7).
+/// ERR-7: a whole capture is a value of no type, and so is the `let` that
+/// binds one. Neither ever settles, so once `.value` or `.error` has its type
+/// the capture that it is read of is passed over.
+pub(super) fn walk_settling(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+        let Node::Expression(part) = node else {
+            return Ok(true);
+        };
+        visit(part);
+        Ok(!(matches!(part.kind, ExprKind::Captured { .. }) && whole(&part.ty)))
+    });
+}
+
 /// True when a contextual operand's children have more type information
 /// than its stored type. Settlement visits the outer call before these
 /// children, so its replay must wait for the next type update.
@@ -1606,7 +1836,8 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
 }
 
 /// EXPR-9: the type the `entries` of a collection give a part of it, which
-/// is `known` so far. A `null` and an unread `.member` take it instead.
+/// is `known` so far. A `null`, an unread `.member` and a retained
+/// entry waiting for its result type take it instead (GEN-8).
 fn contextual_part(
     entries: &mut dyn Iterator<Item = &Expr>,
     known: &Type,
@@ -1616,7 +1847,10 @@ fn contextual_part(
         .filter(|entry| {
             let tail = block_tail(entry);
             !matches!(tail.kind, ExprKind::Literal(Value::Null))
-                && !typer.is_some_and(|typer| contextual_member(typer, tail).is_some())
+                && !typer.is_some_and(|typer| {
+                    contextual_member(typer, tail).is_some()
+                        || waiting_entry(entry) && kept_entry(typer, entry)
+                })
         })
         .map(|entry| &entry.ty)
         .collect();
@@ -1698,6 +1932,27 @@ pub(super) fn resolve_contextual_tail(entry: &mut Expr, resolved: (ExprKind, Typ
     }
 }
 
+/// EXPR-33, FN-12: a member, a key, and a value beside a key that is a
+/// connection, is what lifting passes: of an `atomic<V>` its V. `inferred` is
+/// the type that the entries of `literal`, now settled, give it. While a key
+/// is unsettled, a value type that turns on it stays open (GEN-7).
+fn pass_entries(program: &Program, locals: &[Local], literal: &Expr, inferred: &mut Type) {
+    match (inferred, &literal.kind) {
+        (Type::Set(element), _) => **element = held_type(program, element),
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            **key = held_type(program, key);
+            let keys = (entries.iter()).map(|(key, _)| category(program, locals, key));
+            let turns = |(_, held): &(Expr, Expr)| held_type(program, &held.ty) != held.ty;
+            match keys.fold(ValueCategory::Value, join_categories) {
+                ValueCategory::Connection => **value = held_type(program, value),
+                ValueCategory::Unsettled if entries.iter().any(turns) => **value = Type::Unknown,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 /// CTRL-13: decide a no-else expression's type once its categories
 /// settle. A block tail or a read of an inferred local also takes its
 /// type from the value once that type is known.
@@ -1738,6 +1993,7 @@ fn settled_type(
         ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
             let mut typer = typer;
             let mut inferred = contextual_type(value, typer.as_deref())?;
+            pass_entries(program, locals, value, &mut inferred);
             // EXPR-9: a list read before selection can acquire a
             // connected entry only now. Count every position as at source.
             if let (Type::List { size, .. }, ExprKind::Sequence(entries)) =
@@ -1757,7 +2013,7 @@ fn settled_type(
                     let (keys, values): (Vec<_>, Vec<_>) =
                         entries.iter_mut().map(|(key, value)| (key, value)).unzip();
                     for (part, ty) in [(keys, key), (values, value)] {
-                        if **ty != Type::Unknown {
+                        if !ty.is_untold() {
                             resolve_entries(&mut part.into_iter(), ty, typer.as_deref_mut());
                         }
                     }
@@ -1838,7 +2094,7 @@ fn settled_type(
         },
         _ => return None,
     };
-    (ty != Type::Unknown).then_some(ty)
+    (!ty.is_untold()).then_some(ty)
 }
 
 /// Records what `value` is and, for a call, whether it is lifted, as
@@ -1854,11 +2110,91 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
     }
     value.category = category(program, locals, value);
     if composition {
+        written_out(program, locals, value);
         formed_in_composition(program, locals, value);
     }
     if let ExprKind::Call { callee, lifted, .. } = &mut value.kind {
         *lifted =
             composition && lifts(program, callee) && value.category == ValueCategory::Connection;
+    }
+}
+
+/// EXPR-33: a set or a dictionary that was read as the call of its identity
+/// is the literal again where core's candidate is selected, which is lifted
+/// over its parts, a key and its value apart (FN-11), and where no entry is a
+/// connection, which makes it EXPR-9's ordinary value. A generic declaration's
+/// own types are known only in an instance, which selects again (GEN-7). A
+/// connection beside ordinary keys makes no call, so only the members and the
+/// keys are asked, and a call is kept while one of them is unsettled.
+fn written_out(program: &Program, locals: &[Local], value: &mut Expr) {
+    let ExprKind::Call {
+        callee: Callee::Candidate {
+            operator, module, ..
+        },
+        arguments,
+        form: Form::Written,
+        ..
+    } = &mut value.kind
+    else {
+        return;
+    };
+    if names_parameter(&value.ty) {
+        return;
+    }
+    let keyed = matches!(value.ty, Type::Dict { .. });
+    let asked = arguments.iter().map(|argument| {
+        let entry = match &argument.value.kind {
+            ExprKind::Tuple(parts) if keyed => parts.first().unwrap_or(&argument.value),
+            _ => &argument.value,
+        };
+        category(program, locals, entry)
+    });
+    let entries = asked.fold(ValueCategory::Value, join_categories);
+    let core = *module == operator.0;
+    if !core && entries != ValueCategory::Value {
+        for argument in arguments.iter_mut().filter(|_| keyed) {
+            restore_lifted_parts(program, locals, &mut argument.value);
+        }
+        return;
+    }
+    let pair = |argument: &crate::hir::Argument| matches!(&argument.value.kind, ExprKind::Tuple(parts) if parts.len() == 2);
+    let literal = match &value.ty {
+        Type::Set(_) => {
+            let entries = std::mem::take(arguments).into_iter();
+            ExprKind::Sequence(entries.map(|argument| argument.value).collect())
+        }
+        Type::Dict { .. } if arguments.iter().all(pair) => {
+            let parts = std::mem::take(arguments)
+                .into_iter()
+                .filter_map(|argument| {
+                    let ExprKind::Tuple(parts) = argument.value.kind else {
+                        return None;
+                    };
+                    let [key, held] = <[Expr; 2]>::try_from(parts).ok()?;
+                    Some((key, held))
+                });
+            ExprKind::Pairs(parts.collect())
+        }
+        _ => return,
+    };
+    value.kind = literal;
+}
+
+/// FN-12: a pair that a program's candidate takes was matched at its column's
+/// `V?`. The connection of an `atomic<V>` or a window is given to the lifted
+/// helper as it is, so its own type is the part's.
+fn restore_lifted_parts(program: &Program, locals: &[Local], pair: &mut Expr) {
+    let (ExprKind::Tuple(parts), Type::Tuple(types)) = (&pair.kind, &mut pair.ty) else {
+        return;
+    };
+    for (part, ty) in parts.iter().zip(types) {
+        let held = held_type(program, super::held::omission_removed(program, &part.ty));
+        if held != part.ty
+            && category(program, locals, part) == ValueCategory::Connection
+            && matches!(&*ty, Type::Nullable(payload) if **payload == held)
+        {
+            *ty = part.ty.clone();
+        }
     }
 }
 
@@ -2048,7 +2384,7 @@ pub(super) fn composed_extent<'a>(
 /// EXPR-17: "Any other ordinary iterable has a count known only when the
 /// graph is built, among them a range with a bound that is no compile-time
 /// constant, a `const` parameter of `list<T>`, `set<T>`, or `dict<K, V>`
-/// and a call of a value function that gives one".
+/// and a call of a value function that gives one but is no compile-time constant".
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
 /// stays `list.size`. A range's bounds are judged where it is written, and
@@ -2103,7 +2439,7 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
         if !contextual.is_empty() && !type_packs.is_empty()
             || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
             || generics.iter().enumerate().any(|(index, argument)|
-                matches!(argument, Argument::Type(Type::Unknown))
+                matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                     && !type_packs.iter().any(|pack| pack.parameter == index)))
 }
 

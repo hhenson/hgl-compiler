@@ -5,6 +5,7 @@
 
 mod composites;
 mod layout;
+mod member;
 mod scalars;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,10 @@ use std::any::{Any, TypeId};
 use std::cmp::Ordering;
 
 pub use layout::{ListView, Reader, Writer, put, view};
+pub use member::Member;
 pub use scalars::Str;
+
+use crate::Tolerance;
 
 /// A component of a definition. The function keeps even a generic type's
 /// description static, without a registry or a heap allocation.
@@ -93,6 +97,12 @@ pub trait Value: Clone + 'static {
 
     /// OPS-2. This also applies when the type has no order.
     fn equal(&self, other: &Self) -> bool;
+    /// TST-4. Equality in which each number may differ from the `expected` one
+    /// `within` a tolerance. A type that holds no number has this default.
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        let _ = within;
+        self.equal(expected)
+    }
     /// FMT-5. A string inside a compound value needs quotes.
     fn write_text(&self, out: &mut String, nested: bool);
     /// Standalone engine text, using FMT-5 where defined.
@@ -101,12 +111,32 @@ pub trait Value: Clone + 'static {
         self.write_text(&mut out, false);
         out
     }
+    /// The value as the language writes it, at any depth: what a record and a failed
+    /// trace comparison print (`docs/architecture/runner.md`). By default that is its
+    /// nested text. A type overrides it where its literal is another, as that of a
+    /// `date` is (`@2026-11-22`, and `2026-11-22` in FMT-5), or where it has parts.
+    fn write_literal(&self, out: &mut String) {
+        self.write_text(out, true);
+    }
+    /// [`Value::write_literal`] in a text of its own.
+    fn literal(&self) -> String {
+        let mut out = String::new();
+        self.write_literal(&mut out);
+        out
+    }
     /// Fill the fixed part and append blocks to the tail.
     fn write(&self, writer: &mut Writer<'_>) -> Option<()>;
     /// Check the next value and lend its parts.
     fn read<'a>(reader: &mut Reader<'a>) -> Option<Self::View<'a>>;
     /// Take an independent copy when it must outlive the bytes.
     fn own(view: Self::View<'_>) -> Self;
+}
+
+/// [`Value::write_text`] of a part. Its signature is that of [`Value::write_literal`],
+/// so what writes a composite takes either.
+#[doc(hidden)]
+pub fn write_nested<T: Value>(value: &T, out: &mut String) {
+    value.write_text(out, true);
 }
 
 /// A borrowed layout checked by the erased table. Downcasting checks the

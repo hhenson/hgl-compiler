@@ -35,7 +35,6 @@ impl Emitter<'_> {
         plan: &Result<Box<Format>, FormatFailure>,
         at: Location,
     ) -> String {
-        scope.statement_call = false;
         let plan = match plan {
             Ok(plan) => plan,
             Err(failure) => {

@@ -284,4 +284,68 @@ test a_first_attempt_samples_the_whole_held_set {
     assert eval selected_plain([{1, 2}], [false, _, true]) == [false, _, true]
     assert eval selected_capture([{1, 2}], [false, _, true]) == [false, _, true]
 }
-# eval-run: compiler, 9 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)
+
+# CTRL-2, TYPE-11 (#4168): an outer restart and a branch of the part can start
+# in one cycle. A window that the part makes outside the branch is sampled by
+# the branch, so it has no arrival there, with an inner capture and without.
+fn no_arrival(window: rolling_window<i64, 3, 1>, step: i64) -> bool {
+    when modified(step) && valid(window, step) {
+        let arrival: result<i64, error> = delta_value(window)
+        return modified(window) && is_err(arrival)
+    }
+}
+
+fn bool_gate(value: bool, step: i64) -> bool {
+    when modified(step) && valid([]) {
+        if step == 0 {
+            let failure: result<bool, error> = err(error(message: "outer refused"))
+            return failure
+        }
+        if valid(value) { return value }
+    }
+}
+
+fn branch_plain(value: i64, step: i64) -> bool {
+    let window = keep(value)
+    let inside = if step > 0 { no_arrival(window, step) } else { false }
+    return bool_gate(inside, step)
+}
+
+fn branch_inner(value: i64, step: i64) -> bool {
+    let window = keep(value)
+    let inside = if step > 0 {
+        let inner = capture(no_arrival, window, step)
+        inner.value
+    } else { false }
+    return bool_gate(inside, step)
+}
+
+fn restarted_plain(value: i64, step: i64) -> bool {
+    let seen = capture(branch_plain, value, step)
+    return seen.value
+}
+
+fn restarted_inner(value: i64, step: i64) -> bool {
+    let seen = capture(branch_inner, value, step)
+    return seen.value
+}
+
+test a_branch_of_a_restarted_part_samples_a_window_made_outside_it {
+    assert eval restarted_plain([5, _, 6, 7], [0, _, 1, 2]) == [_, _, true, false]
+    assert eval restarted_inner([5, _, 6, 7], [0, _, 1, 2]) == [_, _, true, false]
+}
+
+# CTRL-2, CTRL-7 (#4168): a member that a map adds later samples a held price.
+fn priced(held: i64, step: i64) -> i64 {
+    let seen = capture(observe_inner, held, step)
+    return seen.value
+}
+
+fn priced_members(held: i64, steps: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(step: i64) => priced(held, step), steps)
+
+test a_first_attempt_in_a_later_member_samples_a_price {
+    assert eval priced_members([5], [{"a": 1}, _, delta<dict<str, i64>>(updated: {"b": 7})]) ==
+        [{"a": 11}, _, delta<dict<str, i64>>(updated: {"b": 17})]
+}
+# eval-run: compiler, 11 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962, #4168)

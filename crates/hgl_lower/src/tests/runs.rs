@@ -7,12 +7,12 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
 use crate::check::{self, Rule};
-use crate::code::{Statement as Action, StatementKind, Step as PartStep};
+use crate::code::{ResultOp, Statement as Action, StatementKind, Step as PartStep};
 use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
-use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, TraceKind};
+use crate::runs::{Given, Mode, Other, RunPlan, Runs, Side, TestStatement, Tolerance, TraceKind};
 use crate::selection::Step;
 use crate::wire::readers::Collector;
 use crate::wire::{Operand, Unwritten, Wire, Wired};
@@ -101,6 +101,61 @@ fn test_of(program: &hgl_analyser::Program, name: &str) -> (usize, usize) {
         .position(|test| test.name == name)
         .expect("the test");
     (module, test)
+}
+
+/// EXPR-2, EXPR-13, FN-15, RUN-6: a single assigning call orders
+/// the bounds or the entry arguments even when its sibling cannot fail.
+#[test]
+fn eval_holds_bounds_and_arguments_across_var_calls() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 3us
+}
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn values(const first: i64, const second: i64) -> i64 {
+    yield 1us: first
+    yield 1us: second
+}
+test ordered {
+    var t = @2026-01-05T09:30:00Z
+    assert eval{length: delay_start(t), start: t} values(1, 2) == [_, 1, 2]
+    var n = 1
+    assert eval values(n, bump(n)) == [_, 1, 2]
+}"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let (module, test) = test_of(&program, "ordered");
+    let places = evals(&program, test);
+    let plan = |at| {
+        lowered
+            .runs
+            .eval(module, test, at)
+            .unwrap()
+            .as_ref()
+            .unwrap()
+    };
+    let configured = plan(places[0]);
+    assert!(configured.sequenced && configured.bounds.sequenced);
+    assert!(matches!(
+        configured.bounds.given.as_slice(),
+        [
+            (crate::runs::Field::Length, _),
+            (crate::runs::Field::Start, _)
+        ]
+    ));
+    let entry = plan(places[1]);
+    assert!(entry.sequenced);
+    assert!(matches!(
+        entry.given.as_slice(),
+        [Given::Held { .. }, Given::Held { .. }]
+    ));
 }
 
 /// TST-5, SVC-3, EXPR-2: sequencing the bounds of a direct feed eval
@@ -380,11 +435,11 @@ test values {
     let printed = crate::print::lowered(&lowered);
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
-    let runs = &printed[start..end];
+    let runs = super::support::names::name_core_declarations(&program, &printed[start..end]);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
-        std::fs::write(file, runs).unwrap();
+        std::fs::write(file, &runs).unwrap();
     } else {
         assert_eq!(runs, std::fs::read_to_string(file).unwrap());
     }
@@ -444,8 +499,8 @@ integration_test nested {
     assert!(matches!(found.as_slice(), [
         _, _,
         TestStatement::Let { local, value: Some(Side::Eval(_)) },
-        TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
-    ] if local == read));
+        TestStatement::Compare { left: Side::Local(read), within, right: Side::Cells { .. }, negated: false }
+    ] if local == read && within.is_empty()));
 }
 
 /// TST-3, EXPR-3: each ordinary statement of a test, in a `raises` too, has the
@@ -490,6 +545,47 @@ test ordinary {
     };
     assert!(matches!(code(body[0]).kind, StatementKind::Let { .. }));
     assert!(matches!(code(body[1]).kind, StatementKind::Do { .. }));
+}
+
+/// TST-4, EXPR-13: a comparison that is a value has its sides and its options beside the
+/// typed form. One of a trace that a branch chooses stays typed alone (#5388).
+#[test]
+fn a_comparison_as_a_value_has_its_parts() {
+    let source = "module m
+fn pass(x: f64) -> f64 => x
+test values {
+    let seen = eval pass([1.0])
+    let close = seen !={rel: 0.5} [1.5]
+    let chosen = (if close { seen } else { seen }) == [1.0]
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "values");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let bound = |at| match plan.statement(at) {
+        Some(TestStatement::Code(block)) => match &block.statements[0].kind {
+            StatementKind::Let { value, .. } => value.result_op(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let &[_, close, chosen] = plan.statements.as_slice() else {
+        panic!("three statements");
+    };
+    let Some(ResultOp::Compared(compared)) = bound(close) else {
+        panic!("a comparison");
+    };
+    assert!(matches!(
+        (&compared.left, &compared.right, compared.negated),
+        (Side::Local(_), Side::Cells { .. }, true)
+    ));
+    assert!(matches!(
+        compared.within.as_slice(),
+        [(Tolerance::Relative, _)]
+    ));
+    assert!(bound(chosen).is_none());
 }
 
 /// CTRL-10, TST-16: the conditional supplies a trace through value code.
@@ -572,6 +668,35 @@ test copied {
     for &local in bindings {
         assert!(plan.trace_origin(local, &body.locals).is_none());
     }
+}
+
+/// CTRL-10, TST-4: shared bindings contribute each recording once.
+#[test]
+fn shared_trace_choices_count_each_origin_once() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pass(x: i64) -> i64 => x
+test choices {
+    let first = true
+    let left = eval pass([1])
+    let right = eval pass([2])
+    let pair = if first { left } else { right }
+    let shared = if first { pair } else { left }
+    let chosen = if first { shared } else { pair }
+}
+",
+    )]);
+    let (module, test) = test_of(&program, "choices");
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let Some(Stmt::Declare { local, .. }) = body.statements.last() else {
+        panic!("expected the final trace choice");
+    };
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let plan = lowered.runs.test(module, test).unwrap();
+    let origins = plan.local_origins(*local, &body.locals);
+    assert_eq!(origins.len(), 2);
+    assert_ne!(origins[0].at, origins[1].at);
 }
 
 /// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a

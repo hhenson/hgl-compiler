@@ -5,11 +5,12 @@ use super::{
     Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
     Source,
 };
-use crate::copies::{call_assigns, changes_in};
+use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
+use crate::runs::Compared;
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
-    UnaryOperator, Value as Literal,
+    BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
+    Stmt, UnaryOperator, Value as Literal,
 };
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -41,8 +42,6 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
-    /// EXPR-7. What a typed read of an element of a list evaluates.
-    pub element: Option<Box<Element>>,
     /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
     /// typed value reads or asks.
     pub part: Option<Box<Part>>,
@@ -52,24 +51,79 @@ pub struct Value {
     pub compare: Option<Box<Compare>>,
     /// TYPE-5, EXPR-8. What a typed construction is made of.
     pub make: Option<Box<Make>>,
-    /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
+    /// EXPR-9, EXPR-17, TYPE-16. What a typed set, dictionary or change of one is, or a
+    /// list made by a loop.
     pub collection: Option<Box<Collection>>,
-    /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
+    /// TYPE-7. The number or the name that a typed value of an enum is the member of.
+    pub enum_from: Option<Box<Value>>,
+    /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
+    /// read of this cycle's window change.
     pub result_op: Option<ResultOp>,
+    /// TIME-9, END-5. What a typed value asks or changes of what wakes its node.
+    pub waking: Option<Waking>,
 }
 
-/// ERR-3, END-9. A result test, or what a window published or lost.
+/// TIME-9, END-5. What a hook asks or changes of what wakes its node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waking {
+    /// `scheduled()`: whether the node's timer woke the evaluation, as it was entered
+    /// (TIME-11).
+    Scheduled,
+    /// `activate` where the flag holds, and `passivate`: for these inputs.
+    Switch(bool, Vec<LocalId>),
+}
+
+/// ERR-2 to ERR-4, END-9, TST-16. An operation on a result or an error, what a window
+/// published or lost, or what an `eval` recorded and how that compares (TST-4).
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
     Test(bool, Box<Value>),
+    /// ERR-2. `ok` of its payload when true, `err` otherwise.
+    Made(bool, Box<Value>),
+    /// ERR-4. An `error` of its message and, where one is written, its code.
+    Error {
+        /// The message, a `str`.
+        message: Box<Value>,
+        /// The code, a `str?`.
+        code: Option<Box<Value>>,
+        /// EXPR-2. The code is written first, and so is evaluated first.
+        code_first: bool,
+    },
+    /// ERR-4. A part of an error or of its context.
+    Part(ErrorPart, Box<Value>),
     /// END-3. The value arriving in the input window.
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
+    /// TST-16. The publications of the trace that a test binds to this local, each with
+    /// its time, for a `const fn`.
+    Recorded(LocalId),
+    /// TST-4. Whether two traces of a test are the same, where that is a value.
+    Compared(Box<Compared>),
 }
 
 impl Value {
+    /// TYPE-14. The null of `ty`, for what the program leaves out at `at`.
+    pub(super) fn null(at: Location, ty: Type) -> Self {
+        Self {
+            at,
+            ty,
+            fails: false,
+            changes: false,
+            null_only: true,
+            kind: ValueKind::Literal(Constant::Written(Literal::Null)),
+            part: None,
+            member: None,
+            compare: None,
+            make: None,
+            collection: None,
+            enum_from: None,
+            result_op: None,
+            waking: None,
+        }
+    }
+
     /// FMT-2. The checked plan, if this is a resolved renderer.
     pub fn format(&self) -> Option<&Format> {
         match &self.kind {
@@ -112,8 +166,59 @@ pub enum ValueKind {
     Call(Box<Call>),
     /// FMT-2. A renderer or the reason its pattern could not be bound.
     Format(Result<Box<Format>, super::FormatFailure>),
+    /// EXPR-7, TYPE-11. Read one element of a list or window.
+    Element(Box<Element>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
+}
+
+/// What a value does, for a target that reads no typed tree. A target asks these first,
+/// whatever the kind of the value, and not where lowering keeps the answer.
+impl Value {
+    /// TIME-1, TIME-9. The part of an input, of the result or of a local that it reads,
+    /// asks or changes.
+    pub fn part(&self) -> Option<&Part> {
+        self.part.as_deref()
+    }
+
+    /// EXPR-7, EXPR-8. The part of an ordinary value that it reads. A part of a local can
+    /// be a [`part`](Self::part) too.
+    pub fn member(&self) -> Option<&Member> {
+        self.member.as_deref()
+    }
+
+    /// OPS-2, TYPE-14. The `==` or `!=` of nullable values that it is.
+    pub fn compare(&self) -> Option<&Compare> {
+        self.compare.as_deref()
+    }
+
+    /// TYPE-5, EXPR-8. What it is put together from.
+    pub fn make(&self) -> Option<&Make> {
+        self.make.as_deref()
+    }
+
+    /// EXPR-9, EXPR-17, TYPE-16. The set, the dictionary, the change of one or the list
+    /// made by a loop that it is.
+    pub fn collection(&self) -> Option<&Collection> {
+        self.collection.as_deref()
+    }
+
+    /// TYPE-7. The `i64` or the `str` of `Side(1)` or `Side("buy")`. Its member is this
+    /// value, and one that no member has fails with `enum.no_member`.
+    pub fn enum_from(&self) -> Option<&Value> {
+        self.enum_from.as_deref()
+    }
+
+    /// ERR-2 to ERR-4, ERR-14. What it does with a result or an error, or reads of this
+    /// cycle's window change.
+    pub fn result_op(&self) -> Option<&ResultOp> {
+        self.result_op.as_ref()
+    }
+
+    /// TIME-9, END-5. What it asks or changes of what wakes its node.
+    pub fn waking(&self) -> Option<&Waking> {
+        self.waking.as_ref()
+    }
 }
 
 impl Value {
@@ -188,12 +293,7 @@ impl Value {
                 .arguments
                 .iter()
                 .any(|argument| argument.value.leaves()),
-            K::Typed(_) => {
-                let element = self.element.as_ref();
-                // The other plans are left out: the C++ target asks this too, and its text
-                // does not depend on them.
-                element.is_some_and(|of| of.list.leaves() || of.index.leaves())
-            }
+            K::Element(of) => of.list.leaves() || of.index.leaves(),
             _ => false,
         }
     }
@@ -201,10 +301,12 @@ impl Value {
     /// ERR-12, CTRL-10. Test declared bindings before refinement. An
     /// untyped compound operand can give null or exit the enclosing body.
     /// TYPE-14. An omission marker leaves the held value's own nullability
-    /// to decide the test.
+    /// to decide the test. TYPE-12. A field of a struct can make it that marker, so
+    /// `declared` gives the type with a marker already taken off where the
+    /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
-            || (self.ty == Type::Unknown
+            || (self.ty.is_untold()
                 && matches!(
                     self.kind,
                     ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
@@ -357,6 +459,9 @@ pub struct Values<'a> {
     pub locals: &'a [Local],
     /// Reader-specific checks (ERR-15).
     pub reads: &'a dyn Reads,
+    /// TIME-9a.3. The names that a loop binds to a child with no whole value.
+    /// Only a target that writes typed loops says which.
+    pub shown: &'a [LocalId],
     /// TIME-3. The enclosing handler selects modified([]).
     pub selected_empty: bool,
     /// What a call is bound with.
@@ -369,6 +474,7 @@ impl Lower<'_> {
             program: self.program,
             locals: &self.body.locals,
             reads: self,
+            shown: &[],
             selected_empty: self.selected_empty,
             calls: Calls {
                 copies: self.copies,
@@ -382,23 +488,46 @@ impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
         self.lower(expr).unwrap_or_else(|| {
-            // Not in `typed`, which ends a default that calls itself (UNIT-8).
-            let element = self.element(expr).map(Box::new);
-            // An element of a window has its plan, and needs no second one.
             let mut value = Value {
-                element,
                 result_op: self.result_op(expr),
+                waking: self.waking(expr),
                 ..self.typed(expr)
             };
-            if self.reads.plans_parts() && value.element.is_none() {
+            if self.reads.plans_parts() {
+                let selectors = &self.calls.pending.selectors;
+                let before = selectors.open();
                 value.part = self.part(expr).map(Box::new);
                 value.member = self.member(expr).map(Box::new);
                 value.compare = self.compare(expr).map(Box::new);
                 value.make = self.make(expr).map(Box::new);
                 value.collection = self.collection(expr).map(Box::new);
+                if let ExprKind::EnumFrom { value: from, .. } = &expr.kind {
+                    value.enum_from = Some(Box::new(self.apart(from)));
+                }
+                selectors.close(before);
             }
             value
         })
+    }
+
+    /// What `expr` asks or changes of what wakes its node. `None` for any other
+    /// expression, and for a part of an input.
+    pub(super) fn waking(&self, expr: &Expr) -> Option<Waking> {
+        let ExprKind::Endpoint { operation, inputs } = &expr.kind else {
+            return None;
+        };
+        let inputs = || {
+            inputs.clone().unwrap_or_else(|| {
+                let locals = 0..self.locals.len();
+                locals.filter(|&local| self.reads.input(local)).collect()
+            })
+        };
+        match operation {
+            EndpointOperation::Scheduled => Some(Waking::Scheduled),
+            EndpointOperation::Activate => Some(Waking::Switch(true, inputs())),
+            EndpointOperation::Passivate => Some(Waking::Switch(false, inputs())),
+            _ => None,
+        }
     }
 
     /// ERR-14. Keep the distinction between a checked delta and a bare
@@ -407,6 +536,24 @@ impl Values<'_> {
         let read = match &expr.kind {
             ExprKind::TagTest { success, value } => {
                 return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::Tagged { success, payload } => {
+                return Some(ResultOp::Made(*success, Box::new(self.apart(payload))));
+            }
+            ExprKind::Error { message, code } => {
+                let code = code.as_deref();
+                return Some(ResultOp::Error {
+                    message: Box::new(self.apart(message)),
+                    code: code.map(|code| Box::new(self.apart(code))),
+                    code_first: code.is_some_and(|code| code.at.span.start < message.at.span.start),
+                });
+            }
+            ExprKind::ErrorPart { base, part } => {
+                return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
+            }
+            ExprKind::Publications(trace) => return trace.local_read().map(ResultOp::Recorded),
+            ExprKind::TraceCompare { .. } => {
+                return Compared::of(expr, self).map(|of| ResultOp::Compared(Box::new(of)));
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
@@ -452,16 +599,13 @@ impl Values<'_> {
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
             K::Typed(_) | K::Call(_) | K::Format(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
+                crate::calls::changes_in_scope(self.program, self.locals, expr)
             }
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
                 of.changes
             }
+            K::Element(of) => of.list.changes || of.index.changes,
             K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
             K::If(arms, _) => {
                 arms.cond.changes
@@ -484,20 +628,22 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
-            element: None,
             part: None,
             member: None,
             compare: None,
             make: None,
             collection: None,
+            enum_from: None,
             result_op: None,
+            waking: None,
         }
     }
 
-    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
     pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
-        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
+        let flow = self.flow(expr, block.statements.is_empty());
+        self.finish(expr, ValueKind::Do(block, None, flow))
     }
 
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {
@@ -562,6 +708,7 @@ impl Values<'_> {
                 declaration,
                 member,
             } => K::Literal(Constant::Member(*module, *declaration, *member)),
+            ExprKind::Index { .. } => K::Element(Box::new(self.element(expr)?)),
             ExprKind::Local(local) => K::Read(*local),
             ExprKind::Narrowed(local) => K::Proved(*local),
             ExprKind::Endpoint { operation, inputs } if question(*operation) => {
@@ -574,7 +721,10 @@ impl Values<'_> {
                     K::Ask(*operation, inputs.clone())
                 }
             }
-            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::Widen(value) => {
+                crate::check::debug_widening(self.program, &value.ty, &expr.ty);
+                K::Convert(part(value))
+            }
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
             ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
             ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),
@@ -609,7 +759,9 @@ impl Values<'_> {
                         return None;
                     };
                     let tested = part(tested);
-                    let test = tested.tested_as(|id| &self.locals[id].ty);
+                    let test = tested.tested_as(|id| {
+                        hgl_analyser::omission_removed(self.program, &self.locals[id].ty)
+                    });
                     K::TestNull(tested, equal, test)
                 }
                 _ => return None,

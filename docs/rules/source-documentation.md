@@ -70,15 +70,15 @@ formatter: partial
 
 - [The design](../design/formatter.md) is followed: lines are broken to the width and joined, lists, signatures, blocks and chains of operators have their forms, each clause has a line of its own, and a comma is added after the last item of a list that is broken
 - No comma is added to a list of names and literals that fills its lines, to bare items that share one line below the bracket, to an only item that shares the brackets, where the grammar has none (the arguments of a constraint call), or where it would decide the reading (GEN-14)
-- A blank line between two statements of an application goes only where both are statements that an application may have. Elsewhere it may be what ends the first (LEX-5)
-- Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; hgl_spec#704 brings that case into SDOC-5
+- A blank line between two statements of an application goes only where both are statements that an application may have. Elsewhere it may be what ends the first (LEX-5). One below an `inject` that ends in a comma stays: it ends the list (LEX-6)
+- Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none
 - A comment that ends a block or a list is indented with what the block or list holds, and not with the closing bracket after it
 - A statement with an `# expect-error` above or in it keeps its lines, so that the annotation names the same tokens. A blank line below one stays, and a file that ends in one gets no line break added (TST-12)
 - The item below `# format: off` stays as written
 - A `\` at the end of a line goes (LEX-26). The lines of a text block move together (LEX-25)
-- The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own
-- Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
-- Left: `[format]` in `hgl.toml` is not read, and `hgl format` needs a path (#4659)
+- The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own: the test `std_keeps_its_program_at_each_width` formats the copy in `crates/hgl_format/tests/std.source.inc`, which names its commit, at the same widths (#4690)
+- An `eval` of traces compared with a trace is a table with aligned columns where it takes more than one line, each cell is a name, a literal or `_`, and it fits the width. Other columns aligned by hand are not kept (#4658)
+- `width` under `[format]` in the nearest `hgl.toml` sets the width, and with no path `hgl format` takes the project's `source` and `tests`. It visits neither the directories of `path` libraries nor the library cache, also inside those roots (LIB-7, LIB-11, #5860). The examples are kept in the layout by the step `check-examples-layout` and the test `the_examples_have_the_layout` (#4659)
 - Left: the generic arguments of a type are not broken
 
 ## SDOC-6
@@ -130,6 +130,11 @@ runner: done
 - Runnable examples are listed, selected and run through the named-test path on the hgraph target
 - Examples are checked and run when their module's source is given (TST-14).
 
+hgl-rust: partial
+
+- An example is written and run as a named test, core's own among them where its source is given (#5299).
+- Left: an example that needs a form the target does not write is not run, and says which form and where.
+
 docs: done
 
 - Documentation views supply the written HGL fences and classify them as runnable or shown
@@ -139,5 +144,5 @@ docs: done
 
 docs: done
 
-- Default output documents the exported interface. Private declarations and tests are opt-in, including an application's candidates for exported operators (UNIT-3, UNIT-14).
+- Default output documents the exported interface. Private declarations and tests are opt-in, those of an application among them (UNIT-3, UNIT-14).
 - Offline search lists a named test's standalone candidates by test-qualified name with `--private`. Nested candidates share the operator's result.

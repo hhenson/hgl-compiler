@@ -162,11 +162,10 @@ fn a_call_no_alternative_fits_excludes_every_candidate() {
     );
 }
 
-/// GEN-10, GEN-8: where no alternative can hold and none decides
-/// against, the `any` binds nothing, and the call leaves K unresolved
-/// (`generic.unresolved`).
+/// GEN-3c, GEN-7a, GEN-10b: both dictionary alternatives infer K
+/// from the caller's own T, even before any instance is known.
 #[test]
-fn an_any_whose_alternatives_leave_k_unresolved_rejects() {
+fn an_any_can_bind_the_callers_key_type() {
     let checked = module(concat!(
         "const fn sum_or(a: i64?, b: i64?) -> i64 => 1\n",
         "native const fn keyed<K, R, ...Ps, ...As>(\n",
@@ -179,14 +178,7 @@ fn an_any_whose_alternatives_leave_k_unresolved_rejects() {
         "    return out\n",
         "}\n",
     ));
-    assert!(
-        checked
-            .findings
-            .iter()
-            .any(|finding| finding.code == "type/generic.unresolved"),
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-10: where two alternatives could bind K to different types, the
@@ -446,7 +438,7 @@ fn a_candidate_requires_reads_a_stated_strip_null_on_either_side() {
     }
 }
 
-/// LEX-10, GEN-3d, GEN-14a: a value argument can call an ordinary function.
+/// LEX-10, GEN-3d, GEN-8c, GEN-14a: a value argument can call an ordinary function.
 #[test]
 fn strip_null_call_supplies_a_value_argument() {
     let checked = module(concat!(
@@ -457,4 +449,54 @@ fn strip_null_call_supplies_a_value_argument() {
         "const fn same(x: Tag<1>) -> i64 => read(x)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3d, TYPE-9, TYPE-16a, TYPE-16b: the inner delta publishes a
+/// list whole. Only then can the outer delta or atomic be formed.
+#[test]
+fn a_delta_of_a_stripped_atomic_keeps_its_outer_constructor() {
+    let candidate = r#"
+operator accepts_change<T>(change: T) -> bool
+impl const fn accepts_change<T>(change: T) -> bool
+    requires T == delta<delta<strip_null(atomic<list<i64>>?)>> => true
+"#;
+    let met = module(&format!(
+        r#"{candidate}
+const fn change(d: delta<list<i64>>) -> bool => accepts_change(d)
+fn held<T>(x: T) -> T
+    requires T == atomic<delta<strip_null(atomic<list<i64>>?)>> => x
+fn keep(x: atomic<list<i64>>) -> atomic<list<i64>> => held<atomic<list<i64>>>(x)
+"#
+    ));
+    assert_eq!(met.summary(), NONE, "{}", met.report);
+    let unmet = module(&format!(
+        "{candidate}const fn plain(xs: list<i64>) -> bool => accepts_change(xs)\n"
+    ));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
+    assert_eq!(unmet.findings[0].rule, "GEN-5");
+}
+
+/// GEN-3d, TYPE-9, TYPE-14: `atomic<strip_null(T)?>` is `i64?` for an
+/// `i64` and for an `i64?`, and a `?` after it adds nothing. The equality
+/// therefore holds, and the inequality does not (#4159).
+#[test]
+fn a_nullable_of_a_stripped_atomic_is_nullable_once() {
+    let candidates = concat!(
+        "const fn same<T>(x: T) -> i64 requires atomic<strip_null(T)?>? == i64? => 1\n",
+        "const fn differs<T>(x: T) -> i64 requires atomic<strip_null(T)?>? != i64? => 1\n",
+    );
+    let held = module(&format!(
+        "{candidates}const fn plain(x: i64) -> i64 => same(x)\n\
+         const fn nullable(x: i64?) -> i64 => same(x)\n\
+         const fn other(x: str) -> i64 => differs(x)\n"
+    ));
+    assert_eq!(held.summary(), NONE, "{}", held.report);
+    let unmet = module(&format!(
+        "{candidates}const fn plain(x: i64) -> i64 => differs(x)\n\
+         const fn nullable(x: i64?) -> i64 => differs(x)\n\
+         const fn other(x: str) -> i64 => same(x)\n"
+    ));
+    let codes: Vec<_> = unmet.findings.iter().map(|found| &*found.code).collect();
+    assert_eq!(codes, ["constraint/requires.unmet"; 3], "{}", unmet.report);
 }

@@ -1,6 +1,8 @@
 //! Arguments and call operands retained through trials and deferred reads.
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
+//! Context-dependent lookups live here so `written` can inspect a use
+//! without depending on the typing state.
 
 use super::read_state::{ExpressionFit, ValueUse};
 pub(crate) use crate::program_tables::SourceUse;
@@ -22,6 +24,75 @@ use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
 use crate::signals::is_signal;
 use crate::types::Type;
+
+impl<'a> Typer<'a> {
+    /// ERR-7 and ERR-8: this application supplies the boundary's callable
+    /// and options. An application nested inside an argument does not.
+    pub(super) fn names_captured_call(&self, call: Written<'_>) -> bool {
+        self.modes.callable().is_some_and(|site| {
+            call.arguments()
+                .next()
+                .is_some_and(|(_, first)| first.site() == site)
+        })
+    }
+
+    /// EXPR-2: omit the callable already supplied by a capture.
+    pub(super) fn supplied<'b>(
+        &self,
+        call: Written<'b>,
+    ) -> impl Iterator<Item = (Option<&'b TokenSite>, Written<'b>)> + use<'b> {
+        let callable = self.modes.callable();
+        call.arguments()
+            .filter(move |(_, value)| callable != Some(value.site()))
+    }
+
+    /// The outermost site with the extent of `source`: the argument or the
+    /// statement an expression is the whole of (EXPR-2, CTRL-10). In
+    /// preorder it immediately precedes its child. A read of the
+    /// expression itself starts at its own site, [`Self::operation`].
+    pub(super) fn carried_site(&self, source: Option<Site>) -> Option<Site> {
+        let root = self.env.read_root();
+        source.map(|site| self.env.tree().outer_site(root, site))
+    }
+    /// The operation at an exact written occurrence, without unwrapping it.
+    /// ERR-7, TIME-1: an argument or statement can have exactly the same
+    /// span, but it has no argument list or base of its own.
+    pub(super) fn operation(&self, site: Site) -> Option<Written<'a>> {
+        let value = self.env.program.at_site(site)?.own();
+        (value.body().term_site(value.used.term) == site.origin).then_some(value)
+    }
+}
+
+impl Typer<'_> {
+    /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
+    /// has already been reported and supplies no local value. ERR-14: the
+    /// name of a `let` that holds a whole input is that input.
+    pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let local = self.name_use(node)?;
+        Some(self.held_input(local).unwrap_or(local))
+    }
+
+    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
+    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
+        match self.flow.locals()[local].holds.as_ref()? {
+            crate::hir::Held::Input(input) => self.flow.declared().get(input).copied(),
+            crate::hir::Held::Child | crate::hir::Held::Entry(_) => None,
+        }
+    }
+
+    /// The local whose name is written, a `let` that holds a whole input
+    /// among them ([`Typer::held_input`]).
+    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let crate::program::Binding::Local { at, kind } =
+            self.env.program.binding_of(node.owner, node.used)?
+        else {
+            return None;
+        };
+        self.flow.declared().get(at).copied().filter(|&local| {
+            !self.is_capture(local) || (kind.capture_allowed() && !self.is_capability(local))
+        })
+    }
+}
 
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
@@ -112,7 +183,8 @@ pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
-/// it, is `null`.
+/// it, is `null`. An `ok(...)` or `err(...)` waits for its place too, and is
+/// no null (ERR-2).
 pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
@@ -123,8 +195,14 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_is_null(&inner)),
-        _ => takes_its_type(branch) && !branch.implied(),
+        _ => written_null(branch),
     }
+}
+
+/// ERR-2: true when a branch's value, found as [`branch_takes_its_type`]
+/// finds it, is an `ok(...)` or an `err(...)`.
+pub(super) fn branch_is_tagged(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, |tail| tail.result_tag().is_some())
 }
 
 /// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
@@ -177,16 +255,31 @@ impl Declaration {
         self.requirement(program)
             .filter(|node| node.store.origin(node.site()).is_written())
     }
+
+    /// GEN-7b, GEN-7c: what the body of this declaration is judged by: its
+    /// `requires`, or the one side of an `||` in it that is being tried
+    /// ([`Program::assume_side`]). A call of the declaration is held to
+    /// [`Self::written_condition`].
+    pub(crate) fn stated_condition(&self, program: &Program) -> Option<SourceUse> {
+        self.owner?;
+        program
+            .assumed_side(self.typing_owner())
+            .or_else(|| self.written_condition(program))
+    }
 }
 
 /// NATIVE-2, GEN-3c: expose the plain conjuncts of a requirement.
 pub(crate) fn native_relation(
     program: &Program,
     declaration: &Declaration,
+    slot: Slot,
 ) -> Vec<crate::signatures::Relation> {
     use crate::signatures::Relation;
 
-    let Some(condition) = declaration.written_condition(program) else {
+    let Some(condition) = declaration
+        .source_root(program, slot)
+        .filter(|node| node.store.origin(node.site()).is_written())
+    else {
         return Vec::new();
     };
     let mut clauses = Vec::new();
@@ -995,29 +1088,40 @@ pub(super) fn field_needs_argument_place(node: &SourceUse) -> bool {
     written_null(&tail) || tail.implied() || tail.empty_collection()
 }
 
-/// CTRL-10, EXPR-9: a branch needs an outer type when none of its
-/// own value arms can supply one. An empty collection, `[]`, `{:}` or `{,}`,
-/// can take a sibling's type.
+/// CTRL-10, EXPR-9, GEN-2: one complete arm or collection entry can
+/// supply the type of its siblings. A tuple or pair needs every position.
+/// Look through blocks and conditionals at each level of nesting.
 pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
     !branch_has_tail(branch, |tail| {
-        !(takes_its_type(tail) || tail.empty_collection())
+        let value = tail.view();
+        let supplies_type = |entry: Written<'_>| !branch_needs_context(&entry.retain());
+        match value.aggregate() {
+            Some(Aggregate::Product) => value.entries().all(supplies_type),
+            Some(Aggregate::Sequence | Aggregate::Braces) => value.entries().any(supplies_type),
+            None => !takes_its_type(tail),
+        }
     })
 }
 
 /// Looks through grouping, blocks and conditional branches to their values.
 pub(super) fn branch_has_tail(
     branch: &SourceUse,
-    test: impl Fn(&SourceUse) -> bool + Copy,
+    mut test: impl FnMut(&SourceUse) -> bool,
 ) -> bool {
+    visit_tails(branch, &mut test)
+}
+
+/// CTRL-10: share the visitor across both arms and stop on the first match.
+fn visit_tails(branch: &SourceUse, test: &mut impl FnMut(&SourceUse) -> bool) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Region { .. } if branch.block() => {
+            branch.tail().is_some_and(|value| visit_tails(&value, test))
+        }
         Term::Select { .. } if branch.conditional() => [true, false]
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_has_tail(&inner, test)),
+            .any(|inner| visit_tails(&inner, test)),
         _ => test(branch),
     }
 }

@@ -6,7 +6,8 @@ use common::{check, module};
 
 /// EXPR-7 admits an element of a list, a tuple or a `str` and a dictionary
 /// value. The base of each other read below is known where the body is
-/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5).
+/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5). A struct
+/// is a program's own type, which only a candidate reads (GEN-19).
 #[test]
 fn known_noncollections_reject_bracket_reads() {
     let checked = module(concat!(
@@ -29,7 +30,7 @@ fn known_noncollections_reject_bracket_reads() {
             "m.hgl:4:39 type/type.mismatch EXPR-7",
             "m.hgl:5:41 type/type.mismatch EXPR-7",
             "m.hgl:6:40 type/type.mismatch EXPR-5",
-            "m.hgl:7:44 type/type.mismatch EXPR-7",
+            "m.hgl:7:44 operator/operator.no_candidate GEN-19",
             "m.hgl:8:44 type/type.mismatch EXPR-7",
             "m.hgl:9:49 type/type.mismatch EXPR-7",
         ]
@@ -138,6 +139,64 @@ fn a_type_bound_to_its_own_wrapper_makes_no_part_known() {
     );
 }
 
+/// GEN-3b.5, GEN-7b.2, GEN-19: denying both exclusions lists two receivers.
+/// A missing member rejects only if its receiver survives the whole requirement.
+#[test]
+fn a_member_must_exist_on_both_remaining_types() {
+    let checked = module(concat!(
+        "struct Depot { code: str }\n",
+        "struct Port { code: str }\n",
+        "struct Other { size: i64 }\n",
+        "const fn route<T>(x: T) -> str requires !(T != Depot && T != Port) => x.code\n",
+        "const fn bad<T>(x: T) -> str requires !(T != Depot && T != Other) => x.code\n",
+        "const fn depot<T>(x: T) -> str requires !(T != Depot && T != Other) && T != Other => x.code\n",
+        "const fn port<T>(x: T) -> str requires T != Other && !(T != Other && T != Port) => x.code\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:6:"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+}
+
+/// GEN-19: a struct category cannot hide a missing field on a type
+/// established by a denied inequality, directly or through U.
+#[test]
+fn a_struct_bound_does_not_hide_a_missing_member() {
+    for bound in ["!(T != Other)", "T == U && !(U != Other)"] {
+        let checked = module(&format!(
+            "struct Other {{ size: i64 }}\n\
+             const fn read<T, U>(x: T, other: U) -> str requires T in struct && {bound} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{bound}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    }
+}
+
+/// GEN-7b.2, GEN-16: each side can establish the read in a different way.
+#[test]
+fn a_named_getter_can_cover_the_other_alternative() {
+    let checked = module(concat!(
+        "const fn direct<T>(x: T) -> i64 requires !(T != list<i64>) || getitem_(T, i64) -> i64 => x[0]\n",
+        "const fn linked<T, U>(x: T, other: U) -> i64 requires (T == U && !(U != list<i64>)) || getitem_(T, i64) -> i64 => x[0]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-10, GEN-19: the quantified subject names the element under either
+/// spelling of the equality.
+#[test]
+fn a_denied_inequality_can_establish_a_pack_elements_brackets() {
+    for bound in ["A == list<i64>", "!(A != list<i64>)"] {
+        let checked = module(&format!(
+            "const fn first<...As{{1:*}}>(xs: tuple<...As>) -> i64 requires each A in types(As) {{ {bound} }} => xs[0][0]\n"
+        ));
+        assert!(checked.findings.is_empty(), "{bound}: {}", checked.report);
+    }
+}
+
 /// GEN-7b, condition 2: each side of `||` is asked in turn, so many sides that
 /// each hold for several reasons are read in the time of their number.
 #[test]
@@ -160,6 +219,35 @@ fn many_alternatives_are_read_one_by_one() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-7b.2, GEN-19: dropping alternatives at the expansion limit must
+/// not hide Other behind the general struct bound. Check both a product
+/// of 128 and 64 arms and a nested disjunction of 4096 arms plus one.
+#[test]
+fn incomplete_alternatives_cannot_hide_a_missing_member() {
+    let structs = ["(T in struct || T in struct)"; 7].join(" && ");
+    let choices = ["(T == Depot || T == Other)"; 6].join(" && ");
+    let nested = format!("T in struct && (({choices} && {choices}) || T == Depot)");
+    // GEN-7b.2: the outer equalities still fix T. With choices on U
+    // alone, the direct check of T sees only the struct bound.
+    let linked = "T == U && !(U != Other)";
+    let through_u = nested.replace("T == ", "U == ");
+    for (inputs, condition) in [
+        ("<T>(x: T)", format!("({structs}) && ({choices})")),
+        ("<T>(x: T)", nested.clone()),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {nested}")),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {through_u}")),
+    ] {
+        let checked = module(&format!(
+            "struct Depot {{ code: str }}\n\
+             struct Other {{ size: i64 }}\n\
+             const fn read{inputs} -> str requires {condition} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{condition}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        assert_eq!(checked.findings[0].rule, "GEN-7, GEN-19");
+    }
 }
 
 /// GEN-7b, GEN-19: the key of an element is read once for each type that the
@@ -504,6 +592,161 @@ fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
     );
 }
 
+/// GEN-7p, condition 3, ERR-9 (#5549, #5809): one call leads through two
+/// wrappers to two instances with the same fault, or to one instance. It is
+/// reported once, naming both routes.
+#[test]
+fn a_graph_fault_reached_by_two_routes_names_both() {
+    for (given, sinks) in [
+        (
+            "str",
+            &[("sink<list<bool>, i64>", 1), ("sink<list<bool>, str>", 1)][..],
+        ),
+        ("i64", &[("sink<list<bool>, i64>", 2)][..]),
+    ] {
+        let checked = module(&format!(
+            "operator build<T>() -> T\n\
+             impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n\
+             fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n\
+             fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n\
+             fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, {given}>(i)\n\
+             fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n\
+             fn probe(i: i64) -> i64 => both<list<bool>>(i)\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:28 type/type.mismatch EXPR-5"],
+            "{}",
+            checked.report
+        );
+        let wrappers = ["both", "left", "right"].map(|name| (format!("{name}<list<bool>>"), 1));
+        let sinks = sinks.iter().map(|&(sink, calls)| (sink.to_owned(), calls));
+        for (instance, calls) in wrappers.into_iter().chain(sinks) {
+            let named = format!("this call makes the instance `{instance}`");
+            assert_eq!(
+                checked.report.matches(&named).count(),
+                calls,
+                "{instance}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-6, GEN-7e, GEN-10, GEN-19, ERR-9 (#5809, #6023): a call whose own
+/// arguments are settled is checked where the body is declared, whatever else
+/// in the body waits for an instance. It is told once where an instance is made
+/// too, including two-hop failures inside bodies reread for formatting or
+/// indexing, with or without a type pack.
+#[test]
+fn a_bracket_hides_no_settled_call_of_its_body() {
+    let check_case = |prefix: &str, body: &str, bad: &str, from: &str, to: &str| {
+        let rejected = module(&format!("{prefix}{body}"));
+        let found: Vec<_> = (rejected.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", bad)],
+            "{body}: {}",
+            rejected.report
+        );
+        let valid = module(&format!("{prefix}{}", body.replace(from, to)));
+        assert!(valid.findings.is_empty(), "{}", valid.report);
+    };
+    let pick = "const fn pick<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n\
+                const fn count<...Vs>(vs: ...Vs) -> i64 => 0\n";
+    let sized = "const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64";
+    let used = "const fn user(xs: list<i64, 2>) -> i64 => outer<2>(xs, 0)\n";
+    let open = "const fn outer<T>(xs: T, x: i64) -> i64 requires T in {list<i64>}";
+    let forwards = "const fn outer<...Us>(x: i64, us: ...Us) -> i64";
+    for (header, body, bad) in [
+        (sized, "=> pick<0>(x, (1,)) + 0", "pick<0>(x, (1,))"),
+        (sized, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            sized,
+            "{\nlet first = xs[0]\nreturn pick<0>(x, (1,)) + first\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return xs[0] }\nreturn pick<0>(x, (1,))\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return pick<0>(x, (1,)) }\nreturn xs[0]\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (sized, "=> pick<0>(xs[0], (1,))", "pick<0>(xs[0], (1,))"),
+        (sized, "=> pick<0>(x, (xs[0],))", "pick<0>(x, (xs[0],))"),
+        (open, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            forwards,
+            "=> pick<0>(x, (1,)) + count(...us)",
+            "pick<0>(x, (1,))",
+        ),
+    ] {
+        for user in ["", used] {
+            if header != sized && !user.is_empty() {
+                continue;
+            }
+            check_case(
+                pick,
+                &format!("{header} {body}\n{user}"),
+                bad,
+                "pick<0>",
+                "pick<1>",
+            );
+        }
+    }
+    let leaf = "const fn leaf<const K: i64>(x: i64) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n";
+    for (body, bad) in [
+        (
+            "const fn mid<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 => leaf<K>(x)\n\
+             const fn outer<const P: str>(x: i64) -> str => format(P, x) + format(\"{}\", mid<0>(x, (1,)))\n\
+             const fn user(x: i64) -> str => outer<\"{}\">(x)\n",
+            "mid<0>(x, (1,))",
+        ),
+        (
+            "const fn mid<const K: i64>(x: i64) -> i64 => leaf<K>(x)\n\
+             const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64 => xs[0] + mid<0>(x)\n\
+             const fn user() -> i64 => outer<2>([1, 2], 0)\n",
+            "mid<0>(x)",
+        ),
+    ] {
+        check_case(leaf, body, bad, "mid<0>", "mid<1>");
+    }
+}
+
+/// GEN-7e, GEN-7p, GEN-19: a call given an element of a `T` has its type in
+/// each instance, and no instance is made where it is declared. One with no
+/// candidate rejects at the call outside, naming both instances (#5549).
+#[test]
+fn a_call_given_an_element_is_checked_with_the_type_of_the_instance() {
+    let source = |last: &str| {
+        module(&format!(
+            "operator items_of<T, C>(value: T) -> C\n\
+             impl const fn items_of<T>(value: T) -> list<i64, 2> => [1, 2]\n\
+             impl const fn items_of(value: i64) -> list<i64, 3> => [value, value, value]\n\
+             impl const fn items_of(value: bool) -> bool => value\n\
+             const fn first_of<T>(value: T) -> i64 => items_of(value)[0]\n\
+             const fn from_index<T>(values: T) -> i64 requires T in {{list<i64>, list<str>, list<bool>}} => first_of(values[0])\n\
+             test calls {{\n    from_index([5])\n    from_index([\"a\"])\n{last}}}\n"
+        ))
+    };
+    let valid = source("");
+    assert_eq!(valid.summary(), Vec::<String>::new(), "{}", valid.report);
+    let rejected = source("    from_index([true])\n");
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].primary, "from_index([true])");
+    for named in ["`first_of<bool>`", "`from_index<list<bool>>`"] {
+        assert!(rejected.report.contains(named), "{}", rejected.report);
+    }
+}
+
 /// EXPR-7, GEN-7: what each instance makes of an element is judged there,
 /// at the making call, direct and forwarded. A type outside the bound is one
 /// that the `requires` does not admit.
@@ -569,7 +812,7 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
     assert_eq!(valid.summary(), Vec::<String>::new(), "{}", valid.report);
 }
 
-/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15: wrapped generic bracket bases
+/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15, TIME-1: wrapped generic bracket bases
 /// (`T?`, `result<T?, error>`, `atomic<T>` in graphs, nested `list<T?>`,
 /// nullable struct fields, nullable `var` places, and function references)
 /// are rechecked in each concrete instance.
@@ -589,7 +832,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "    return kept\n",
         "}\n",
         "const fn apply_opt(f: const fn(list<bool>?) -> i64, x: list<bool>?) -> i64 => f(x)\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when all_valid(value) { return value[0] } }\n",
         "fn graph_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "fn graph_atomic<T>(value: atomic<T>) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "test calls {\n",
@@ -631,7 +874,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "const fn opt_forwarded<U>(value: U?) -> i64 requires U in {list<i64>, tuple<i64, str>} => opt_zero(value)\n",
         "const fn opt_key<T>(value: T?) -> i64 requires T in {dict<str, i64>} => value[\"k\"]\n",
         "const fn res_opt_zero<T>(value: result<T?, error>) -> i64 requires T in {list<i64>} => value[0]\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when all_valid(value) { return value[0] } }\n",
         "test calls {\n",
         "    let xs: list<i64>? = [7]\n",
         "    assert opt_zero(xs) == 7\n",
@@ -926,12 +1169,21 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
         "{}",
         wrapped_rejected.report
     );
+    // GEN-7p, condition 2: the report names the instance and the expression in
+    // the body, in the direct form and in the wrapped one alike.
     assert!(
         wrapped_rejected
             .report
-            .contains("the instance's body rejects here"),
+            .contains("this destination in the generic graph is checked for this instance"),
         "{}",
         wrapped_rejected.report
+    );
+    assert!(
+        direct_rejected
+            .report
+            .contains("this call makes the instance `select_slot<list<bool>>`"),
+        "{}",
+        direct_rejected.report
     );
     assert!(
         wrapped_rejected

@@ -11,6 +11,7 @@ use crate::declared::names_parameter;
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ValueCategory, needs_pack_inputs};
 use crate::instance::InstanceReads;
 use crate::instance_set::{called_or_referenced, visit_anonymous_bodies, walk_nested_calls};
+use crate::program::{Home, Typed};
 use crate::types::Type;
 use hgl_diagnostics::{Code, Diagnostics, Location};
 use std::collections::{HashMap, HashSet};
@@ -72,6 +73,8 @@ impl ForwardingCheck {
                     parameter: entry.parameter,
                     key: entry.key.clone(),
                     ty: entry.ty.clone(),
+                    ordinary: entry.ordinary,
+                    constant: entry.constant.clone(),
                     function: None,
                 })
                 .collect(),
@@ -316,7 +319,7 @@ impl ForwardingInstance {
         {
             return None;
         }
-        let pack_inputs = program.call_pack_inputs(callee, signature, arguments);
+        let pack_inputs = program.call_pack_inputs(callee, callee.generics(), signature, arguments);
         if pack_inputs.iter().any(|entry| !known(&entry.ty)) {
             return None;
         }
@@ -547,22 +550,20 @@ pub(super) fn check_instances(
                 });
             }
         }
-        for body in unit.statement_bodies() {
-            crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
-        }
-        if let Some(run) = &unit.run_body {
-            run.call
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
-        }
-        for constant in unit.constants.iter().flatten() {
-            constant
-                .value
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
-        }
-        for default in unit.defaults.iter().flatten().flatten() {
-            default
-                .value
-                .walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
+        for (home, typed) in unit.typed() {
+            // A run, a constant or a default is one expression.
+            let value = match typed {
+                // Read above, with the declaration.
+                Typed::Body(_) if matches!(home, Home::Declaration(_)) => continue,
+                Typed::Expectations(_) => continue,
+                Typed::Body(body) => {
+                    crate::instance_set::walk_body_calls(body, &mut |value| record(value, false));
+                    continue;
+                }
+                Typed::Value(written) => &written.value,
+                Typed::Run(run) => &run.call,
+            };
+            value.walk(&mut |value| visit_anonymous_bodies(value, &mut |part| record(part, false)));
         }
     }
     let rejected_pack_calls: HashSet<_> = diagnostics
@@ -629,6 +630,7 @@ pub(super) fn check_instances(
                 continue 'roots;
             }
             if bounded_instance_key(
+                &program.limits,
                 instance.declaration,
                 &instance.generics,
                 &instance.type_packs,
@@ -682,7 +684,7 @@ pub(super) fn check_instances(
             tests::FORWARDING_VISITS.set(tests::FORWARDING_VISITS.get() + 1);
             let count = counts.entry(instance.declaration).or_insert(0);
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > program.most_instances() {
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
                 continue 'roots;
             }
@@ -704,7 +706,7 @@ pub(super) fn check_instances(
                 // making call already. Its body supplies no second pack
                 // diagnostic at the same call (ERR-9). Nor does a call that
                 // the declaration rejects for what the body states (GEN-7c).
-                if diagnostics.as_slice().contains(report)
+                if diagnostics.contains(report)
                     || (report.code == Code::Catalogued(codes::REQUIRES_UNMET)
                         && unmet_reported(diagnostics, report.primary))
                     || (report.code == Code::Catalogued(codes::PACK_NAME)
@@ -818,6 +820,7 @@ pub(super) fn check_instances(
                                 super::omitted_defaults::check_forwarded_default(
                                     program,
                                     value,
+                                    (at, &here),
                                     discovered,
                                     &mut default_reports,
                                 );
@@ -1211,6 +1214,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
         reflected.reflected = Some(ReflectedInputs {
             fixed: 1,
             prefix: vec![(None, ty.clone())],
+            numbered_by_place: true,
             forwarded: None,
         });
         let mut instance = ForwardingInstance {
@@ -1226,6 +1230,8 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 parameter: 0,
                 key: PackKey::Position(0),
                 ty,
+                ordinary: false,
+                constant: None,
                 function: None,
             }],
             constants: Default::default(),

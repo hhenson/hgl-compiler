@@ -305,4 +305,22 @@ test empty_field_and_unbundled_abstract_traces {
     assert eval echo_stamped_box(box: [StampedBox(stamped: d1)]) == [StampedBox(stamped: d1)]
 }
 
-# eval-run: compiler, 8 tests: Hgraph target support for `atomic<Shape>`, `dict<K, atomic<Shape>>`, `list<atomic<Shape>>`, `atomic<Box>` with abstract fields, and `atomic<Child>` to `atomic<Parent>` conversion (#2778 part 1)
+# eval-run: compiler, 9 tests: Hgraph target support for `atomic<Shape>`, `dict<K, atomic<Shape>>`, `list<atomic<Shape>>`, `atomic<Box>` with abstract fields, and `atomic<Child>` to `atomic<Parent>` conversion (#2778 part 1)
+
+# TYPE-3, TYPE-9, TYPE-14: an `atomic<Round?>` where an `atomic<Shape?>` is
+# expected, as a result and as an argument. A null stays one (#5275).
+fn as_shape(x: atomic<Round?>) -> atomic<Shape?> => x
+fn name_or_none(x: atomic<Shape?>) -> str {
+    when modified(x) && valid(x) { return if x != null { x.name } else { "none" } }
+}
+fn name_of_round(x: atomic<Round?>) -> str => name_or_none(x)
+fn name_of_result(x: atomic<Round?>) -> str => name_or_none(as_shape(x))
+fn name_of_flat(x: atomic<Flat?>) -> str => name_or_none(x)
+
+test optional_children_of_an_abstract_struct {
+    let round = Round(name: "round", radius: 2.0)
+    let square = Square(name: "square", sides: 4, side: 3.0)
+    assert eval name_of_round([round, null, round]) == ["round", "none", "round"]
+    assert eval name_of_result([null, round]) == ["none", "round"]
+    assert eval name_of_flat([square, null]) == ["square", "none"]
+}

@@ -10,7 +10,7 @@
 
 use crate::constant::contains_unknown;
 use crate::declared::{lone_parameter, same_type, types_may_meet};
-use crate::substitution::{placed, strip_null_where_resolved};
+use crate::substitution::{WEIGHT, placed, stored_weight, strip_null_where_resolved};
 use crate::type_facts::mentions;
 use crate::types::{Argument, Constant, Type};
 use hgl_diagnostics::Location;
@@ -58,9 +58,10 @@ impl Slots<'_> {
 /// (GEN-13d), and so is no evidence of what a type is.
 fn known(argument: &Argument) -> bool {
     match argument {
-        Argument::Type(ty) => !ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-            contains_unknown(&constant.value)
-        }),
+        Argument::Type(ty) => !ty.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Hole),
+            &|constant| contains_unknown(&constant.value),
+        ),
         Argument::Constant(constant) => !contains_unknown(&constant.value),
         Argument::NoResult => true,
     }
@@ -108,6 +109,24 @@ struct EqualClass {
 }
 
 impl EqualClass {
+    // Without a chosen shape the first parameter represents the others.
+    fn bind_names(
+        &self,
+        shape: Option<&Argument>,
+        include: impl Fn(&Location) -> bool,
+        reading: &mut Reading,
+    ) {
+        let Some((first, own)) = self.names.first() else {
+            return;
+        };
+        let given = shape.unwrap_or(own);
+        for (at, _) in &self.names {
+            if include(at) && (shape.is_some() || at != first) {
+                reading.push((*at, given.clone()));
+            }
+        }
+    }
+
     fn has(&self, argument: &Argument) -> bool {
         lone_parameter(argument).is_some_and(|at| self.names.iter().any(|(own, _)| *own == at))
             || self.others.iter().any(|own| same(own, argument))
@@ -248,35 +267,87 @@ impl EqualTypes {
                 return true;
             };
             // Each reading resolves the parameters inside a type as well.
-            let equal: Vec<Argument> = (self.readings(&[*first]).into_iter().flatten())
-                .filter_map(|(at, given)| (at == *first).then_some(given))
-                .collect();
-            let apart = (equal.iter().enumerate())
-                .any(|(index, left)| equal[..index].iter().any(|right| !slots.meet(left, right)));
+            let mut equal = Vec::new();
+            for (at, given) in self.readings(vec![*first]).flatten() {
+                if at != *first || equal.contains(&given) {
+                    continue;
+                }
+                if equal.iter().any(|other| !slots.meet(&given, other)) {
+                    return false;
+                }
+                equal.push(given);
+            }
             let lists: Vec<_> = (class.names.iter())
                 .filter_map(|(at, _)| listed(*at))
                 .collect();
-            let left = lists.first().is_none_or(|choices| {
+            lists.first().is_none_or(|choices| {
                 choices.iter().any(|choice| {
                     equal.iter().all(|other| slots.meet(choice, other))
                         && (lists[1..].iter())
                             .all(|list| list.iter().any(|other| slots.meet(choice, other)))
                 })
-            });
-            !apart && left
+            })
         })
     }
 
     /// The parameters that some equality names.
-    pub(super) fn names(&self) -> impl Iterator<Item = Location> + '_ {
+    fn names(&self) -> impl Iterator<Item = Location> + '_ {
         (self.classes.iter()).flat_map(|class| class.names.iter().map(|(at, _)| *at))
+    }
+
+    /// GEN-6d.1: one substitution for each name whose class supplies a
+    /// shape or an earlier name. The result check composes these together.
+    pub(super) fn result_bindings(&self) -> Reading {
+        let mut bindings = Vec::new();
+        for class in &self.classes {
+            class.bind_names(class.others.first(), |_| true, &mut bindings);
+        }
+        bindings
+    }
+
+    /// GEN-6d.1, TYPE-14: B? and C? can denote the same type without
+    /// equating B and C. Keep whole forms together after substitution.
+    pub(super) fn result_forms(&self, map: &[(Location, &Argument)]) -> Vec<Vec<Type>> {
+        self.classes
+            .iter()
+            .filter(|class| class.others.len() > 1)
+            .filter_map(|class| {
+                let forms: Vec<_> = class
+                    .others
+                    .iter()
+                    .filter_map(|arg| {
+                        let Argument::Type(ty) = arg else { return None };
+                        let ty = crate::substitution::substitute_within(ty, map);
+                        matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
+                            .then_some(ty)
+                    })
+                    .collect();
+                (forms.len() > 1).then_some(forms)
+            })
+            .collect()
+    }
+
+    /// GEN-7d.1: project both sides together. A type can contain a long
+    /// constant common to thousands of readings, so yield one at a time.
+    pub(super) fn projections<const N: usize>(
+        &self,
+        types: [&Type; N],
+    ) -> impl Iterator<Item = [Type; N]> {
+        let named = self
+            .names()
+            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        self.readings(named).map(move |reading| {
+            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+            types.map(|ty| crate::substitution::substitute_within(ty, &map))
+        })
     }
 
     /// Each way to put an equal type for the parameters in `named`, and for
     /// those that such a type names in turn. No other equality counts towards
     /// the limit on what is tried; past it there is no reading, which proves
     /// nothing.
-    pub(super) fn readings(&self, named: &[Location]) -> Vec<Reading> {
+    pub(super) fn readings(&self, named: Vec<Location>) -> impl Iterator<Item = Reading> {
         // The classes reached, those that a type of a reached one names too.
         let mut reached: Vec<usize> = Vec::new();
         let mut waiting: Vec<usize> = (self.classes.iter().enumerate())
@@ -298,48 +369,42 @@ impl EqualTypes {
                 }),
             );
         }
-        if reached.is_empty() {
-            return Vec::new();
-        }
         reached.sort_unstable();
-        let choices: Vec<(usize, Vec<Argument>)> = (reached.iter().enumerate())
-            .map(|(slot, index)| (slot, self.classes[*index].others.clone()))
+        // GEN-7d: count combinations with references. A long value common
+        // to every choice need only be copied for one reading at a time.
+        let choices: Vec<_> = (reached.iter().enumerate())
+            .map(|(slot, index)| (slot, self.classes[*index].others.iter().collect::<Vec<_>>()))
             .filter(|(_, written)| !written.is_empty())
             .collect();
-        let chosen = if choices.is_empty() {
+        let mut chosen = if choices.is_empty() && !reached.is_empty() {
             vec![Vec::new()]
         } else {
             combinations(&choices)
         };
         if chosen.len() > crate::INSTANCES {
-            return Vec::new();
+            chosen.clear();
         }
         // A class is reached by a parameter, so that each has a first one.
         let locations: Vec<_> = (reached.iter())
             .filter_map(|index| Some(self.classes[*index].names.first()?.0))
             .collect();
-        let read = |choice: Vec<(usize, Argument)>| {
+        chosen.into_iter().map(move |choice| {
             let mut shapes = vec![None; reached.len()];
             for (slot, argument) in choice {
-                shapes[slot] = Some(argument);
+                shapes[slot] = Some(argument.clone());
             }
             resolve_nested_shapes(&locations, &mut shapes);
             let mut reading = Reading::new();
             for (index, shape) in reached.iter().zip(shapes) {
-                let names = &self.classes[*index].names;
-                let (first, own) = &names[0];
                 // One too large to make says nothing of the parameter.
-                let shape = shape.filter(known);
-                let given = shape.as_ref().unwrap_or(own);
-                for (at, _) in names {
-                    if shape.is_some() || at != first {
-                        reading.push((*at, given.clone()));
-                    }
-                }
+                self.classes[*index].bind_names(
+                    shape.as_ref().filter(|arg| known(arg)),
+                    |at| named.contains(at),
+                    &mut reading,
+                );
             }
             reading
-        };
-        chosen.into_iter().map(read).collect()
+        })
     }
 }
 
@@ -510,8 +575,126 @@ pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option
                     .iter()
                     .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
                     .collect();
-                shapes[slot] = Some(put_in_place(shape, &map));
+                // GEN-7d, GEN-10: a single reading can double an expression
+                // or text at every step. Bound the copies before making
+                // them, including constants inside sizes and keys. Keep
+                // the written equality when expansion would be too large.
+                if stored_weight(shape, &map) <= WEIGHT {
+                    let placed = put_in_place(shape, &map);
+                    if !matches!(&placed, Argument::Constant(c) if crate::substitution::long_text(&c.value))
+                    {
+                        shapes[slot] = Some(placed);
+                    }
+                }
                 ready.push(slot);
+            }
+        }
+    }
+}
+
+/// A type with a short written argument that names a long text (#4989).
+#[cfg(test)]
+pub(super) fn text_tag(length: usize) -> Type {
+    use crate::types::ConstantValue;
+    Type::Named {
+        name: "Tag".into(),
+        module: 0,
+        declaration: 0,
+        widths: None,
+        kind: crate::types::NamedKind::Struct,
+        arguments: vec![Argument::Constant(Constant {
+            text: "big".into(),
+            value: ConstantValue::Str("x".repeat(length)),
+        })],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Bounds on the readings used by finite admission and conversion.
+    use super::*;
+    use crate::hir::BinaryOperator;
+    use crate::types::ConstantValue;
+    use hgl_source::{SourceMap, Span};
+
+    /// GEN-7d: asking for one projection must not also copy the common
+    /// text into every remaining projection (#4989).
+    #[test]
+    fn projections_only_place_the_requested_reading() {
+        use crate::substitution::MENTION_SCANS;
+
+        let file = SourceMap::new().add("m.hgl", "P").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let parameter = Type::Parameter {
+            name: "P".into(),
+            at,
+        };
+        let class = EqualClass {
+            names: vec![(at, Argument::Type(parameter.clone()))],
+            others: [0, 1, 2, 3]
+                .map(|n| Argument::Type(Type::Tuple(vec![Type::Signal; n])))
+                .into(),
+        };
+        let equal = EqualTypes {
+            classes: vec![class],
+        };
+        let ty = Type::Tuple(vec![parameter, text_tag(40_000)]);
+        MENTION_SCANS.set(0);
+        let mut projections = equal.projections([&ty]);
+        assert_eq!(MENTION_SCANS.get(), 0);
+        assert!(projections.next().is_some());
+        let first = MENTION_SCANS.get();
+        assert!(first > 0);
+        assert_eq!(projections.count(), 3);
+        assert!(MENTION_SCANS.get() > first);
+    }
+
+    /// GEN-7d, GEN-10: check storage directly with chains short enough
+    /// to fail the assertion safely even without the bound (#4989).
+    #[test]
+    fn nested_readings_bound_expression_nodes_and_text_bytes() {
+        let file = SourceMap::new().add("m.hgl", "x".repeat(22)).unwrap();
+        let locations: Vec<_> = (0..22)
+            .map(|i| Location::new(file, Span::new(i, i + 1)))
+            .collect();
+        let argument = |value| {
+            Argument::Constant(Constant {
+                text: String::new(),
+                value,
+            })
+        };
+        let name = |at| ConstantValue::Parameter {
+            name: "x".to_string(),
+            at,
+        };
+        for (start, count) in [
+            (name(locations[21]), 15),
+            (ConstantValue::Str("x".into()), 21),
+        ] {
+            let mut shapes = vec![Some(argument(start))];
+            for &at in &locations[..count] {
+                let twice = ConstantValue::Binary(
+                    BinaryOperator::Add,
+                    Box::new(name(at)),
+                    Box::new(name(at)),
+                );
+                shapes.push(Some(argument(twice)));
+            }
+            resolve_nested_shapes(&locations[..=count], &mut shapes);
+            assert!(shapes.iter().all(|shape| {
+                shape
+                    .as_ref()
+                    .is_some_and(|given| stored_weight(given, &[]) <= WEIGHT)
+            }));
+            if count == 21 {
+                assert_eq!(shapes[2], Some(argument(ConstantValue::Str("xxxx".into()))));
+                assert!(matches!(
+                    &shapes[11],
+                    Some(Argument::Constant(Constant {
+                        value: ConstantValue::Binary(..),
+                        ..
+                    }))
+                ));
             }
         }
     }

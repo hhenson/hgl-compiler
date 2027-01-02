@@ -336,7 +336,9 @@ impl Typer<'_> {
             && (!bound[slot]
                 || matches!(
                     found[slot],
-                    Some(Argument::Type(Type::PackMember { .. } | Type::Unknown))
+                    Some(Argument::Type(
+                        Type::PackMember { .. } | Type::Unknown | Type::Hole
+                    ))
                 )) {
             if let Some(Argument::Type(ty)) = &shapes[slot]
                 && callee.bare_name() == Some(crate::FIELD_TYPES)
@@ -395,7 +397,13 @@ impl Typer<'_> {
                 return !mentions(&expected, caller);
             }
             return self
-                .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                .instance_value_with_keys(
+                    crate::values::part_equalities::compare_constants,
+                    other.view(),
+                    &expected,
+                    (&[], &[]),
+                    keys,
+                )
                 .is_ok();
         }
         true
@@ -447,7 +455,7 @@ impl Typer<'_> {
                             aliases[alias].push(slot);
                         }
                     }
-                    Type::Unknown | Type::StripNull(_) | Type::PackMember { .. } => {}
+                    Type::Unknown | Type::Hole | Type::StripNull(_) | Type::PackMember { .. } => {}
                     ty if shapes[slot].is_none() => {
                         shapes[slot] = Some(Argument::Type(ty));
                         pending.push(slot);
@@ -473,10 +481,34 @@ impl Typer<'_> {
     /// `requires` says of them, before its body is.
     pub(in crate::values) fn bind_required(&mut self) {
         let bound = self.bindings();
+        self.state_bound(bound);
+    }
+
+    /// The same for the side of the `requires` that is being tried
+    /// ([`super::sides`]), within the loop passes that are being read.
+    pub(super) fn bind_side(&mut self) {
+        let mut bound = self.bindings();
+        for (at, given) in self.flow.bound() {
+            if !bound.iter().any(|(known, _)| known == at) {
+                bound.push((*at, given.clone()));
+            }
+        }
+        self.state_bound(bound);
+    }
+
+    /// States what follows where the parameters are `bound`.
+    fn state_bound(&mut self, bound: Vec<(Location, Argument)>) {
         let equated = self.equated(&bound);
         self.bind_generics(bound, equated);
         // Judged with what is bound in place.
-        let structs = self.structs_stated();
+        let mut structs = self.structs_stated();
+        // GEN-7d: a parent can name an equated constant even when the
+        // argument and its destination do not, as in T is Sized<N>.
+        for (_, parent) in &mut structs {
+            if let Some(placed) = self.flow.equated().placed_in(parent) {
+                *parent = placed;
+            }
+        }
         self.flow.state_structs(structs);
         self.refresh_conversion_bounds();
     }
@@ -550,7 +582,7 @@ impl Typer<'_> {
         for (at, argument) in bound {
             state(*at, argument);
         }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return equalities.follow();
         };
         // A membership binds nothing (GEN-3), and one that leaves a single
@@ -560,41 +592,56 @@ impl Typer<'_> {
                 state(at, choice);
             }
         }
-        for ([left, right], [one, other]) in self.constant_equalities(&condition) {
-            equalities.add(one, other, left.text().len() + right.text().len());
-        }
+        self.add_equalities(&condition, &mut equalities, false);
         equalities.follow()
     }
 
-    /// GEN-3, GEN-7: each equality that `condition` states of two constants,
-    /// as its operands and what [`Self::equal_constants`] reads them as.
-    fn constant_equalities(
+    /// GEN-3, GEN-7, GEN-10: charge each pair before reading the next.
+    /// A short name may stand for a long constant many times.
+    fn add_equalities(
         &self,
         condition: &SourceUse,
-    ) -> Vec<([SourceUse; 2], [ConstantValue; 2])> {
+        equalities: &mut Equalities,
+        only_parameters: bool,
+    ) {
         let mut relations = Vec::new();
         conjoined_relations(condition, &mut relations);
-        (relations.iter())
-            .filter(|relation| relation.predicate() == Some(Predicate::Equal))
-            .filter_map(|relation| {
-                let (left, right) = relation.predicate_pair()?;
-                let (one, other) = self.equal_constants(&left, &right)?;
-                Some(([left, right], [one, other]))
-            })
-            .collect()
+        for relation in relations {
+            if relation.predicate() == Some(Predicate::Equal)
+                && let Some((left, right)) = relation.predicate_pair()
+                && (!only_parameters
+                    || self.own_value_parameter(&left).is_some()
+                    || self.own_value_parameter(&right).is_some())
+                && let Some((one, other)) = self.equal_constants(&left, &right)
+            {
+                equalities.add(one, other, left.text().len() + right.text().len());
+            }
+        }
     }
 
     /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
     /// parameter on one side or both: `N == M`, `N == 2`.
     fn equal_values(&self) -> Vec<(Argument, Argument)> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
-        (self.constant_equalities(&condition).into_iter())
-            .filter(|(operands, _)| {
-                (operands.iter()).any(|operand| self.own_value_parameter(operand).is_some())
-            })
-            .map(|(_, [one, other])| (unwritten(one), unwritten(other)))
+        let mut equalities = Equalities::new();
+        // GEN-3b.5: seed the same direct bindings as equated(). A value
+        // already held for the body costs no extra budget, and a second
+        // parameter bound to it shares the first one's identity.
+        for (at, argument) in self.flow.bound() {
+            if let Argument::Constant(constant) = argument
+                && let Some(generic) = self.env.signature.generics.iter().find(|g| g.at == *at)
+                && matches!(&generic.kind, GenericKind::Value(ty) if equal_as_one_constant(ty))
+            {
+                equalities.add(itself(generic), constant.value.clone(), usize::MAX);
+            }
+        }
+        self.add_equalities(&condition, &mut equalities, true);
+        equalities
+            .into_pairs()
+            .into_iter()
+            .map(|(one, other)| (unwritten(one), unwritten(other)))
             .collect()
     }
 

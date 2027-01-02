@@ -500,7 +500,7 @@ fn tuple_growth_in_a_generic_call_reports_the_instance_limit() {
 /// another requirement by `&&`, for a membership of one type, and for
 /// two type parameters each with a membership, where every combination
 /// needs a candidate: `(f64, bool)` has none. A symbol is held alike:
-/// core's `<` takes no `list<i64>`. A call of the function with a type
+/// core's `<` (OPS-14) takes no `list<i64?>`. A call of the function with a type
 /// outside the membership is `requires.unmet` (GEN-3).
 #[test]
 fn a_membership_authorises_what_each_member_has_a_candidate_for() {
@@ -518,7 +518,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
         "impl const fn pair_of(a: i64, b: bool) -> i64 => 3\n",
         "const fn pairs<A, B>(a: A, b: B) -> i64 requires A in {i64, f64} && B in {str} => pair_of(a, b)\n",
         "const fn gaps<A, B>(a: A, b: B) -> i64 requires A in {i64, f64} && B in {str, bool} => pair_of(a, b)\n",
-        "const fn ordered<T>(a: T, b: T) -> bool requires T in {i64, list<i64>} => a < b\n",
+        "const fn ordered<T>(a: T, b: T) -> bool requires T in {i64, list<i64?>} => a < b\n",
         "const fn c1() -> i64 => both(5)\n",
         "const fn c2() -> i64 => both(1.5)\n",
         "const fn c3() -> i64 => one(2.5)\n",
@@ -531,7 +531,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
         [
             "m.hgl:6:66 operator/operator.no_candidate GEN-5",
             "m.hgl:14:88 operator/operator.no_candidate GEN-5",
-            "m.hgl:15:77 operator/operator.no_candidate OPS-2",
+            "m.hgl:15:78 operator/operator.no_candidate OPS-2",
             "m.hgl:21:25 constraint/requires.unmet GEN-3",
         ],
         "{}",
@@ -540,7 +540,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
     for named in [
         "for `T` = `str`",
         "for `A` = `f64` and `B` = `bool`",
-        "for `T` = `list<i64>`",
+        "for `T` = `list<i64?>`",
     ] {
         assert!(
             checked.report.contains(named),
@@ -1092,9 +1092,10 @@ fn declared_plain_value_type_proves_callee_requirements_without_requires() {
 }
 
 /// GEN-3d and GEN-7c: only written plain alternatives supply a domain.
-/// A type function contributes no equality or finite membership.
+/// GEN-3d, GEN-7c, GEN-13b: a type function is read as the type it gives, and
+/// an equality in either order. Each alternative has to meet the callee.
 #[test]
-fn type_trials_require_written_plain_alternatives() {
+fn type_trials_read_each_written_alternative() {
     let checked = module(concat!(
         "const fn only_str<M>() -> bool requires type(M) == str => true\n",
         "const fn equal<N>() -> bool requires type(N) == strip_null(str?) => only_str<N>()\n",
@@ -1102,18 +1103,16 @@ fn type_trials_require_written_plain_alternatives() {
         "const fn narrows<N>() -> bool requires type(N) == strip_null(str?) && type(N) in {i64, str} => only_str<N>()\n",
         "const fn reversed<N>() -> bool requires str == type(N) => only_str<N>()\n",
         "const fn direct<N>() -> bool requires type(N) == str && type(N) in {strip_null(i64?), str} => only_str<N>()\n",
-        "test written_types { assert direct<\"a\">() }\n",
+        "const fn wider<N>() -> bool requires type(N) in {str, strip_null(i64?)} => only_str<N>()\n",
+        "const fn other<N>() -> bool requires strip_null(i64?) == type(N) => only_str<N>()\n",
+        "test written_types { assert direct<\"a\">() && equal<\"a\">() && reversed<\"a\">() }\n",
     ));
     let findings = checked.summary();
-    assert_eq!(findings.len(), 4, "{}", checked.report);
-    for (finding, line) in findings.iter().zip([3, 4, 5, 6]) {
+    assert_eq!(findings.len(), 2, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([8, 9]) {
         assert!(
-            finding.starts_with(&format!("m.hgl:{line}:")),
-            "{}",
-            checked.report
-        );
-        assert!(
-            finding.ends_with("constraint/requires.unmet GEN-7"),
+            finding.starts_with(&format!("m.hgl:{line}:"))
+                && finding.ends_with("constraint/requires.unmet GEN-7"),
             "{}",
             checked.report
         );

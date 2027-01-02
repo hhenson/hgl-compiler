@@ -10,9 +10,11 @@ use crate::source::parts;
 use crate::tokens::{is_closer, is_opener, is_padded};
 
 /// An item of a list, and the comma after it if there is one.
-struct Item {
-    parts: Vec<SyntaxElement>,
-    comma: Option<usize>,
+pub(super) struct Item {
+    /// The tokens and nodes before the comma.
+    pub(super) parts: Vec<SyntaxElement>,
+    /// The place of the comma in the source.
+    pub(super) comma: Option<usize>,
 }
 
 impl Item {
@@ -26,11 +28,11 @@ impl Item {
 }
 
 /// A list whose brackets and items have their documents.
-struct List {
+pub(super) struct List {
     open: Document,
     /// The items with their commas. The last has none where the source has
     /// none.
-    items: Vec<Document>,
+    pub(super) items: Vec<Document>,
     close: Document,
     /// What stands inside each bracket: a line break or nothing where the
     /// list is broken, a space or nothing where it is not.
@@ -50,7 +52,7 @@ impl List {
 }
 
 /// The items between two brackets.
-fn split(layout: &Layout, inside: &[SyntaxElement]) -> Vec<Item> {
+pub(super) fn split(layout: &Layout, inside: &[SyntaxElement]) -> Vec<Item> {
     let mut items = Vec::new();
     let mut parts = Vec::new();
     for part in inside {
@@ -110,8 +112,14 @@ impl Layout {
         if items.iter().all(|item| item.parts.is_empty()) {
             return self.empty_list(open, close);
         }
+        let list = self.list_documents(open, close, &items);
+        self.finish_list(node, open, close, &items, list)
+    }
+
+    /// Brackets and items shared by the ordinary list and a table.
+    pub(super) fn list_documents(&mut self, open: usize, close: usize, items: &[Item]) -> List {
         let padded = is_padded(&self.source.tokens[open].written.token);
-        let mut list = List {
+        List {
             open: self.token(open),
             items: items.iter().map(|item| self.list_item(item)).collect(),
             close: self.bare_token(close),
@@ -120,13 +128,25 @@ impl Layout {
             } else {
                 Document::soft_line()
             },
-        };
+        }
+    }
+
+    /// The ordinary forms of a nonempty list.
+    pub(super) fn finish_list(
+        &self,
+        node: &SyntaxNode,
+        open: usize,
+        close: usize,
+        items: &[Item],
+        mut list: List,
+    ) -> Document {
+        let padded = is_padded(&self.source.tokens[open].written.token);
         let keeps_lines = has_last_comma(node);
         let may_join = !keeps_lines && !padded && self.source.tokens[close].before.is_empty();
-        if may_join && self.is_shared(&items, open, close) {
+        if may_join && self.is_shared(items, open, close) {
             return Document::all([list.open, list.items.remove(0), list.close]);
         }
-        if may_join && self.is_filled(&items, open, close) {
+        if may_join && self.is_filled(items, open, close) {
             let fill = |item: &Document| Document::fill(item.width().unwrap_or(0));
             let items = list.items.iter().enumerate();
             let filled = items.flat_map(|(index, item)| {
@@ -135,22 +155,11 @@ impl Layout {
             });
             return list.around(Document::all(filled)).group();
         }
-        let has_comma = items.last().is_some_and(|last| last.comma.is_some());
-        let comma = if has_comma || !self.may_add_comma(node) {
-            Document::empty()
-        } else {
-            Document::last_comma()
-        };
-        let body = Document::all([
-            self.item_lines(&items, &list),
-            comma,
-            self.comments_in_list(close),
-        ]);
-        let lines = list.around(body.clone());
+        let (lines, body) = self.list_lines(node, close, items, &list, &list.items);
         if keeps_lines {
             return lines.broken();
         }
-        if may_join && let Some(block) = self.block_among(&items, open, close, &list) {
+        if may_join && let Some(block) = self.block_among(items, open, close, &list) {
             let line = Document::all([list.open, joined(&list.items, block), list.close]);
             return Document::choice(vec![line, lines.broken()]);
         }
@@ -163,6 +172,30 @@ impl Layout {
             return Document::choice(vec![lines.flat(), together, lines.broken()]);
         }
         lines.group()
+    }
+
+    /// The list with one item per line, and its body for the form that
+    /// joins the items on a line below the opening bracket.
+    pub(super) fn list_lines(
+        &self,
+        node: &SyntaxNode,
+        close: usize,
+        items: &[Item],
+        list: &List,
+        documents: &[Document],
+    ) -> (Document, Document) {
+        let has_comma = items.last().is_some_and(|last| last.comma.is_some());
+        let comma = if has_comma || !self.may_add_comma(node) {
+            Document::empty()
+        } else {
+            Document::last_comma()
+        };
+        let body = Document::all([
+            self.item_lines(items, documents),
+            comma,
+            self.comments_in_list(close),
+        ]);
+        (list.around(body.clone()), body)
     }
 
     /// `[]`, `()` or `{,}`.
@@ -201,9 +234,9 @@ impl Layout {
 
     /// The items, a line each where the list is broken. A blank line of the
     /// author stays between two.
-    fn item_lines(&self, items: &[Item], list: &List) -> Document {
+    fn item_lines(&self, items: &[Item], documents: &[Document]) -> Document {
         let mut all = Vec::new();
-        for (item, document) in items.iter().zip(&list.items) {
+        for (item, document) in items.iter().zip(documents) {
             if !all.is_empty() {
                 all.push(if self.follows_blank(item) {
                     Document::line_break(true)
@@ -272,8 +305,13 @@ impl Layout {
     /// GEN-14: a comma would settle whether `a<b>(c)` constructs or
     /// compares.
     fn may_add_comma(&self, node: &SyntaxNode) -> bool {
-        let undecided = |parent: SyntaxNode| parent.kind() == UndecidedConstructor;
-        allows_last_comma(node.kind()) && !node.parent().is_some_and(undecided)
+        // SVC-2, SVC-51: interface inputs end at the last parameter.
+        // FN-18 still permits a comma in the configuration before them.
+        allows_last_comma(node.kind())
+            && !node.parent().is_some_and(|parent| {
+                parent.kind() == UndecidedConstructor
+                    || node.kind() == ParamList && parent.kind() == InterfaceDecl
+            })
     }
 
     /// `f([…])`: an only item that is a list or a block shares the brackets.

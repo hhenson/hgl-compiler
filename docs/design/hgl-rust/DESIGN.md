@@ -62,9 +62,13 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 
 **As built (R2.7, hgl-compiler#3103).**
 - Each supported instance has a wiring function in its declaring module's crate, with its lowering suffix in the name.
-  Each node instance defines its own Rust piece type. The three supported type arguments are `i64`, `f64` and `bool`.
-  A type from a later module would require a reverse crate dependency, so the target declines the type by name.
+  Each node instance defines its own Rust piece type. A type of the program is no Rust type, so it ties no instance to a crate.
+- An instance that calls a function of a module that its own crate cannot use stands in the crate of one that can use all
+  that it calls (hgl-compiler#5308). Its name there begins with the module that it is of: `core_reduce_...`. What calls it
+  from core goes with it, and nothing else does. The calls between modules decide this, and all imports
+  where those leave an instance without a crate.
 - A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
+  Where core's own source is given, it also has core's tests, which bring in what they reach.
 
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
@@ -117,13 +121,17 @@ pub struct Slab { layout: Arc<Layout>, image: Option<Block>, blocks: Vec<Block>,
 pub struct NodeRef { path: Path, piece: u32 }            // Path: (slot, gen) per host from the root; nothing is registered
 enum HintQueue<'r> { Host(&'r mut Hints), Run(&'r OnceLock<Arc<RunHints>>) }
 pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its type */, woken: bool, in_cycle: bool, run: Option<(InstanceId, HintQueue<'r>)> /* None in the end of an instance */,
-                    of: Option<(&'r Plan, &'r Given)> /* None in a test of the engine alone */ }
+                    of: Option<(&'r Plan, &'r Shared)> /* None in a test of the engine alone */ }
 pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
-                                                         // what a run is given, in its Sched; every body and every `stop` reaches it, shared
+                                                         // what a run is given
+pub struct Shared { identity: u64, given: Given, state: RunState }      // in the run's Sched; every body and every `stop` reaches it, shared
+pub(crate) struct RunState { books: RefCell<Option<Arc<OwnBooks>>> /* of the instance that is walked, which owns them */, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
 pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
 pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
+pub struct Settings { slab_first_slots: u32 /* 4 */, slab_block_slots: u32 /* 64 */, host_stack_bytes: usize /* 16 MiB; graph calls may use half */ }  // the tuning figures, for Wiring::with
+pub struct StackStart { address: usize }               // a mark that the host takes as its thread begins, for Wiring::on_stack
 pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, status: Status /* idle, queued by entry number or delivered */, earliest: Time }  // in the struct of a source; Piece::timer gives it
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
@@ -138,26 +146,41 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
-                   watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
-                   retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
-pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
-pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
-pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image(&mut self, seq: u64); fn epoch(&self) -> u64; }
-pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
+pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared }
 ```
+**Later.** Not built, each with its slice of PLAN.md section 5:
+- 6b: the deltas of `request` and `publish`, for which a run has no place yet.
+- 6c: the channels of a run, each with what is pending, its bound (`max_pending`), its form, its status and its reader; `Connector<D>`
+  (`Clone + Send + Sync`: `try_offer`, `offer_blocking`, `offer` as a future, `set_status`, `end_failed`); the tap (section 17).
+- 8b: `QueueWriter` (`append`, `mark_image`, `epoch`) and `QueueReader` (`poll`: a message, empty or lost).
+
+`Sched` has no watches, wanted keys or inboxes: a want lies in the host (R1b.2). It has no list of frames to free: each host clears its own.
+Nor has it marks that wait for their level: no mark crosses a graph. A walk marks the readers in its own frame's due words, a host among
+them, and the host marks its members in its own turn.
+The key books of `subscribe` are built (6a): an instance owns its books, and `RunState` has them while it is walked.
+
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
 dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
-address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (at most 1010 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
+address in a frame across a call, with one exception: a holder keeps a slot and a generation, a path, or an offset.
+
+The exception is the way from a member of a `mesh` to a selection in it (`host/mesh/path.rs`, #5542). The selection's edge in the
+mesh has the address of each frame on that way, as a number that is only compared: nothing is read through it. It is taken as the
+selection asks, and serves to find the slot of a `map`'s member when the selection is first woken. From then on the edge has
+the slot. This is sound for three reasons. The blocks of a slab never move, so a frame stays where it is while it lives. The slab
+itself confirms that the slot it finds begins at that address. And the mesh wakes only a selection that lives, and so do the
+frames around it. One that stops says so in the journal of its member's walk, and the mesh removes the edge right after that
+walk, before it wakes anything. Only on a circle does the edge stay until the turn ends (`mend`). It was asked for in that turn, on a
+circle already confirmed in it, so nothing wakes by it.
+
+**The unsafe core** (at most 1150 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
-The four files that implement `memory` have the 1010-line limit. The other file
+The four files that implement `memory` have the 1150-line limit. The other file
 that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field
@@ -251,12 +274,13 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
   moves per insert. Only a `Table`'s blocks move, never a frame. An empty collection allocates nothing. Marks of a
   cycle are cleared by the owner's first write of a later cycle, in the number of changes.
   **As built (hgl-compiler#4543, the first part of 3c).** A composite is a list of its parts in the types of Rust (`composite`), so no
-  offset is written by hand. The output has its own stamp and one for each leaf. An evaluation writes the whole, every leaf ticks, and
-  the readers of a leaf are those of the node: its record has one list. A leaf has a number among the nodes of the wiring and no
+  offset is written by hand. The output has its own stamp and one for each leaf. A whole write ticks every leaf. A leaf has a number among the nodes of the wiring and no
   record, no place in the frame of its own and no `seq`. Its reader has a `Link` into the output, which the unsafe core makes from the
   field's type, one step at a time. Those steps raised the limit of the unsafe core from 950 to 1010 lines. An input is a link for each
-  leaf, as its parts may come from several nodes. Writes and `invalidate` of one part, with a list of readers for each part and the
-  count of valid children, are the second part.
+  leaf, as its parts may come from several nodes.
+  **As built (#4547).** A fixed output can publish or invalidate one part. Its record groups readers by leaf.
+  The evaluation saves each edited leaf’s first stamp in a local array. A bit per leaf marks surviving changes
+  for notifications, including on a later walk. Edits still scan the leaves for validity at all sizes.
   **As built (hgl-compiler#4608).** An entry of a dictionary can be such a composite. A write of an entry is a change with a place for
   each leaf (`composite::EntryParts`), so one part is stamped and the others keep theirs. The leaf is stamped at once and the entry as
   the evaluation ends, so a leaf counts only while its entry has a value. In a graph a part of an entry has a node of its own, which
@@ -356,13 +380,13 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   the body asks its inputs first, and then `is_due`.
 - `after(duration, .., place)` fails at the call where the duration is not above 0, or below 0 in `start`
   (`schedule.non_positive_duration`), and where the sum is no `datetime` (`numeric.out_of_range`).
-- A graph starts before `forever` (CRUN-3): `Sched::new` and `Instance::start` refuse it.
+- A graph may start at or after `latest_end`. Its nodes start and stop without a cycle (CRUN-3).
 - **For 4b:** a pending wake of a `Scheduler` in a member takes some 520 bytes in 4 or 5 allocations, beside the 40 in its
   frame. The budget of a whole member of 10 nodes is 256 bytes (`PLAN.md`, 3). An `Alarm` allocates nothing.
 
 **As built (2c.2, hgl-compiler#3163): what a run is given.**
-- **`Given`** holds the clock, the log, the store and whether the run is in real time. The run's `Sched` owns it, and each
-  `Cx` has it shared, that of a `stop` too. What changes in it lies in cells, so a node may hold its clock while it logs. Nothing
+- **`Given`** holds the clock, the log, the store and whether the run is in real time. The run's `Sched` owns it, in `Shared`
+  beside the `RunState` (books, failed stops), and each `Cx` has it shared, that of a `stop` too. What changes in it lies in cells, so a node may hold its clock while it logs. Nothing
   of it is global or of a thread.
 - **On the wall clock**, `at(t)` asks for the latest of `t`, the clock's time and the first time that can still come;
   `after(d)` counts from the later of the clock's time and the evaluation time. Then it is a wake like any other. In a
@@ -499,6 +523,10 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<K, T>`: `dict`,
   `at(key)`). `wiring.follow(w)` wires the one resolver of a `ref` result, and `wiring.select(d, key)` that of `d[key]`; both give
   a plain `Wire<T>`. A member takes a dictionary with `inner.outer_dict(d)`, and what a reference outside leads to with `inner.outer_ref(w)`.
+- `inner.outer(w)` keeps the reference too: a `ref` parameter inside that is given its wire has what `w` follows. The port
+  for it goes where nothing reads it, and is no argument of a `capture` (#5301).
+- In generated code an ordinary input that is named is given to the node once more as a `Named`, and the node keeps in its
+  struct which one its result follows. A wake by that input alone gives the new designation on and runs no handler (#5301).
 - The value is always copied (`T: Copy`). Reading through, and the delta at a move, are later slices.
 - A resolver has its record and its place in the order as a node has, after the reference and all candidates. Its readers are in
   one list: those of the value, of both, of the designation. A tick of the target wakes no follower of the designation.
@@ -542,10 +570,9 @@ layout. Beside them some features keep a list of types of their own, and a new s
 
 | List | For |
 | --- | --- |
-| `given!(scalars: ..)`, `stored.rs` | What may lie in a frame, and move between the members of a mesh |
-| `Scalar`, `wiring/lifted.rs` | The identity of a node's configuration (FN-3) |
-| `BranchScalar` and `Selector`, `wiring/branch.rs` | What a branch gives, and what a `switch` selects by |
-| `recorded!`, `runtime/rust/test_host/src/lib.rs` | What a test records and compares |
+| `roles!`, `runtime/rust/src/roles.rs` | What may lie in a frame and move between the members of a mesh, be a setting in the identity of a call (FN-3), select a `switch`, be given by a branch, and be recorded by a test. One line for each scalar |
+| `scalars!`, `composite/told.rs` | The text of a scalar within a value that has parts |
+| `alike!`, `composite/forms.rs` | The scalars that are the same in value code and in an endpoint |
 | The names in `crates/hgl_rust/src/program.rs` | Which instances of generic nodes and graphs the target writes. Lowering has made them all; one for another type is left out. Value functions are not held to this list |
 
 So the row "a native value type" below is the aim, not what one costs today.
@@ -576,8 +603,8 @@ member already failed in evaluation (ERR-8). A panic in node or native code is c
 walk; the run fails as an engine fault that no `capture` takes, and every `stop` runs [S]. A node whose `start`
 failed is not stopped; a failing `stop` does not end the stopping; the first failure is reported.
 As built (R1a.3, hgl-compiler#3026) the routine is **`Instance::end`**, for the end of a run, a failure and whoever
-holds one part. It takes neither `Sched` nor the holder, but only what the run is given (`Given`, section 8), as a `stop` may read
-the clock, log and use the store (2c.2, hgl-compiler#3163). The instance uses its own number to remove its pending hints
+holds one part. It takes neither `Sched` nor the holder, but only what the `Sched` shares with every body (`Shared`, section 8), as a
+`stop` may read the clock, log and use the store (2c.2, hgl-compiler#3163), and its failure is noted there. The instance uses its own number to remove its pending hints
 from the shared queue without consulting the holder or any other instance. Dropping an instance also removes its hints.
 The stop hooks run with the last cycle's time, and values and stamps stay until the instance is dropped (CRUN-6).
 The first failure of a `stop` is returned
@@ -638,12 +665,14 @@ stop deadlines remain open.
 one stream; no member sees another member's send of the same cycle; a fed-back delta arrives one smallest step later
 (CSVC-5); a request has one response and a time-out in evaluation time (CSVC-15 to 17, 25, 26); removing a client
 cancels its requests (CSVC-36); a late client samples (SVC-37). Test: pack (SVC, CSVC), record.
-**Mechanism.** Per service instance: books in Sched, ONE gather node and ONE post node; a client is two pieces, send
-and receive. `ServicePlan` ranks post before every host that holds a client and gather after them. A send appends
-`(client, change)` through `Cx`; gather folds the list once a cycle into the `keys`, `requests` and `publish` deltas
-(10,000 members calling in one cycle make one tick); post routes each answered key to its client and wakes it up its
-chain of hosts, O(answers). `feed`: every client links the adaptor's endpoint. `subscribe`: a designation of the
-key's slot and a watch, exactly as `d[k]`. The request book holds the deadlines and one hint; ids are run counters.
+**Mechanism.** Per service instance: books, ONE gather node and ONE post node; a client is two pieces, send and
+receive. The `Instance` of the graph owns the books of its services until it ends or is dropped; `RunState` has them
+only while that instance is walked. `ServicePlan` ranks post before every host that holds a client and gather after
+them. A send appends `(client, change)` through `Cx`; gather folds the list once a cycle into the `keys`, `requests`
+and `publish` deltas (10,000 members calling in one cycle make one tick); post routes each answered key to its client
+and wakes it up its chain of hosts, O(answers). `feed`: every client links the adaptor's endpoint. `subscribe`: a
+designation of the key's slot and a watch, exactly as `d[k]`. The request book holds the deadlines and one hint; ids
+are run counters.
 
 ## 16. Between processes [D 3, 5]
 **Behaviour.** One writer a link; within a link, order, and a writer's cycle is one frame, never half. Not promised:

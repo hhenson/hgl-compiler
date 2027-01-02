@@ -24,7 +24,10 @@ grows.
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
 - One calculation for each entry of a dictionary, with an input they all share
-  ([MAP-2][mapping]).
+  ([MAP-2][mapping]), and a join that keeps the entries of the first of two
+  ([MAP-5][mapping]).
+- A failed division that `capture` takes, so that the run goes on
+  ([ERR-7][errors], [ERR-8][errors]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -47,6 +50,22 @@ struct Quote {
     bid: f64
     ask: f64
 }
+```
+
+A read of a field that the struct has not is rejected ([EXPR-7][expressions]).
+With this line at the end of `pricing.hgl`,
+
+```hgl no-run
+const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
+```
+
+`hgl check .` names the field that was probably meant:
+
+```text
+error[name/member.unknown]: `Quote` has no field `bdi`
+    ...
+    = rule EXPR-7
+    = `Quote` has a field `bid`
 ```
 
 The arithmetic is in value functions. A `const fn` takes ordinary values
@@ -111,6 +130,69 @@ its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
         best_bid = backup_bid
         best_ask = backup_ask
     }
+```
+
+Where each venue's feed is a quote already, the switch gives the whole one.
+On a change of venue the selected quote ticks with both the sides it holds
+([CTRL-13][sources]).
+
+```hgl
+/** The quote of the selected venue. Both of its sides change venue in one tick. */
+export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
+    if backup { secondary } else { primary }
+```
+
+A session can also keep the venue it opens with. The result is a `ref Quote`,
+so the node names the venue's quote and readers follow that quote directly
+([FN-16][functions]). `last_modified(out.bid)` is null until the node has named
+one, so a later selection changes nothing ([TIME-9][temporal]).
+
+```hgl
+/** The quote of the venue selected first, for the whole session. A later selection changes nothing. */
+export fn opening_venue_quote(backup: bool, primary: Quote, secondary: Quote) -> ref Quote {
+    inject out
+    when modified(backup) && valid(backup) {
+        if last_modified(out.bid) == null {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+```
+
+```hgl
+test the_opening_venue_is_kept {
+    assert eval opening_venue_mid(
+        backup: [false, true, _],
+        primary: [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
+        secondary: [Quote(bid: 98.0, ask: 104.0)],
+    ) == [100.0, _, 100.25]
+}
+```
+
+Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
+whether the node has named a venue ([TIME-10][temporal]). This runs on both
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far,
+and to a `?` of either but `str?`, such as `ref i64?`.
+
+```hgl
+/** The price of the venue selected first, of two feeds that give one price each. */
+export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
+    inject out
+    when modified(backup) && valid(backup) {
+        if !valid(out) {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+# FN-16, TIME-10: readers follow the primary's price, and not the backup's.
+test the_opening_price_follows_its_venue {
+    assert eval opening_price(
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
+}
 ```
 
 The venues' prices can also arrive as one dictionary, which holds only the
@@ -190,6 +272,26 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
 }
 ```
 
+A `state` keeps its value from one `yield` to the next, so a source can count
+what it has published ([SOURCE-1][sources], [TIME-6][temporal]). This runs on
+both hgraph and hgl-rust.
+
+```hgl
+/** The number of each quote request, `every` apart, until `count` are sent. */
+export fn requests(const count: i64, const every: duration = 1s) -> i64 {
+    state sent: i64 = 0
+    while sent < count {
+        sent += 1
+        yield every: sent
+    }
+}
+
+# SOURCE-1, SOURCE-2: `sent` keeps its value from one `yield` to the next.
+test each_request_has_the_next_number {
+    assert eval requests(count: 3, every: 1us) == [_, 1, 2, 3]
+}
+```
+
 `session` replays a market: a bid each second, an ask every two, and a
 fixed skew. It takes the pricing function too, so another one can be
 replayed over the same quotes ([FN-17][functions]). A function and a
@@ -197,8 +299,12 @@ replayed over the same quotes ([FN-17][functions]). A function and a
 entry of a run ([RUN-1][execution]):
 
 ```hgl
-export fn session(price: fn(f64, f64, f64) -> f64, const bids: list<f64>, const asks: list<f64>,
-                  const skew_bps: f64 = 0.0) -> f64 {
+export fn session(
+    price: fn(f64, f64, f64) -> f64,
+    const bids: list<f64>,
+    const asks: list<f64>,
+    const skew_bps: f64 = 0.0,
+) -> f64 {
     return price(ticks(bids), ticks(asks, every: 2s), skew_bps)
 }
 ```
@@ -285,6 +391,29 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+The optional pair can also be a field of a feed's struct. A graph selects
+the field from the struct's connection and gives it to `has_reference`
+([TYPE-9, TYPE-14][types]).
+
+```hgl
+/** What a feed gives for one instrument: its symbol, and its reference, or null while none is known. */
+struct Listing {
+    symbol: str
+    reference: tuple<f64, str>?
+}
+
+/** Whether a listing has a reference yet. */
+export fn listing_has_reference(listing: Listing) -> bool => has_reference(listing.reference)
+
+test a_listing_shows_whether_its_reference_is_known {
+    assert eval listing_has_reference(listing: [
+        Listing(symbol: "VOD", reference: null),
+        Listing(symbol: "VOD", reference: (100.0, "XNYS")),
+        Listing(symbol: "VOD", reference: null),
+    ]) == [false, true, false]
+}
+```
+
 Each mark of a pair is measured from that opening reference. `map` splits
 the marks and gives the whole pair to each child, whose parameter may also
 be null ([MAP-2][core-mapping], [TYPE-14][types]).
@@ -299,8 +428,8 @@ export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const ve
     map(moved_from, marks, opening_reference(previous_close, venue))
 
 test each_mark_is_measured_from_the_opening_reference {
-    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
-        [[1.0, -2.0], [0.5, 0.0]]
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS")
+        == [[1.0, -2.0], [0.5, 0.0]]
 }
 ```
 
@@ -340,9 +469,9 @@ export fn close_update(reference: tuple<f64, str>) -> f64? {
 
 ```hgl
 test a_withdrawn_close_is_told_from_one_left_alone {
-    assert eval close_update(reference: [(100.0, "XNYS"),
-                                         delta<tuple<f64, str>>(updated: (null, "XLON")),
-                                         delta<tuple<f64, str>>(removed: {0,})]) == [100.0, _, null]
+    assert eval close_update(reference: [
+        (100.0, "XNYS"), delta<tuple<f64, str>>(updated: (null, "XLON")), delta<tuple<f64, str>>(removed: {0,})
+    ]) == [100.0, _, null]
 }
 ```
 
@@ -371,6 +500,19 @@ An update at or beyond that depth fails with `value.index_out_of_range`
 ```hgl
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
     when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
+}
+```
+
+A reader of the marks finds the new depth in their change. It is null where a
+mark moved and the depth did not ([TYPE-16][types]). It runs on both hgraph and
+hgl-rust.
+
+```hgl
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
 }
 ```
 
@@ -417,12 +559,74 @@ On hgraph, `checked_tick` in the same file withdraws the quote when the
 adjusted price falls to zero or below. A second rejected tick leaves
 readers asleep ([TIME-7][temporal]).
 
+In `market`, a venue can keep quoting a bid while withdrawing the ask.
+Only a change to the ask wakes `offer_available` on either target
+([TIME-3][temporal], [TIME-7][temporal]).
+
+On hgraph, `answered` gives a `Market?`: one side of a quote, or null where
+the venue is closed. A reader guards the field it needs, and an ask that was
+never quoted gives nothing rather than zero ([TYPE-9][types],
+[TIME-9][temporal]).
+
+```hgl
+fn best_bid(quote: Market?) -> i64 {
+    when valid(quote.bid) { return quote.bid }
+}
+```
+
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.
 
 ```hgl
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
+```
+
+A backup venue is of use while it shows the same market as the primary one.
+Either may withdraw its quote, which is then null. The comparison waits while
+a quote has only one of its sides, and two withdrawn quotes are equal
+([OPS-2][core-scalar], [FN-11][functions], [TIME-9][temporal]). It runs on
+hgraph.
+
+```hgl
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup: [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
+}
+```
+
+A desk can keep a setting in the run's store, where each part of a program
+finds it. A graph that injects `global_state` puts a value there, and reads
+it, as the graph is built, before any node starts ([FN-9][functions],
+[TIME-12][temporal]). `opening_scale.hgl` does so on both hgraph and hgl-rust.
+
+```hgl
+/** Prices in the units of a desk. The scale is put in the run's store once, as the graph is built. */
+export fn desk_prices(price: f64, const lot: f64) -> f64 {
+    inject global_state
+    put(global_state, "scale", lot)
+    return rescaled(price, get<f64>(global_state, "scale"))
+}
+```
+
+A source can read the store too, and write to the run's log, each time its body
+goes on ([SOURCE-1][sources]). This one runs on both as well.
+
+```hgl
+/** A reference price, `every` apart, in the units that the graph around it put in the store. */
+fn references(const price: f64, const count: i64, const every: duration) -> f64 {
+    inject global_state, logger
+    for k in 0..<count {
+        let scale: f64 = get(global_state, "scale")
+        log_debug(logger, format("reference {}", k))
+        yield every: price * scale
+    }
+}
 ```
 
 A trade carries a size and an indication names a venue. Both carry a price.
@@ -471,6 +675,10 @@ export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
 }
 ```
 
+`checked_trade` calls `notional` through `capture`. A change to size alone
+updates the value from 5000 to 2000 even though only `Trade` declares size
+([TIME-9a][temporal]).
+
 A desk prices many instruments with one skew. `map` runs `shifted` once for
 each entry of `mids`, with that entry's mid and the skew they all share
 ([MAP-2][mapping]). A new mid reprices its own instrument, a new skew reprices
@@ -484,11 +692,80 @@ export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => 
 # MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
 test one_skew_moves_every_instrument {
     assert eval fair_prices(
-        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
-                   delta<dict<str, f64>>(removed: {"BP",})],
+        mids: [
+            {"VOD": 100.0, "BP": 200.0},
+            delta<dict<str, f64>>(updated: {"VOD": 300.0}),
+            _,
+            delta<dict<str, f64>>(removed: {"BP",}),
+        ],
         skew_bps: [50.0, _, 100.0, _],
-    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
-          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+    ) == [
+        {"VOD": 100.5, "BP": 201.0},
+        delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+        {"VOD": 303.0, "BP": 202.0},
+        delta<dict<str, f64>>(removed: {"BP",}),
+    ]
+}
+```
+
+A desk can also set a skew for one instrument. `.left` joins the mids with
+these skews: each instrument that has a mid has a price, and a skew for one
+that has none starts nothing ([MAP-5][mapping]). Until an instrument has a skew
+of its own, that input is not valid, and the price is the mid
+([MAP-8][mapping]). This runs on both targets too.
+
+```hgl
+# MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
+/** A mid moved by the instrument's own skew, or as it is while there is none. */
+fn own_skew(mid: f64, skew_bps: f64) -> f64 {
+    when valid(mid) {
+        if valid(skew_bps) { return shifted(mid, skew_bps) }
+        return mid
+    }
+}
+
+/** The fair price of each instrument, by a skew of its own where the desk has set one. */
+export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) -> dict<str, f64> =>
+    map{join: .left}(own_skew, mids, skews_bps)
+
+test an_instrument_without_a_skew_keeps_its_mid {
+    assert eval prices_by_own_skew(
+        mids: [{"VOD": 100.0, "BP": 200.0}, _],
+        skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
+    ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
+}
+```
+
+A feed can send a price of zero. `capture` takes the failed division
+([ERR-7][errors]), so the run goes on, and the next price gives a count again
+([ERR-8][errors]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** How many whole shares a budget buys at each price. */
+fn whole_shares(cash: i64, price: i64) -> i64 { when { return cash // price } }
+
+/** The same for a feed that can send a price of zero: that price gives no count, and the next one does. */
+export fn affordable_shares(cash: i64, price: i64) -> i64 {
+    let count = capture(whole_shares, cash, price)
+    return count.value
+}
+
+# ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
+test a_zero_price_gives_no_count {
+    assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
+}
+```
+
+A venue can quote in units that are each half the size of the one before. The
+number of halvings is a `const` parameter, so the graph can work out the factor
+in ordinary code: the loop runs once, as the graph is built, and each price is
+then one multiplication ([FN-3][functions], [CTRL-15][sources]):
+
+```hgl
+export fn scaled(price: f64, const halvings: i64) -> f64 {
+    var factor = 1.0
+    for step in 0..<halvings { factor = factor * 2.0 }
+    return price * factor
 }
 ```
 

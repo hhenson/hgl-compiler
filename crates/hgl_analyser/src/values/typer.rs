@@ -15,11 +15,10 @@ use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
-use super::candidates::Selecting;
 use super::env::Env;
 use super::list_extent::ListConstant;
-use super::modes::Modes;
-use super::operands::ReadSources;
+use super::modes::{Modes, Position};
+use super::operands::{ReadSources, SourceOperands, SourceUse};
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
@@ -28,7 +27,7 @@ use super::read_state::{
 };
 #[cfg(debug_assertions)]
 use super::requirement_solver::SolverSnapshot;
-use super::requirement_solver::{Solver, SolverMark};
+use super::requirement_solver::{Solver, SolverMark, Tested};
 use super::selection::{SelectionMark, Selector};
 use super::tables::Tables;
 #[cfg(debug_assertions)]
@@ -37,6 +36,7 @@ use crate::body::Site as WrittenSite;
 use crate::hir::{self, Local, LocalId, ValueCategory};
 use crate::pack_types::{MemberFault, PackTypes};
 use crate::program::{Declaration, LocalKind, Module, Program};
+use crate::program_tables::Selecting;
 use crate::types::{Argument, Scalar, Signature, Type};
 
 // Typing only runs on analysed programs. A missing store, owner or site
@@ -45,6 +45,140 @@ use crate::types::{Argument, Scalar, Signature, Type};
 #[track_caller]
 pub(super) fn required<T>(entry: Option<T>) -> T {
     entry.expect("a typing read must have its written body, owner and site")
+}
+
+/// Where the generic calls in one list or set literal are written.
+pub(super) struct LiteralCalls {
+    /// The body that holds the literal.
+    owner: crate::body::OwnerId,
+    /// The literal.
+    at: Location,
+    /// Where each call starts in the file, in order.
+    starts: Vec<u32>,
+}
+
+impl LiteralCalls {
+    /// The literal `node`, with where each generic call in it starts.
+    pub(super) fn new(node: &SourceUse, mut starts: Vec<u32>) -> Self {
+        starts.sort_unstable();
+        Self {
+            owner: node.owner,
+            at: node.at(),
+            starts,
+        }
+    }
+
+    /// Whether `node` is the literal or is written in it.
+    pub(super) fn cover(&self, node: &SourceUse) -> bool {
+        let (outer, inner) = (self.at, node.at());
+        self.owner == node.owner
+            && outer.file == inner.file
+            && outer.span.start <= inner.span.start
+            && inner.span.end <= outer.span.end
+    }
+
+    /// Whether one of the calls is written in the entry at `at`.
+    pub(super) fn any_in(&self, at: Location) -> bool {
+        let first = self.starts.partition_point(|start| *start < at.span.start);
+        (self.starts.get(first)).is_some_and(|start| *start < at.span.end)
+    }
+}
+
+/// The active order queries and refusal evidence for one typing read.
+#[derive(Default)]
+pub(in crate::values) struct OrderTests {
+    /// The order tests on the current evaluation path.
+    pub(super) active: Vec<OrderTest>,
+    /// Refusing comparisons, indexed by the two operands’ locations.
+    pub(super) refusals: Vec<([Location; 2], OrderRefusal)>,
+    /// The operand types whose repeated test counts in a GEN-47 replay.
+    pub(super) counted_repeat: Option<[Type; 2]>,
+    /// The requirement stack depth at the start of this order query.
+    pub(super) requirement_base: usize,
+    /// Repeats encountered through candidate requirements, pending replay.
+    pub(super) guard_repeats: Vec<([Type; 2], Location, usize)>,
+    /// Definite verdicts on paths that a replay can revisit.
+    pub(super) requirement_verdicts: Vec<(Vec<(Location, Tested)>, bool)>,
+}
+
+impl OrderTests {
+    /// Record only requirements evaluated during an order query.
+    pub(in crate::values) fn traces_requirements(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// GEN-47: whether this requirement has reached its order test.
+    pub(super) fn testing_order(&self, depth: usize) -> bool {
+        self.active
+            .iter()
+            .any(|test| test.requirement_mark == depth)
+    }
+
+    /// GEN-47.1–2: a repeat through order conditions holds. A comparison
+    /// guard on the path leaves it out until the GEN-16f counted replay.
+    pub(super) fn repeat_refusal(&mut self, repeat: usize) -> Option<Location> {
+        let guard = self.active[repeat..].iter().find_map(|test| test.guard)?;
+        let test = &self.active[repeat];
+        if self.counted_repeat.as_ref() == Some(&test.operands) {
+            return None;
+        }
+        if self.counted_repeat.is_none()
+            && !self
+                .guard_repeats
+                .iter()
+                .any(|(seen, _, _)| seen == &test.operands)
+        {
+            self.guard_repeats.push((
+                test.operands.clone(),
+                guard,
+                test.requirement_mark.saturating_sub(self.requirement_base),
+            ));
+        }
+        Some(guard)
+    }
+
+    /// Keep a definite requirement verdict before any enclosing negation.
+    pub(in crate::values) fn record_requirement(
+        &mut self,
+        path: Option<Vec<(Location, Tested)>>,
+        verdict: Option<bool>,
+    ) {
+        if let (Some(path), Some(verdict)) = (path, verdict) {
+            self.requirement_verdicts.push((
+                path.into_iter().skip(self.requirement_base).collect(),
+                verdict,
+            ));
+        }
+    }
+
+    /// The order diagnostic evidence at the start of a tentative reading.
+    pub(in crate::values) fn mark(&self) -> usize {
+        self.refusals.len()
+    }
+
+    /// Remove diagnostic evidence from a reading that was taken back.
+    pub(in crate::values) fn restore(&mut self, mark: usize) {
+        self.refusals.truncate(mark);
+    }
+}
+
+/// A comparison whose order is currently being tested.
+pub(super) struct OrderTest {
+    /// The two plain operand types being tested.
+    pub(super) operands: [Type; 2],
+    /// The requirement stack depth before entering this test.
+    pub(super) requirement_mark: usize,
+    /// The ordinary candidate requirement currently being read, if any.
+    pub(super) guard: Option<Location>,
+}
+
+/// A comparison that refused order, with its condition when written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct OrderRefusal {
+    /// The comparison declaration that refused order.
+    pub(super) candidate: Location,
+    /// The written order requirement that failed, if present.
+    pub(super) condition: Option<Location>,
 }
 
 /// The slices at the end of an `if` or a block, or among the entries of a
@@ -65,6 +199,10 @@ pub(super) struct Typer<'a> {
     pub(super) env: Rc<Env<'a>>,
     /// Typed operands whose written uses survive a trial or settlement.
     pub(super) sources: ReadSources,
+    /// What is known at each block tail read in a generic graph, by where the
+    /// tail is written ([`Typer::note_tail_facts`]). Like `sources`, it
+    /// survives a trial: two readings of a tail keep what both know.
+    pub(super) tail_facts: HashMap<Location, Vec<crate::hir::ArgumentFact>>,
     /// The outputs produced by the read and their rollback journal.
     pub(super) results: Results<'a>,
     /// Immediate-call values and observations local to an anonymous body.
@@ -80,6 +218,9 @@ pub(super) struct Typer<'a> {
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
     /// Candidate lookup and callback phase evidence for the read.
     pub(super) selection: Selector<'a, PairPhases>,
+    /// The generic calls of the outermost list or set literal read last, for
+    /// the literals nested in it (`Typer::hold_generic_calls`).
+    pub(super) literal_calls: Option<LiteralCalls>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     pub(super) rereads: u32,
@@ -97,6 +238,8 @@ pub(super) struct Typer<'a> {
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
     pub(super) solver: Solver,
+    /// GEN-44: active order tests and candidates that failed only that test.
+    pub(super) order_tests: OrderTests,
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
@@ -216,7 +359,7 @@ impl<'a> Typer<'a> {
         let _call = crate::program::WitnessAllowance::enter(self.env.program);
         let before = self.results.mark();
         let answer = read(self);
-        if self.env.program.witness_paths.get() != Some(0) {
+        if self.env.program.witness_paths.get() != Some(crate::program::WitnessPaths::PastLimit) {
             return Some(answer);
         }
         self.results.discard_selections(&before);
@@ -283,6 +426,7 @@ impl<'a> Typer<'a> {
                 .with_warning_reads(&env.module.warning_reads),
             env: Rc::new(env),
             sources: ReadSources::default(),
+            tail_facts: HashMap::new(),
             anonymous_flow: None,
             called_channels: OnceCell::new(),
             graph_immediate_values: OnceCell::new(),
@@ -294,6 +438,7 @@ impl<'a> Typer<'a> {
             checked_reads: HashMap::new(),
             proved_reads: HashMap::new(),
             admitted: None,
+            literal_calls: None,
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -302,6 +447,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            order_tests: Default::default(),
             defaulted: None,
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
@@ -465,6 +611,7 @@ impl<'a> Typer<'a> {
                 .map_or(0, |scope| scope.immediate_calls.len()),
             selection: self.selection.mark(),
             solver: self.solver.mark(),
+            order_tests: self.order_tests.mark(),
             #[cfg(debug_assertions)]
             rollback: Box::new(RollbackState::of(self)),
         }
@@ -481,6 +628,7 @@ impl<'a> Typer<'a> {
     /// one reading's worth of each.
     pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
+        self.order_tests.restore(mark.order_tests);
         self.env.program.restore_patterns(mark.patterns);
         // GEN-16i: only the chosen reading states uses of requirements.
         if let Some(owner) = self.env.declaration.owner {
@@ -743,6 +891,8 @@ pub(super) struct Mark {
     pub(super) selection: SelectionMark,
     /// Requirement observations that a tentative read can change.
     pub(super) solver: SolverMark,
+    /// Order refusal evidence available before a tentative read.
+    order_tests: usize,
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,
@@ -754,6 +904,8 @@ pub(super) struct KnownPart {
     pub(super) base: Type,
     /// The type of the index, or the `str` that a member's name is.
     pub(super) key: Type,
+    /// The type that the place expects, which a candidate is asked for (GEN-5).
+    pub(super) expected: Option<Type>,
     /// Whether the part is assigned (GEN-20a).
     pub(super) writing: bool,
     /// The type of the part, `None` where nothing states it.
@@ -784,7 +936,7 @@ impl ReadOnlyType {
     }
 
     pub(super) fn is_unlisted(&self) -> bool {
-        self.ty == Type::Unknown
+        self.ty.is_untold()
     }
 
     /// Whether it is left wherever `other` is.
@@ -937,4 +1089,50 @@ pub(super) enum Fact {
         path: Vec<WrittenStep>,
         proof: DeferredProof,
     },
+}
+
+/// Owns the mutable reader until the saved position has been restored.
+struct PositionGuard<'read, 'a, T> {
+    typer: &'read mut Typer<'a>,
+    field: Position<T>,
+    saved: T,
+}
+
+impl<T> Drop for PositionGuard<'_, '_, T> {
+    fn drop(&mut self) {
+        self.field.swap(&mut self.typer.modes, &mut self.saved);
+    }
+}
+
+impl Typer<'_> {
+    /// Reads with one temporary position. The guard restores the previous
+    /// position when it leaves scope, including during unwinding.
+    #[inline]
+    pub(super) fn with_position<T, R>(
+        &mut self,
+        field: Position<T>,
+        mut position: T,
+        read: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        field.swap(&mut self.modes, &mut position);
+        let guard = PositionGuard {
+            typer: self,
+            field,
+            saved: position,
+        };
+        // Reborrow the reader for the call so the guard still owns it on exit.
+        read(&mut *guard.typer)
+    }
+
+    /// Reads a cold operand outside any hook or initializer (TYPE-18).
+    pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let payload = self.modes.hook().is_some() || self.modes.query_payload();
+        self.with_position(Modes::QUERY_PAYLOAD, payload, |typer| {
+            typer.with_position(Modes::TYPE_QUERY, true, |typer| {
+                typer.with_position(Modes::HOOK, None, |typer| {
+                    typer.with_position(Modes::INITIALIZER, None, read)
+                })
+            })
+        })
+    }
 }

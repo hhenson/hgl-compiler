@@ -7,11 +7,12 @@
 
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
-use crate::composite::{EntryParts, InPlace};
+use crate::composite::{EntryParts, InPlace, Seen, Taken};
+use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, Out};
+use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -25,9 +26,47 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         });
         entries.collect()
     }
+
+    /// Whether the last walk that edited this entry edited the leaf `nth` of it, as far as
+    /// a stamp does not say so.
+    fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        let leaves = self.edited(entry.slot);
+        leaves.is_none_or(|leaves| leaves.get(nth as usize).is_some_and(Option::is_some))
+    }
+
+    /// Whether each of its entries can be read whole (TIME-1). It copies no value.
+    fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
+        (0..self.slots().count()).all(|at| {
+            let Some(entry) = self.value(at) else {
+                return true;
+            };
+            walked();
+            P::views(Some(&entry.0), view).complete()
+        })
+    }
 }
 
 impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
+    /// [`retain_dict`](Self::retain_dict) for entries with parts, of which each is
+    /// published alone (TYPE-9): a later walk gives an entry the parts that it changed.
+    pub(crate) fn retain_entries(
+        &mut self,
+        input: In<'_, Dict<K, InPlace<P>>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News {
+        let now = self.now();
+        let source = input.delta_source();
+        self.retain_by(input, ticked, replace, |to, key, (at, entry)| {
+            let mut taken = if replace {
+                Taken::whole(now)
+            } else {
+                Taken::changed(now, source.and_then(|source| source.edited(at)))
+            };
+            to.change_parts(key, entry.0.passed(&mut taken));
+        })
+    }
+
     /// Publishes the parts of one entry that `change` gives, and leaves its others:
     /// `out[key].bid = value` (TIME-7). An entry that was not there has those alone.
     /// A change that gives nothing does nothing where there is no entry, and makes no
@@ -56,6 +95,13 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         let entries = entries.into_iter();
         let entries = entries.map(|(key, whole)| (key, InPlace::of(whole)));
         self.replace(entries.collect(), at)
+    }
+
+    /// TIME-1. Borrow the dictionary after the writes so far if every held entry
+    /// is whole. This lets a reader count or find keys without copying entries.
+    pub fn whole_value(&self) -> Option<&Dict<K, InPlace<P>>> {
+        self.value()
+            .filter(|dict| dict.all_whole(In::<()>::gone(self.now())))
     }
 
     /// Its entries after the writes so far, as [`In::wholes`] gives those of an input.
@@ -87,15 +133,31 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         self.value()?.wholes(self)
     }
 
+    /// TIME-1. Borrow the dictionary if [`wholes`](Self::wholes) would give a value.
+    pub fn whole_value(self) -> Option<&'c Dict<K, InPlace<P>>> {
+        self.value().filter(|dict| dict.all_whole(self))
+    }
+
+    /// Whether it has a value and [`wholes`](Self::wholes) would give one (FN-11, LIFT-11).
+    pub fn all_whole(self) -> bool {
+        self.whole_value().is_some()
+    }
+
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or
     /// `None` where it did not tick.
     pub fn changes(self) -> Option<DictDelta<K, P::Change>> {
         if !self.modified() {
             return None;
         }
-        let updated = self.updated().map(|(key, entry)| {
+        let updated = self.updated().filter_map(|(key, entry)| {
             let parts = entry.value().map(|entry| &entry.0);
-            (key, P::moved(&P::views(parts, entry)))
+            let change = P::moved(&P::views(parts, entry));
+            // END-9. A value that only left a window is no change of the entry.
+            let mut told = !P::TIMED;
+            if !told {
+                P::visit(&change, 0, &mut |_, _| told = true);
+            }
+            told.then_some((key, change))
         });
         Some(DictDelta {
             updated: updated.collect(),
@@ -110,6 +172,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         let parts = dict.value(at).map(|entry| &entry.0);
         Some((dict.slots().entry_id(at), parts))
     }
+
+    /// TIME-3, CTRL-13. [`Dict::ticked`] of the leaf `nth` of this entry, which is there.
+    /// Where the walk was the first one of the cycle to edit the dictionary it says so of
+    /// each leaf of a published entry: there the stamp of the leaf tells.
+    pub(crate) fn leaf_ticked(self, told: Option<News>, entry: EntryId, nth: u32) -> bool {
+        self.place().map(Stamped::inside).is_some_and(|dict| {
+            dict.ticked(told, entry) && (told.is_none() || dict.edited_leaf(entry, nth))
+        })
+    }
 }
 
 /// The laws of an entry that is written by its parts.
@@ -118,7 +189,6 @@ mod tests {
     use super::*;
     use crate::common::composites::{Quote, quote};
     use crate::composite::{Both, Moved};
-    use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
     const AT: Place = Place {
@@ -178,6 +248,7 @@ mod tests {
         assert_eq!(parts.rest.first.last_modified(), Some(1));
         assert!(view.child(7).modified());
         assert_eq!(view.wholes(), Some(vec![(7, quote(2, 3))]));
+        assert!(view.all_whole());
         assert!(!view.parts(8).first.valid());
     }
 
@@ -187,6 +258,7 @@ mod tests {
         let mut place = Stamped::never(Book::default());
         let seen = cycle(&mut place, 1, |out| {
             out.change_entry(7, bid(1), AT)?;
+            assert!(out.whole_value().is_none());
             assert_eq!(out.parts(&7).first.value(), Some(&1));
             assert_eq!(out.parts(&7).rest.first.value(), None);
             Ok(())
@@ -196,6 +268,8 @@ mod tests {
         assert!(view.child(7).valid());
         assert!(view.all_valid());
         assert_eq!(view.wholes(), None);
+        assert!(view.whole_value().is_none());
+        assert!(!view.all_whole());
     }
 
     /// TIME-7, TYPE-16i: an entry that is removed and given again in part has lost the
@@ -382,6 +456,37 @@ mod tests {
         });
         assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
         assert!(!In::new(&place, 1).parts(7).rest.first.lost());
+    }
+
+    /// CTRL-13, TYPE-9: the copy of a branch's result is given in each walk the parts that
+    /// this walk changed, and not one of an earlier walk at the same time again. An entry
+    /// written whole gives each.
+    #[test]
+    fn a_copy_takes_the_parts_of_each_walk() {
+        let mut source = Stamped::never(Book::default());
+        let mut copy = Stamped::never(Book::default());
+        // Which leaves the copy's last walk edited, and what it holds.
+        let mut copied = |source: &Stamped<Book>, now, entering| {
+            Evaluation::new(&mut copy, now).retain_entries(In::new(source, now), true, entering);
+            let book = copy.inside();
+            let edited = book.edited(book.slots().member(&7).unwrap());
+            let edited =
+                edited.map(|leaves| leaves.iter().map(Option::is_some).collect::<Vec<_>>());
+            (edited, In::new(&copy, now).wholes().unwrap())
+        };
+        cycle(&mut source, 1, |out| whole(out, 7, (1, 3)));
+        let holds = |bid, ask| vec![(7, quote(bid, ask))];
+        assert_eq!(copied(&source, 1, true), (None, holds(1, 3)));
+        cycle(&mut source, 2, |out| out.change_entry(7, bid(2), AT));
+        assert_eq!(copied(&source, 2, false), (None, holds(2, 3)));
+        cycle(&mut source, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(4)), AT)
+        });
+        let ask = Some(vec![false, true]);
+        assert_eq!(copied(&source, 2, false), (ask, holds(2, 4)));
+        cycle(&mut source, 2, |out| whole(out, 7, (5, 6)));
+        let both = Some(vec![true, true]);
+        assert_eq!(copied(&source, 2, false), (both, holds(5, 6)));
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the

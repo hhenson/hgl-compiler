@@ -8,23 +8,28 @@
 //!
 //! ```text
 //! out[id] = Quote(..)           <P as EntryParts>::given(Both { .. })
-//! out[id] = quote               <P as EntryParts>::moved(&quote), where that is an input
+//! out[id] = quote               <P as EntryParts>::forwarded(&quote), where that is an input
 //! out[id].bid = price           Change::default(), and then `.first` of it given
+//! out[id].prices = window       the same, with `Moved::from(window.arrival())`
 //! ```
 
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::LocalId;
+use hgl_analyser::hir::{LocalId, Value as Literal};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Changes, Collection, Make, Place as To, Step, Value, ValueKind};
+use hgl_lower::code::{Changes, Collection, Constant, Make, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
+use super::moves::Written;
 use super::repr::Repr;
 use super::{Writer, indent};
 use crate::collections::{Entries, PATH as COLLECTIONS};
 use crate::composites::{PATH, Shape, member, together};
 use crate::program::place;
+
+/// END-9. What a write of entries with windows of a duration is given besides: the exits.
+const TIMED: &str = ", &mut self.temp6";
 
 impl Writer<'_> {
     /// The dictionary that `ty` is, where its entries have parts.
@@ -47,10 +52,15 @@ impl Writer<'_> {
 
     /// TIME-1, CTRL-12. The entries of the input or the result `local`, each whole, as a
     /// list of their own. The read fails where an entry has a part with no value.
-    pub(super) fn whole_entries(&self, local: LocalId, at: Location) -> Option<String> {
-        self.entries_of(local)?;
+    pub(super) fn whole_entries(&mut self, local: LocalId, at: Location) -> Option<String> {
+        let entries = self.entries_of(local)?;
+        if entries.shape.holds_window() && self.converts(&self.bindings[local].ty) {
+            let what = "a read of entries with a window and a fixed list in them";
+            return Some(self.missing(at, what));
+        }
         let wholes = format!("{}.wholes()", self.view(local));
-        Some(self.take(wholes, "value.unset_read", at))
+        let wholes = self.take(wholes, "value.unset_read", at);
+        Some(self.to_ordinary(&self.bindings[local].ty, wholes))
     }
 
     /// TIME-7. The statements that publish `value` to the part `to` of the result,
@@ -68,10 +78,16 @@ impl Writer<'_> {
             return self.publish_part(entries, (&**key, parts), value, at, depth);
         }
         let same = |writer: &Self, local| writer.entries_of(local).as_ref() == Some(entries);
-        if let Some(passed) = self.passed_on((to, value), same, ["changes", "change"], at, depth) {
+        // END-9. What is written can be the next to leave a window.
+        let (change, exits) = if entries.shape.timed() {
+            ("change_timed", TIMED)
+        } else {
+            ("change", "")
+        };
+        let methods = ["changes", change, exits];
+        if let Some(passed) = self.passed_on((to, value), same, methods, at, depth) {
             return passed;
         }
-        let key = entries.key;
         let of = match &value.ty {
             Type::Delta(of) => &**of,
             ty => ty,
@@ -80,16 +96,15 @@ impl Writer<'_> {
             return self.unheld_entry(value);
         }
         let (ty, method) = if matches!(value.ty, Type::Delta(_)) {
-            let change = format!("{}::Change", entries.shape.entry_parts());
-            (
-                format!("{COLLECTIONS}::DictDelta<{key}, {change}>"),
-                "change",
-            )
+            (entries.delta(), change)
+        } else if entries.shape.holds_window() {
+            return self.unarrived(value);
         } else {
-            (entries.value(), "replace_wholes")
+            (entries.wholes(), "replace_wholes")
         };
         let from = self.value(value, depth);
-        format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site})?;\n")
+        let from = self.to_engine(&value.ty, from);
+        format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site}{exits})?;\n")
     }
 
     /// TIME-7, EXPR-2. The entry of `key`, or what `parts` lead to in it: the key, each
@@ -106,7 +121,33 @@ impl Writer<'_> {
         let site = place(self.lowered, self.module, at);
         let key = self.fitted(key, Some(&Repr::Scalar(entries.key)), depth + 1);
         let mut text = format!("{tab}let temp2: {} = {key};\n", entries.key);
-        let mut shape = entries.shape.clone();
+        let Some(change) =
+            self.part_change(&entries.shape, parts, Some(value), at, depth, &mut text)
+        else {
+            return String::new();
+        };
+        let outer = indent(depth);
+        let call = if entries.shape.timed() {
+            format!("change_timed_entry(temp2, {change}, {site}{TIMED})")
+        } else {
+            format!("change_entry(temp2, {change}, {site})")
+        };
+        format!("{outer}{{\n{text}{tab}temp0.{call}?;\n{outer}}}\n")
+    }
+
+    /// TIME-7, END-11. The same change describes a part of a fixed
+    /// output and a part of an entry. Evaluate indices before the value.
+    pub(super) fn part_change(
+        &mut self,
+        whole: &Shape,
+        parts: &[Step],
+        value: Option<&Value>,
+        at: Location,
+        depth: usize,
+        text: &mut String,
+    ) -> Option<&'static str> {
+        let tab = indent(depth + 1);
+        let mut shape = whole.clone();
         let mut path = String::new();
         let mut next = 5;
         for step in parts {
@@ -124,10 +165,16 @@ impl Writer<'_> {
                     next += 1;
                     *element
                 }
-                _ => return self.missing(at, "a write of this part of the result"),
+                _ => {
+                    self.decline(at, "a write of this part of the result");
+                    return None;
+                }
             };
         }
-        let change = self.entry_change(&shape, value, depth + 1);
+        let change = match value {
+            Some(value) => self.entry_change(&shape, value, true, depth + 1),
+            None => format!("{}::removed()", shape.entry_parts()),
+        };
         let _ = writeln!(
             text,
             "{tab}let temp3: {}::Change = {change};",
@@ -136,7 +183,7 @@ impl Writer<'_> {
         let change = if parts.is_empty() {
             "temp3"
         } else {
-            let whole = entries.shape.entry_parts();
+            let whole = whole.entry_parts();
             let _ = writeln!(
                 text,
                 "{tab}let mut temp4 = <{whole}::Change as ::std::default::Default>::default();\n\
@@ -144,26 +191,57 @@ impl Writer<'_> {
             );
             "temp4"
         };
-        let outer = indent(depth);
-        format!("{outer}{{\n{text}{tab}temp0.change_entry(temp2, {change}, {site})?;\n{outer}}}\n")
+        Some(change)
     }
 
     /// What `value`, written to a place of the shape `shape` in an entry, does to its
     /// parts: a value gives each of them, a change those that it names, and an input
     /// passed on what it received (TIME-7).
-    fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
+    ///
+    /// `written` says that it is the whole of what is written there. In a change that lies in
+    /// another one, which can be read and never written, a position is not looked up.
+    pub(super) fn entry_change(
+        &mut self,
+        shape: &Shape,
+        value: &Value,
+        written: bool,
+        depth: usize,
+    ) -> String {
         let parts = shape.entry_parts();
-        if let Shape::Leaf(ty) = shape {
-            let from = self.fitted(value, Some(&Repr::Scalar(ty)), depth);
+        if shape.is_leaf() {
+            let from = self.fitted(value, Some(&Repr::part(shape)), depth);
             return format!("{parts}::given({from})");
+        }
+        if let Shape::Rolling(window, arrives) = shape {
+            return self.arrival(&window.element, arrives, value, depth);
+        }
+        // TIME-7. A whole input is known by its name: the type of its value can be another.
+        if let ValueKind::Read(local) = value.kind
+            && self.composite(local).as_ref() == Some(shape)
+        {
+            return format!("{parts}::forwarded(&{})", self.view(local));
         }
         if let Type::Delta(of) = &value.ty {
             if self.shape(of).as_ref() != Some(shape) {
                 return self.unheld_entry(value);
             }
-            return match &value.make {
-                Some(make) => self.make_change(make, shape, depth),
-                None => {
+            return match (value.make(), value.collection()) {
+                (Some(make), _) => self.make_change(make, shape, depth),
+                (None, Some(Collection::Moves(moves))) => {
+                    let written = if written {
+                        Written::Now
+                    } else {
+                        Written::Elsewhere
+                    };
+                    self.moves(moves, shape, value, written, depth)
+                }
+                // END-3. What an input published, whatever its parts are.
+                (None, Some(Collection::Received(_))) => self.value(value, depth),
+                // The change of an entry that a local holds.
+                _ if self.repr(&value.ty) == Some(Repr::Moved(shape.clone())) => {
+                    self.value(value, depth)
+                }
+                _ => {
                     let what = format!("this value of the type `{}`", value.ty);
                     self.missing(value.at, what)
                 }
@@ -173,24 +251,42 @@ impl Writer<'_> {
         if self.shape(&value.ty).as_ref() != Some(shape) {
             return self.unheld_entry(value);
         }
-        if let ValueKind::Read(local) = value.kind
-            && self.composite(local).is_some()
-        {
-            return format!("{parts}::moved(&{})", self.view(local));
-        }
         if let Some(of) = self.passed_part(value) {
             return match self.part_views(of, value.at, depth) {
-                Some(views) => format!("{parts}::moved(&{views})"),
+                Some(views) => format!("{parts}::forwarded(&{views})"),
                 None => String::new(),
             };
+        }
+        if shape.holds_window() {
+            return self.unarrived(value);
         }
         let from = self.fitted(value, Some(&Repr::Composite), depth);
         format!("{parts}::given({from})")
     }
 
+    /// TIME-7, TYPE-11. What `value` does to a window of `element`s that is a part: a value of
+    /// the shape `arrives` arrives, and a window passed on gives what arrived in it. A
+    /// departure or another wake brings nothing.
+    fn arrival(&mut self, element: &str, arrives: &Shape, value: &Value, depth: usize) -> String {
+        if let Some(view) = self.window_view(value, depth) {
+            return format!("{PATH}::Moved::<{element}>::from({view}.arrival().cloned())");
+        }
+        if matches!(value.ty, Type::Delta(_) | Type::RollingWindow { .. }) {
+            return self.unheld_entry(value);
+        }
+        let from = self.fitted(value, Some(&Repr::part(arrives)), depth);
+        format!("{PATH}::Moved::<{element}>::Given({from})")
+    }
+
+    /// TIME-7. What holds a window has no whole to publish: a list is no arrival.
+    fn unarrived(&mut self, value: &Value) -> String {
+        let what = format!("a whole value of the type `{}`, with a window", value.ty);
+        self.missing(value.at, what)
+    }
+
     /// TYPE-16c, EXPR-2. The change of a struct or a tuple of the shape `shape`, its properties
     /// evaluated in the order written. One that is null, or left out, changes nothing.
-    fn make_change(&mut self, make: &Make, shape: &Shape, depth: usize) -> String {
+    pub(super) fn make_change(&mut self, make: &Make, shape: &Shape, depth: usize) -> String {
         let Shape::Members(members) = shape else {
             unreachable!("lowering plans the change of a struct or a tuple alone");
         };
@@ -200,27 +296,79 @@ impl Writer<'_> {
             let Some(shape) = members.get(*nth) else {
                 return self.missing(part.at, "this part of a value");
             };
-            let from = if let Shape::Leaf(ty) = shape {
-                let given = self.fitted(
-                    part,
-                    Some(&Repr::Optional(Box::new(Repr::Scalar(ty)))),
-                    depth,
-                );
-                format!("{PATH}::Moved::<{ty}>::from({given})")
-            } else {
-                self.entry_change(shape, part, depth)
-            };
+            let from = self.part_update(part, shape, depth);
             let name = format!("temp{}", nth + 3);
             let ty = shape.entry_parts();
             let _ = write!(text, "let {name}: {ty}::Change = {from}; ");
             parts[*nth] = name;
         }
-        text + &together(parts.into_iter()) + " }"
+        // A property can be read of it at once, and then nothing else gives the type of a
+        // part that was left out.
+        let (ty, made) = (shape.entry_parts(), together(parts.into_iter()));
+        format!("{text}let temp2: {ty}::Change = {made}; temp2 }}")
     }
 
-    /// EXPR-9, TYPE-16, END-3. A dictionary of such entries that is written out, a
-    /// change of one and the change that an input published. `None` for any other
-    /// collection.
+    /// TYPE-16c. What the property `part` of a change of a struct or a tuple does to that
+    /// field or position, which has the shape `shape`. Null is no update.
+    pub(super) fn part_update(&mut self, part: &Value, shape: &Shape, depth: usize) -> String {
+        let null = |value: &Value| {
+            matches!(
+                value.kind,
+                ValueKind::Literal(Constant::PlacedNull | Constant::Written(Literal::Null))
+            )
+        };
+        if let Shape::Rolling(window, _) = shape
+            && let Some(view) = self.window_view(part, depth)
+        {
+            let element = &window.element;
+            return format!("{PATH}::Moved::<{element}>::from({view}.arrival().cloned())");
+        }
+        if let Some(ty) = scalar_part(shape) {
+            let given = Repr::Optional(Box::new(Repr::Scalar(ty)));
+            let given = self.fitted(part, Some(&given), depth);
+            return format!("{PATH}::Moved::<{ty}>::from({given})");
+        }
+        match shape {
+            Shape::Rolling(..) => {
+                self.missing(part.at, "this change of a window of nullable values")
+            }
+            Shape::Nullable(_) => {
+                // TYPE-16g. The change of a nullable is the `T?` that it publishes. A `T?` that
+                // is given for one is that change where it holds a value, and its null is no
+                // update. It is evaluated also where it can only be null (EXPR-2).
+                let mut given = part;
+                while let ValueKind::Convert(of) = &given.kind {
+                    given = of;
+                }
+                let held = Repr::part(shape);
+                let repr = self.repr(&given.ty);
+                let published = match &repr {
+                    Some(Repr::Scalar(_)) => !given.null_only,
+                    Some(Repr::Published(of)) => Repr::Optional(of.clone()) == held,
+                    _ => false,
+                };
+                let optional = match &repr {
+                    Some(repr) => matches!(repr, Repr::Optional(_)),
+                    None => given.null_only,
+                };
+                if published {
+                    self.entry_change(shape, given, false, depth)
+                } else if null(given) {
+                    "::std::default::Default::default()".to_owned()
+                } else if optional {
+                    let ty = held.text();
+                    let given = self.fitted(given, Some(&Repr::Optional(Box::new(held))), depth);
+                    format!("{PATH}::Moved::<{ty}>::from({given})")
+                } else {
+                    self.missing(part.at, "this change of a nullable field")
+                }
+            }
+            _ => self.entry_change(shape, part, false, depth),
+        }
+    }
+
+    /// EXPR-9, TYPE-16. A dictionary of such entries that is written out and a change of
+    /// one. `None` for any other collection.
     pub(super) fn entries_written(
         &mut self,
         of: &Collection,
@@ -230,6 +378,7 @@ impl Writer<'_> {
         match (of, &value.ty) {
             (Collection::Dict(written), ty)
                 if self.node.is_some()
+                    && !self.converts(ty)
                     && let Some(entries) = self.entries(ty) =>
             {
                 let key_ty = entries.key;
@@ -252,10 +401,6 @@ impl Writer<'_> {
             {
                 Some(self.entries_change(&entries, properties, depth))
             }
-            (Collection::Received(input), _) if self.entries_of(*input).is_some() => {
-                let changes = format!("{}.changes()", self.view(*input));
-                Some(self.take(changes, "value.unset_read", value.at))
-            }
             _ => None,
         }
     }
@@ -275,12 +420,12 @@ impl Writer<'_> {
         for (property, from) in properties {
             let (nth, name, ty, from) = match property {
                 Changes::Given => {
-                    let Some(Collection::Dict(updated)) = from.collection.as_deref() else {
+                    let Some(Collection::Dict(updated)) = from.collection() else {
                         return self.unheld_entry(from);
                     };
                     let updated = updated.iter().map(|(key, change)| {
                         let key = self.fitted(key, Some(&Repr::Scalar(key_ty)), depth);
-                        let change = self.entry_change(&entries.shape, change, depth);
+                        let change = self.entry_change(&entries.shape, change, false, depth);
                         format!("({key}, {change})")
                     });
                     let updated: Vec<_> = updated.collect();
@@ -293,21 +438,40 @@ impl Writer<'_> {
                 Changes::Removed => {
                     let from = self.fitted(
                         from,
-                        Some(&Repr::Elements(Box::new(Repr::Scalar(key_ty)))),
+                        Some(&Repr::Members(Box::new(Repr::Scalar(key_ty)))),
                         depth,
                     );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
+                Changes::Size => unreachable!("a list alone has a size"),
             };
-            let _ = write!(text, "let {name}: ::std::vec::Vec<{ty}> = {from}; ");
+            let _ = write!(
+                text,
+                "let {name}: ::std::vec::Vec<{ty}> = ({from}).into_vec(); "
+            );
             parts[nth] = name;
         }
         let [updated, removed] = parts;
-        format!("{text}{COLLECTIONS}::DictDelta {{ updated: {updated}, removed: {removed} }} }}")
+        // As for the change of an entry: the type of an empty property comes from here.
+        format!(
+            "{text}let temp5: {} = {COLLECTIONS}::DictDelta {{ updated: {updated}, \
+             removed: {removed} }}; temp5 }}",
+            entries.delta()
+        )
     }
 
     fn unheld_entry(&mut self, value: &Value) -> String {
         let what = format!("a value of the type `{}` in this place", value.ty);
         self.missing(value.at, what)
+    }
+}
+
+/// TYPE-16c. The Rust type of the property that the change of a struct or a tuple has for a
+/// part of the shape `shape`, where that is a scalar: one of a window is what arrived.
+fn scalar_part(shape: &Shape) -> Option<&'static str> {
+    match shape {
+        Shape::Leaf(ty) => Some(ty),
+        Shape::Rolling(_, arrives) => scalar_part(arrives),
+        _ => None,
     }
 }

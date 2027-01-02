@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 
 use hgl_lexer::is_identifier;
@@ -19,6 +20,9 @@ pub const LOCK_FILE: &str = "hgl.lock";
 /// The address of std's repository, which an entry for `std` may leave out
 /// (LIB-14). It is the address in the page's example lock.
 pub const STD_ADDRESS: &str = "https://github.com/hhenson/hgl_std";
+
+/// The widths `[format]` and `hgl format --width` may give, in columns.
+pub const WIDTHS: RangeInclusive<i64> = 40..=400;
 
 /// The one library that is found by name (LIB-4).
 pub(crate) const STD: &str = "std";
@@ -189,6 +193,14 @@ pub struct LibraryTable {
     pub compiler: Option<Release>,
 }
 
+/// The `[format]` table: what the project sets of its layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormatTable {
+    /// `width`: the columns a line may take, one of [`WIDTHS`]. `None` where
+    /// it is not set; the formatter has the default.
+    pub width: Option<u16>,
+}
+
 /// A manifest read from `hgl.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -201,6 +213,8 @@ pub struct Manifest {
     pub tests: Option<Vec<PathBuf>>,
     /// `[library]`, present in a library's manifest.
     pub library: Option<LibraryTable>,
+    /// `[format]`, empty where it is left out.
+    pub format: FormatTable,
     /// `[dependencies]`.
     pub dependencies: Entries,
     /// `[test-dependencies]`.
@@ -236,6 +250,7 @@ impl Manifest {
             source: None,
             tests: None,
             library: None,
+            format: FormatTable::default(),
             dependencies: Entries::new(),
             test_dependencies: Entries::new(),
         };
@@ -244,6 +259,7 @@ impl Manifest {
                 "source" => manifest.source = Some(directories(&reader, key, value)?),
                 "tests" => manifest.tests = Some(directories(&reader, key, value)?),
                 "library" => manifest.library = Some(library_table(&mut reader, value)?),
+                "format" => manifest.format = format_table(&mut reader, value)?,
                 "dependencies" => manifest.dependencies = entries(&mut reader, key, value)?,
                 "test-dependencies" => {
                     manifest.test_dependencies = entries(&mut reader, key, value)?;
@@ -390,6 +406,29 @@ fn read_text(file: &Path) -> Result<String, Error> {
     fs::read_to_string(file).map_err(|e| Error::new(file, None, format!("cannot be read: {e}")))
 }
 
+/// The `hgl.toml` of `directory` itself (LIB-2): a file, or a link to one.
+/// `None` where it has no entry of that name, or one that is something else,
+/// such as a directory or a pipe. Nothing is opened, so a pipe that no one
+/// writes to holds nobody up.
+///
+/// It fails where the entry cannot be inspected, including a symbolic link
+/// whose target cannot be resolved.
+pub fn manifest_in(directory: &Path) -> Result<Option<PathBuf>, io::Error> {
+    let candidate = directory.join(MANIFEST_FILE);
+    let failed = |error: io::Error| {
+        io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
+    };
+    // LIB-12: a missing link target is a lookup failure. Only a missing
+    // directory entry is no manifest.
+    let metadata = match fs::symlink_metadata(&candidate) {
+        Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    Ok(metadata.is_file().then_some(candidate))
+}
+
 /// The first `hgl.toml` from `start` upward: in `start` itself, then in each
 /// parent directory (LIB-12). `None` where there is none.
 ///
@@ -409,20 +448,8 @@ pub(crate) fn find_manifest_from(
 ) -> Result<Option<PathBuf>, io::Error> {
     let dir = fs::canonicalize(current.join(start))?;
     for parent in dir.ancestors() {
-        let candidate = parent.join(MANIFEST_FILE);
-        let failed = |error: io::Error| {
-            io::Error::new(error.kind(), format!("{}: {error}", candidate.display()))
-        };
-        // LIB-12: a missing link target is a lookup failure. Only a missing
-        // directory entry lets us skip a NotFound error and search higher.
-        let metadata = match fs::symlink_metadata(&candidate) {
-            Ok(entry) if entry.is_symlink() => fs::metadata(&candidate).map_err(failed)?,
-            Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(error)),
-        };
-        if metadata.is_file() {
-            return Ok(Some(candidate));
+        if let Some(found) = manifest_in(parent)? {
+            return Ok(Some(found));
         }
     }
     Ok(None)
@@ -504,6 +531,32 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     }
     let name = name.ok_or_else(|| reader.refuse("library.name", "is missing"))?;
     Ok(LibraryTable { name, compiler })
+}
+
+/// The `[format]` table.
+fn format_table(reader: &mut Reader, value: &Value) -> Result<FormatTable, Error> {
+    let Value::Table(table) = value else {
+        return Err(reader.refuse("format", "must be a table"));
+    };
+    let mut format = FormatTable::default();
+    for (key, value) in table {
+        let full = format!("format.{}", toml_key(key));
+        if key != "width" {
+            reader.unknown(full);
+            continue;
+        }
+        let width = value.as_integer().filter(|width| WIDTHS.contains(width));
+        // Each of `WIDTHS` fits, so only a wrong value gives `None`.
+        format.width = width.and_then(|width| u16::try_from(width).ok());
+        if format.width.is_none() {
+            let (least, most) = (WIDTHS.start(), WIDTHS.end());
+            return Err(reader.refuse(
+                &full,
+                format!("must be a whole number from {least} to {most}"),
+            ));
+        }
+    }
+    Ok(format)
 }
 
 /// One table of entries: `[dependencies]`, `[test-dependencies]`, or a

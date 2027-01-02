@@ -15,8 +15,29 @@ use crate::Signature;
 use crate::hir::{Body, Callee, DefaultExpr, Expr, ExprKind, Value, walk_statements};
 
 use crate::declared::{names_one_of, splits_pack, substitute_within};
+use crate::program::Typed;
 use crate::program_tables::QueryKey;
 use crate::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Program, StructType, Type};
+
+/// The fields of the struct `ty`, each its member and its type with
+/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
+/// is an `i64`), a parent's first. `None` where `ty` is no struct of
+/// the program.
+pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p crate::Member, Type)>> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: crate::NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return None;
+    };
+    Some(read.members.iter().zip(program.field_types(ty)?).collect())
+}
 
 /// The key of the query at `at` under `arguments`; `None` where an argument has
 /// no identity yet.
@@ -198,21 +219,14 @@ pub(crate) fn program_types(program: &Program, visit: &mut dyn FnMut(&Type)) {
                 _ => {}
             }
         }
-        for body in module
-            .bodies
-            .iter()
-            .flatten()
-            .chain(module.statement_bodies())
-        {
-            body_types(body, visit);
-        }
-        for default in module
-            .constants
-            .iter()
-            .flatten()
-            .chain(module.defaults.iter().flatten().flatten())
-        {
-            default_types(default, visit);
+        for (_, typed) in module.typed() {
+            match typed {
+                Typed::Body(body) => body_types(body, visit),
+                Typed::Value(value) => default_types(value, visit),
+                // The types of `expect` lines are not visited, and the run
+                // statement's come last: a visitor can keep the first it sees.
+                Typed::Expectations(_) | Typed::Run(_) => {}
+            }
         }
         if let Some(run) = &module.run_body {
             for local in &run.locals {

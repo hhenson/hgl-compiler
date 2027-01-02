@@ -239,6 +239,9 @@ operator pass<K, R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 # GEN-16h: a requirement names options in braces before its types.
 const fn near<T>(a: T, b: T) -> bool requires eq_{abs: f64}(T, T) -> bool => a =={abs: 0.1} b
 
+# GEN-16g: a requirement asks that the candidate takes a place, and a constant.
+const fn twice<T>(var total: T, by: T) requires bump(var T, const T) { bump(total, 1) }
+
 instantiate add<i64>, convert<_, f64>
 
 export native type Handle
@@ -347,6 +350,9 @@ fn body(
     if quote is Priced<f64> { return 2 }
     if x == null { return 0 } else { return 1 }
 }
+
+# GEN-45: a comparison can explicitly refuse order.
+impl const fn compare_{ordered: false}(a: Flag, b: Flag) -> CmpResult => .unordered
 "#;
 
 /// An application's file: what a module's file has not (UNIT-14).

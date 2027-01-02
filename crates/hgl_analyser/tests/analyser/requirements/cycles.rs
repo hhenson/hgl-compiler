@@ -628,6 +628,238 @@ fn a_repeat_through_no_view_that_flips_a_way_requirement_rejects() {
     );
 }
 
+/// `b(i64, i64)` has no answer: it holds with the repeat left out and ties
+/// with it counted. `view` is the `requires` of `a2`, which makes the way
+/// back go through no view (GEN-16f) or through `field_types` (GEN-10g).
+/// `b` takes a `bool` with no repeat and takes no `str`.
+fn untold_b(view: &str) -> String {
+    format!(
+        "struct R {{\n    x: i64\n}}\n\
+         operator a<A, B>(x: A, y: B) -> str\n\
+         operator b<A, B>(x: A, y: B) -> str\n\
+         impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n\
+         impl const fn a<A>(x: A, y: R) -> str requires {view} => \"a2\"\n\
+         impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n\
+         impl const fn b<A>(x: A, y: i64) -> str requires a(R, R) -> str => \"b2\"\n\
+         impl const fn b(x: bool, y: bool) -> str => \"b3\"\n"
+    )
+}
+
+/// The two ways back to the repeat of [`untold_b`].
+const UNTOLD_VIEWS: [&str; 2] = [
+    "b(i64, i64) -> str",
+    "each T in field_types(R) { b(T, T) -> str }",
+];
+
+/// The one code `text` is rejected with, or none where it is accepted.
+/// A warning rejects nothing: a `g` that only tests `b` has
+/// `requires.unused` (GEN-16i).
+#[track_caller]
+fn rejects_with(text: &str, expected: Option<&str>) {
+    let checked = module(text);
+    let codes: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .filter(|code| !code.starts_with("warning/"))
+        .collect();
+    let expected: Vec<&str> = expected.into_iter().collect();
+    assert_eq!(codes, expected, "{text}\n{}", checked.report);
+}
+
+/// GEN-15b, GEN-16f, GEN-10g: a requirement that holds only with the repeat
+/// left out rejects only where the `requires` needs it. An `||` with a
+/// side that holds, and an `&&` with one that does not, are answered
+/// without it, whichever side is written first.
+#[test]
+fn a_repeat_with_no_negation_rejects_only_where_the_answer_needs_it() {
+    let cycle = Some("constraint/requires.cycle");
+    let unmet = Some("constraint/requires.unmet");
+    let untold = "b(i64, i64) -> str";
+    for view in UNTOLD_VIEWS {
+        for (side, joins, of_struct, of_int) in [
+            ("A == R", "||", None, cycle),
+            ("A == i64", "&&", unmet, cycle),
+        ] {
+            for (left, right) in [(untold, side), (side, untold)] {
+                for (argument, expected) in [("R(x: 1)", of_struct), ("1", of_int)] {
+                    let text = format!(
+                        "{}const fn g<A>(x: A) -> str requires {left} {joins} {right} => \"g\"\n\
+                         const fn called() -> str => g({argument})\n",
+                        untold_b(view)
+                    );
+                    rejects_with(&text, expected);
+                }
+            }
+        }
+    }
+}
+
+/// GEN-15b.1: the same where a candidate states the condition. The
+/// candidate has its answer, and so has a requirement that asks for it,
+/// where its own `requires` is settled without the repeat.
+#[test]
+fn a_nested_requirement_settled_without_the_repeat_has_its_answer() {
+    let cycle = Some("constraint/requires.cycle");
+    let untold = "b(i64, i64) -> str";
+    for view in UNTOLD_VIEWS {
+        for (side, joins, of_int, of_text) in [
+            ("T == i64", "||", [None; 2], [cycle; 2]),
+            (
+                "T == i64",
+                "&&",
+                [cycle; 2],
+                [
+                    Some("operator/operator.no_candidate"),
+                    Some("constraint/requires.unmet"),
+                ],
+            ),
+        ] {
+            for (left, right) in [(untold, side), (side, untold)] {
+                for (argument, expected) in [("1", of_int), ("\"a\"", of_text)] {
+                    for (call, expected) in ["p", "asks"].into_iter().zip(expected) {
+                        let text = format!(
+                            "{}operator p<T>(x: T) -> str\n\
+                             impl const fn p<T>(x: T) -> str requires {left} {joins} {right} => \"p\"\n\
+                             const fn asks<T>(x: T) -> str requires p(T) -> str => p(x)\n\
+                             const fn called() -> str => {call}({argument})\n",
+                            untold_b(view)
+                        );
+                        rejects_with(&text, expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// GEN-15b.2, GEN-10a: an `any` is an `||` of what it asks of each field
+/// and an `each` an `&&`, so the order of the fields changes nothing.
+#[test]
+fn a_repeat_in_one_field_is_settled_by_another_in_either_order() {
+    let cycle = Some("constraint/requires.cycle");
+    let unmet = Some("constraint/requires.unmet");
+    for view in UNTOLD_VIEWS {
+        for (mode, other, expected) in [
+            // `b(bool, bool)` holds and `b(str, str)` does not.
+            ("any", "bool", None),
+            ("any", "str", cycle),
+            ("each", "bool", cycle),
+            ("each", "str", unmet),
+        ] {
+            let value = if other == "bool" { "true" } else { "\"a\"" };
+            for fields in [["p: i64", "q: OTHER"], ["q: OTHER", "p: i64"]] {
+                let fields = fields.join("\n    ").replace("OTHER", other);
+                let text = format!(
+                    "{}struct Two {{\n    {fields}\n}}\n\
+                     const fn g<S>(x: S) -> str\n    \
+                     requires {mode} T in field_types(S) {{ b(T, T) -> str }} => \"g\"\n\
+                     const fn called() -> str => g(Two(p: 1, q: {value}))\n",
+                    untold_b(view)
+                );
+                rejects_with(&text, expected);
+            }
+        }
+    }
+}
+
+/// GEN-15b, GEN-16f: a side that the first test never read, as the side
+/// before it held with its repeat left out, can have no answer either.
+/// Neither settles the other, and a third side settles both.
+#[test]
+fn two_requirements_with_no_answer_do_not_settle_each_other() {
+    let second = untold_b(UNTOLD_VIEWS[0])
+        .split_once("}\n")
+        .expect("the struct comes first")
+        .1
+        .replace(" a<", " c<")
+        .replace(" b<", " d<")
+        .replace(" b(x", " d(x")
+        .replace("requires b(", "requires d(")
+        .replace("requires a(", "requires c(");
+    for (left, right) in [("b", "d"), ("d", "b")] {
+        let either = format!("({left}(i64, i64) -> str || {right}(i64, i64) -> str)");
+        for (condition, expected) in [
+            (either.clone(), Some("constraint/requires.cycle")),
+            (format!("{either} || T == i64"), None),
+            (
+                format!("{either} && T == str"),
+                Some("operator/operator.no_candidate"),
+            ),
+        ] {
+            let text = format!(
+                "{}{second}operator p<T>(x: T) -> str\n\
+                 impl const fn p<T>(x: T) -> str requires {condition} => \"p\"\n\
+                 const fn called() -> str => p(1)\n",
+                untold_b(UNTOLD_VIEWS[0])
+            );
+            rejects_with(&text, expected);
+        }
+    }
+}
+
+/// GEN-15b, GEN-16f, GEN-10g: one whole test can meet a repeat at several
+/// depths. `q` is settled without `b(i64, i64)`, and the `b(i64, i64)`
+/// beside it is not, whichever is read first and however deep `q` stands.
+#[test]
+fn a_repeat_met_at_two_depths_rejects_in_either_order() {
+    let [direct, through_fields] = UNTOLD_VIEWS.map(untold_b);
+    // With `a2` alone it is `b(i64, i64)` itself that flips, and not the
+    // `a(R, R)` it asks.
+    let alone = through_fields.replace("impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n", "");
+    assert_ne!(alone, through_fields);
+    let untold = "b(i64, i64) -> str";
+    for declarations in [direct, through_fields, alone] {
+        for settled in ["q(T) -> str", "o(T) -> str"] {
+            for (left, right) in [(settled, untold), (untold, settled)] {
+                for (joins, expected) in [("&&", Some("constraint/requires.cycle")), ("||", None)] {
+                    let text = format!(
+                        "{declarations}operator o<T>(x: T) -> str\n\
+                         operator p<T>(x: T) -> str\n\
+                         operator q<T>(x: T) -> str\n\
+                         impl const fn q<T>(x: T) -> str requires {untold} || T == i64 => \"q\"\n\
+                         impl const fn o<T>(x: T) -> str requires q(T) -> str => \"o\"\n\
+                         impl const fn p<T>(x: T) -> str requires {left} {joins} {right} => \"p\"\n\
+                         const fn called() -> str => p(1)\n"
+                    );
+                    rejects_with(&text, expected);
+                }
+            }
+        }
+    }
+}
+
+/// GEN-16, GEN-10g: a requirement above the test that a repeat comes back
+/// to is not on the way to it, also where another branch meets the repeat
+/// nearer the start. `q` ties because `b(i64, i64)` holds, and no cycle
+/// returns to `q`. Through no view `b(i64, i64)` does not hold, so `q` does.
+#[test]
+fn a_flip_above_one_meeting_of_a_repeat_is_no_cycle_of_another() {
+    let beside = "b(i64, i64) -> str";
+    let above = "!(q(T, T) -> str)";
+    for (view, expected) in UNTOLD_VIEWS
+        .into_iter()
+        .zip([Some("operator/operator.no_candidate"), None])
+    {
+        let both = untold_b(view);
+        let declarations = both
+            .replace("impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n", "")
+            .replace("impl const fn b<B>(x: i64, y: B) -> str => \"b1\"\n", "");
+        assert_eq!(declarations.lines().count() + 2, both.lines().count());
+        for (left, right) in [(above, beside), (beside, above)] {
+            let text = format!(
+                "{declarations}operator p<T>(x: T) -> str\n\
+                 operator q<A, B>(x: A, y: B) -> str\n\
+                 impl const fn q<B>(x: i64, y: B) -> str => \"q1\"\n\
+                 impl const fn q<A>(x: A, y: i64) -> str requires {beside} => \"q2\"\n\
+                 impl const fn p<T>(x: T) -> str requires {left} && {right} => \"p\"\n\
+                 const fn called() -> str => p(1)\n"
+            );
+            rejects_with(&text, expected);
+        }
+    }
+}
+
 /// GEN-10: the other direction stays accepted: a repeat through the
 /// view that counts flips nothing on the way. `show(n)` comes back to
 /// itself through `show`'s `each` over the fields, which holds, and the
@@ -648,6 +880,58 @@ fn a_repeat_that_flips_the_other_way_stays() {
         "const fn shown(n: Node) -> str => show(n)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// OPS-14, GEN-10g, TYPE-12. Supply the concrete struct candidate locally
+/// until core ships it. Core's list candidate asks for Tree again.
+#[test]
+fn recursive_comparison_reads_the_atomic_field_as_a_list() {
+    let comparison = r#"
+impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
+    requires S in struct && each T in field_types(S) { compare_(T, T) -> CmpResult }
+{
+    for name in lhs {
+        let outcome = getattr_(lhs, name) <=> getattr_(rhs, name)
+        if outcome != .equivalent { return outcome }
+    }
+    return .equivalent
+}
+"#;
+    let checked = module(&format!(
+        "{comparison}
+struct Tree {{
+    value: i64
+    children: atomic<list<Tree>> = []
+}}
+const fn declared<S>(tree: S) -> bool
+    requires any T in field_types(S) {{ T == atomic<list<Tree>> }} => true
+test compare_recursive_trees {{
+    let lhs = Tree(value: 0, children: [Tree(value: 1)])
+    let rhs = Tree(value: 0, children: [Tree(value: 2)])
+    assert declared(lhs)
+    assert (lhs <=> rhs) == .less
+    assert lhs == lhs
+    assert !(lhs == rhs)
+    assert lhs < rhs
+}}
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-10g: a positive repeat cannot excuse a later field with no order
+    // comparison. GEN-10e above still sees the declared atomic type.
+    let rejected = module(&format!(
+        "{comparison}
+enum Color {{ red, blue }}
+struct Tree {{
+    children: atomic<list<Tree>> = []
+    color: Color
+}}
+const fn compare_trees(lhs: Tree, rhs: Tree) -> CmpResult => lhs <=> rhs
+"
+    ));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "operator/operator.no_candidate");
 }
 
 /// GEN-10g, GEN-16d: a test call can reach the same value candidate
@@ -1369,4 +1653,23 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-16d: omitted configuration is the same on both sides of a repeat.
+#[test]
+fn configured_instantiation_keeps_the_fallback() {
+    let checked = module(
+        "operator p<A, B>{const tag: i64 = 1}(a: A, b: B) -> i64\n\
+         impl const fn p<A, B>{const tag: i64 = 1}(a: A, b: B) -> i64 => 1\n\
+         impl const fn p<B>{const tag: i64 = 1}(a: i64, b: B) -> i64 requires p(i64, B) -> i64 => 2\n\
+         instantiate p<i64, str>\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instantiated: Vec<_> = checked.modules()[0]
+        .instantiation_requests
+        .iter()
+        .flat_map(|request| &request.requirements)
+        .map(|one| answer(&checked, one))
+        .collect();
+    assert_eq!(instantiated, ["p(i64, A, B)"]);
 }

@@ -14,7 +14,6 @@
 //! is known. What only the building of the graph shows fails its construction
 //! (hgl-compiler#1997).
 
-use crate::values::CaseLabels;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -22,23 +21,26 @@ use std::rc::Rc;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::hir::{
-    Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, Stmt, Value, ValueCategory,
-    walk_block_nodes_if,
+    Body, Callee, Case, Expr, ExprKind, Local, LocalId, Node, ServiceMember, Stmt, Value,
+    ValueCategory, walk_block_nodes_if,
 };
 use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
 use crate::types::{ConstantValue, Type};
-use crate::values::{ImmediateValues, covers_every_value};
+use crate::values::{CaseLabels, ImmediateValues, Knows, switch_coverage};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
 type Id = (usize, usize);
 
-/// The channels that some statements call however the graph is built, each
-/// with its first site.
-type Sites = BTreeMap<Id, Location>;
+/// Calls and member reads guaranteed on every path through a block.
+#[derive(Default)]
+struct Sites {
+    channel_calls: BTreeMap<Id, Location>,
+    reads: BTreeMap<Id, Location>,
+}
 
-/// Reports each second site of a channel in the body of an adaptor.
+/// Reports duplicate sites and reads without a possible call (SVC-13).
 pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     for unit in &program.modules {
         for (declaration, body) in unit.declarations.iter().zip(&unit.bodies) {
@@ -78,7 +80,7 @@ impl Program {
         let mut count = Count::new(self, locals, Purpose::Guard);
         count.known_locals.extend_from_slice(known);
         count
-            .evaluated(condition, &mut Sites::new())
+            .evaluated(condition, &mut Sites::default())
             .as_ref()
             .and_then(boolean)
     }
@@ -92,7 +94,11 @@ impl Program {
         has_pass: impl Fn(&Expr, &[(LocalId, Rc<Expr>)]) -> bool,
     ) -> BTreeSet<(usize, usize)> {
         let mut count = Count::new(self, &body.locals, Purpose::Presence(&has_pass));
-        count.apart(&body.statements, None).into_keys().collect()
+        count
+            .apart(&body.statements, None)
+            .channel_calls
+            .into_keys()
+            .collect()
     }
 }
 
@@ -112,7 +118,19 @@ fn count_body(
         },
     );
     count.declared = declared;
-    count.block(&body.statements, None, &mut Sites::new());
+    // SVC-13, SVC-40: a definite member read needs a possible call.
+    // Wiring decides when an ordinary choice is still open here.
+    for (channel, at) in count.apart(&body.statements, None).reads {
+        if !count.possible.contains(&channel) {
+            let name = count.name(channel);
+            count.report(
+                channel,
+                at,
+                None,
+                format!("`{adaptor}` reads a member of `{name}` without a composed call"),
+            );
+        }
+    }
 }
 
 /// Planning reuses branch selection without repeating diagnostics.
@@ -140,6 +158,10 @@ struct Count<'a> {
     /// The channels reported in the innermost loop body being counted, or
     /// else in the adaptor's.
     reported: BTreeSet<Id>,
+    /// SVC-13: a hoisted member is read where the callback captures it.
+    captures: HashMap<LocalId, Id>,
+    /// Includes calls on paths that wiring may still select.
+    possible: BTreeSet<Id>,
 }
 
 impl<'a> Count<'a> {
@@ -151,6 +173,8 @@ impl<'a> Count<'a> {
             locals,
             known_locals: Vec::new(),
             reported: BTreeSet::new(),
+            captures: HashMap::new(),
+            possible: BTreeSet::new(),
         }
     }
 
@@ -239,16 +263,36 @@ impl<'a> Count<'a> {
             Some(value) if value == stop => left,
             Some(_) => self.evaluated(right, sites),
             None => self
-                .evaluated(right, &mut Sites::new())
+                .evaluated(right, &mut Sites::default())
                 .filter(|value| boolean(value) == Some(stop)),
         }
     }
 
     /// Adds the sites of `node`. True where the walk goes on inside it.
     fn node(&mut self, node: Node<'_>, sites: &mut Sites) -> bool {
+        if let Node::Statement(statement) = node
+            && let Some((local, value)) = statement.channel_capture(self.locals)
+            && let ExprKind::ServiceMember { interface, .. } = value.kind
+        {
+            self.captures.insert(local, interface);
+            return false;
+        }
         match node {
             Node::Expression(value) => match &value.kind {
+                ExprKind::ServiceMember {
+                    interface,
+                    member: ServiceMember::Status | ServiceMember::Error,
+                    ..
+                } if kind_of(self.program, *interface) == Some(InterfaceKind::Channel) => {
+                    sites.reads.entry(*interface).or_insert(value.at);
+                    true
+                }
+                ExprKind::StaticCallable(callee) => {
+                    self.capture_reads(callee, sites);
+                    true
+                }
                 ExprKind::Call { callee, .. } => {
+                    self.capture_reads(callee, sites);
                     self.site(callee, value.at, sites);
                     true
                 }
@@ -313,8 +357,10 @@ impl<'a> Count<'a> {
                 // CTRL-15, SVC-13 item 2: the first test always runs.
                 // Only a known true test guarantees a first pass. Further
                 // passes are counted when the graph is built.
-                if self.evaluated(condition, sites).as_ref().and_then(boolean) == Some(true) {
-                    self.block(body, None, sites);
+                match self.evaluated(condition, sites).as_ref().and_then(boolean) {
+                    Some(true) => self.block(body, None, sites),
+                    Some(false) => {}
+                    None => self.possible_calls(body, None),
                 }
                 false
             }
@@ -354,12 +400,17 @@ impl<'a> Count<'a> {
         let known = self
             .evaluated(selector, sites)
             .and_then(ImmediateValues::as_selector);
+        let knows = if self.declared {
+            Knows::Declaration
+        } else {
+            Knows::Instance
+        };
         let mut possible = Vec::new();
         for case in cases {
             // CTRL-6: use the cached label. Only an instance can settle
             // generic labels. An opaque candidate remains a possible match.
             if let Some(value) = &known
-                && let Some(label) = case.resolved_label(self.program, self.declared)
+                && let Some(label) = case.resolved_label(self.program, knows)
             {
                 if *value == label {
                     self.statements(&case.body, sites);
@@ -371,7 +422,7 @@ impl<'a> Count<'a> {
         }
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
-        if !covers_every_value(self.program, selector, cases, self.declared) {
+        if !switch_coverage(self.program, selector, cases, knows).may_cover() {
             possible.push(default.unwrap_or_default());
         }
         // UNIT-12, CTRL-11: each let has just one declaration. Its binding
@@ -389,7 +440,7 @@ impl<'a> Count<'a> {
 
     /// The sites of what is composed or not by itself.
     fn apart(&mut self, statements: &[Stmt], tail: Option<&Expr>) -> Sites {
-        let mut sites = Sites::new();
+        let mut sites = Sites::default();
         self.block(statements, tail, &mut sites);
         sites
     }
@@ -400,9 +451,13 @@ impl<'a> Count<'a> {
         let mut branches = branches.into_iter();
         let mut all = branches.next().unwrap_or_default();
         for branch in branches {
-            all.retain(|channel, _| branch.contains_key(channel));
+            all.channel_calls
+                .retain(|channel, _| branch.channel_calls.contains_key(channel));
+            all.reads
+                .retain(|channel, _| branch.reads.contains_key(channel));
         }
-        for (channel, at) in all {
+        sites.reads.extend(all.reads);
+        for (channel, at) in all.channel_calls {
             self.add(channel, at, sites);
         }
     }
@@ -427,17 +482,25 @@ impl<'a> Count<'a> {
             }
             Purpose::Check { adaptor, .. } => *adaptor,
         };
-        let Some(passes) = passes(sequence).filter(|passes| *passes > 0) else {
+        let Some(passes) = passes(sequence) else {
+            self.possible_calls(statements, tail);
             return;
         };
+        if passes <= 0 {
+            return;
+        }
         // ERR-9: a body that calls one twice says so once. What it says of
         // one channel says nothing of another.
         let around = std::mem::take(&mut self.reported);
         let body = self.apart(statements, tail);
         let within = std::mem::replace(&mut self.reported, around);
         self.reported.extend(&within);
-        for (channel, at) in body {
-            if passes > 1 && !within.contains(&channel) && !sites.contains_key(&channel) {
+        sites.reads.extend(body.reads);
+        for (channel, at) in body.channel_calls {
+            if passes > 1
+                && !within.contains(&channel)
+                && !sites.channel_calls.contains_key(&channel)
+            {
                 let name = self.name(channel);
                 self.report(
                     channel,
@@ -453,23 +516,58 @@ impl<'a> Count<'a> {
         }
     }
 
-    /// Adds the call of `callee` at `at`, where it is a channel's.
-    fn site(&mut self, callee: &Callee, at: Location, sites: &mut Sites) {
-        if let Callee::Function {
+    /// An uncertain loop may execute, but guarantees neither calls nor reads.
+    fn possible_calls(&mut self, statements: &[Stmt], tail: Option<&Expr>) {
+        if matches!(self.purpose, Purpose::Check { .. }) {
+            walk_block_nodes_if(statements, tail, &mut |node| {
+                if let Node::Expression(value) = node
+                    && let ExprKind::Call { callee, .. } = &value.kind
+                    && let Some(channel) = self.channel(callee)
+                {
+                    self.possible.insert(channel);
+                }
+                true
+            });
+        }
+    }
+
+    /// FN-17, SVC-13: selection may discard the entire callback.
+    fn capture_reads(&self, callee: &Callee, sites: &mut Sites) {
+        if let Callee::Anonymous(function) = callee {
+            for local in &function.captures {
+                if let Some(&channel) = self.captures.get(local) {
+                    // Several callbacks can share a single hoisted binding.
+                    sites.reads.entry(channel).or_insert(function.at);
+                }
+            }
+        }
+    }
+
+    fn channel(&self, callee: &Callee) -> Option<Id> {
+        let Callee::Function {
             module,
             declaration,
             ..
         } = callee
-            && kind_of(self.program, (*module, *declaration)) == Some(InterfaceKind::Channel)
-        {
-            self.add((*module, *declaration), at, sites);
+        else {
+            return None;
+        };
+        let id = (*module, *declaration);
+        (kind_of(self.program, id) == Some(InterfaceKind::Channel)).then_some(id)
+    }
+
+    /// Adds the call of `callee` at `at`, where it is a channel's.
+    fn site(&mut self, callee: &Callee, at: Location, sites: &mut Sites) {
+        if let Some(channel) = self.channel(callee) {
+            self.possible.insert(channel);
+            self.add(channel, at, sites);
         }
     }
 
     /// Adds one site of `channel`, and reports a second.
     fn add(&mut self, channel: Id, at: Location, sites: &mut Sites) {
-        let Some(&first) = sites.get(&channel) else {
-            sites.insert(channel, at);
+        let Some(&first) = sites.channel_calls.get(&channel) else {
+            sites.channel_calls.insert(channel, at);
             return;
         };
         let Purpose::Check { adaptor, .. } = &self.purpose else {

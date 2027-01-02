@@ -8,7 +8,7 @@ use super::SourceUse;
 use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
-use crate::body::terms::Predicate;
+use super::written::Written;
 use crate::body::{Slot, TokenSite};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -18,10 +18,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::fit::{nullable, reads_cycle, whole};
 use super::read_state::EntryKey;
 use super::references::RefRead;
-use super::requirements::{ArmTerm, Categories, ParameterLinks, RequirementSource, condition_arms};
-use super::unification::{infer, type_pack};
+use super::requirements::ArmFacts;
+use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
-use crate::declared::{mentions, names_parameter, substitute_within};
 use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
     walk_statement_nodes,
@@ -29,7 +28,7 @@ use crate::hir::{
 use crate::instance_set::walk_nested_calls;
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Signature, Type,
+    Argument, CallArguments, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -51,9 +50,16 @@ impl<'a> Typer<'a> {
     /// under manual admission, as a `when` under `valid([])` does: no
     /// header stands over it, so each payload read is dominated by a
     /// guard".
-    pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
-        self.input_read(local, at, whole);
+    ///
+    /// ERR-12: a comparison with null reads no whole value, and needs the
+    /// input's validity alone (`tested_for_null`).
+    pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
+        // TIME-1, TIME-4: passing on an input still requires its admission.
+        let input = &self.flow.locals()[local].ty;
+        let whole = self.requires_whole_admission(input)
+            && !self.modes.relays(node.at(), input)
+            && !self.tested_for_null(node);
+        self.input_read(local, node.at(), whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no
@@ -141,13 +147,7 @@ impl<'a> Typer<'a> {
             "a test"
         } else if self.modes.graph() {
             "a graph"
-        } else if matches!(
-            self.env.declaration.kind,
-            DeclarationKind::Function(Role::Temporal)
-                | DeclarationKind::Mesh
-                | DeclarationKind::Dispatch
-                | DeclarationKind::Implementation(Role::Temporal, _)
-        ) {
+        } else if self.env.declaration.kind.body_role() == Some(Role::Temporal) {
             // A node or a source, outside its hooks.
             if !self.injects_a_wake() {
                 self.no_scheduler(selector);
@@ -284,7 +284,7 @@ if only.sequence() && only.view().entries().next().is_none());
             let given = arguments.len();
             arguments.retain(|argument| !self.own_tick(read, at, argument));
             if arguments.is_empty() && given != 0 && !none {
-                return (ExprKind::Unread, read.ty());
+                return (ExprKind::Unread, Type::Unknown);
             }
         }
         if matches!(
@@ -296,11 +296,9 @@ if only.sequence() && only.view().entries().next().is_none());
                 | EndpointOperation::LastModified
                 | EndpointOperation::Activate
                 | EndpointOperation::Passivate
-        ) && arguments
-            .iter()
-            .take(most)
-            .any(|argument| self.pack_endpoint_base(argument).is_some())
-        {
+        ) && arguments.iter().take(most).any(|argument| {
+            self.pack_endpoint_base(argument).is_some() || self.held_entry_named(argument).is_some()
+        }) {
             return self.packed_endpoint(operation, at, arguments.iter().take(most));
         }
         // TIME-9, END-8: "A child of a collection is an endpoint whether
@@ -418,10 +416,16 @@ if only.sequence() && only.view().entries().next().is_none());
             && inputs.contains(&out)
         {
             match self.modes.hook() {
-                Some(Hook::Start) => self.out_lifecycle(
-                    at,
-                    "`out` is neither read nor written in `start`".to_string(),
-                ),
+                Some(Hook::Start) => {
+                    self.out_lifecycle(
+                        at,
+                        "`out` is neither read nor written in `start`".to_string(),
+                    );
+                    // TIME-7: a rejected tick read has no value to fit.
+                    if operation == EndpointOperation::Modified {
+                        return (ExprKind::Unread, Type::Unknown);
+                    }
+                }
                 Some(Hook::Stop) if writes => {
                     self.out_lifecycle(at, "`out` is read in `stop`, and not written".to_string());
                 }
@@ -439,6 +443,10 @@ if only.sequence() && only.view().entries().next().is_none());
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
+                // TIME-5, TIME-7: its lifecycle error is already reported.
+                if input.is_some() && self.modes.hook() == Some(Hook::Start) {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
                 let of = input.map(|input| self.flow.locals()[input].ty.clone());
                 // FN-16: "the endpoint operations take them (TIME-9),
                 // `delta_value` aside ... A read of the value or of the
@@ -454,9 +462,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // delta requires its admission, including in a result
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a type with children.
-                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.modes.hook() != Some(Hook::Start)
-                    {
+                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input)) {
                         self.delta_read(input, at);
                     }
                     delta
@@ -482,7 +488,9 @@ if only.sequence() && only.view().entries().next().is_none());
     ) -> Option<(ExprKind, Type)> {
         self.modes.hook()?;
         let argument = endpoint_argument(argument);
-        self.pack_endpoint_base(&argument)?;
+        if self.held_entry_named(&argument).is_none() {
+            self.pack_endpoint_base(&argument)?;
+        }
         self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
@@ -506,7 +514,16 @@ if only.sequence() && only.view().entries().next().is_none());
         let mut delta = Type::Unknown;
         for argument in arguments {
             let packed = self.pack_endpoint_base(argument);
-            let input = if let Some((pack, base)) = &packed {
+            // ERR-14: a `let` that holds an entry names it, as `d[0]` does.
+            let held = self.held_entry_named(argument);
+            let pack = held
+                .and_then(|local| self.entry_pack(local))
+                .or(packed.as_ref().map(|(pack, _)| *pack));
+            let input = if let Some(entry) =
+                held.and_then(|local| self.entry_endpoint(local, argument.at()))
+            {
+                entry
+            } else if let Some((pack, base)) = &packed {
                 let pack = *pack;
                 let naming = Some(base.at());
                 let mut input = self.with_position(Modes::NAMING, naming, |typer| {
@@ -564,12 +581,17 @@ if only.sequence() && only.view().entries().next().is_none());
                     .emit(activity_in_stop(operation, at, &written));
             }
             if operation == EndpointOperation::AllValid && !self.takes_all_valid(&input.ty) {
-                self.results
-                    .diagnostics
-                    .emit(invalid_all_valid_shape(&input.ty, input.at));
+                self.results.diagnostics.emit(invalid_all_valid_shape(
+                    &input.ty,
+                    if held.is_some() {
+                        argument.at()
+                    } else {
+                        input.at
+                    },
+                ));
             }
             if operation == EndpointOperation::DeltaValue
-                && let Some((pack, _)) = packed
+                && let Some(pack) = pack
             {
                 delta = self.packed_delta_type(pack, argument, &input, at);
             }
@@ -608,8 +630,8 @@ if only.sequence() && only.view().entries().next().is_none());
                 self.pack_input_read(pack, key, argument.view(), false);
             }
         }
-        if input.ty == Type::Unknown {
-            Type::Unknown
+        if input.ty.is_untold() {
+            input.ty.clone()
         } else {
             delta
         }
@@ -948,6 +970,10 @@ pub(crate) fn node_endpoint_reads(
         .iter()
         .map(|generic| generic.at)
         .collect();
+    let generic_window = |ty: &Type| {
+        matches!(ty, Type::RollingWindow { maximum, .. }
+            if maximum.value.names_one_of(&parameters))
+    };
     let depends_on_shape = |local: LocalId, delta: bool| {
         let Some(parameter) = signature.parameters.get(local) else {
             return false;
@@ -956,10 +982,7 @@ pub(crate) fn node_endpoint_reads(
             return false;
         }
         let source = parameter.ty.omission_removed();
-        let unsettled = matches!(source, Type::Parameter { .. })
-            || delta
-                && matches!(source, Type::RollingWindow { maximum, .. }
-                    if maximum.value.names_one_of(&parameters));
+        let unsettled = type_parameter(source).is_some() || delta && generic_window(source);
         unsettled
             && concrete.is_none_or(|(concrete, _)| {
                 let ty = concrete.parameters[local].ty.omission_removed();
@@ -970,20 +993,31 @@ pub(crate) fn node_endpoint_reads(
                 }
             })
     };
-    // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
-    // `dict<str, T>`. Its shape is the argument the instance gives.
-    let child_depends_on_shape = |ty: &Type| {
-        let Type::Parameter { at, .. } = ty else {
+    // GEN-7q.1, TYPE-11: the instance can supply the child itself
+    // (T or T?) or just the maximum of its window.
+    let child_depends_on_shape = |ty: &Type, delta: bool| {
+        let ty = ty.omission_removed();
+        if delta && generic_window(ty) {
+            return concrete.is_none_or(|(_, arguments)| {
+                let map: Vec<_> = parameters.iter().copied().zip(arguments).collect();
+                duration_window(&crate::declared::substitute_within(ty, &map))
+            });
+        }
+        let Some(at) = type_parameter(ty) else {
             return false;
         };
-        let Some(position) = parameters.iter().position(|parameter| parameter == at) else {
+        let Some(position) = parameters.iter().position(|&parameter| parameter == at) else {
             return false;
         };
         concrete.is_none_or(|(_, arguments)| {
-            matches!(
-                arguments.get(position),
-                Some(Argument::Type(ty)) if whole_read_depends_on_shape(ty)
-            )
+            let Some(Argument::Type(given)) = arguments.get(position) else {
+                return false;
+            };
+            if delta {
+                duration_window(given.omission_removed())
+            } else {
+                whole_read_depends_on_shape(given)
+            }
         })
     };
     let mut pending = false;
@@ -1006,6 +1040,19 @@ pub(crate) fn node_endpoint_reads(
     pending || reads_child_where(&body.statements, &child_depends_on_shape)
 }
 
+/// Where the type parameter T is written that decides the children of `ty`, a T
+/// or a `T?`, which has T's (GEN-7q.1, TYPE-9); none for any other type.
+fn type_parameter(ty: &Type) -> Option<Location> {
+    let ty: &Type = match ty {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    };
+    match ty {
+        Type::Parameter { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
 /// Whether a whole read of a `ty` has an admission or a form that a scalar's
 /// has not: a struct, a tuple or a fixed list needs its `all_valid` (TIME-1),
 /// and a read of a dictionary or an unsized list can fail (ERR-14).
@@ -1016,20 +1063,25 @@ fn whole_read_depends_on_shape(ty: &Type) -> bool {
 
 /// Whether `statements` read a child whose type `wanted` holds of, in the
 /// body of an anonymous function they call or pass on too (FN-14). A child
-/// that an endpoint operation or an inferred `let` names is not read there
-/// (TIME-9, ERR-14). A part of an ordinary value counts as well: the
-/// instance then reads its body again, and that read needs no guard.
-fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> bool {
+/// named by `delta_value` is judged for its delta alone (TYPE-11). Other
+/// endpoint operations and an inferred `let` only name it (TIME-9, ERR-14).
+/// A part of an ordinary value counts too. The instance then reads its
+/// body again, and that read needs no guard.
+fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type, bool) -> bool) -> bool {
     // The named children are identified by address. The walk visits what
     // names a child before the child.
     let mut named: Vec<*const Expr> = Vec::new();
     let mut found = false;
     walk_nested_calls(statements, &mut |value| match &value.kind {
-        ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
+        ExprKind::ChildEndpoint { operation, child } => {
             named.push(&**child);
+            if *operation == EndpointOperation::DeltaValue {
+                found |= wanted(&child.ty, true);
+            }
         }
+        ExprKind::ChildEndpointOf(child) => named.push(&**child),
         ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
-            found |= wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
+            found |= !named.contains(&std::ptr::from_ref(value)) && wanted(&value.ty, false);
         }
         _ => {}
     });
@@ -1039,6 +1091,20 @@ fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> boo
 /// The shape of an endpoint.
 #[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
+    /// one (TYPE-9). An unknown type is not judged. What a type parameter is
+    /// known to be is for its declaration to say (`takes_all_valid` of the
+    /// typing pass).
+    pub fn all_valid_shape(&self) -> bool {
+        let shape = children::of_nullable(self);
+        children::collection(shape)
+            || matches!(
+                shape,
+                Type::RollingWindow { .. } | Type::Unknown | Type::Hole
+            )
+            || matches!(shape, Type::Nullable(payload) if payload.is_untold())
+    }
+
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
     pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
@@ -1059,24 +1125,6 @@ impl Type {
     pub fn has_window_field(&self, program: &crate::Program) -> bool {
         !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
-
-    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
-    /// type is not judged. What a type parameter is known to be is for its
-    /// declaration to say (`takes_all_valid` of the typing pass).
-    pub fn all_valid_shape(&self) -> bool {
-        matches!(
-            self,
-            Type::List { .. }
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-                | Type::RollingWindow { .. }
-                | Type::Unknown
-        )
-    }
 }
 
 impl Typer<'_> {
@@ -1089,6 +1137,12 @@ impl Typer<'_> {
                 self.parameter_takes_all_valid(ty, *at, &self.requirement_facts())
             }
             Type::PackMember { .. } => self.requires_struct(ty),
+            // TYPE-9: a `T?` has the children of the `T`.
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                self.takes_all_valid(payload)
+            }
             _ => ty.all_valid_shape(),
         }
     }
@@ -1120,6 +1174,9 @@ impl Typer<'_> {
         self.requirement_facts().iter().find_map(|facts| {
             let mut types = self.child_types(child, facts).into_iter();
             types.find(|ty| match ty {
+                // GEN-17, FN-19: the instance supplies the type of a
+                // pack entry recovered through a dependent child.
+                Type::PackMember { .. } => false,
                 Type::Parameter { at, .. } => {
                     !self.parameter_takes_all_valid(ty, *at, std::slice::from_ref(facts))
                 }
@@ -1196,236 +1253,10 @@ impl Typer<'_> {
         if !left.is_empty() && left.iter().all(Type::all_valid_shape) {
             return true;
         }
-        !arms.is_empty() && arms.iter().all(|facts| facts.take_all_valid(at))
-    }
-
-    /// What holds in each way in which the declaration's `requires` can
-    /// hold, without those that leave nothing (GEN-3b.5). Nothing is known
-    /// in the one way there is where it has none.
-    fn requirement_facts(&self) -> Vec<ArmFacts> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return vec![ArmFacts::default()];
-        };
-        let arms = condition_arms(&condition, true);
-        arms.iter().filter_map(|arm| self.arm_facts(arm)).collect()
-    }
-
-    /// What the relations of `arm` say of the type parameters. `None` where
-    /// they leave nothing for one (GEN-3b.5).
-    fn arm_facts(&self, arm: &[ArmTerm]) -> Option<ArmFacts> {
-        let mut facts = ArmFacts::default();
-        for (term, holds) in arm {
-            // GEN-3: a denied `!=` is an `==`.
-            let predicate = match (term.predicate(), *holds) {
-                (Some(predicate), true) => predicate,
-                (Some(Predicate::NotEqual), false) => Predicate::Equal,
-                _ => continue,
-            };
-            let Some((left, right)) = term.predicate_pair() else {
-                continue;
-            };
-            if predicate == Predicate::Membership && right.category_operand() {
-                if Categories::written(&right).within(Categories::ANY_STRUCT) {
-                    facts.structs.extend(self.named_parameter(&left));
-                }
-                continue;
-            }
-            let read = |left, right| self.relation_members(Some(predicate), left, right);
-            let equal = predicate == Predicate::Equal;
-            let turned = equal.then(|| read(&right, &left)).flatten();
-            for (at, members) in [read(&left, &right), turned].into_iter().flatten() {
-                let types: Option<Vec<Type>> = members
-                    .iter()
-                    .map(|member| self.env.written_of(member.owner, member.used).cloned())
-                    .collect();
-                match types.as_deref() {
-                    Some([Type::Parameter { at: other, .. }]) if equal => {
-                        facts.same.connect([at, *other].into_iter());
-                    }
-                    Some([_, ..]) => {
-                        let types = types.unwrap_or_default();
-                        facts.relations.push((at, types, predicate));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.leave_admitted(arm, &mut facts)?;
-        Some(facts)
-    }
-
-    /// GEN-3b.5, GEN-7d: takes from `facts` each listed type that the rest
-    /// of `arm` rules out. `None` where a relation has none left.
-    fn leave_admitted(&self, arm: &[ArmTerm], facts: &mut ArmFacts) -> Option<()> {
-        let own = self.env.generic_locations();
-        let fixed = |ty: &Type| whole(ty) && !mentions(ty, &own);
-        // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
-        let equations: Vec<_> = (facts.relations.iter())
-            .filter_map(|(at, types, predicate)| match types.as_slice() {
-                [only] if *predicate != Predicate::Is => Some((*at, only.clone())),
-                _ => None,
-            })
-            .collect();
-        let mut derived = Vec::new();
-        for (at, types, predicate) in &mut facts.relations {
-            if *predicate == Predicate::Is {
-                continue;
-            }
-            let mut trials = Vec::new();
-            types.retain(|ty| {
-                if !fixed(ty) {
-                    return true;
-                }
-                let trial = self.completed_trial((*at, ty), &equations, &facts.same);
-                let admitted = self.admits_trial_in(&trial, arm);
-                if admitted {
-                    trials.push(trial);
-                }
-                admitted
-            });
-            if types.is_empty() {
-                return None;
-            }
-            // What each type that is left gives another parameter bounds it.
-            if trials.len() == types.len() {
-                for generic in &self.env.signature.generics {
-                    let given = trials.iter().map(|trial| {
-                        trial.iter().find_map(|(of, given)| match given {
-                            Argument::Type(ty) if *of == generic.at && fixed(ty) => Some(ty),
-                            _ => None,
-                        })
-                    });
-                    if generic.at != *at
-                        && let Some(given) = given.collect::<Option<Vec<_>>>()
-                    {
-                        let given = given.into_iter().cloned().collect();
-                        derived.push((generic.at, given, Predicate::Membership));
-                    }
-                }
-            }
-        }
-        facts.relations.extend(derived);
-        Some(())
-    }
-
-    /// The trial that gives a parameter a type, with all that the
-    /// `equations` of an arm then settle (GEN-3c): under `T == Box<U>`, the
-    /// type of U gives that of T, and the type of T that of U. The
-    /// parameters that are the `same` have one type.
-    fn completed_trial(
-        &self,
-        (at, ty): (Location, &Type),
-        equations: &[(Location, Type)],
-        same: &ParameterLinks,
-    ) -> Vec<(Location, Argument)> {
-        let generics = &self.env.signature.generics;
-        let own = self.env.generic_locations();
-        let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
-        let give = |found: &mut Vec<Option<Argument>>, at: Location, given: &Argument| {
-            let class = same.related([at]);
-            for (generic, slot) in generics.iter().zip(found) {
-                if class.contains(&generic.at) {
-                    slot.get_or_insert_with(|| given.clone());
-                }
-            }
-        };
-        give(&mut found, at, &Argument::Type(ty.clone()));
-        loop {
-            let before = found.iter().flatten().count();
-            for (at, pattern) in equations {
-                let map: Vec<_> = (generics.iter().zip(&found))
-                    .filter_map(|(generic, given)| Some((generic.at, given.as_ref()?)))
-                    .collect();
-                let written = substitute_within(pattern, &map);
-                let actual = map.iter().find_map(|(of, given)| match given {
-                    Argument::Type(ty) if of == at => Some(ty.clone()),
-                    _ => None,
-                });
-                if let Some(actual) = actual {
-                    infer(pattern, &actual, generics, &mut found);
-                } else if whole(&written) && !mentions(&written, &own) {
-                    give(&mut found, *at, &Argument::Type(written));
-                }
-            }
-            for (slot, generic) in generics.iter().enumerate() {
-                if let Some(given) = found[slot].clone() {
-                    give(&mut found, generic.at, &given);
-                }
-            }
-            if found.iter().flatten().count() <= before {
-                let settled = generics.iter().zip(found);
-                return settled
-                    .filter_map(|(generic, given)| Some((generic.at, given?)))
-                    .collect();
-            }
-        }
-    }
-}
-
-/// What one way in which a `requires` can hold says of the type parameters
-/// (GEN-7 D1).
-#[derive(Default)]
-struct ArmFacts {
-    /// Those that a category makes structs.
-    structs: Vec<Location>,
-    /// The types that a relation leaves for a parameter.
-    relations: Vec<(Location, Vec<Type>, Predicate)>,
-    /// Those that are one type.
-    same: ParameterLinks,
-}
-
-impl ArmFacts {
-    /// Whether `parameter` is a type that `all_valid` takes. The outer form
-    /// decides, so a type written with other parameters, `T == list<U>`, is
-    /// enough (TIME-9).
-    fn take_all_valid(&self, parameter: Location) -> bool {
-        let mut taken = self.same.related(self.structs.iter().copied());
-        // A parameter can be proved by another, so go on while one is.
-        loop {
-            let before = taken.len();
-            for (at, types, _) in &self.relations {
-                let takes = |ty: &Type| match ty {
-                    Type::Parameter { at, .. } => taken.contains(at),
-                    _ => ty.all_valid_shape(),
-                };
-                if !taken.contains(at) && types.iter().all(takes) {
-                    taken.extend(self.same.related([*at]));
-                }
-            }
-            if taken.len() == before {
-                return taken.contains(&parameter);
-            }
-        }
-    }
-
-    /// The types listed for the parameter `at`, which is `ty`, and `ty`
-    /// itself where none are. `asked` ends `T in {U} && U in {T}`.
-    fn listed(&self, ty: &Type, at: Location, asked: &mut Vec<Location>) -> Vec<Type> {
-        let class = self.same.related([at]);
-        // Every relation bounds it. The one that says most is read: `T is
-        // Shape` leaves structs unnamed, and a type that names a parameter
-        // may be open.
-        let bound = (self.relations.iter())
-            .filter(|(of, ..)| class.contains(of))
-            .min_by_key(|(_, types, predicate)| {
-                let open = |ty: &&Type| names_parameter(ty);
-                (
-                    types.iter().filter(open).count(),
-                    *predicate == Predicate::Is,
-                )
-            });
-        let Some((_, types, _)) = bound.filter(|_| !asked.contains(&at)) else {
-            return vec![ty.clone()];
-        };
-        asked.push(at);
-        let listed = (types.iter())
-            .flat_map(|ty| match ty {
-                Type::Parameter { at, .. } => self.listed(ty, *at, asked),
-                _ => vec![ty.clone()],
-            })
-            .collect();
-        asked.pop();
-        listed
+        !arms.is_empty()
+            && arms
+                .iter()
+                .all(|facts| facts.all_structs_or(at, Type::all_valid_shape))
     }
 }
 

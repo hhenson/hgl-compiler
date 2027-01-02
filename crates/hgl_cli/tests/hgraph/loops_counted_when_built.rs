@@ -74,11 +74,13 @@ fn a_loop_counted_when_built_runs_on_the_sdk() {
         "{}",
         text(&output.stderr)
     );
+    assert_eq!(output.status.code(), Some(0));
 }
 
 /// Each bound a range takes where the graph is built: a `const` parameter,
-/// a local, a call, one that awaits selection, and the name of a pass over
-/// such a range. A generic value parameter keeps the count.
+/// a local, a call awaiting selection and the name of a pass over such a
+/// range. A generic value parameter and a call on constants keep the count
+/// at compile time (GEN-8c, EXPR-17).
 const RANGES: &str = r#"module demo.ranges_counted
 
 operator pick<T>(value: T) -> i64
@@ -98,7 +100,7 @@ fn local_bound(offset: i64) -> list<i64> {
     let n = 3
     return [for i in 1..<n: offset + i]
 }
-fn called(offset: i64) -> list<i64> => [for i in 0..<(one() + 1): offset + i]
+fn called(offset: i64) -> list<i64, 2> => [for i in 0..<(one() + 1): offset + i]
 fn selected<T>(const seed: T, offset: i64) -> list<i64> {
     let row = [for i in 0..<pick(seed): offset + i]
     return row
@@ -160,4 +162,5 @@ fn a_range_counted_when_built_runs_on_the_sdk() {
         "{}",
         text(&output.stderr)
     );
+    assert_eq!(output.status.code(), Some(0));
 }

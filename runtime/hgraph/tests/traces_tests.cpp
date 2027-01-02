@@ -10,6 +10,7 @@
 #include <chrono>
 #include <limits>
 #include <optional>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -95,9 +96,9 @@ TEST_CASE("a trace replayed to an input is its publications' instants (CEVAL-2)"
     CHECK(hglrt::testing::replay_items(Dense<i64>{std::nullopt, std::nullopt}, start).empty());
     CHECK(hglrt::testing::replay_items(Timed<i64>{{{0s, 1}, {start + 1s, 2}}}, start) ==
           Recorded<i64>{{start, 1}, {start + 1s, 2}});
-    // "an input replay cannot publish before its run starts".
+    // TST-7, ERR-19: fail construction at the resolved start.
     CHECK(code_raised([&] { (void)hglrt::testing::replay_items(Timed<i64>{{{start - 1us, 1}}}, start); }) ==
-          "(no code)");
+          "trace.before_start");
 }
 
 TEST_CASE("a delta is T for a scalar, and a value of its own for a nullable and a list (TYPE-16)") {
@@ -217,9 +218,21 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
     const Recording<ValuesDelta> changes{start, recorded.entries};
     CHECK(hglrt::testing::same(recorded, changes));
     CHECK(hglrt::testing::same(changes, recorded));
+    // TST-4, TST-16: a different origin can give the same recorded instants.
+    const Recording<ValuesDelta> earlier{start - 1us, recorded.entries};
+    CHECK(hglrt::testing::same(earlier, recorded));
+    CHECK(hglrt::testing::same(recorded, earlier));
     const Recording<ValuesDelta> different{
         start, {{start, grown}, {start + 1us, grown}, {start + 2us, shrunk}}};
     CHECK_FALSE(hglrt::testing::same(recorded, different));
+    // CTRL-10, TST-4: a choice retains the selected recording's data
+    // and the harness reports its first mismatch.
+    using Choice = hglrt::testing::TraceChoice<Recording<Values>, Recording<ValuesDelta>>;
+    CHECK(hglrt::testing::same(Choice{recorded}, Choice{changes}));
+    CHECK(hglrt::testing::same(Choice{changes}, Dense<ValuesDelta>{grown, changed, shrunk}));
+    CHECK(hglrt::testing::same(Choice{recorded}, Dense<ValuesDelta>{grown, changed, shrunk}));
+    CHECK(said(Choice{different}, recorded) == said(different, recorded));
+    CHECK(said(Choice{different}, recorded).starts_with("the traces differ at 1us from the start:"));
     // Replayed, a whole list sets each position, removes the tail the input
     // held past it, and gives the new size where it moves; a delta's size
     // is followed too.
@@ -292,6 +305,83 @@ TEST_CASE("where two traces first differ, and what each has there (TST-4)") {
     CHECK_NOTHROW(hglrt::testing::expect_different(recorded, Dense<i64>{7}));
     CHECK_THROWS_WITH_AS(hglrt::testing::expect_different(recorded, Dense<i64>{7, std::nullopt, 9}),
                          "the two traces are the same", hglrt::testing::AssertionFailed);
+}
+
+TEST_CASE("a tolerance holds each pair of numbers, at any depth (TST-4, NUM-4, NUM-5)") {
+    using hglrt::f64;
+    using hglrt::testing::difference;
+    using hglrt::testing::same;
+    using hglrt::testing::tolerance;
+    const Recording<f64> recorded{start, {{start, 1.0}, {start + 2us, 200.0}}};
+    CHECK(same(recorded, Dense<f64>{1.25, std::nullopt, 200.25}, tolerance(0.25, 0.0)));
+    CHECK(same(recorded, Timed<f64>{{{0s, 1.25}, {2us, 200.25}}}, tolerance(0.25, 0.0)));
+    CHECK_FALSE(same(recorded, Dense<f64>{1.25, std::nullopt, 201.0}, tolerance(0.25, 0.0)));
+    CHECK(same(recorded, Dense<f64>{1.0, std::nullopt, 220.0}, tolerance(0.0, 0.1)));
+    // Times, presence and lengths are exact.
+    CHECK_FALSE(same(recorded, Dense<f64>{1.0, 200.0}, tolerance(1e9, 0.0)));
+    CHECK_FALSE(same(recorded, Dense<f64>{1.0}, tolerance(1e9, 0.0)));
+    // An i64 is a number too.
+    CHECK(same(Recording<i64>{start, {{start, 7}}}, Dense<i64>{8}, tolerance(1.0, 0.0)));
+    const f64 not_a_number = std::numeric_limits<f64>::quiet_NaN();
+    CHECK_FALSE(same(Recording<f64>{start, {{start, not_a_number}}}, Dense<f64>{not_a_number},
+                     tolerance(1.0, 1.0)));
+
+    // The two numbers, in the order of the operands, and the tolerance.
+    CHECK(difference(recorded, Dense<f64>{1.5}, tolerance(0.25, 0.0)).value_or("") ==
+          "the traces differ at 0s from the start: the eval has 1.0, and the trace written out has 1.5: "
+          "1.0 and 1.5 are not within abs: 0.25, rel: 0.0");
+    CHECK(difference(Dense<f64>{1.5}, recorded, tolerance(0.25, 0.0)).value_or("") ==
+          "the traces differ at 0s from the start: the trace written out has 1.5, and the eval has 1.0: "
+          "1.5 and 1.0 are not within abs: 0.25, rel: 0.0");
+
+    // A delta's positions and its size are exact, its values are not.
+    const Recording<Values> lists{start, {{start, ValuesDelta{.updated = {{0, 5}}, .size_modified = 1}}}};
+    CHECK(same(lists, Dense<Values>{ValuesDelta{.updated = {{0, 6}}, .size_modified = 1}}, tolerance(1.0, 0.0)));
+    CHECK_FALSE(
+        same(lists, Dense<Values>{ValuesDelta{.updated = {{0, 5}}, .size_modified = 2}}, tolerance(1.0, 0.0)));
+    CHECK_FALSE(
+        same(lists, Dense<Values>{ValuesDelta{.updated = {{1, 5}}, .size_modified = 1}}, tolerance(1.0, 0.0)));
+
+    // So are keys and members. The entry of the first key is named.
+    using Book = hglrt::dict<i64, f64>;
+    using BookDelta = hglrt::delta_t<Book>;
+    const Recording<Book> books{start, {{start, BookDelta{.updated = {{1, 1.0}, {2, 2.0}}, .removed = {3}}}}};
+    CHECK(same(books, Dense<Book>{BookDelta{.updated = {{2, 2.5}, {1, 1.5}}, .removed = {3}}},
+               tolerance(0.5, 0.0)));
+    CHECK_FALSE(same(books, Dense<Book>{BookDelta{.updated = {{1, 1.0}, {3, 2.0}}, .removed = {3}}},
+                     tolerance(5.0, 0.0)));
+    CHECK_FALSE(same(books, Dense<Book>{BookDelta{.updated = {{1, 1.0}, {2, 2.0}}, .removed = {4}}},
+                     tolerance(5.0, 0.0)));
+    CHECK(difference(books, Dense<Book>{BookDelta{.updated = {{1, 9.0}, {2, 8.0}}, .removed = {3}}},
+                     tolerance(0.5, 0.0))
+              .value_or("")
+              .ends_with(": 1.0 and 9.0 are not within abs: 0.5, rel: 0.0"));
+
+    // In a box as well, of one type (TYPE-8).
+    using hglrt::any;
+    hglrt::detail::Tolerance half{0.5, 0.0, std::source_location::current()};
+    CHECK(hglrt::detail::close_to(any{1.0}, any{1.5}, half));
+    CHECK_FALSE(hglrt::detail::close_to(any{1.0}, any{i64{1}}, half));
+    CHECK(half.said().empty());
+    CHECK_FALSE(hglrt::detail::close_to(any{1.0}, any{2.0}, half));
+    CHECK(half.said() == ": 1.0 and 2.0 are not within abs: 0.5, rel: 0.0");
+}
+
+TEST_CASE("a bad tolerance fails for empty traces too (TST-4, NUM-4)") {
+    using hglrt::f64;
+    const Recording<f64> none{start, {}};
+    const auto compared = [&](f64 abs, f64 rel) {
+        return code_raised([&] {
+            hglrt::testing::expect_same(none, Dense<f64>{}, hglrt::testing::tolerance(abs, rel));
+        });
+    };
+    CHECK(compared(-1.0, 0.0) == "numeric.invalid_tolerance");
+    CHECK(compared(0.0, std::numeric_limits<f64>::infinity()) == "numeric.invalid_tolerance");
+    CHECK(code_raised([&] {
+              hglrt::testing::expect_different(
+                  none, none, hglrt::testing::tolerance(std::numeric_limits<f64>::quiet_NaN(), 0.0));
+          }) == "numeric.invalid_tolerance");
+    CHECK_NOTHROW(hglrt::testing::expect_same(none, Dense<f64>{}, hglrt::testing::tolerance(0.0, 0.0)));
 }
 
 TEST_CASE("a mismatch of a nullable composite names a null it held (TST-4, TYPE-16)") {

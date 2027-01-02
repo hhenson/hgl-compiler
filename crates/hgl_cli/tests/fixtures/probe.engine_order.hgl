@@ -1,5 +1,5 @@
 module probe.engine_order
-# eval-run: compiler, 15 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
+# eval-run: compiler, 17 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
 
 errors { "order.near", "order.deep", "order.member" }
 
@@ -48,11 +48,11 @@ test whole_loss {
 # run first. The right-hand split of 7 arrives before stop.
 fn watch(key: i64, a: i64, b: i64, gate: i64) -> i64 {
     when valid(key, gate) {
-        if key == 7 { debug_print("run {}", key) }
+        if key == 7 || key == 0 { debug_print("run {}", key) }
         return key
     }
     stop {
-        if valid(key) && key == 7 {
+        if valid(key) && (key == 7 || key == 0) {
             if valid(b) { debug_print("stop {}", b) }
             else { debug_print("stop absent") }
         }
@@ -65,6 +65,15 @@ test split_at_stop {
     assert raises("order.near") {
         eval joined([{7: 11}], [{8: 12}, delta<dict<i64, i64>>(updated: {7: 42})], [1, 0])
     }
+}
+
+# MAP-6, MAP-7, TIME-5. The left list starts position zero. The
+# right list first reaches it when near prevents the next gather.
+fn joined_positions(xs: list<i64>, ys: list<i64>, x: i64) -> list<i64> =>
+    map{join: .outer}(watch, xs, ys, near(x))
+
+test position_at_stop {
+    assert raises("order.near") { eval joined_positions([[1]], [[], [42]], [1, 0]) }
 }
 
 # TIME-2 item 3. The whole argument is live but the member ignores it.
@@ -177,6 +186,12 @@ fn quotes(live: set<i64>, which: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> 
 test equal_switch {
     assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
         [false, _, true], [{1: 7}], [{1: 7, 2: 4}]) == [_, 1]
+}
+
+# MAP-7, END-10. Even the complete dictionaries can be equal.
+test equal_books {
+    assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
+        [false, _, true], [{1: 7}], [{1: 5}, {1: 7}]) == [_, 1]
 }
 
 test price_repeat {

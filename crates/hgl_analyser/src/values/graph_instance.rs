@@ -17,16 +17,17 @@ use super::calls::unresolved_construction;
 use super::constants::enum_argument_error;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
-    comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
-    selector_type_error,
+    comprehension_extent_error, duplicate_switch_label, range_connection, selector_type_error,
 };
+use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
     atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
 };
+use super::label_values::{Knows, switch_coverage};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
-    iteration_types, record, record_with, resolve_contextual_tail,
+    iteration_types, join_categories, record, record_with, resolve_contextual_tail,
 };
 use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
@@ -37,6 +38,7 @@ use super::shared_packs::{
 };
 use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
+use super::switch_judge::{Coverage, Judgement, Named, Observed};
 use super::unification::type_pack;
 use super::{BOOL, Selected, Tables, Typer};
 use crate::declared::mentions;
@@ -56,6 +58,8 @@ pub(crate) struct GraphDestinations {
     /// checks its arguments there, before any implicit success read.
     projections: HashSet<Location>,
     captures: HashSet<Location>,
+    /// EXPR-18: an unassigned compound read awaits its binding category.
+    compound_reads: bool,
     unsettled_arguments: HashSet<Location>,
     /// GEN-7: calls whose inference will itself judge their requirements.
     inferring: HashSet<Location>,
@@ -65,6 +69,9 @@ pub(crate) struct GraphDestinations {
     list_assignments: HashSet<Location>,
     /// The sets and dictionaries whose key type the source did not know (EXPR-9).
     unsettled_keys: HashSet<Location>,
+    /// EXPR-33: the values of dictionaries that fit only where a key, whose
+    /// category awaited selection, is a connection ([`waiting_values`]).
+    waiting_values: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
     rejected_sequences: HashSet<Location>,
@@ -84,9 +91,67 @@ fn pending_captures(body: &Body) -> HashSet<Location> {
     captures
 }
 
+/// EXPR-33, EXPR-9: the values of the dictionary `value` whose type is not
+/// its column's, where no key is known to be a connection and one may be. A
+/// call takes what lifting passes of them (FN-12), and a literal the
+/// connections as they are.
+fn waiting_values(value: &Expr) -> Vec<Location> {
+    let Type::Dict { value: column, .. } = &value.ty else {
+        return Vec::new();
+    };
+    let pairs: Vec<(&Expr, &Expr)> = match &value.kind {
+        ExprKind::Pairs(entries) => entries.iter().map(|(key, held)| (key, held)).collect(),
+        // A program's candidate takes each pair as a tuple.
+        ExprKind::Call {
+            arguments,
+            form: hir::Form::Written,
+            ..
+        } => arguments
+            .iter()
+            .filter_map(|argument| match &argument.value.kind {
+                ExprKind::Tuple(parts) => Some((parts.first()?, parts.get(1)?)),
+                _ => None,
+            })
+            .collect(),
+        _ => return Vec::new(),
+    };
+    let keys = pairs.iter().map(|(key, _)| key.category);
+    if keys.fold(ValueCategory::Value, join_categories) != ValueCategory::Unsettled {
+        return Vec::new();
+    }
+    pairs
+        .into_iter()
+        .filter(|(_, held)| held.category == ValueCategory::Connection)
+        .filter(|(_, held)| whole(&held.ty) && held.ty != **column)
+        .map(|(_, held)| held.at)
+        .collect()
+}
+
+/// The bounds of a range whose category is not yet known, or the sequence of
+/// a composed comprehension whose category or type is not.
+fn waiting_iterations(value: &Expr) -> Vec<Location> {
+    match &value.kind {
+        ExprKind::Range { lower, upper } => [lower, upper]
+            .into_iter()
+            .filter(|bound| bound.category == ValueCategory::Unsettled)
+            .map(|bound| bound.at)
+            .collect(),
+        ExprKind::ListComprehension {
+            composition: true,
+            sequence,
+            ..
+        } if !matches!(sequence.kind, ExprKind::Range { .. })
+            && (sequence.category == ValueCategory::Unsettled || open(&sequence.ty)) =>
+        {
+            vec![sequence.at]
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
-    pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
+    pub(crate) fn pending(body: &Body, sources: super::ReadSources, compound_reads: bool) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut projections = HashSet::new();
@@ -96,6 +161,7 @@ impl GraphDestinations {
         let mut unsettled_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_keys = HashSet::new();
+        let mut waiting = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -130,25 +196,8 @@ impl GraphDestinations {
             {
                 unsettled_keys.insert(value.at);
             }
-            match &value.kind {
-                ExprKind::Range { lower, upper } => {
-                    for bound in [lower, upper] {
-                        if bound.category == ValueCategory::Unsettled {
-                            unsettled_iterations.insert(bound.at);
-                        }
-                    }
-                }
-                ExprKind::ListComprehension {
-                    composition: true,
-                    sequence,
-                    ..
-                } if !matches!(sequence.kind, ExprKind::Range { .. })
-                    && (sequence.category == ValueCategory::Unsettled || open(&sequence.ty)) =>
-                {
-                    unsettled_iterations.insert(sequence.at);
-                }
-                _ => {}
-            }
+            waiting.extend(waiting_values(value));
+            unsettled_iterations.extend(waiting_iterations(value));
             if let ExprKind::Index { base, index } = &value.kind
                 && !whole(&base.ty)
                 && !matches!(
@@ -204,7 +253,7 @@ impl GraphDestinations {
                     callee: Callee::Function { contextual, .. },
                     ..
                 } => !contextual.is_empty(),
-                ExprKind::Construct { pending, .. } => !pending.contextual.is_empty(),
+                ExprKind::Construct { pending, .. } => pending.rereads(),
                 _ => false,
             };
         });
@@ -214,19 +263,23 @@ impl GraphDestinations {
                     .keys()
                     .any(|(_, role, at)| *role == super::Read::Generics && projections.contains(at))
             });
-        // EXPR-9: so does a value of a dictionary kept for its column's type.
+        // EXPR-9: so does a dictionary key or value kept for its column's type.
         replay_source |= sources.entries.is_some();
+        // GEN-5: so do brackets whose key takes its type from a candidate.
+        replay_source |= sources.brackets.is_some();
         Self {
             sources,
             expressions,
             projections,
             captures: pending_captures(body),
+            compound_reads,
             unsettled_arguments,
             inferring,
             index_bases,
             unsettled_indices,
             list_assignments,
             unsettled_keys,
+            waiting_values: waiting,
             unsettled_iterations,
             rejected_sequences,
             replay_source,
@@ -352,6 +405,7 @@ impl GraphDestinations {
             || !self.list_assignments.is_empty()
             || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
+            || !self.waiting_values.is_empty()
         {
             let mut matched = HashSet::new();
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
@@ -389,6 +443,9 @@ impl GraphDestinations {
                     }
                 }
             });
+        }
+        if self.compound_reads {
+            check_compound_reads(&mut typer, body, &mut HashSet::new());
         }
         check_control(
             &mut typer,
@@ -473,7 +530,8 @@ impl GraphDestinations {
                 ..
             }) => {
                 self.fit_switch(typer, selector, cases);
-                *covered = covers_every_value(typer.env.program, selector, cases, false);
+                *covered = switch_coverage(typer.env.program, selector, cases, Knows::Instance)
+                    == Coverage::Covered;
                 return;
             }
             NodeMut::Expression(Expr {
@@ -709,6 +767,10 @@ impl GraphDestinations {
                 let settled = self.expressions.contains(at);
                 let element = &element.without_key_parts();
                 for entry in entries {
+                    // EXPR-33, FN-12: lifting passes its value.
+                    if typer.lifted_entry(entry, element) {
+                        continue;
+                    }
                     self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
@@ -720,18 +782,43 @@ impl GraphDestinations {
                 ..
             }) => {
                 self.check_key(typer, ty, *at, matched);
-                let Type::Dict { key, value } = &*ty else {
+                let Type::Dict { key, value } = ty else {
                     unreachable!("the pattern names a dictionary");
                 };
                 let settled = (self.expressions.contains(at), true);
                 let key = &key.without_key_parts();
+                // EXPR-33, FN-12: a key that is a connection makes this a
+                // call, and lifting passes the value of each part.
+                let called = entries.iter().any(|(key, _)| typer.composes(key));
+                let passed = |typer: &Typer<'_>, entry: &Expr, ty: &Type| {
+                    called && typer.lifted_entry(entry, ty)
+                };
+                // EXPR-9, GEN-5c.6: with ordinary keys, the connections of one
+                // given to a lifted call are wired, and have to be of one type.
+                let waited = |(_, held): &(Expr, Expr)| self.waiting_values.contains(&held.at);
+                let wired =
+                    if !called && typer.kept_lifted_dictionary(*at) && entries.iter().any(waited) {
+                        let values = entries.iter().map(|(_, held)| held);
+                        typer.wired_element(values, value, ExpressionFit::LiftedParameter)
+                    } else {
+                        None
+                    };
+                let judged = wired.is_some();
+                if let Some(wired) = wired {
+                    **value = wired;
+                }
+                let value = &**value;
                 for (entry_key, entry_value) in entries {
-                    if whole(key) {
+                    if whole(key) && !passed(typer, entry_key, key) {
                         self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);
                     }
-                    if whole(value) {
+                    if !judged && whole(value) && !passed(typer, entry_value, value) {
                         let place = "a dictionary's value";
-                        self.fit_entry(typer, entry_value, value, place, settled);
+                        if !called && self.waiting_values.contains(&entry_value.at) {
+                            *entry_value = typer.fit(entry_value.clone(), value, place);
+                        } else {
+                            self.fit_entry(typer, entry_value, value, place, settled);
+                        }
                     }
                 }
                 return;
@@ -745,7 +832,8 @@ impl GraphDestinations {
                     self.index_bases.contains(at),
                     self.unsettled_indices.contains(at),
                 );
-                self.fit_index(typer, base, index, pending);
+                let writing = typer.assigns_brackets(*at);
+                self.fit_index(typer, base, index, (pending, writing));
                 return;
             }
             _ => return,
@@ -861,12 +949,12 @@ impl GraphDestinations {
         typer: &mut Typer<'_>,
         base: &mut Expr,
         index: &mut Expr,
-        (base_kind_pending, category_pending): (bool, bool),
+        ((base_kind_pending, category_pending), writing): ((bool, bool), bool),
     ) {
         let base_settled = self.known(base);
         let received = indexed_payload(&base.ty);
         if base_kind_pending {
-            typer.check_index_base(received, base.at);
+            typer.check_index_base(received, base.at, writing);
         }
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.index_receiver(base.clone());
@@ -904,12 +992,14 @@ impl GraphDestinations {
         if open(&ty) {
             return;
         }
-        let mut members = HashMap::<usize, (Location, bool)>::new();
+        let mut members = Judgement::<hir::LabelValue>::new();
+        // The first label of each member that a label read in source names.
+        let mut at_source = HashSet::new();
         for case in cases {
             let mut replayed = false;
             if selector_settled
                 && case.value.is_none()
-                && case.label.ty == Type::Unknown
+                && case.label.ty.is_untold()
                 && matches!(case.label.kind, ExprKind::Unread)
                 && let Some(node) = typer
                     .retained_operand(super::Read::Leaf, case.label.at)
@@ -931,20 +1021,23 @@ impl GraphDestinations {
                 }
             }
             if case.label.ty == ty
-                && let Some(hir::LabelValue::Member(member)) = case.value
+                && let Some(value @ hir::LabelValue::Member(_)) = &case.value
             {
                 // TYPE-7 gives each member of this enum a unique value.
                 // Source already checked a repeat between its own labels.
-                if let Some((first, seen_at_source)) = members.get_mut(&member) {
-                    if replayed || !*seen_at_source {
-                        typer
-                            .results
-                            .diagnostics
-                            .emit(duplicate_switch_label(case.label.at, *first));
-                    }
-                    *seen_at_source |= !replayed;
-                } else {
-                    members.insert(member, (case.label.at, !replayed));
+                let first = members.observe(Observed {
+                    at: case.label.at,
+                    value: Some(value.clone()),
+                    named: Some(Named::Member),
+                    waits: false,
+                });
+                if let Some(first) = first
+                    && (replayed || !at_source.contains(&first))
+                {
+                    (typer.results.diagnostics).emit(duplicate_switch_label(case.label.at, first));
+                }
+                if !replayed {
+                    at_source.insert(first.unwrap_or(case.label.at));
                 }
             }
         }
@@ -1032,7 +1125,7 @@ impl GraphDestinations {
         // A tuple that lacks a type still gives a width: what it lacks is told.
         let silent = |offer: &Type| {
             let offer = not_null(Some(offer)).unwrap_or(offer);
-            matches!(offer, Type::Unknown | Type::Result { .. })
+            matches!(offer, Type::Unknown | Type::Hole | Type::Result { .. })
         };
         // GEN-8, ERR-9: a pack that no field says anything of, as an `err`
         // beside it does not, is told at the construction.
@@ -1155,12 +1248,16 @@ impl GraphDestinations {
             {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
+            } else if completed
+                && infer_types
+                && report_unfit_branch(typer, value, &field_expected, false)
+            {
+                // ERR-9: the branch is reported, and the field as a whole is not.
+                value.ty = field_expected;
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                if matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. }) {
-                    check_widened_keyed_tails(typer, value, &field_expected);
-                }
+                typer.check_widened_parts(value, &field_expected);
                 *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
@@ -1293,24 +1390,16 @@ impl GraphDestinations {
             .collect();
         let packs =
             super::dependent_packs::PackTypes::new(&signature.generics, callee.type_packs());
-        let mut positions = HashMap::<usize, usize>::new();
-        for argument in arguments {
+        let entries = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
+        for (argument, entry) in arguments.iter_mut().zip(entries) {
             let Some(slot) = argument.parameter else {
                 continue;
             };
             let Some(parameter) = signature.parameters.get(slot) else {
                 continue;
             };
-            let ty = if let Some(generic) = type_pack(parameter, &signature.generics) {
-                let position = positions.entry(slot).or_default();
-                let index = *position;
-                *position += 1;
-                let Some(ty) = callee
-                    .type_packs()
-                    .iter()
-                    .find(|pack| pack.parameter == generic)
-                    .and_then(|pack| pack.types.get(index))
-                else {
+            let ty = if type_pack(parameter, &signature.generics).is_some() {
+                let Some(ty) = entry else {
                     continue;
                 };
                 ty.clone()
@@ -1351,7 +1440,8 @@ impl GraphReturnCheck {
                 ..
             }) = node
                 && pending.contains(at)
-                && covers_every_value(typer.env.program, selector, cases, false)
+                && switch_coverage(typer.env.program, selector, cases, Knows::Instance)
+                    == Coverage::Covered
             {
                 pending.remove(at);
             }
@@ -1360,50 +1450,39 @@ impl GraphReturnCheck {
     }
 }
 
-/// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
-/// at its value tails. Their operands have already been checked with the
-/// facts established by the block statements and branch conditions (ERR-3).
-fn check_widened_keyed_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
+/// GEN-1c, CTRL-10: two branches of a field can have kept structs of their own
+/// until the field settled, and its type is then that of one of them. Judges
+/// each such branch in the settled field, since the type of the whole says
+/// nothing of the others. True where one does not fit, which it reports.
+/// `apart` says that a branch beside this value has another type.
+fn report_unfit_branch(typer: &mut Typer<'_>, value: &Expr, expected: &Type, apart: bool) -> bool {
     match &value.kind {
         ExprKind::Block {
-            value: Some(tail), ..
-        } if whole(&value.ty) => {
-            check_widened_keyed_tails(typer, tail, expected);
-        }
+            value: Some(tail),
+            returns: false,
+            ..
+        } => report_unfit_branch(typer, tail, expected, apart),
         ExprKind::If {
             then,
-            otherwise,
+            otherwise: Some(otherwise),
             inference,
             ..
-        } => {
-            if *inference != IfInference::Otherwise {
-                check_widened_keyed_tails(typer, then, expected);
+        } => match inference {
+            // CTRL-5: a branch that returns gives the field no value.
+            IfInference::Then => report_unfit_branch(typer, then, expected, apart),
+            IfInference::Otherwise => report_unfit_branch(typer, otherwise, expected, apart),
+            IfInference::None | IfInference::Both => {
+                let apart = apart || then.ty != otherwise.ty;
+                report_unfit_branch(typer, then, expected, apart)
+                    || report_unfit_branch(typer, otherwise, expected, apart)
             }
-            if *inference != IfInference::Then
-                && let Some(otherwise) = otherwise
-            {
-                check_widened_keyed_tails(typer, otherwise, expected);
-            }
+        },
+        _ if apart && whole(&value.ty) && typer.may_widen(&value.ty) => {
+            let before = typer.results.diagnostics.len();
+            typer.fit_input(value.clone(), expected, "the value of this branch");
+            typer.results.diagnostics.len() != before
         }
-        ExprKind::Construct { .. } => {
-            // TYPE-5, TYPE-14: a keyed literal takes the non-null schema.
-            // The ordinary constructor check rejects an abstract one (TYPE-3).
-            let schema = not_null(Some(expected)).unwrap_or(expected);
-            let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
-            if let Type::Named {
-                module,
-                declaration,
-                ..
-            } = schema
-                && typer.widens(provisional, schema)
-                && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
-                && node.view().keyed()
-            {
-                let declared = &typer.env.program.modules[*module].declarations[*declaration];
-                typer.report_abstract_construction(declared, node.list_at());
-            }
-        }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -1434,8 +1513,8 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         let mut value = (**payload).clone();
         if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
-        } else if matches!(value.kind, ExprKind::Block { .. }) {
-            check_widened_keyed_tails(typer, &value, side);
+        } else {
+            typer.check_widened_tails(&value, side);
         }
         let payload = Box::new(typer.fit(value, side, place));
         return Some(Expr {
@@ -1503,6 +1582,41 @@ fn connection_payload_error(node: &Node<'_>) -> Option<hgl_diagnostics::Diagnost
         }
         _ => None,
     }
+}
+
+/// EXPR-3, EXPR-18: a connection needs its binding before the right
+/// operand. FN-7, FN-14: each lexical graph has its own local indices.
+/// A callback supplied by a caller is checked where it was written.
+fn check_compound_reads(typer: &mut Typer<'_>, body: &Body, reported: &mut HashSet<Location>) {
+    hir::walk_statement_nodes(&body.statements, &mut |node| match node {
+        Node::Statement(Stmt::Assign {
+            local,
+            operator: Some(_),
+            at,
+            ..
+        }) => {
+            let binding = &body.locals[*local];
+            if binding.category == ValueCategory::Connection
+                && let Some(place) = typer.retained_operand(super::Read::UnassignedPlace, *at)
+                && reported.insert(place.at())
+            {
+                typer
+                    .results
+                    .diagnostics
+                    .emit(super::expressions::unassigned(binding, place.at()));
+            }
+        }
+        Node::Expression(value) => {
+            if let Some(Callee::Anonymous(function)) =
+                crate::instance_set::called_or_referenced(value)
+                && !function.given
+                && !function.template.value
+            {
+                check_compound_reads(typer, &function.body, reported);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// CTRL-14: a deferred selector can move writes or returns into a
@@ -1581,7 +1695,7 @@ fn check_control(
                     if !reported {
                         typer.results.diagnostics.emit(report);
                     }
-                } else if let Some((what, rule)) = Typer::read_only_inside(place) {
+                } else if let Some((what, rule)) = typer.read_only_inside(place) {
                     // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
                     // when it was read is checked for what it settled to.
                     // One whose root is no `var` was rejected on its root
@@ -1627,9 +1741,7 @@ fn check_control(
         let at = typer.env.declaration.at;
         let name = format!("`{}`", typer.env.declaration.name);
         let report = missing_return(at, &name, result);
-        if !typer.results.diagnostics.as_slice().contains(&report) {
-            typer.results.diagnostics.emit(report);
-        }
+        typer.results.diagnostics.emit(report);
     }
 }
 

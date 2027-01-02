@@ -175,6 +175,144 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
     );
 }
 
+/// EXPR-9, TYPE-14, GEN-2b: a null inside a tuple needs a nullable
+/// place, including when a block or conditional supplies the null. GEN-3c:
+/// an equality in the callee's `requires` gives `T`, and so the place.
+#[test]
+fn a_null_tuple_position_in_a_list_needs_a_nullable_place() {
+    for leaf in ["null", "{ null }", "if c { null }"] {
+        let list = format!("[(1, {leaf}), (1, 1)]");
+        for (requires, code) in [
+            ("", Some("null.context_type")),
+            (" requires T == tuple<i64, i64>", Some("type.mismatch")),
+            (" requires T == tuple<i64, i64?>", None),
+        ] {
+            let call = format!("const fn use_list(c: bool) -> bool => takes({list})\n");
+            let checked = module(&format!(
+                "const fn takes<T>(a: list<T>) -> bool{requires} => true\n{call}"
+            ));
+            let column = call.find("null").expect("the null literal") + 1;
+            let summary = checked.summary();
+            match code {
+                Some(code) => assert!(
+                    summary.contains(&format!("m.hgl:3:{column} type/{code} TYPE-14")),
+                    "{requires}\n{}",
+                    checked.report
+                ),
+                None => assert!(summary.is_empty(), "{requires}\n{}", checked.report),
+            }
+        }
+        let binding = format!("    let rows = {list}\n");
+        let checked = module(&format!("const fn local(c: bool) {{\n{binding}}}\n"));
+        let column = binding.find("null").expect("the null literal") + 1;
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+            "{}",
+            checked.report
+        );
+    }
+
+    let checked = module(concat!(
+        "const fn local(c: bool, n: i64?) {\n",
+        "    let inferred = [(1, { null }), (1, n)]\n",
+        "    let written: list<tuple<i64, i64?>> = [(1, if c { null }), (1, 1)]\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "local"),
+        [
+            "c: bool",
+            "n: i64?",
+            "inferred: list<tuple<i64, i64?>>",
+            "written: list<tuple<i64, i64?>>",
+        ]
+    );
+}
+
+/// EXPR-9, TYPE-14, ERR-2: replay checks every tuple position and keeps
+/// the expected result type for a contextual result tag.
+#[test]
+fn replay_keeps_the_other_tuple_contexts() {
+    let checked = module(concat!(
+        "const fn tags(r: result<i64, str>) {\n",
+        "    let rows = [(1, r), (1, { ok(2) })]\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+
+    let binding = "    let rows = [(1, (1, r)), (1, if c { null } else { (1, ok(2)) })]\n";
+    let checked = module(&format!(
+        "const fn arms(c: bool, r: result<i64, str>) {{\n{binding}}}\n"
+    ));
+    let column = binding.find("null").expect("the null literal") + 1;
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+        "{}",
+        checked.report
+    );
+
+    let binding = "    let rows = [(1, 1), if c { (\"s\", { null }) } else { (\"s\", n) }]\n";
+    let checked = module(&format!(
+        "const fn mixed(c: bool, n: i64?) {{\n{binding}}}\n"
+    ));
+    let column = binding.find("\"s\"").expect("the mismatched literal") + 1;
+    let at = format!("m.hgl:3:{column}");
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.at == at && finding.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, TYPE-14: an enclosing list still reports the inner null
+/// after taking back its ordered probe (CTRL-10).
+#[test]
+fn replay_reports_an_untyped_null_in_a_nested_list() {
+    for list in [
+        "[[(1, { null }), (1, 1)], [(1, 1)]]",
+        "[(0, [(1, { null }), (1, 1)]), (0, [(1, 1)])]",
+    ] {
+        let binding = format!("    let rows = {list}\n");
+        let checked = module(&format!("const fn nested() {{\n{binding}}}\n"));
+        let column = binding.find("null").expect("the null literal") + 1;
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-5, TYPE-14: a discarded tail after a return supplies no
+/// tuple value and needs no nullable place from list inference.
+#[test]
+fn replay_does_not_contextualize_a_null_after_return() {
+    let checked = module(concat!(
+        "const fn early() -> i64 {\n",
+        "    let rows = [(1, 1), (1, {\n",
+        "        return 2\n",
+        "        null\n",
+        "    })]\n",
+        "    return 3\n",
+        "}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/null.context_type"),
+        "{}",
+        checked.report
+    );
+}
+
 // ---- What is not read yet ----
 
 /// ERR-9: what a later pass reads has no type here, and nothing is
@@ -928,13 +1066,13 @@ fn tagged_braces_keep_the_public_schema_and_the_candidate_extent() {
     let checked = module(
         r#"
 struct Point { x:i64 }
-operator quotes<T>(v:result<list<T>,error>)->i64
+operator quotes<T,const N:i64>(v:result<list<T,N>,error>)->i64
 impl const fn quotes(v:result<list<Point,2>,error>)->i64=>2
-operator fails<T>(v:result<bool,list<T>>)->i64
+operator fails<T,const N:i64>(v:result<bool,list<T,N>>)->i64
 impl const fn fails(v:result<bool,list<Point,2>>)->i64=>3
-const fn right()->i64=>quotes<Point>(ok([{x:4},{x:7}]))
-const fn wrong_extent()->i64=>fails<Point>(err([{x:4},{x:7},{x:9}]))
-const fn wrong_field()->i64=>quotes<Point>(ok([{x:"wrong"},{x:7}]))
+const fn right()->i64=>quotes<Point,2>(ok([{x:4},{x:7}]))
+const fn wrong_extent()->i64=>fails<Point,2>(err([{x:4},{x:7},{x:9}]))
+const fn wrong_field()->i64=>quotes<Point,2>(ok([{x:"wrong"},{x:7}]))
 "#,
     );
     let codes: Vec<_> = checked

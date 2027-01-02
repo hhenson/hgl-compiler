@@ -36,7 +36,7 @@ use std::sync::Arc;
 use crate::runtime;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
-use hgl_analyser::{NamedKind, Type};
+use hgl_analyser::{NamedKind, Type, omission_removed};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;
 use hgl_lower::pieces::Used;
@@ -158,6 +158,7 @@ static FAMILIES: &[&dyn Family] = &[
     &super::activity::Activity,
     &super::lifting::Lifting,
     &super::lists::Lists,
+    &super::parts::Parts,
     &super::scalars::Scalars,
     &super::tests::Tests,
     &super::sources::Sources,
@@ -217,8 +218,9 @@ impl Emitter<'_> {
         if self.refuses_native(ty, at) {
             return None;
         }
-        // TYPE-14: a `?` that says an input may be left out is no part of it.
-        let found = self.temporal_schema_of(ty.omission_removed());
+        // TYPE-12, TYPE-14: a window in a named element's fields can make
+        // the outer `?` mark omission. Dispatch on the published type.
+        let found = self.temporal_schema_of(omission_removed(self.program, ty));
         if found.is_none() {
             self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
         }
@@ -293,7 +295,10 @@ impl Emitter<'_> {
 
     /// TIME-1: the runtime checks the read using the view's schema.
     pub(super) fn temporal_read(&mut self, ty: &Type, view: &str, at: Location) -> String {
-        if self.temporal_schema_of(ty.omission_removed()).is_none() {
+        if self
+            .temporal_schema_of(omission_removed(self.program, ty))
+            .is_none()
+        {
             return self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty]));
         }
         format!("::{}::checked_whole({view})", runtime::NAMESPACE)
@@ -327,9 +332,10 @@ impl Emitter<'_> {
         checked: bool,
         at: Location,
     ) -> String {
+        let published = omission_removed(self.program, ty);
         match FAMILIES
             .iter()
-            .find_map(|family| family.delta(self, ty.omission_removed(), view, checked))
+            .find_map(|family| family.delta(self, published, view, checked))
         {
             Some(delta) => delta,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_DELTA, &[&ty])),
@@ -339,9 +345,17 @@ impl Emitter<'_> {
     /// `value` of `ty` wired as a constant connection
     /// ([`Family::constant`]); one no family writes is reported at `at`.
     pub(super) fn temporal_constant(&mut self, ty: &Type, value: &str, at: Location) -> String {
+        let published = omission_removed(self.program, ty);
+        if self.keeps_given(published)
+            && !self.plain_abstract(published)
+            && !matches!(published, Type::Nullable(_))
+            && let Some(port) = self.composite_constant(published, value)
+        {
+            return port;
+        }
         match FAMILIES
             .iter()
-            .find_map(|family| family.constant(self, ty, value))
+            .find_map(|family| family.constant(self, published, value))
         {
             Some(constant) => constant,
             None => self.missing_reason(at, reasons::with(&reasons::CONSTANT_CONNECTION, &[&ty])),
@@ -429,18 +443,6 @@ impl Emitter<'_> {
         value: &Expr,
         publication: Publication,
     ) -> String {
-        // TYPE-16: a nullable tuple, alone or inside another value, takes a
-        // whole value or a null alone (`nullables::tuple_delta`); a null
-        // cell is the null it publishes.
-        if super::nullables::published_tuple_delta(self.program, ty, publication) {
-            return self.missing_reason(
-                value.at,
-                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
-            );
-        }
-        if super::losses::refuses_lost_field(self, ty, value) {
-            return "0".to_string();
-        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value, publication))

@@ -464,8 +464,34 @@ fn ordinary_iterables_keep_values_and_size_connections() {
     ));
 }
 
+/// GEN-8c.3, EXPR-17: a constant call supplies a fixed pass count.
+#[test]
+fn a_constant_collection_call_has_a_count() {
+    let checked = module(concat!(
+        "const fn items() -> list<i64> => [1, 2]\n",
+        // FN-18, GEN-8c.3: named configuration leaves position zero free.
+        "const fn configured{n: i64}() -> list<i64> => [n, 2]\n",
+        "fn shifted(x: i64) -> list<i64, 2> => [for v in configured{n: 1}(): x + v]\n",
+        "const fn mixed{both: bool = true}(x: i64) -> list<i64> =>\n",
+        "    if both { [x, 2] } else { [x] }\n",
+        "const SHORT: list<i64> = mixed{both: false}(1)\n",
+        "const fn single() -> list<i64, 1> => [for v in SHORT: v]\n",
+        "const fn defaulted() -> list<i64, 2> => [for v in mixed(x: 1): v]\n",
+        "const L: list<i64> = items()\n",
+        "const fn copy() -> list<i64, 2> => [for n in items(): n]\n",
+        "const fn copied() -> list<i64, 2> => [for n in L: n]\n",
+        "fn named(x: i64) -> list<i64, 2> => [for n in L: x + n]\n",
+        "fn plus(x: i64) -> list<i64, 2> => [for n in items(): x + n]\n",
+        "const fn some_keys(x: i64) -> set<i64> => {x, 3}\n",
+        "fn over_keys(x: i64) -> list<i64, 2> => [for n in some_keys(1): x + n]\n",
+        "const fn pairs() -> dict<str, i64> => {\"a\": 1, \"b\": 2}\n",
+        "fn over_pairs(x: i64) -> list<i64, 2> => [for k, n in pairs(): x + n]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// EXPR-17, TYPE-10: over a `const` parameter of `list<T>`, `set<T>` or
-/// `dict<K, V>`, or a call of a value function that gives one, the count
+/// `dict<K, V>`, or a nonconstant call that gives one, the count
 /// is known only when the graph is built. The connected result is
 /// `list<T>` with no size; ordinary entries give the ordinary `list<T>`.
 /// A place that takes `list<T, N>` rejects with `type.mismatch` (#1637).
@@ -478,8 +504,8 @@ fn composition_loops_counted_when_built_give_unsized_lists() {
         "fn over_set(const xs: set<i64>, offset: i64) -> list<i64> => [for x in xs: x + offset]\n",
         "fn over_dict(const prices: dict<str, i64>, offset: i64) -> list<i64> =>\n",
         "    [for name, price in prices: price + offset]\n",
-        "const fn items() -> list<i64> => [1, 2]\n",
-        "fn over_call(offset: i64) -> list<i64> => [for x in items(): x + offset]\n",
+        "const fn items(x: i64) -> list<i64> => [x, 2]\n",
+        "fn over_call(const n: i64, offset: i64) -> list<i64> => [for x in items(n): x + offset]\n",
         "fn ordinary(const xs: list<i64>) -> list<i64> => [for x in xs: x * 2]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

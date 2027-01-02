@@ -142,11 +142,10 @@ impl Flow<'_, '_> {
                     if let Some(value) = value {
                         self.expression(value, controlled)?;
                         live |= self.reads_live(value);
-                    } else {
-                        // CTRL-14: a result with no value is a connection
-                        // that is never valid; no ordinary value is.
-                        live |= self.typer.result_type().is_some();
                     }
+                    // FN-7: this is a `const fn`, so a `return` with no
+                    // value is no connection: where the function gives a
+                    // result it has been reported (`Typer::returns_values`).
                     return Err(if live {
                         Return::Connection
                     } else {
@@ -180,7 +179,7 @@ impl Flow<'_, '_> {
                 Stmt::AssignPlace { place, value, .. } => {
                     self.expression(place, controlled)?;
                     self.expression(value, controlled)?;
-                    if let Some(local) = place.place_root().local_read()
+                    if let Some(local) = place.assigned_root().local_read()
                         && (controlled || self.reads_live(place) || self.reads_live(value))
                     {
                         self.reached.set(local, Connection);

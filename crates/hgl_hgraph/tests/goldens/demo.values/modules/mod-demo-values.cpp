@@ -513,9 +513,9 @@ void loops_run_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::triangle_hgl(4), 10, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::evens_hgl(::hglrt::list<::hgraph::Int>{1, 2, 3, 4}), ::hglrt::list<::hgraph::Int>{2, 4}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::evens_hgl(::hglrt::list<::hgraph::Int>{1, 2, 3, 4}), ::hglrt::list<::hgraph::Int>{2, 4}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::bumped_hgl(::hglrt::list<::hgraph::Int>{1, 2, 3}, 1), ::hglrt::list<::hgraph::Int>{1, 3, 3}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::bumped_hgl(::hglrt::list<::hgraph::Int>{1, 2, 3}, 1), ::hglrt::list<::hgraph::Int>{1, 3, 3}));
 }
 
 void defaults_and_nulls_hgl()
@@ -539,7 +539,7 @@ void generics_by_instance_hgl()
 void tuples_and_constants_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::swapped_hgl(::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"one"}}), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"one"}, 1}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1tuple_1str_1_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::swapped_hgl(::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"one"}}), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"one"}, 1}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::limit_hgl(), 10, 0.0, 0.0) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_duration_hgl(::hgl::demo_hgl::values_hgl::m_::step_hgl(), ::hgraph::TimeDelta{5000000})));
 }
@@ -555,7 +555,7 @@ void null_tests_of_any_value_hgl()
 void bits_are_values_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Bool>>(::hgl::demo_hgl::values_hgl::m_::flipped_hgl(::hglrt::list<::hgraph::Bool>{true, false}), ::hglrt::list<::hgraph::Bool>{false, false}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1bool_1_1hgl(::hgl::demo_hgl::values_hgl::m_::flipped_hgl(::hglrt::list<::hgraph::Bool>{true, false}), ::hglrt::list<::hgraph::Bool>{false, false}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((::hgl::demo_hgl::values_hgl::m_::first_flag_hgl(::hglrt::list<::hgraph::Bool>{true, false}) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_bool_hgl(::hgl::demo_hgl::values_hgl::m_::i_::first_hgl::of_bool_hgl(::hglrt::list<::hgraph::Bool>{false, true}), false)));
     ::hglrt::testing::statement();
@@ -577,23 +577,23 @@ void evaluation_follows_the_order_written_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::in_order_hgl(), 1, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::placed_hgl(), ::hglrt::list<::hgraph::Int>{15, 20}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::placed_hgl(), ::hglrt::list<::hgraph::Int>{15, 20}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::read_first_hgl(), 1, 0.0, 0.0));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::list_first_hgl(), 20, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::index_first_hgl(), ::hglrt::list<::hgraph::Int>{10, 1}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::index_first_hgl(), ::hglrt::list<::hgraph::Int>{10, 1}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hglrt::list<::hgraph::Int>>>(::hgl::demo_hgl::values_hgl::m_::indices_in_order_hgl(), ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{5, 2}, ::hglrt::list<::hgraph::Int>{3, 4}}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1list_1i64_1_1_1hgl(::hgl::demo_hgl::values_hgl::m_::indices_in_order_hgl(), ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{5, 2}, ::hglrt::list<::hgraph::Int>{3, 4}}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::index_once_hgl(), ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>{::hglrt::list<::hgraph::Int>{10, 25, 30}, 1}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1tuple_1list_1i64_1_1_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::index_once_hgl(), ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>{::hglrt::list<::hgraph::Int>{10, 25, 30}, 1}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_str_hgl(::hgl::demo_hgl::values_hgl::m_::held_text_hgl(), ::hgraph::Str{"text"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Int, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::tuple_first_hgl(), ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 0}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1tuple_1i64_1_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::tuple_first_hgl(), ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 0}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::text_first_hgl(), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"before"}, 0}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1tuple_1str_1_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::text_first_hgl(), ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hgraph::Str{"before"}, 0}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::values_hgl::m_::from_a_made_row_hgl(1), 7, 0.0, 0.0));
     ::hglrt::testing::statement();
@@ -631,7 +631,7 @@ void an_overflow_fails_with_its_code_hgl()
 void a_place_is_looked_up_after_its_value_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::replaced_first_hgl(), ::hglrt::list<::hgraph::Int>{10, 20, 5}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::values_hgl::m_::replaced_first_hgl(), ::hglrt::list<::hgraph::Int>{10, 20, 5}));
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("numeric.division_by_zero", [&] {
         [[maybe_unused]] const ::hglrt::list<::hgraph::Int> assigned_hgl_l0_ = ::hgl::demo_hgl::values_hgl::m_::value_fails_hgl(0);
@@ -665,7 +665,7 @@ void a_place_is_looked_up_after_its_indices_and_arguments_hgl()
 void a_compound_assignment_reads_its_place_last_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::tuple<::hgraph::Int, ::hglrt::list<::hgraph::Int>>>(::hgl::demo_hgl::values_hgl::m_::read_last_hgl(), ::std::tuple<::hgraph::Int, ::hglrt::list<::hgraph::Int>>{12, ::hglrt::list<::hgraph::Int>{10, 25}}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1tuple_1i64_1_1list_1i64_1_1_1hgl(::hgl::demo_hgl::values_hgl::m_::read_last_hgl(), ::std::tuple<::hgraph::Int, ::hglrt::list<::hgraph::Int>>{12, ::hglrt::list<::hgraph::Int>{10, 25}}));
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("numeric.division_by_zero", [&] {
         [[maybe_unused]] const ::hglrt::list<::hgraph::Int> updated_hgl_l0_ = ::hgl::demo_hgl::values_hgl::m_::operand_fails_hgl(0);

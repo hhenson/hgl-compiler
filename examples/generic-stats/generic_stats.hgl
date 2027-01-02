@@ -12,11 +12,88 @@ impl const fn add_(lhs: Money, rhs: Money) -> Money =>
     Money(currency: lhs.currency, minor: lhs.minor + rhs.minor)
 
 /** Order on amounts by their minor units. */
-impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
+    if lhs.currency != rhs.currency { return .unordered }
+    return lhs.minor <=> rhs.minor
+}
 
 /** The larger of two values of any type that has `<`. */
-export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
-    if a < b { b } else { a }
+export const fn larger<T>(a: T, b: T) -> T
+    requires lt_(T, T) -> bool
+    => if a < b { b } else { a }
+
+# Proposed GEN-34. Start an empty batch from one amount or a pair.
+const fn pending_for<A, P>(sample: A) -> list<P>
+    requires A in {P, list<P, 2>}
+    => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
+
+# GEN-3, GEN-5. Start a batch whose sample must be Money.
+operator empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == Money
+
+impl const fn empty_amounts<U, T>(sample: U) -> list<T>
+    requires T == U
+    => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+
+# GEN-3, GEN-6d, GEN-31. Only the result names the types of the cells, so the
+# candidate's result gives them.
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
+}
+
+test audit_batch_starts_with_the_opening_amount {
+    assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
+}
+
+# FN-8, GEN-17. The first check names the cells of a row. The rows have the order of
+# its inputs, also where a call writes another name first. The other check takes the
+# same cells under names of its own.
+operator checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>>
+
+impl const fn checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    other: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>> => []
+
+const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => len(labelled) == 0
+
+const fn starts_empty<...Us{1}>(
+    check: const fn(label: str, ...{Us}) -> bool,
+    other: const fn(x: str, ...{Us}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {
+    let rows = checked_rows(check, other, amount: rest[0], label: "opening")
+    return no_rows_yet(rows)
+}
+
+const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+const fn has_text(x: str, minor: i64) -> bool => x != ""
+
+test a_checked_batch_keeps_the_label_first {
+    assert starts_empty(has_amount, has_text, (150,))
+}
 
 /** What a running summary has seen so far. */
 export struct Summary<T> {
@@ -26,7 +103,9 @@ export struct Summary<T> {
 }
 
 /** The count, total and largest of the values seen so far. */
-export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T) -> T {
+export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>>
+    requires add_(T, T) -> T
+{
     state seen: Summary<T>? = null
     when {
         let before = seen
@@ -44,13 +123,48 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T)
     }
 }
 
+# GEN-2d, GEN-5. The total starts at the zero of its own type.
+operator starting_total<T>() -> T
+impl const fn starting_total() -> i64 => 0
+impl const fn starting_total() -> Money => Money(currency: "GBP", minor: 0)
+const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
+
+test totals_start_at_zero {
+    assert empty_total<i64>() == 0
+    assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
+}
+
+# FN-15, GEN-6c, GEN-16g. Every candidate updates the total it is given, and
+# the generic loop asks for a candidate that does.
+operator absorb<T>(var total: T, next: T)
+impl const fn absorb(var total: i64, next: i64) { total += next }
+impl const fn absorb(var total: Money, next: Money) { total = total + next }
+
+const fn total_of<T>(entries: list<T>, opening: T) -> T
+    requires absorb(var T, T)
+{
+    var total = opening
+    for entry in entries { absorb(total, entry) }
+    return total
+}
+
+test totals_absorb_each_entry {
+    let fees = [Money(currency: "GBP", minor: 150), Money(currency: "GBP", minor: 250)]
+    assert total_of([1, 2, 3], 0) == 6
+    assert total_of(fees, empty_total<Money>()) == Money(currency: "GBP", minor: 400)
+}
+
 # GEN-5b, FN-15. Advance a local counter in place. A graph can only
 # lift the candidate that leaves its input alone.
+# GEN-6b. The two take `count` as different types, so the operator declares
+# `T` for it. With `count: i64` there, the second would be rejected.
 operator advance<T>(count: T) -> i64
+
 impl const fn advance(var count: i64) -> i64 {
     count += 1
     return count
 }
+
 impl const fn advance<T>(count: T) -> i64 => 0
 fn advance_input(count: i64) -> i64 => advance(count)
 
@@ -58,6 +172,9 @@ test advancing_counts {
     var count = 5
     assert advance(count) == 6
     assert count == 6
+    assert advance(count) + count == 14
+    # EXPR-2: the first entry keeps the count before the call.
+    assert (count, advance(count)) == (7, 8)
     assert eval advance_input(count: [5, 7]) == [0, 0]
 }
 
@@ -65,12 +182,22 @@ test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
+    assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
+    assert small != Money(currency: "EUR", minor: 150)
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 
+# GEN-2, GEN-8: two prices select the pair candidate.
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
         _,
@@ -84,15 +211,21 @@ test summary_runs_for_numbers {
     ]
 }
 
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
+    # TYPE-9, TST-5. Start a new summary with the largest previous amount.
+    assert eval summary<Money>(value: [Summary<atomic<Money>>(count: 2, total: c, largest: a).largest])
+        == [Summary(count: 1, total: a, largest: a)]
 }
 
 /** An amount in minor units whose currency is part of its type. */
@@ -106,16 +239,143 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-8, TYPE-5. A fixed charge in pounds.
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+
+# GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">)
+    => amount.minor
+
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, FMT-5. A feed can pad its code; the type's text shows the padding.
+    let padded = Amount<"GBP\u{0}">(minor: 400)
+    assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
+    assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
-    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
-        entries })
+    let amounts = type({
+        var entries: set<Money with key {.minor, type, .currency}>
+        entries
+    })
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
+}
+
+# GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
+# by that name, and the call says which amounts the desk holds.
+operator smallest_note<Held>() -> i64
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
+
+/** The minor units left over once an amount is paid out in notes. */
+const fn left_in_coins<Held>(amount: Held) -> i64
+    requires Held in {Amount<"GBP">, Amount<"USD">}
+    => amount.minor % smallest_note<Held>()
+
+test notes_follow_the_currency {
+    assert smallest_note<Amount<base_currency()>>() == 500
+    assert left_in_coins(Amount<"GBP">(minor: 1230)) == 230
+    assert left_in_coins(Amount<"USD">(minor: 1230)) == 30
 }
 
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
+
+# TYPE-10, GEN-13: the opening batch must contain exactly one amount.
+const OPENING: list<Money> = [Money(currency: "GBP", minor: 100)]
+const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
+
+test opening_batch_keeps_the_amount {
+    assert opening_batch<OPENING>()[0].minor == 100
+    assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
+}
+
+# GEN-7c, GEN-18b. A caller can give an associative operation or
+# supply the exact input types for a single application.
+const fn combine_counts<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
+    requires associative(combine) || each k in arg_keys(As) { As[k] == Ps[k] }
+    => combine(...counts)
+
+const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: ...{As for combine}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] }
+    => combine_counts(combine, ...counts)
+
+test combine_two_fill_counts {
+    assert combine_once(add_<i64>, 2, 3) == 5
+}
+
+# FN-14, FN-17. The adjustment is written in place and captures the fee.
+const fn adjusted(amount: Money, adjust: const fn(i64) -> i64) -> Money =>
+    Money(currency: amount.currency, minor: adjust(amount.minor))
+
+const fn with_fee(amount: Money, fee: i64) -> Money => adjusted(amount, fn(minor) => minor + fee)
+
+test a_fee_adjusts_an_amount {
+    let amount = Money(currency: "GBP", minor: 150)
+    assert with_fee(amount, 25) == Money(currency: "GBP", minor: 175)
+}
+
+# GEN-7c, GEN-10, FN-19. A desk carries its open fill count into the next
+# session. Each later count is added to it, however many there are.
+const fn total_fills<...Cs>(counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 }
+{
+    var total = 0
+    for k in arg_keys(Cs) { total += counts[k] }
+    return total
+}
+
+const fn fills_with_carried<...Cs>(carried: i64, counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 }
+    => total_fills(carried, ...counts)
+
+test a_carried_count_is_added_to_every_session {
+    assert fills_with_carried(10) == 10
+    assert fills_with_carried(10, 2) == 12
+    assert fills_with_carried(10, 2, 3, 4) == 19
+}
+
+# GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
+struct SourceId { label: str }
+
+impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResult =>
+    if lhs.label == rhs.label { .equivalent } else { .unordered }
+
+const SOURCE: SourceId = SourceId(label: "venue")
+
+const fn source_match<const Matches: bool>() -> bool => Matches
+
+# OPS-2: a tuple's positions have their own equality. Two feeds of one venue
+# carry the same prices, and a null stands for a desk that is not known.
+enum Feed { primary, backup }
+
+impl const fn compare_(lhs: Feed, rhs: Feed) -> CmpResult => .equivalent
+
+test either_feed_is_the_same_source {
+    assert source_match<(("venue", Feed.primary, null) == ("venue", Feed.backup, null))>()
+    assert !source_match<(("venue", Feed.primary, null) == ("consolidated", Feed.primary, null))>()
+}
+
+test source_identity {
+    assert SourceId(label: "venue") == SourceId(label: "venue")
+    assert SourceId(label: "venue") != SourceId(label: "consolidated")
+    assert source_match<(SOURCE == SourceId(label: "venue"))>()
+    assert !source_match<(SOURCE == SourceId(label: "consolidated"))>()
+}

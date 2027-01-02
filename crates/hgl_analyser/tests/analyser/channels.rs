@@ -683,7 +683,9 @@ channel member_ordinary<const k: i64, ...Ts>(send: Ts[k]?)
 }
 
 /// GEN-17a, GEN-17b, TYPE-12, SVC-41: fields use the same key through
-/// forwarding, and each use counts from the appropriate end of its pack.
+/// forwarding, and each use counts from the appropriate end of its pack. An
+/// `atomic` that a struct's own declaration puts in the pack leaves the
+/// struct ordinary where the key selects it.
 #[test]
 fn symbolic_pack_keys_follow_forwarding_and_agree() {
     channels(
@@ -697,9 +699,13 @@ struct TimedPrefix<const k: i64, ...Us> { inner: Pick<k, TimedHold<atomic<Pair>>
 struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
 channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
-channel nested_bad<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_atomic<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?)
+adaptor first_key serves nested_atomic<0> { }
+adaptor second_key serves nested_atomic<1> { } #! local:type/channel.type SVC-41
+channel nested_first(send: AtomicPrefix<0, atomic<Pair>>?)
+channel nested_second(send: AtomicPrefix<1, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
-channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?) #! local:type/channel.type SVC-41
+channel nested_held<const k: i64>(send: HeldPrefix<k, atomic<Pair>>?)
 channel nested_timed<const k: i64>(send: TimedPrefix<k, atomic<Pair>>?)
 channel nested_prefix<const k: i64>(send: Prefix<k, atomic<Pair>, atomic<Pair>>?)
 channel shared<const k: i64>(send: tuple<Pick<k, i64, atomic<Pair>>, Pick<k, atomic<Pair>, i64>>?) #! local:type/channel.type SVC-41
@@ -710,21 +716,197 @@ channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<
     );
 }
 
+/// GEN-17, SVC-41, TYPE-12: a struct can put a type of its own, or one given
+/// for a parameter, before the pack it forwards. No key finds an ordinary
+/// member where that type is none either. One built from several is ordinary
+/// only where each of them is. An `atomic` that the struct's own declaration
+/// writes does not count against it, and a window does.
+#[test]
+fn a_symbolic_key_sees_what_stands_before_a_forwarded_pack() {
+    channels(
+        r#"struct Recent { prices: rolling_window<i64, 2> }
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+struct RecentPrefix<const k: i64, ...Us> { inner: Pick<k, Recent, ...Us> }
+channel bad_head<const k: i64, ...Ts>(send: HeadPrefix<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_recent<const k: i64, ...Ts>(send: RecentPrefix<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_head<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_tail<const k: i64>(send: HeadPrefix<k, atomic<Pair>, i64>?)
+channel good_recent<const k: i64>(send: RecentPrefix<k, i64>?)
+struct PassedHead<const k: i64, H, ...Us> { inner: HeadPrefix<k, H, ...Us> }
+struct PlainHead<const k: i64, ...Us> { inner: HeadPrefix<k, i64, ...Us> }
+channel bad_passed<const k: i64, ...Ts>(send: PassedHead<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_passed<const k: i64, ...Ts>(send: PassedHead<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_plain<const k: i64, ...Ts>(send: PlainHead<k, ...tuple<Ts, atomic<Pair>>>?)
+struct TuplePrefix<const k: i64, H, ...Us> { inner: Pick<k, tuple<H, atomic<Pair>>, ...Us> }
+struct PairPrefix<const k: i64, H, G, ...Us> { inner: Pick<k, tuple<H, G>, ...Us> }
+channel own_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel bad_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_pair<const k: i64, ...Ts>(send: PairPrefix<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_tuple<const k: i64>(send: TuplePrefix<k, i64, i64>?)
+channel good_pair<const k: i64, ...Ts>(send: PairPrefix<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
+"#,
+    );
+}
+
+/// GEN-17a, SVC-41, TYPE-12: each use of a symbolic key needs an ordinary
+/// member of its own: one in another field is none for it, and a member that
+/// has such a key inside is ordinary only where that key finds one.
+#[test]
+fn each_symbolic_key_finds_its_own_ordinary_member() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Nested<const k: i64, ...Us> { inner: Pick<k, Pick<k, ...Us>, ...Us> }
+channel bad_nested<const k: i64, ...Ts>(send: Nested<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_nested<const k: i64>(send: Nested<k, i64>?)
+channel good_nested_rest<const k: i64, ...Ts>(send: Nested<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+struct Both<const k: i64, H, G, ...Us> {
+    first: Pick<k, H, ...Us>
+    second: Pick<k, G, ...Us>
+}
+channel bad_second<const k: i64, ...Ts>(send: Both<k, i64, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_first<const k: i64, ...Ts>(send: Both<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_both<const k: i64, ...Ts>(send: Both<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
+channel bad_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
+"#,
+    );
+}
+
+/// GEN-10d, GEN-17, SVC-41, TYPE-12: a channel follows every type pack of a
+/// struct, not only the first. In a flat application each pack after the first
+/// holds one argument, so indexing or expanding it still exposes an `atomic`.
+#[test]
+fn a_channel_follows_every_pack_of_a_struct() {
+    channels(
+        r#"struct S<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+channel bad(send: S<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good(send: S<0, i64, list<i64>>?)
+channel bad_sym<const k: i64>(send: S<k, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_sym<const k: i64>(send: S<k, i64, i64>?)
+struct Shared<const k: i64, ...As, ...Ps> {
+    first: As[k]
+    second: Ps[k]
+}
+channel bad_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, atomic<list<i64>>, i64>?) #! local:type/channel.type SVC-41
+channel good_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, i64>?)
+struct Expanded<...As, ...Ps> {
+    left: delta<tuple<...As>>
+    right: tuple<...list<Ps>>
+}
+channel bad_expanded_empty(send: Expanded<atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel bad_expanded(send: Expanded<i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_expanded(send: Expanded<atomic<list<i64>>, i64>?)
+struct Passed<const k: i64, ...As, ...Ps> { inner: S<k, ...As, ...Ps> }
+channel bad_passed(send: Passed<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_passed(send: Passed<0, i64, list<i64>>?)
+"#,
+    );
+}
+
+/// GEN-17a, GEN-10d, SVC-41: an index that is not near one end of a pack can
+/// be near the other, and never near both in a pack that is long enough. So
+/// fields that need different ends have no common key, whatever the length.
+#[test]
+fn symbolic_pack_keys_do_not_select_both_ends() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Ends<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>>
+}
+struct Passed<const k: i64, ...Us> { inner: Ends<k, ...Us> }
+struct TwoEnds<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>, atomic<Pair>>
+}
+struct Starts<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, i64, ...Us>
+}
+struct Stops<const k: i64, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>>
+    b: Pick<k, ...Us, i64, atomic<Pair>>
+}
+channel conflict<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed<const k: i64, ...Ts{1:*}>(send: Passed<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two<const k: i64, ...Ts{2:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two_overlap<const k: i64, ...Ts{1:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?)
+channel one_length<const k: i64, ...Ts>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?)
+channel given_first<const k: i64, ...Ts{1:*}>(send: Ends<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel given_last<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel starts<const k: i64, ...Ts{1:*}>(send: Starts<k, ...tuple<Ts, atomic<Pair>>>?)
+channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>>>?)
+"#,
+    );
+}
+
+/// GEN-10d, GEN-17a, SVC-41: an index from one end of a pack of unknown
+/// length selects one place there. Fields that need different places have no
+/// common key, and those whose places can be as far from the end have one.
+#[test]
+fn symbolic_pack_keys_select_one_place_at_an_end() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct TimedPick<const k: i64, ...Us> { value: delta<Us[k]> }
+struct WrapTimed<const k: i64, ...Us> { inner: TimedPick<k, ...Us> }
+struct Firsts<const k: i64, H, ...Us> {
+    a: Pick<k, H, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, H, ...Us>
+}
+struct Lasts<const k: i64, H, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>, H>
+    b: Pick<k, ...Us, H, atomic<Pair>>
+}
+struct PassedFirsts<const k: i64, H, ...Us> { inner: Firsts<k, H, ...Us, H> }
+struct PassedLasts<const k: i64, H, ...Us> { inner: Lasts<k, H, H, ...Us> }
+channel firsts<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel lasts<const k: i64, ...Ts{1:*}>(send: Lasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_firsts<const k: i64, ...Ts>(send: PassedFirsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_lasts<const k: i64, ...Ts>(send: PassedLasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel another_key<const j: i64, const k: i64, ...Ts{1:*}>(send: tuple<Pick<j, i64, atomic<Pair>>, Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel twice<const k: i64, ...Ts{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside<const k: i64, ...Ts{1:*}>(send: tuple<Ts[k], Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_wrapped_timed<const k: i64, ...Ts{1:*}>(send: tuple<WrapTimed<k, ...Ts>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside_delta_pick<const k: i64, ...Ts{1:*}>(send: tuple<delta<Pick<k, ...Ts>>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel inside_timed<const k: i64, ...Ts{1:*}>(send: tuple<TimedPick<k, ...Ts, i64>, Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?)
+channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel lasts_head<const k: i64, ...Ts{1:*}>(send: Lasts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel firsts_beyond<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel firsts_member<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...Ts>?)
+channel twice_empty<const k: i64, ...Ts>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?)
+channel same_length<const k: i64, ...As{1:*}, ...Bs{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<As, atomic<Pair>>>, Pick<k, i64, ...tuple<Bs, atomic<Pair>>>>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
-    let pack = |ordinary_at| {
-        let mut arguments = ["atomic<Pair>"; 17];
-        arguments[ordinary_at] = "i64";
+    let pack = |length, ordinary_at: &[usize]| {
+        let mut arguments = vec!["atomic<Pair>"; length];
+        for &at in ordinary_at {
+            arguments[at] = "i64";
+        }
         arguments.join(", ")
     };
-    let first = pack(1);
-    let second = pack(2);
-    let last = pack(16);
+    let first = pack(17, &[1]);
+    let second = pack(17, &[2]);
+    let last = pack(17, &[16]);
+    // Neither end rules these out before the whole length is tried (GEN-13).
+    let (even, odd) = (pack(40, &[0, 38]), pack(40, &[1, 39]));
+    // Key 20, or -20, is the only one that suits both.
+    let (even_middle, odd_middle) = (pack(40, &[0, 20, 38]), pack(40, &[1, 20, 39]));
     channels(&format!(
         r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
 channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
 channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
+channel far_apart<const k: i64>(send: tuple<Pick<k, {even}>, Pick<k, {odd}>>?) #! local:type/channel.type SVC-41
+channel shared_middle<const k: i64>(send: tuple<Pick<k, {even_middle}>, Pick<k, {odd_middle}>>?)
 "#
     ));
 }
@@ -915,7 +1097,7 @@ adaptor first_test serves heard {
     heard = wire(2) #! local:type/channel.call SVC-13
 }
 adaptor configured{enabled: bool} serves heard {
-    while enabled { let skipped = wire(1) }
+    while enabled { let received = wire(1) }
     heard = wire(2)
 }
 "#,
@@ -1580,6 +1762,67 @@ fn configured_labels_follow_implementation_dependencies() {
     }
 }
 
+/// CTRL-6, UNIT-13, EXPR-13: naming the configured result preserves
+/// its value for both the return check and the duplicate diagnostic.
+#[test]
+fn configured_labels_follow_named_constants() {
+    channels(
+        r#"const FIRST: bool = 0 =={forced: true} 0
+const SECOND: bool = 0 =={forced: false} 0
+const ALIAS: bool = SECOND
+const fn covered(fast: bool) -> i64 {
+    switch fast {
+        case FIRST: return 1
+        case false: return 2
+    }
+}
+const fn repeated(fast: bool) -> i64 {
+    switch fast {
+        case ALIAS: return 1
+        case false: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+"#,
+    );
+}
+
+/// CTRL-6, GEN-5, UNIT-13, TYPE-5: the second implementation is
+/// reached only through an initializer, after the first switch.
+#[test]
+fn configured_labels_follow_initializers_in_implementations() {
+    for (declaration, step) in [
+        ("const STEP: i64 = 0 +{offset: 0} 0", "STEP"),
+        ("struct Cfg { step: i64 = 0 +{offset: 0} 0 }", "Cfg().step"),
+    ] {
+        check_configured_labels_at_declaration(&format!(
+            "{declaration}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => ((lhs + rhs + {step}) < 1) && forced
+impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset"
+        ));
+    }
+}
+
+/// UNIT-8, CTRL-6: reading the label reaches the same field default
+/// through the implementation. The ordinary cycle check owns the error.
+#[test]
+fn configured_label_in_a_cyclic_field_default() {
+    channels(
+        r#"struct Cfg {
+    step: bool = { #! name/default.cycle UNIT-8
+        switch true {
+            case 0 =={forced: true} 0: {}
+            default: {}
+        }
+        true
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => Cfg().step
+"#,
+    );
+}
+
 /// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
 /// (coverage) and when placing a body that has a returning default.
 #[test]
@@ -1821,6 +2064,46 @@ adaptor again serves heard {
 }
 
 // ---- What is read through a channel's name ----
+
+/// SVC-13, SVC-40: an ordinary choice can leave a read with no call.
+/// A temporal branch still composes its call, even when never selected.
+#[test]
+fn only_a_composed_channel_call_supplies_members() {
+    channels(
+        r#"fn state_of(x: channel_status) -> i64 { when modified(x) { return 1 } }
+adaptor absent serves heard {
+    if false { sink(1) }
+    heard = state_of(sink.status) #! local:type/channel.call SVC-13
+}
+adaptor present serves heard {
+    if open() { sink(1) }
+    heard = state_of(sink.status)
+}
+"#,
+    );
+}
+
+/// SVC-13, FN-17: the synthetic capture alone does not read a member.
+#[test]
+fn a_channel_capture_is_read_at_the_callback_use() {
+    channels(
+        r#"fn invoke(f: fn() -> i64) -> i64 => f()
+fn state_of(x: channel_status) -> i64 { when modified(x) { return 1 } }
+adaptor skipped serves heard {
+    if false { sink(1) }
+    heard = if false { invoke(fn() => state_of(sink.status)) } else { 0 }
+}
+adaptor selected serves heard {
+    if false { sink(1) }
+    heard = if false {
+        invoke(fn() => state_of(sink.status))
+    } else {
+        invoke(fn() => state_of(sink.status)) #! local:type/channel.call SVC-13
+    }
+}
+"#,
+    );
+}
 
 /// SVC-17 and SVC-33: `status` is a connection of `channel_status` and
 /// `error` one of `error`, of the channel the body calls. SVC-32: what is

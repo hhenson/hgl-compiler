@@ -28,7 +28,6 @@ use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
-use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
@@ -41,6 +40,8 @@ use super::values::INDENT;
 pub(super) struct Scope<'b> {
     /// The body.
     pub(super) body: &'b Body,
+    /// SVC-13: member locals and the sites checked after the adaptor body.
+    pub(super) channel_members: std::collections::BTreeMap<LocalId, String>,
     /// ERR-5. A value lambda shares its enclosing body's failure handler.
     propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
@@ -65,9 +66,6 @@ pub(super) struct Scope<'b> {
     /// True once a local, a constant or a place has been read of the
     /// statement being written.
     pub(super) read: bool,
-    /// True while the call that is the whole of a statement is written,
-    /// until it starts: only it may assign places (FN-15).
-    pub(super) statement_call: bool,
     /// While a compound assignment's value is written, its place and the
     /// C++ place it is: the value reads the place as its left operand,
     /// and reads it where the statement's held indices name it.
@@ -97,13 +95,16 @@ pub(super) struct Scope<'b> {
     pub(super) captured_fields: std::collections::BTreeMap<(usize, bool), super::graphs::Ports>,
     /// Uses of branch locals, including through wiring-time choices and
     /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
-    pub(super) demands: hgl_lower::references::RouteDemands,
+    pub(super) demands: hgl_hgraph_plan::references::RouteDemands,
     /// The names a loop binds to an entry or an element that has no whole
     /// value: each is the child's own view (TIME-9a.3).
     pub(super) shown: Vec<LocalId>,
     /// The `let`s of a graph that hold a cast of a plain connection: each is a
     /// connection or none, and no connection of a nullable (EXPR-34.9).
     pub(super) casts: std::collections::BTreeSet<LocalId>,
+    /// The bindings of a hook that hold a child on the way to which stands a
+    /// nullable: a use that reads the value says so (`endpoints`, TIME-9).
+    pub(super) null_bound: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'b> Scope<'b> {
@@ -173,6 +174,7 @@ impl<'b> Scope<'b> {
         Scope {
             body,
             propagation: Default::default(),
+            channel_members: Default::default(),
             copies,
             window_lists: Default::default(),
             optimisations: Default::default(),
@@ -181,7 +183,6 @@ impl<'b> Scope<'b> {
             conditional: 0,
             acted: false,
             read: false,
-            statement_call: false,
             read_as: None,
             assigning: None,
             hoisted: Vec::new(),
@@ -191,6 +192,7 @@ impl<'b> Scope<'b> {
             captured_fields: std::collections::BTreeMap::new(),
             shown: Vec::new(),
             casts: std::collections::BTreeSet::new(),
+            null_bound: std::collections::BTreeSet::new(),
             demands: Default::default(),
         }
     }
@@ -385,8 +387,16 @@ impl Emitter<'_> {
                 value: Some(value),
             } => {
                 let declared = &body.locals[*local];
-                let bind = (declared.kind != LocalKind::Var)
-                    .then(|| self.bind(self.program, &scope.copies, *local, &declared.ty, value));
+                let bind = (declared.kind != LocalKind::Var).then(|| {
+                    self.bind(
+                        self.program,
+                        &scope.body.locals,
+                        &scope.copies,
+                        *local,
+                        &declared.ty,
+                        value,
+                    )
+                });
                 let value = self.values(scope).value(value);
                 self.declare(scope, *local, bind, &value, &indent, text);
             }
@@ -429,7 +439,7 @@ impl Emitter<'_> {
             // of the call is evaluated". So the indices come first, in
             // written order, then the value, and then the place is looked
             // up, as C++ does of `place = value`: where the value or the
-            // place runs statements, or the place is an element and the
+            // place may assign, or the place is an element and the
             // value or one of its indices may fail, each index is held
             // first. A compound assignment reads the place it writes, as
             // its value's left operand, where the held indices name it, so
@@ -444,8 +454,8 @@ impl Emitter<'_> {
                     return;
                 }
                 let holds = place.has_nullable_receiver()
-                    || changes(value)
-                    || changes(place)
+                    || self.changes(scope, value)
+                    || self.changes(scope, place)
                     || (reads_an_element(place)
                         && (self.may_fail_here(value) || self.indexed_may_fail(place)));
                 scope.assigning = Some(operator.is_none());
@@ -495,9 +505,7 @@ impl Emitter<'_> {
                     self.if_text(scope, choice.as_ref(), depth, text);
                     return;
                 }
-                scope.statement_call = matches!(value.kind, ExprKind::Call { .. });
                 let written = self.expression(scope, value);
-                scope.statement_call = false;
                 if self.gives_nothing(value) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {
@@ -666,9 +674,7 @@ impl Emitter<'_> {
     fn local_storage_type(&mut self, scope: &Scope, local: LocalId) -> Option<String> {
         let declared = &scope.body.locals[local];
         self.storage_type(&declared.ty, declared.at, |plan| {
-            plan.trace_origin(local, &scope.body.locals)
-                .into_iter()
-                .collect()
+            plan.local_origins(local, &scope.body.locals)
         })
     }
 
@@ -1050,8 +1056,8 @@ impl Emitter<'_> {
 
     /// True where `value` refers to a local, constant, or part of one.
     /// A contextual read or an ordered index expression yields a value.
-    pub(super) fn refers(&self, value: &Expr) -> bool {
-        Reads::refers(self, value)
+    pub(super) fn refers(&self, scope: &Scope, value: &Expr) -> bool {
+        Reads::refers(self, self.program, &scope.body.locals, value)
     }
 }
 

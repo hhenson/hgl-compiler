@@ -10,7 +10,7 @@
 //! | `bind{max_pending: 5} wire{host: "a"}` (SVC-20) | before the run, its options; in its entry: `const auto channel_00_ = ::hglrt::channels::serve<::hgl_native::...::wire_hgl, R, S>(wiring_, adaptors_, "m::lines", {option_01_}, {.names = ..., .max_pending = option_00_});` |
 //! | `lines(x)` in an adaptor's body (SVC-14) | `::hglrt::channels::Call<::hglrt::channels::Form::plain, R, S, true, false>{}(wiring_, x, lines_called, lines_wake)` |
 //! | `burst{max_burst: 5}(lines(x))` (SVC-16) | the same with `Form::burst`, and at the start of the body `::hglrt::channels::receives(lines_called, ::hglrt::channels::Form::burst, 5);` |
-//! | `if open { lines(x) }` (SVC-40) | `::hglrt::channels::Beside<R, S>{}(wiring_, x, lines_called)` before the `if`, whose child has a call that sends nothing |
+//! | `if open { lines(x) }` (SVC-40) | the same call in the child, which takes `x` from around it: what it sends, the child sends |
 //! | `if each { lines(x) } else { conflate(lines(x)) }`, `each` an ordinary value (SVC-13 item 2, CTRL-15) | at the start of the body `const ::hglrt::channels::CallSites sites_00_{{lines_called, ::hglrt::channels::Form::plain}, {lines_called_2, ::hglrt::channels::Form::conflate}};` and `const auto lines_status_3 = sites_00_.member(wiring_, {lines_status, lines_status_2});`, and the second call is `Call<...>{1}` |
 //! | `lines.status`, `lines.error` (SVC-17, SVC-33) | connections the adaptor's graph is given, `channel_00_.status` and `channel_00_.error` |
 //!
@@ -34,8 +34,8 @@ use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Composed, Received, ServicePlan, ServiceTypes,
-    Sites,
+    AdaptorBody, BodyId, ChannelInput, ChannelSite, ChannelWiring, Composed, Received, ServicePlan,
+    ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -44,7 +44,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::provider::declared_type;
 use super::reasons;
-use super::services::RunServices;
+use super::services::{HeldOptions, RunServices};
 use super::statements::Scope;
 use super::types::{enum_member, enum_name};
 
@@ -68,7 +68,7 @@ impl Emitter<'_> {
     fn channel_types(&mut self, ends: &ServiceTypes, at: Location) -> Option<String> {
         self.piece.channels = true;
         let mut schema = |ty: &Option<Type>| match ty {
-            Some(ty) => self.temporal_schema(ty, at),
+            Some(ty) => self.crossing_schema(ty, at),
             None => Some("void".to_string()),
         };
         Some(format!(
@@ -91,9 +91,6 @@ impl Emitter<'_> {
             ChannelSite::Single => String::new(),
             ChannelSite::Alternative(position) => position.to_string(),
         };
-        if wiring.beside {
-            return Some(format!("{LIBRARY}::Beside<{types}>{{{site}}}"));
-        }
         let form = form(call.received);
         Some(format!(
             "{LIBRARY}::Call<{form}, {types}, {}, {}>{{{site}}}",
@@ -110,6 +107,8 @@ impl Emitter<'_> {
         &mut self,
         adaptor: &AdaptorBody,
         names: &names::LocalNames,
+        body: &mut Scope,
+        checks: &mut Vec<String>,
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let mut scope = Scope::with_names(self.program, &adaptor.body, names.clone());
@@ -126,16 +125,25 @@ impl Emitter<'_> {
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
-            let alternatives = self
+            let mut alternatives = self
                 .sites
                 .map(|sites| sites.alternatives(called.call))
                 .unwrap_or_default();
+            // SVC-13: even a single conditional call needs a record
+            // when its member may be read independently of the call.
+            if alternatives.is_empty()
+                && !called.members.is_empty()
+                && self
+                    .sites
+                    .is_some_and(|sites| sites.channels[called.call].composed != Composed::Once)
+            {
+                alternatives.push(called.call);
+            }
             if self
                 .sites
                 .is_some_and(|sites| sites.channels[called.call].composed == Composed::MemberOnly)
             {
-                // A lone fallback is already a direct member parameter.
-                // With alternatives it supplies the initial value only.
+                // Keep its port slot, without registering a possible caller.
                 if let Some(&first) = alternatives.first() {
                     groups.entry(first).or_default().push(format!(
                         "{{.name = {name}, .form = {LIBRARY}::Form::plain, .member_only = true}}"
@@ -165,11 +173,22 @@ impl Emitter<'_> {
                 "[[maybe_unused]] const {LIBRARY}::CallSites {sites}{{{}}};",
                 said.join(", ")
             ));
+            let called = &adaptor.calls[first];
+            if !called.members.is_empty() {
+                checks.push(format!("{sites}.check_members();"));
+                if said.len() == 1 {
+                    let start = called.name + ChannelInput::ALL.len();
+                    for local in start..start + called.members.len() {
+                        body.channel_members.insert(local, sites.clone());
+                    }
+                }
+            }
             for member in &adaptor.chosen {
                 if member.of.first().map(|(call, _)| *call) != Some(first) {
                     continue;
                 }
                 let local = |local: usize| names.local(&adaptor.body.locals, local);
+                body.channel_members.insert(member.local, sites.clone());
                 let of: Vec<String> = member.of.iter().map(|(_, one)| local(*one)).collect();
                 lines.push(format!(
                     "[[maybe_unused]] const auto {} = {sites}.member({WIRING}, {{{}}});",
@@ -183,12 +202,16 @@ impl Emitter<'_> {
 
     /// Has `run` open the instance of the channel that `bind`, of a native
     /// adaptor, serves in the graph `graph` of `plan` (SVC-30), and gives
-    /// the name of what the graph that calls it is given.
+    /// the name of what the graph that calls it is given. `bounds` is
+    /// what [`Emitter::native_bounds`] gave for the binding, and `held` has
+    /// the options it evaluated for an earlier graph.
     pub(super) fn serve_native(
         &mut self,
         plan: &ServicePlan,
         graph: usize,
         (bind, written_in): (&Bind, &Body),
+        bounds: &str,
+        held: &mut HeldOptions,
         run: &mut RunServices,
     ) -> Option<String> {
         let program = self.program;
@@ -213,24 +236,7 @@ impl Emitter<'_> {
             run.options
                 .insert(usize::from(run.pools), (bind.at, declared));
         }
-        // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
-        let mut bounds = vec![
-            ("max_pending", &bind.max_pending),
-            ("max_status_pending", &bind.max_status_pending),
-        ];
-        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
-        let mut settings = BTreeMap::new();
-        let mut scope = Scope::cold(program, written_in);
-        for (name, value) in bounds {
-            let Some(value) = value else { continue };
-            let written = self.expression(&mut scope, value);
-            let held = names::temporary("option", self.temporary());
-            let mut lines = std::mem::take(&mut scope.before);
-            lines.push(format!("const ::hgraph::Int {held} = {written};"));
-            run.options.push((bind.at, lines.join("\n")));
-            settings.insert(name, format!(", .{name} = {held}"));
-        }
-        let options = self.bind_options(bind, None, written_in, run)?;
+        let options = self.bind_options(bind, None, written_in, held, run)?;
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
@@ -277,9 +283,38 @@ impl Emitter<'_> {
             names::string(adaptor),
             names::string(&channel),
             path,
-            settings.into_values().collect::<String>(),
+            bounds,
         ));
         Some(opened)
+    }
+
+    /// Holds the bounds that `bind`, of a native adaptor, writes for its
+    /// queues in the options of `run` (SVC-20, SVC-44), each declared with
+    /// `constant`. Gives what sets them, `, .max_pending = ...`.
+    pub(super) fn native_bounds(
+        &mut self,
+        bind: &Bind,
+        written_in: &Body,
+        constant: &str,
+        run: &mut RunServices,
+    ) -> String {
+        let mut bounds = vec![
+            ("max_pending", &bind.max_pending),
+            ("max_status_pending", &bind.max_status_pending),
+        ];
+        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
+        let mut settings = BTreeMap::new();
+        let mut scope = Scope::cold(self.program, written_in);
+        for (name, value) in bounds {
+            let Some(value) = value else { continue };
+            let written = self.expression(&mut scope, value);
+            let option = names::temporary("option", self.temporary());
+            let mut lines = std::mem::take(&mut scope.before);
+            lines.push(format!("{constant} ::hgraph::Int {option} = {written};"));
+            run.options.push((bind.at, lines.join("\n")));
+            settings.insert(name, format!(", .{name} = {option}"));
+        }
+        settings.into_values().collect()
     }
 
     /// What the graph `graph` of `plan` is given of each channel that its
@@ -297,15 +332,26 @@ impl Emitter<'_> {
             return Some(given);
         };
         for (place, call) in sites.channels.iter().enumerate() {
-            let instance = match plan.graphs[graph].member_inputs.get(&place) {
-                Some(&instance) => instance,
-                None => {
-                    plan.sends
-                        .iter()
-                        .find(|send| send.graph == graph && send.call == place)?
-                        .instance
+            if call.composed == Composed::MemberOnly {
+                // SVC-13: no instance supplies these ports. Wiring rejects
+                // any actual read unless a different site was composed.
+                let silent =
+                    |ty: &str| format!("::hglrt::never<::hgraph::TS<::hglrt::{ty}>>({WIRING})");
+                given.push(names::string(""));
+                given.push(silent("i64"));
+                if sites.reads(call.channel, ServiceMember::Status) {
+                    given.push(silent("channel_status"));
                 }
-            };
+                if sites.reads(call.channel, ServiceMember::Error) {
+                    given.push(silent("error"));
+                }
+                continue;
+            }
+            let instance = plan
+                .sends
+                .iter()
+                .find(|send| send.graph == graph && send.call == place)?
+                .instance;
             let channel = opened.get(&instance)?;
             given.push(names::string(&services.name(self.program, instance)));
             given.push(format!("{channel}.wake"));
@@ -442,6 +488,11 @@ impl Emitter<'_> {
         for member in &read.members {
             let crossed = self.crossed(made, &member.ty, 1, way)?;
             fields.push(applied(crossed, field(&member.name)));
+        }
+        if way == Way::In {
+            // TIME-9a.1: a descendant struct made across a native or channel
+            // boundary may be wired as a constant connection of its parent.
+            self.note_constructed_leaf(ty, true);
         }
         Some(format!("{theirs}{{{}}}", fields.join(", ")))
     }

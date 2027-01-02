@@ -159,7 +159,7 @@ fn tells(unit: &str) -> Vec<&str> {
 /// read ahead of it, so the two lifted nodes have one key and one input.
 #[test]
 fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
-    for ty in ["i64", "Point"] {
+    for ty in ["i64", "Point", "list<i64>"] {
         let unit = told_by_a_lifted_call(ty, &format!("{ty}?"), ty);
         let reader = "::hglrt::result_nullable<read_";
         assert_eq!(unit.matches(reader).count(), 1, "{unit}");
@@ -169,7 +169,13 @@ fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
         for node in tells {
             let eval = node.split("static void eval(").nth(1).unwrap();
             let input = eval.split("InputValidity").next().unwrap();
-            assert!(input.contains("::hgraph::Optional<"), "{input} in\n{unit}");
+            // TYPE-9, ERR-15. A nullable struct or list retains its children.
+            let schema = match ty {
+                "Point" => "::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Point_hgl>>",
+                "list<i64>" => "::hglrt::null_or<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>",
+                _ => "::hgraph::Optional<::hgraph::Int>",
+            };
+            assert!(input.contains(schema), "{input} in\n{unit}");
         }
     }
 }
@@ -184,15 +190,15 @@ fn a_saved_result_taken_as_its_value_is_read_by_the_lifted_call() {
     assert_ne!(keys(tells[0])[0], keys(tells[1])[0], "{unit}");
 }
 
-/// A nullable list has no connection here, so the lifted node reads the
-/// saved result itself.
+/// A nullable tuple that holds a list has no connection here (TYPE-9), so the
+/// lifted node reads the saved result itself.
 #[test]
 fn a_saved_result_with_no_nullable_connection_is_read_by_the_lifted_call() {
     let unit = keyed_unit(
-        "module m\nfn quote(x: list<i64>) -> result<list<i64>, error> { when { return ok(x) } }\n\
-         const fn tell(p: list<i64>?) -> i64 => 1\n\
-         export fn told(x: list<i64>) -> i64 {\n    let r = quote(x)\n    return tell(r)\n}\n",
-        "list",
+        "module m\nfn quote(x: tuple<list<i64>, bool>) -> result<tuple<list<i64>, bool>, error> { when all_valid(x) { return ok(x) } }\n\
+         const fn tell(p: tuple<list<i64>, bool>?) -> i64 => 1\n\
+         export fn told(x: tuple<list<i64>, bool>) -> i64 {\n    let r = quote(x)\n    return tell(r)\n}\n",
+        "tuple",
     );
     assert!(!unit.contains("struct read_"), "{unit}");
     assert_eq!(tells(&unit).len(), 1, "{unit}");
@@ -214,4 +220,60 @@ fn a_saved_slice_bound_is_the_call_s() {
     assert_eq!(keys(slices[0])[0], keys(slices[1])[0], "{unit}");
     let reader = "::hglrt::result_nullable<read_";
     assert_eq!(unit.matches(reader).count(), 1, "{unit}");
+}
+
+/// The key of each read node of `unit`, in the order written.
+fn read_keys(unit: &str) -> Vec<Option<&str>> {
+    unit.split("struct read_")
+        .skip(1)
+        .map(|node| {
+            keys(node.split("\n    };").next().unwrap_or(node))
+                .first()
+                .copied()
+        })
+        .collect()
+}
+
+/// FN-3, IDX-8, ERR-3, ERR-4, #5530: two equal reads of one connection that
+/// cannot fail have one key, and another property, tag or part has its own.
+#[test]
+fn equal_reads_that_cannot_fail_have_one_key() {
+    for (ty, (taken, first), (given, other)) in [
+        ("date", ("i64", "x.month"), ("i64", "x.day")),
+        (
+            "result<i64, error>",
+            ("bool", "is_ok(x)"),
+            ("bool", "is_err(x)"),
+        ),
+        ("error", ("str", "x.message"), ("str?", "x.code")),
+    ] {
+        let unit = keyed_unit(
+            &format!(
+                "module m\nfn seen(taken: {taken}) {{ when {{ debug_print(\"seen\") }} }}\n\
+                 fn told(taken: {given}) {{ when {{ debug_print(\"told\") }} }}\n\
+                 export fn twice(x: {ty}) {{\n    seen({first})\n    seen({first})\n    told({other})\n}}\n"
+            ),
+            first,
+        );
+        let read = read_keys(&unit);
+        assert_eq!(read.len(), 3, "{unit}");
+        assert!(read.iter().all(Option::is_some), "{unit}");
+        assert_eq!(read[0], read[1], "{unit}");
+        assert_ne!(read[0], read[2], "{unit}");
+        let wired = unit.matches("::hglrt::shared_node<read_").count();
+        assert_eq!(wired, 3, "{unit}");
+    }
+}
+
+/// ERR-12, ERR-17: a part read through a null context can fail, and keeps a
+/// node for each place.
+#[test]
+fn reads_that_can_fail_have_no_key() {
+    let unit = keyed_unit(
+        "module m\nfn seen(taken: str) { when { debug_print(\"seen\") } }\n\
+         export fn twice(x: error) {\n    seen(x.context.phase)\n    seen(x.context.phase)\n}\n",
+        "context",
+    );
+    assert_eq!(read_keys(&unit), [None, None], "{unit}");
+    assert_eq!(unit.matches("::hgraph::wire<read_").count(), 2, "{unit}");
 }

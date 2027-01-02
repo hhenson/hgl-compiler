@@ -214,7 +214,7 @@ fn an_arm_that_returns_binds_nothing_after_it() {
     let at = At::new(&program, "left", 1);
     let mut bound = at.bound.clone();
     assert!(!bound.contains(&at.local("y")));
-    bind_statement(&program, &mut bound, &at.body.statements[1]);
+    bind_statement(&mut bound, &at.body.statements[1]);
     assert!(bound.contains(&at.local("y")));
 }
 

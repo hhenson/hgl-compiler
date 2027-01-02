@@ -4,7 +4,7 @@
 use crate::bytes::{self, ByteOrder, IntegerConversionError};
 use crate::compare::CmpResult;
 use crate::format::{Align, Kind, Of, Sign, Spec, format_bool, format_f64, format_i64, format_str};
-use crate::output::put;
+use crate::output::{put, time_of};
 use crate::pattern::{
     self, Fraction, Part, Pattern, format_date, format_datetime, format_duration, format_time,
 };
@@ -611,4 +611,20 @@ fn a_stream_that_fails_is_flushed_all_the_same() {
     assert_eq!(full.seen, b"");
     put(&mut full, "defg", true);
     assert_eq!(full.seen, b"abcde");
+}
+
+/// FMT-9, TYPE-2: the clock of a text is cut down to the microsecond, also before 1970. One
+/// outside the years of a datetime gives none.
+#[test]
+fn a_clock_is_a_datetime_or_a_fault() {
+    use crate::Fault;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let before = UNIX_EPOCH - Duration::from_micros(1) - Duration::from_nanos(100);
+    assert_eq!(time_of(before), Ok(DateTime::from_micros(-2).unwrap()));
+    let after = UNIX_EPOCH + Duration::from_micros(1) + Duration::from_nanos(100);
+    assert_eq!(time_of(after), Ok(DateTime::from_micros(1).unwrap()));
+    // Past the year 9999, which the clock of every host can hold.
+    let years = |count: u64| Duration::from_secs(count * 366 * 86_400);
+    assert_eq!(time_of(UNIX_EPOCH + years(8_100)), Err(Fault::OutOfRange));
 }

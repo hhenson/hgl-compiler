@@ -2,6 +2,7 @@ module sheet.market
 
 export enum Side { buy, sell }
 
-export fn replay<T>(const value: T) -> T {
-    yield 1s: value
+# FN-18, UNIT-14: an application passes `lot_size`, or has the default.
+export fn replay<T>{const lot_size: i64 = 1}(const value: T) -> tuple<T, i64> {
+    yield 1s: (value, lot_size)
 }

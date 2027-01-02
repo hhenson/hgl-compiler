@@ -121,17 +121,20 @@ impl Parser<'_> {
     /// the list, for the caller that has to judge it (GEN-14).
     pub(crate) fn generic_args_unchecked(&mut self, called: bool) -> AngleList {
         self.start(GenericArgs);
-        let shape = self.argument_list(called, |parser| {
-            // GEN-10, GEN-29: an expansion is always a type argument.
-            // GEN-8 materialization arguments omit this alternative.
-            if parser.at(Ellipsis) {
-                parser.type_expansion();
-            } else {
-                parser.type_or_value_argument();
-            }
-        });
+        let shape = self.argument_list(called, Self::generic_entry);
         self.finish();
         shape
+    }
+
+    /// GEN-10, GEN-14: one argument under either choice of closer.
+    pub(super) fn generic_entry(&mut self) {
+        // GEN-10, GEN-29: an expansion is always a type argument.
+        // GEN-8 materialization arguments omit this alternative.
+        if self.at(Ellipsis) {
+            self.type_expansion();
+        } else {
+            self.type_or_value_argument();
+        }
     }
 
     /// Reads the arguments of a list, with the cursor on its `<`.
@@ -654,9 +657,12 @@ impl Parser<'_> {
             self.attached(Bracket::Call);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a type or a value", false, |parser| {
-                    parser.constraint_operand();
-                });
+                parser.list(
+                    RParen,
+                    "a type or a value",
+                    false,
+                    Self::constraint_argument,
+                );
             });
         } else {
             self.expected("`==`, `in`, `is` or `(`");
@@ -665,6 +671,31 @@ impl Parser<'_> {
         if self.at(Arrow) && !self.nl() {
             self.return_type();
         }
+        self.finish();
+    }
+
+    /// ```text
+    /// constraint_argument = [ "var" | "const" ], constraint_operand ;
+    /// ```
+    ///
+    /// GEN-16g: a modifier asks how the candidate takes the argument. Only
+    /// an argument with one has a node of its own, around its operand.
+    fn constraint_argument(&mut self) {
+        // LEX-9: `const` is a modifier only before an operand. In
+        // `f(const)`, `f(const + 1)`, `f(const(x))` and
+        // `f(const{by: 1}(x))` it is a name.
+        let next = self.nth(1);
+        let constant = self.at_word("const")
+            && (can_start_type(next) || can_start_expression(next))
+            && !matches!(next, LParen | LBracket | Dot | Minus | KwFn)
+            && !self.call_configuration_at(1);
+        if !self.at(KwVar) && !constant {
+            self.constraint_operand();
+            return;
+        }
+        self.start(ConstraintArg);
+        self.bump();
+        self.constraint_operand();
         self.finish();
     }
 

@@ -26,9 +26,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId};
+use hgl_analyser::limits::Limit;
 use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceKey, InstanceState,
+    Argument as GenericArgument, CallableLimit, DeclarationKind, InstanceKey, InstanceState,
     ServedInstance,
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
@@ -359,13 +360,30 @@ impl Step<'_, '_, '_> {
                 "an argument it is made for is a constant that the compiler does not work out: \
                  write the value as a literal, or as a constant whose value is one"
             }
-            WhyUnmade::Limits(hgl_analyser::CallableLimit::Total) => {
-                return report.with_note(format!(
-                    "specializing this call would take the total above {} copied nodes",
-                    self.shared.bodies.made.callable_limits().total
-                ));
+            // FN-17: the limits are the caller's, and no target's.
+            WhyUnmade::Limits(limit) => {
+                let limits = self.shared.bodies.made.callable_limits();
+                return report.with_note(match limit {
+                    CallableLimit::Total => format!(
+                        "specializing this call would take the total above {} copied nodes",
+                        limits.total
+                    ),
+                    CallableLimit::Size => format!(
+                        "specializing this call would copy more than {} nodes",
+                        limits.size
+                    ),
+                    CallableLimit::Depth => format!(
+                        "specializing this call would nest deeper than {} levels",
+                        limits.depth
+                    ),
+                    CallableLimit::Growth => format!(
+                        "more than {} earlier calls of this chain ask for the same function, \
+                         each given a shallower function for the same parameter than this call \
+                         gives",
+                        limits.growth
+                    ),
+                });
             }
-            WhyUnmade::Limits(_) => "a function it is given makes it larger than the target writes",
             WhyUnmade::Followed => "it is past the instances that the compiler follows",
             WhyUnmade::Implementation => {
                 "an implementation of this call has no instance in this program"
@@ -516,7 +534,6 @@ impl Step<'_, '_, '_> {
             applied,
             serves,
             burst_checks: Vec::new(),
-            member_inputs: BTreeMap::new(),
         });
     }
 
@@ -726,7 +743,7 @@ impl Step<'_, '_, '_> {
             self.fail(self.unmade(unmade));
         }
         for (instance, at) in reached {
-            self.require_instance(instance, at, graph, true);
+            self.require_instance(instance, at, graph);
         }
     }
 
@@ -854,16 +871,10 @@ impl Step<'_, '_, '_> {
         true
     }
 
-    /// Joins a call or member input to what serves it (SVC-11 item
+    /// Joins a call to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
-    fn require_instance(
-        &mut self,
-        instance: usize,
-        at: Location,
-        graph: Option<usize>,
-        called: bool,
-    ) {
+    fn require_instance(&mut self, instance: usize, at: Location, graph: Option<usize>) {
         if self.state.unread_bind || self.may_be_another(instance, at) {
             return;
         }
@@ -871,7 +882,7 @@ impl Step<'_, '_, '_> {
             return;
         }
         if let Some(serving) = self.state.plan.serving.get_mut(&instance) {
-            serving.called |= called;
+            serving.called = true;
             return;
         }
         let mut report = failure(
@@ -918,7 +929,10 @@ impl Step<'_, '_, '_> {
         // declaration, and rejects the program where they pass it".
         let graphs = self.state.plan.graphs.iter();
         let made = graphs.filter(|graph| graph.binding == index).count();
-        if made >= INSTANCES || !program.follows_arguments(binding.adaptor, &generics) {
+        if made >= program.most_instances()
+            || !program.follows_arguments(binding.adaptor, &generics)
+        {
+            let most = program.limits.value(Limit::Instances);
             self.fail(
                 Diagnostic::error(
                     Category::Type,
@@ -926,7 +940,7 @@ impl Step<'_, '_, '_> {
                     binding.at,
                     format!(
                         "the instantiations of `{}` that this `bind` is used for do not end within \
-                         the {INSTANCES} this compiler follows, or their generic arguments grow \
+                         the {most} this compiler follows, or their generic arguments grow \
                          past what it does",
                         self.name(binding.adaptor)
                     ),
@@ -989,6 +1003,10 @@ impl Step<'_, '_, '_> {
     fn channels(&mut self, sites: &Sites, graph: usize) {
         let program = self.shared.bodies.program;
         for (call, channel) in sites.channels.iter().enumerate() {
+            // SVC-13: a port slot for a skipped call needs no bound instance.
+            if channel.composed == Composed::MemberOnly {
+                continue;
+            }
             let path = channel
                 .path
                 .clone()
@@ -999,14 +1017,7 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, channel.channel, arguments, path);
             let Some(instance) = number else { continue };
-            let member_only = channel.composed == Composed::MemberOnly;
-            self.require_instance(instance, channel.at, Some(graph), !member_only);
-            if member_only {
-                self.state.plan.graphs[graph]
-                    .member_inputs
-                    .insert(call, instance);
-                continue;
-            }
+            self.require_instance(instance, channel.at, Some(graph));
             let first = *self
                 .state
                 .callers

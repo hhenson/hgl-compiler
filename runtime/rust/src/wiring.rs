@@ -17,10 +17,13 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::slice;
 
-use crate::collections::{Collection, EntriesRecord, Held};
-use crate::composite::{Described, EntryParts, InPlace};
+use crate::branch::{BranchResult, BranchWires};
+use crate::collections::{Collection, EntriesRecord, Held, ListRecord, NullRecord, RecordOf};
+use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
+use crate::config::{Settings, StackStart};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -31,21 +34,29 @@ use crate::table::endpoint::{Dict, Key};
 
 mod branch;
 mod capture;
+mod connection;
+mod folds;
 mod lifted;
 mod map;
+mod members;
 mod mesh;
 mod parts;
 mod reduce;
 mod refs;
+#[cfg(test)]
+mod role_tests;
+mod signals;
 
-pub use branch::{BranchScalar, Cases, Selector};
+pub use branch::{Cases, Selector};
 pub use capture::Captured;
+pub use connection::{Bring, Connection};
 use map::Outer;
 pub use map::Splits;
 pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
+pub use signals::{Reads, Signal};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///
@@ -173,7 +184,7 @@ pub(crate) struct Wired {
     edges: u32,
     /// Which leaf of a composite output it is, from 1 (TYPE-5). It then has the
     /// `kind` and `of_kind` of the node that gives the output, its one input.
-    part: Option<NonZeroU32>,
+    pub(crate) part: Option<NonZeroU32>,
 }
 
 /// The nodes and connections, without their types.
@@ -241,6 +252,11 @@ pub struct Edges<'w> {
 impl Edges<'_> {
     pub(crate) fn add<T>(&mut self, wire: Wire<T>) {
         self.add_marked(wire.node.of(self.wiring), 0);
+    }
+
+    /// The same for an input that hears also of keys without a value (MAP-10).
+    pub(crate) fn add_with_keys<T>(&mut self, wire: Wire<T>) {
+        self.add_marked(wire.node.of(self.wiring), Edge::KEYS);
     }
 
     /// Adds the connection of the input at hand.
@@ -358,6 +374,18 @@ impl Kinds {
         found.expect("a wire has the type of its node's output")
     }
 
+    /// Finds where the result of the graph lies. All its nodes were placed.
+    pub(crate) fn result(&self, graph: &Graph, result: &RunResult) -> AnyLink {
+        let edges = result.nodes.iter().map(|&node| Edge::new(node, 0));
+        let edges: Vec<_> = edges.collect();
+        (result.link)(&mut Sources {
+            kinds: self,
+            graph,
+            node: 0,
+            edges: edges.iter(),
+        })
+    }
+
     /// Makes the record of a node. All that it reads was placed.
     pub(crate) fn record(&self, graph: &Graph, node: u32, readers: Heard<'_>, to: &mut Records) {
         let Wired { kind, of_kind, .. } = graph.nodes[node as usize];
@@ -383,6 +411,9 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
     pub(crate) all: &'a [u32],
+    /// Whether `all` has a list for each part of the output in place of the readers
+    /// alone: see `part_readers`. The counts below are of readers, and no places in it.
+    pub(crate) grouped: bool,
     /// How many, the first ones, hear also of keys that come or go without a
     /// value.
     pub(crate) splitters: usize,
@@ -391,13 +422,15 @@ pub(crate) struct Heard<'a> {
     /// Where those begin that hear of what a reference names. They are the last
     /// ones, and the first of them may hear of the value too.
     pub(crate) names: usize,
+    /// How many hear of what a reference names and not of the value.
+    pub(crate) only_names: usize,
 }
 
 /// Finds the places of one node's inputs, one after the other.
 pub struct Sources<'w> {
     kinds: &'w Kinds,
     graph: &'w Graph,
-    /// The node itself.
+    /// The node itself. Nothing asks for it where these are of a graph's result.
     node: u32,
     edges: slice::Iter<'w, Edge>,
 }
@@ -496,6 +529,11 @@ impl<H: PendingHost> Kind for Hosts<H> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         self.0[node as usize].placed().link(into);
     }
+    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(at) = self.0[node as usize].placed().at {
+            H::Output::parts(at.link(), show);
+        }
+    }
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         self.0[node as usize].record(from, readers, to);
     }
@@ -586,11 +624,14 @@ impl<P: Piece> Kind for KindOf<P> {
 pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
 
 /// The output that is the result of the run: its node, and what finds its
-/// place.
+/// place. That of a branch can have parts, each of a node of its own (CTRL-13).
 pub(crate) struct RunResult {
-    pub(crate) node: u32,
+    pub(crate) nodes: Vec<u32>,
     pub(crate) ty: TypeId,
-    pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
+    /// Gives a `Link<T>`, or the links of the parts.
+    link: fn(&mut Sources<'_>) -> AnyLink,
+    /// The host of the graph passes on keys that come or go without a value (MAP-10).
+    pub(crate) keys: bool,
 }
 
 /// A graph being wired.
@@ -641,6 +682,10 @@ pub(crate) struct RunResult {
 /// }
 /// ```
 pub struct Wiring {
+    /// The engine's tuning figures. Child wiring has the same.
+    settings: Settings,
+    /// FN-3. Active graph calls, shared with child wiring.
+    depth: Rc<GraphDepth>,
     /// The layout of the graph's frames. It is empty until the plan is made.
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
@@ -654,8 +699,6 @@ pub struct Wiring {
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
-    /// Only these nodes can supply a direct forwarding result (MESH-5).
-    pub(crate) mesh_aliases: Vec<u32>,
     pub(crate) storage: Storage,
     /// The nodes that are called as the graph ends. A `map` whose members use one of them
     /// is too.
@@ -675,8 +718,37 @@ pub struct Wiring {
     pub(crate) fault: Option<crate::Fault>,
     /// How many of the selections around it what is wired now follows (CTRL-5).
     pub(crate) follows: u32,
-    /// The same of what failed.
+    /// CTRL-5. The nearest enclosing selection whose continuation already
+    /// failed in another branch, in the same units as `follows`.
+    skip_from: u32,
+    /// How many selections the first failure follows (CTRL-5).
     pub(crate) late: u32,
+    /// CTRL-5, FN-3. The selections around this branch, the innermost last.
+    selections: Vec<branch::Chosen>,
+}
+
+/// FN-3. The most graph calls wired one inside another, as on hgraph
+/// (`graph_depth_limit` of `hglrt/composing.h`).
+const GRAPH_DEPTH_LIMIT: usize = 512;
+
+/// FN-3. Large fixed lists can use the stack long before the count runs out.
+/// Measure from the host's [`StackStart`] where it gave one, and otherwise from the
+/// first active call, including any intervening branch frames.
+#[derive(Default)]
+struct GraphDepth {
+    active: Cell<usize>,
+    base: Cell<usize>,
+    /// Whether `base` is the mark that the host gave.
+    given: bool,
+}
+
+/// FN-3. Leaving the call block releases its slot on every exit.
+struct GraphCall(Rc<GraphDepth>);
+
+impl Drop for GraphCall {
+    fn drop(&mut self) {
+        self.0.active.set(self.0.active.get() - 1);
+    }
 }
 
 impl Default for Wiring {
@@ -686,10 +758,50 @@ impl Default for Wiring {
 }
 
 impl Wiring {
-    /// A graph with no node.
+    /// A graph with no node, at the default [`Settings`] but for the stack: nothing
+    /// says how large that of this thread is, so calls of graphs may use 1 MiB (FN-3).
+    /// A host that makes its thread with a larger one says so to [`Wiring::with`].
     pub fn new() -> Self {
+        Self::with(Settings::for_any_thread())
+    }
+
+    /// A graph with no node, at these settings, as are the graphs wired inside it.
+    /// Panics if the slots of a slab's blocks are no powers of two, or the first
+    /// block has more than the most.
+    ///
+    /// The stack is counted from the first graph call. A host that may use much of it
+    /// before that gives its start to [`Wiring::on_stack`].
+    ///
+    /// ```standalone_crate
+    /// #![forbid(unsafe_code)]
+    /// use hgl_engine::{Settings, Wiring};
+    ///
+    /// // A `map` of thousands of keys, and deep graphs.
+    /// let settings = Settings {
+    ///     slab_first_slots: 1024,
+    ///     slab_block_slots: 1024,
+    ///     host_stack_bytes: 32 * 1024 * 1024,
+    /// };
+    /// let host = std::thread::Builder::new().stack_size(settings.host_stack_bytes);
+    /// let wired = host.spawn(move || {
+    ///     let mut wiring = Wiring::with(settings);
+    ///     let x = wiring.replay::<i64>(vec![(0, 1), (2, 2)]);
+    ///     wiring.result(x);
+    ///     let _plan = wiring.plan();
+    /// });
+    /// wired.unwrap().join().unwrap();
+    /// ```
+    pub fn with(settings: Settings) -> Self {
+        Self::counting(settings, Rc::default())
+    }
+
+    /// A graph with no node, at these settings, whose calls `depth` counts: a counter
+    /// of its own, or that of the graph around it.
+    fn counting(settings: Settings, depth: Rc<GraphDepth>) -> Self {
         Wiring {
-            layout: Layout::new(),
+            settings,
+            depth,
+            layout: Layout::new(settings),
             graph: Graph::default(),
             kinds: Kinds::default(),
             lifted: HashMap::new(),
@@ -697,7 +809,6 @@ impl Wiring {
             parts: HashMap::new(),
             sinks: Vec::new(),
             result: None,
-            mesh_aliases: Vec::new(),
             storage: Storage::default(),
             stops: Vec::new(),
             clocked: Vec::new(),
@@ -707,8 +818,46 @@ impl Wiring {
             services: Vec::new(),
             fault: None,
             follows: 0,
+            skip_from: u32::MAX,
             late: 0,
+            selections: Vec::new(),
         }
+    }
+
+    /// As [`Wiring::with`], on the thread where `start` was taken. What the thread uses
+    /// from that mark to the first graph call counts against the half that calls may use
+    /// (FN-3, RUN-4). The frames above the mark do not.
+    pub fn on_stack(settings: Settings, start: StackStart) -> Self {
+        let depth = GraphDepth {
+            active: Cell::new(0),
+            base: Cell::new(start.address),
+            given: true,
+        };
+        Self::counting(settings, Rc::new(depth))
+    }
+
+    /// FN-3, RUN-4. Check before taking the next graph's stack frame.
+    /// Keep the returned guard until the call finishes. However few the calls,
+    /// they may use half of [`Settings::host_stack_bytes`], as on hgraph. The
+    /// other half is for the next graph's frame, the run and the cleanup.
+    #[inline(never)]
+    pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
+        // Keep the probe in its own frame so each call measures the same
+        // point, whichever direction the stack grows. No pointer is dereferenced.
+        let marker = 0_u8;
+        let here = std::ptr::from_ref(&marker).addr();
+        let active = self.depth.active.get();
+        if active == 0 && !self.depth.given {
+            self.depth.base.set(here);
+        }
+        let used = self.depth.base.get().abs_diff(here);
+        if active >= GRAPH_DEPTH_LIMIT || used >= self.settings.host_stack_bytes / 2 {
+            self.fail(crate::Fault::new("graph.depth_limit", at));
+            return None;
+        }
+        self.depth.active.set(active + 1);
+        // The guard owns a share of the counter so the call can borrow wiring.
+        Some(GraphCall(self.depth.clone()))
     }
 
     /// Adds a node with its `const` arguments and what it reads. Panics if a
@@ -841,9 +990,23 @@ impl Wiring {
         let node = wire.node.of(self.layout.id());
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
-            node,
+            nodes: vec![node],
             ty: TypeId::of::<T>(),
-            link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
+            link: |from| Box::new(from.next::<T>()),
+            keys: false,
+        });
+    }
+
+    /// The same for a branch, whose result is that of one node or has parts.
+    fn branch_result<W: BranchWires>(&mut self, wires: W) {
+        assert!(self.result.is_none(), "a branch has one result");
+        let mut nodes = Vec::new();
+        wires.nodes(&mut |node, _| nodes.push(node.of(self.layout.id())));
+        self.result = Some(RunResult {
+            nodes,
+            ty: TypeId::of::<W::Out>(),
+            link: |from| Box::new(W::Out::link(from)),
+            keys: W::Out::KEYS,
         });
     }
 
@@ -875,6 +1038,33 @@ impl Wiring {
         }
     }
 
+    /// The same for a list that grows, which is the dictionary of its positions.
+    pub fn record_list<V: Stored + Clone>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<Dict<i64, V>>() {
+            let held = HeldList(held);
+            let recorded = self.node::<RecordResult<Dict<i64, V>, HeldList>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// The same for a nullable set, dictionary or list, where `R` is the record of its V.
+    pub fn record_nullable<R: RecordOf>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<R::Of>() {
+            let held = HeldOrNull::<R>(held, PhantomData);
+            let recorded = self.node::<RecordResult<R::Of, HeldOrNull<R>>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// The same for an `atomic` composite (TYPE-9), with the names `D` of its parts.
+    pub fn record_atomic<V: Stored + Clone + Default, D: Described>(&mut self) {
+        if let Some(input) = self.observed::<V>() {
+            let names = AtomicNames::<D>(PhantomData);
+            let recorded = self.node::<RecordResult<V, AtomicNames<D>>>(names, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// Takes the result, for a node that records it.
     fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
         let result = self.result.take()?;
@@ -882,7 +1072,7 @@ impl Wiring {
             result.ty == TypeId::of::<T>(),
             "the result has another type"
         );
-        Some(self.wire(result.node))
+        Some(self.wire(result.nodes[0]))
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -939,6 +1129,40 @@ impl<T: Collection> Observes<T> for Held {
     }
 }
 
+/// [`Held`], for a list that grows.
+struct HeldList(Held);
+
+registered! {
+    [] HeldList { Self(held) }
+}
+
+impl<V: Stored + Clone> Observes<Dict<i64, V>> for HeldList {
+    type Record = ListRecord<V>;
+
+    fn observe(
+        &self,
+        input: crate::In<'_, Dict<i64, V>>,
+        now: crate::Time,
+    ) -> Option<Self::Record> {
+        ListRecord::observe(input, self.0.at(now))
+    }
+}
+
+/// [`Held`], for a nullable whose V has the record `R`.
+struct HeldOrNull<R>(Held, PhantomData<fn(R) -> R>);
+
+registered! {
+    [R: 'static] HeldOrNull<R> { Self(held, of) }
+}
+
+impl<R: RecordOf> Observes<R::Of> for HeldOrNull<R> {
+    type Record = NullRecord<R>;
+
+    fn observe(&self, input: crate::In<'_, R::Of>, now: crate::Time) -> Option<Self::Record> {
+        NullRecord::observe(input, self.0.at(now))
+    }
+}
+
 /// [`Held`], for a dictionary whose entries have the names `D`.
 struct HeldParts<D>(Held, PhantomData<fn(D) -> D>);
 
@@ -955,6 +1179,22 @@ impl<K: Key, P: EntryParts, D: Described> Observes<Dict<K, InPlace<P>>> for Held
         now: crate::Time,
     ) -> Option<Self::Record> {
         EntriesRecord::observe(input, self.0.at(now))
+    }
+}
+
+/// The one value of an `atomic` composite, whose parts have the names `D`.
+struct AtomicNames<D>(PhantomData<fn(D) -> D>);
+
+registered! {
+    [D: 'static] AtomicNames<D> { Self(of) }
+}
+
+impl<V: Stored + Clone + Default, D: Described> Observes<V> for AtomicNames<D> {
+    type Record = AtomicRecord<V, D>;
+
+    fn observe(&self, input: crate::In<'_, V>, _: crate::Time) -> Option<Self::Record> {
+        let value = input.value().filter(|_| input.modified())?;
+        Some(AtomicRecord::new(value.clone()))
     }
 }
 
@@ -994,6 +1234,128 @@ impl<T: Stored, O: Observes<T>> Piece for RecordResult<T, O> {
             output.write(record);
         }
         Ok(())
+    }
+}
+
+/// FN-3, RUN-4. A branch inherits the calls that are still being wired.
+#[test]
+fn a_child_shares_the_graph_call_bound() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let mut root = Wiring::new();
+    let calls: Vec<_> = (0..GRAPH_DEPTH_LIMIT)
+        .map(|_| root.enter_graph(at).unwrap())
+        .collect();
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    let failure = root.failure().unwrap();
+    assert_eq!(failure.code, "graph.depth_limit");
+    assert_eq!(failure.phase, crate::Phase::Build);
+    assert_eq!(failure.at, at);
+    drop(calls);
+    assert_eq!(root.depth.active.get(), 0);
+}
+
+/// FN-3, RUN-4. Graph calls may use half of the stack of the settings and no more, in a
+/// child too. The place of the first call is moved, as if so many bytes lay between.
+#[test]
+fn half_the_host_stack_bounds_graph_calls() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let host_stack_bytes = 4 * 1024 * 1024;
+    // Calls from one frame measure nearly the same point.
+    let (half, near) = (host_stack_bytes / 2, 16 * 1024);
+    let mut root = Wiring::with(Settings {
+        host_stack_bytes,
+        ..Settings::default()
+    });
+    let _first = root.enter_graph(at).unwrap();
+    let base = root.depth.base.get();
+    root.depth.base.set(base + half - near);
+    assert!(root.enter_graph(at).is_some());
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_some());
+    assert!(child.failure().is_none());
+    root.depth.base.set(base + half + near);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    assert_eq!(root.failure().unwrap().code, "graph.depth_limit");
+    assert!(root.enter_graph(at).is_none());
+}
+
+/// FN-3, RUN-4. Where the host gives a mark, what it used from there to the first
+/// graph counts, in a child too. Without one, only the calls themselves do.
+#[test]
+fn the_stack_in_use_before_the_first_graph_counts() {
+    #[inline(never)]
+    fn failed(mut wiring: Wiring, in_child: bool) -> Option<&'static str> {
+        let frame = [0_u8; 3 * 1024 * 1024];
+        std::hint::black_box(&frame);
+        let at = crate::Place {
+            file: "m.hgl",
+            line: 3,
+        };
+        if in_child {
+            let mut child = wiring.child(None);
+            drop(child.enter_graph(at));
+            wiring.finish_child(&mut child);
+        } else {
+            drop(wiring.enter_graph(at));
+        }
+        // The frame stays in use until here.
+        std::hint::black_box(&frame);
+        wiring.failure().map(|failure| failure.code)
+    }
+    let settings = |host_stack_bytes| Settings {
+        host_stack_bytes,
+        ..Settings::default()
+    };
+    // The thread has at least what each of the settings says, so none can end it.
+    let thread = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+    let wired = thread.spawn(move || {
+        let start = StackStart::here();
+        let (small, large) = (settings(4 * 1024 * 1024), settings(16 * 1024 * 1024));
+        let limit = Some("graph.depth_limit");
+        for in_child in [false, true] {
+            assert_eq!(failed(Wiring::on_stack(small, start), in_child), limit);
+            assert_eq!(failed(Wiring::on_stack(large, start), in_child), None);
+            assert_eq!(failed(Wiring::with(small), in_child), None);
+        }
+    });
+    wired.unwrap().join().unwrap();
+}
+
+/// FN-3, RUN-4. Wiring that is told no stack may use 1 MiB, half of that of a thread as
+/// Rust makes it. Where each call takes 256 KiB, one inside three others is wired, and
+/// calls without end fail before the stack ends.
+#[test]
+fn large_frames_may_use_half_of_a_default_stack() {
+    fn nest(wiring: &mut Wiring, calls: usize) {
+        let frame = [0_u8; 256 * 1024];
+        std::hint::black_box(&frame);
+        let at = crate::Place {
+            file: "m.hgl",
+            line: 3,
+        };
+        if calls > 0
+            && let Some(_graph) = wiring.enter_graph(at)
+        {
+            nest(wiring, calls - 1);
+        }
+    }
+    for (calls, code) in [(4, None), (usize::MAX, Some("graph.depth_limit"))] {
+        let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+        let wired = thread.spawn(move || {
+            let mut wiring = Wiring::new();
+            nest(&mut wiring, calls);
+            wiring.failure().map(|failure| failure.code)
+        });
+        assert_eq!(wired.unwrap().join().unwrap(), code, "{calls} calls");
     }
 }
 

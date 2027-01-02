@@ -8,24 +8,36 @@
 //! a result       --[SetRecord, DictRecord]--> the test host, which holds it to an edit
 //! ```
 //!
-//! A list stands for the members or the entries in each. None of them promises an
+//! Ordinary values keep an index alongside the sequence (`indexed`). For edits and deltas,
+//! a list stands for the members or the entries in each. None of them promises an
 //! order, so two are compared without one, and a text is sorted. A dictionary whose
 //! entries are structs, tuples or lists has forms of its own (`entries`).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::Outcome;
 use crate::memory::Stored;
-use crate::piece::{Fault, Place};
+use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
 
 mod entries;
+mod indexed;
+mod listed;
+mod nullable;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
+pub use indexed::{
+    Entries, Indexed, Members, dict, entry, entry_mut, get, get_result, insert_set_member, put, set,
+};
+pub use listed::{ListDelta, ListEdit, ListRecord};
+pub(crate) use nullable::nullable_text;
+pub use nullable::{NullEdit, NullRecord, Nullable, RecordOf};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -90,40 +102,32 @@ impl<K, V> Default for DictDelta<K, V> {
     }
 }
 
-/// The members `written`, each once: two of one value are one (COLL-7).
-pub fn set<K: Eq + Hash + Clone>(written: Vec<K>) -> Vec<K> {
-    let mut seen = HashSet::new();
-    let fresh = |key: &K| seen.insert(key.clone());
-    written.into_iter().filter(fresh).collect()
+/// The element of `list` at `index`, which counts from the end where it is below zero
+/// (EXPR-7).
+pub fn element<T>(list: &[T], index: i64) -> Option<&T> {
+    list.get(position(list.len(), index)?)
 }
 
-/// The entries `written`, one for each key, with the value written last (COLL-7).
-pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
-    let mut places = HashMap::new();
-    let mut entries: Vec<(K, V)> = Vec::with_capacity(written.len());
-    for (key, value) in written {
-        let place = *places.entry(key.clone()).or_insert(entries.len());
-        match entries.get_mut(place) {
-            Some(entry) => entry.1 = value,
-            None => entries.push((key, value)),
-        }
-    }
-    entries
+/// As [`element`], as a place to write (EXPR-3).
+pub fn element_mut<T>(list: &mut [T], index: i64) -> Option<&mut T> {
+    let at = position(list.len(), index)?;
+    list.get_mut(at)
 }
 
-/// Gives the entry of `key` in `entries` the value `value`, or adds one (EXPR-3).
-pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
-    match entries.iter_mut().find(|(held, _)| *held == key) {
-        Some(entry) => entry.1 = value,
-        None => entries.push((key, value)),
-    }
+fn position(length: usize, index: i64) -> Option<usize> {
+    let from = if index < 0 { length as i64 } else { 0 };
+    usize::try_from(from + index).ok()
 }
 
-/// The value of the entry of `key` in `entries`, or `fallback` where there is none
-/// (IDX-4).
-pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
-    let found = entries.into_iter().find(|(held, _)| *held == key);
-    found.map_or(fallback, |(_, value)| value)
+/// TYPE-16c, EXPR-7. Borrow an updated value directly from a delta.
+pub fn delta_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
+    let found = entries.iter().find(|(held, _)| held == key);
+    found.map(|(_, value)| value)
+}
+
+/// IDX-4, ERR-6. [`get_result`] of what a change of a dictionary updated.
+pub fn delta_get_result<K: PartialEq, V: Clone>(entries: &[(K, V)], key: &K) -> Outcome<V> {
+    indexed::found(delta_entry(entries, key))
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).
@@ -156,7 +160,7 @@ registered! {
 }
 
 impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
-    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place) -> Result<(), Fault> {
+    fn publish(&self, out: &mut Out<'_, Set<K>>, at: Place, _: &mut Cx<'_>) -> Result<(), Fault> {
         match self {
             Self::Whole(members) => out.replace(members.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),
@@ -165,7 +169,12 @@ impl<K: Key> Publishes<Set<K>> for SetEdit<K> {
 }
 
 impl<K: Key, V: Stored + Clone> Publishes<Dict<K, V>> for DictEdit<K, V> {
-    fn publish(&self, out: &mut Out<'_, Dict<K, V>>, at: Place) -> Result<(), Fault> {
+    fn publish(
+        &self,
+        out: &mut Out<'_, Dict<K, V>>,
+        at: Place,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
         match self {
             Self::Whole(entries) => out.replace(entries.clone(), at),
             Self::Delta(delta) => out.apply(delta.clone(), at),
@@ -201,11 +210,22 @@ pub type SetRecord<K> = Record<SetDelta<K>, K>;
 /// What a dictionary published in one cycle.
 pub type DictRecord<K, V> = Record<DictDelta<K, V>, (K, V)>;
 
+impl<D: Clone, E> Record<D, E> {
+    /// The record without what is held: all that a comparison of two recordings reads
+    /// (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+}
+
 impl<K: Key> SetRecord<K> {
     /// Whether it is what `cell` expects. TST-5: "A cell written as a `delta<T>` is
     /// compared with the delta its tuple holds, and one written as a T with the value
-    /// the result holds".
-    pub fn meets(&self, cell: &SetEdit<K>) -> bool {
+    /// the result holds". A member is exact (TST-4), so no tolerance is asked.
+    pub fn meets(&self, cell: &SetEdit<K>, _: &mut Tolerance) -> bool {
         match cell {
             SetEdit::Whole(members) => {
                 let held = self.held.as_ref();
@@ -213,6 +233,11 @@ impl<K: Key> SetRecord<K> {
             }
             SetEdit::Delta(delta) => self.change == *delta,
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, _: &mut Tolerance) -> bool {
+        self.change == other.change
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
@@ -223,27 +248,41 @@ impl<K: Key> SetRecord<K> {
 }
 
 /// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
-impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+/// `close` says whether two of them are equal `within` the tolerance (TST-4).
+impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
     /// Whether the dictionary holds these entries, as far as it was asked for them.
-    fn holds(&self, entries: &[(K, V)]) -> bool {
+    fn holds(&self, entries: &[(K, V)], within: &mut Tolerance, close: Close<V>) -> bool {
         let held = self.held.as_ref();
-        held.is_some_and(|held| same_entries(held, entries))
+        held.is_some_and(|held| close_entries(held, entries, within, K::literal, close))
     }
 
-    /// Whether it published this change.
-    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
-        same_entries(&self.change.updated, &delta.updated)
-            && same_members(&self.change.removed, &delta.removed)
+    /// Whether it published this change. The entries come before the keys that went, as on
+    /// hgraph: two numbers that are too far apart are named also where these differ too.
+    fn changed_by(&self, delta: &DictDelta<K, C>, within: &mut Tolerance, close: Close<C>) -> bool {
+        close_entries(
+            &self.change.updated,
+            &delta.updated,
+            within,
+            K::literal,
+            close,
+        ) && same_members(&self.change.removed, &delta.removed)
     }
 }
 
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
-    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
-    pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
+    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set, each
+    /// number of a value `within` the tolerance (TST-4).
+    pub fn meets(&self, cell: &DictEdit<K, V>, within: &mut Tolerance) -> bool {
         match cell {
-            DictEdit::Whole(entries) => self.holds(entries),
-            DictEdit::Delta(delta) => self.changed_by(delta),
+            DictEdit::Whole(entries) => self.holds(entries, within, V::close),
+            DictEdit::Delta(delta) => self.changed_by(delta, within, V::close),
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of a value
+    /// `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
@@ -340,22 +379,77 @@ pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]
     by_key(one) == by_key(other)
 }
 
-/// The two values of each key, where two dictionaries have the same keys: for values that
-/// Rust's `==` does not compare as the language does (OPS-2). `None` for other keys.
+/// How two values of one type are held to each other (TST-4): what was published, what
+/// is expected, and the tolerance of their numbers.
+type Close<V> = fn(&V, &V, &mut Tolerance) -> bool;
+
+/// Whether two dictionaries have the same keys, each with a value that is `close`
+/// (TST-4). Of the values that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key.
+fn close_entries<K: Eq + Hash, V, O: Ord>(
+    seen: &[(K, V)],
+    expected: &[(K, V)],
+    within: &mut Tolerance,
+    order: fn(&K) -> O,
+    close: Close<V>,
+) -> bool {
+    let seen: HashMap<&K, &V> = seen.iter().map(|(key, value)| (key, value)).collect();
+    let expected: HashMap<&K, &V> = expected.iter().map(|(key, value)| (key, value)).collect();
+    if seen.len() != expected.len() || !seen.keys().all(|key| expected.contains_key(key)) {
+        return false;
+    }
+    let pairs = seen.into_iter().map(|entry| (entry, expected[entry.0]));
+    close_pairs(
+        pairs,
+        within,
+        |(key, _)| order(key),
+        |(_, value), expected, within| close(value, expected, within),
+    )
+}
+
+/// Whether each two entries of one key, the one published and what is expected of it, are
+/// `close` (TST-4). Of those that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key, which is that of a dictionary's text. Every comparison of
+/// dictionaries names its mismatch so.
+pub(crate) fn close_pairs<A: Copy, B, O: Ord>(
+    pairs: impl IntoIterator<Item = (A, B)>,
+    within: &mut Tolerance,
+    order: impl Fn(A) -> O,
+    close: impl Fn(A, B, &mut Tolerance) -> bool,
+) -> bool {
+    let mut first = None;
+    for (seen, expected) in pairs {
+        if close(seen, expected, within) {
+            continue;
+        }
+        let apart = within.take_apart();
+        let place = order(seen);
+        if first.as_ref().is_none_or(|(before, _)| place < *before) {
+            first = Some((place, apart));
+        }
+    }
+    let Some((_, apart)) = first else {
+        return true;
+    };
+    within.put_apart(apart);
+    false
+}
+
+/// The two values of each key of `one`, in its order: for values that Rust's `==` does
+/// not compare as the language does (OPS-2). `None` stands for a key that `other` has not.
+/// A key is looked up when its turn comes, so a comparison that fails comes before a later
+/// key that is not there (OPS-14). The caller compares the lengths first.
 pub fn by_key<'a, K: Eq + Hash, V>(
     one: &'a [(K, V)],
     other: &'a [(K, V)],
-) -> Option<Vec<(&'a V, &'a V)>> {
-    if one.len() != other.len() {
-        return None;
-    }
-    let found: HashMap<&K, &V> = other.iter().map(|(key, value)| (key, value)).collect();
-    let pair = |(key, value): &'a (K, V)| Some((value, *found.get(key)?));
-    one.iter().map(pair).collect()
+) -> impl Iterator<Item = Option<(&'a V, &'a V)>> {
+    let found: HashMap<&'a K, &'a V> = other.iter().map(|(key, value)| (key, value)).collect();
+    one.iter()
+        .map(move |(key, value)| Some((value, *found.get(key)?)))
 }
 
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
-fn holding(change: String, held: Option<String>) -> String {
+pub(crate) fn holding(change: String, held: Option<String>) -> String {
     match held {
         Some(held) => format!("{change}, holding {held}"),
         None => change,
@@ -370,7 +464,7 @@ pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
 }
 
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn sorted(mut texts: Vec<String>) -> Vec<String> {
+pub(crate) fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
     texts
 }
@@ -390,20 +484,14 @@ pub(crate) fn dict_literal(entries: &[String]) -> String {
 }
 
 fn members_text<K: Value>(members: &[K]) -> String {
-    let text = |member: &K| {
-        let mut out = String::new();
-        member.write_text(&mut out, true);
-        out
-    };
-    set_literal(&sorted(members.iter().map(text).collect()))
+    set_literal(&sorted(members.iter().map(K::literal).collect()))
 }
 
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
     let text = |(key, value): &(K, V)| {
-        let mut out = String::new();
-        key.write_text(&mut out, true);
+        let mut out = key.literal();
         out.push_str(": ");
-        value.write_text(&mut out, true);
+        value.write_literal(&mut out);
         out
     };
     dict_literal(&sorted(entries.iter().map(text).collect()))
@@ -465,6 +553,26 @@ mod tests {
 
     type Book = Dict<i64, i64>;
 
+    /// TST-4, LEX-12: members and entries are literals, in the order of the bytes of
+    /// those. `:` comes before `Z`, so a whole minute is after its first second.
+    #[test]
+    fn temporal_members_are_in_the_order_of_their_literals() {
+        use hgl_value_rules::temporal::DateTime;
+        let [minute, second] = [0, 1_000_000].map(|at| DateTime::from_micros(at).unwrap());
+        let members = "{@1970-01-01T00:00:01Z, @1970-01-01T00:00Z}";
+        assert_eq!(SetEdit::Whole(vec![minute, second]).to_text(), members);
+        let delta = DictDelta {
+            updated: vec![(1, minute)],
+            removed: vec![],
+        };
+        assert_eq!(
+            DictEdit::Delta(delta).to_text(),
+            "delta<dict<i64, datetime>>(updated: {1: @1970-01-01T00:00Z})"
+        );
+        let list = ListEdit::Whole(vec![minute]);
+        assert_eq!(list.to_text(), "[@1970-01-01T00:00Z]");
+    }
+
     /// What one evaluation does.
     type Acts<'a, T> = &'a dyn Fn(&mut Out<'_, T>) -> Result<(), Fault>;
 
@@ -483,11 +591,60 @@ mod tests {
         )
     }
 
-    fn change(updated: &[(i64, i64)], removed: &[i64]) -> DictDelta<i64, i64> {
+    fn change<K: Clone, V: Clone>(updated: &[(K, V)], removed: &[K]) -> DictDelta<K, V> {
         DictDelta {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    /// OPS-14: the values of a key come before a later key that is not there.
+    #[test]
+    fn the_values_of_a_key_come_before_a_later_missing_key() {
+        let one = [("a", 1), ("b", 2), ("c", 3)];
+        let other = [("c", 30), ("x", 20), ("a", 10)];
+        let pairs: Vec<_> = by_key(&one, &other).collect();
+        assert_eq!(pairs, [Some((&1, &10)), None, Some((&3, &30))]);
+    }
+
+    /// COLL-8, COLL-11. Insertion keeps the first equal value and an older snapshot.
+    #[test]
+    fn insertion_keeps_the_first_member_and_its_snapshot() {
+        #[derive(Clone)]
+        struct Quote {
+            id: i64,
+            price: i64,
+        }
+        impl PartialEq for Quote {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        impl Eq for Quote {}
+        impl Hash for Quote {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.id.hash(state);
+            }
+        }
+        let mut values = set(vec![Quote { id: 1, price: 10 }]);
+        let snapshot = values.clone();
+        let storage = values.as_ptr();
+        insert_set_member(&mut values, Quote { id: 1, price: 20 });
+        insert_set_member(&mut values, Quote { id: 2, price: 30 });
+        assert_eq!(
+            values.iter().map(|quote| quote.price).collect::<Vec<_>>(),
+            [10, 30]
+        );
+        assert_eq!(values.as_ptr(), storage);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].price, 10);
+
+        // An atomic list is held as its ordinary payload.
+        let mut whole = set(vec![vec![1, 2]]);
+        insert_set_member(&mut whole, vec![1, 2]);
+        insert_set_member(&mut whole, vec![3]);
+        assert_eq!(whole.into_vec(), [vec![1, 2], vec![3]]);
     }
 
     /// S1 to S4, TIME-7, END-5: a whole write, a change, a removal and a write after
@@ -647,7 +804,10 @@ mod tests {
             out.apply(change(&[(4, 8)], &[5]), AT).unwrap();
             drop(out);
             let seen = Book::observe(In::new(&place, 3), false).unwrap();
-            assert!(seen.meets(&DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5]))));
+            assert!(seen.meets(
+                &DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5])),
+                &mut Tolerance::default()
+            ));
             let updated = counts();
             assert_eq!(updated.walked, 0);
             Book::observe(In::new(&place, 3), true).unwrap();
@@ -664,11 +824,40 @@ mod tests {
     /// COLL-7. Two of one value are one, and the last value of a key counts.
     #[test]
     fn a_literal_has_each_key_once() {
-        assert_eq!(set(vec![2, 1, 2]), [2, 1]);
+        assert_eq!(set(vec![2, 1, 2]).into_vec(), [2, 1]);
         assert_eq!(
-            dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]),
+            dict(vec![(1, 'a'), (2, 'b'), (1, 'c')]).into_vec(),
             [(1, 'c'), (2, 'b')]
         );
+    }
+
+    /// EXPR-3, EXPR-7. A part of an ordinary value is found in place, by an index from
+    /// either end or by its key.
+    #[test]
+    fn a_part_is_a_place() {
+        let mut rows = dict(vec![(1, vec![10, 20]), (2, vec![])]);
+        *element_mut(entry_mut(&mut rows, &1).unwrap(), -1).unwrap() = 21;
+        assert_eq!(entry(&rows, &1), Some(&vec![10, 21]));
+        assert_eq!(element(&rows[0].1, 0), Some(&10));
+        for outside in [2, -3, i64::MIN, i64::MAX] {
+            assert_eq!(element(&rows[0].1, outside), None);
+        }
+        assert_eq!(entry(&rows, &3), None);
+        assert!(entry_mut(&mut rows, &3).is_none());
+    }
+
+    /// END-8. A key whose entry lost its value is not among those of the value.
+    #[test]
+    fn the_keys_of_a_value_have_values() {
+        let mut place = Stamped::never(Book::default());
+        let (ended, _) = cycle(&mut place, 1, |out| {
+            out.replace(vec![(1, 10), (2, 20)], AT)?;
+            out.invalidate_entry(1);
+            Ok(())
+        });
+        assert_eq!(ended, Ok(()));
+        let held = In::new(&place, 1).value().unwrap().valid_keys();
+        assert_eq!(held.collect::<Vec<_>>(), [2]);
     }
 
     /// OPS-2. Neither a set nor a dictionary has an order.
@@ -678,15 +867,59 @@ mod tests {
         assert!(!same_members(&[1, 2], &[1, 3]));
         assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
         assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
-        assert_eq!(
-            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
-            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        assert!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')])
+                .eq([Some((&'a', &'d')), Some((&'b', &'c')),])
         );
         let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
         assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
         assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
-        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
-        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
+        assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
+    }
+
+    /// TST-4. Of the values that are not close, the one whose key has the first text is
+    /// named, where that key is the start of another too.
+    #[test]
+    fn the_first_key_by_its_text_is_named() {
+        fn apart<K: Key>(seen: &[(K, f64)], expected: &[(K, f64)]) -> Option<(String, String)> {
+            let seen = DictRecord {
+                change: change(seen, &[]),
+                held: None,
+            };
+            let mut half = Tolerance::new(0.5, 0.0);
+            assert!(!seen.meets(&DictEdit::Delta(change(expected, &[])), &mut half));
+            half.take_apart()
+        }
+
+        let named = apart(&[(10, 2.0), (1, 1.0)], &[(10, 3.0), (1, 4.0)]);
+        assert_eq!(named, Some(("1.0".into(), "4.0".into())));
+
+        // LEX-12. The text of a key is its literal: `09:30:01Z` is before `09:30Z`.
+        let at = |micros| hgl_value_rules::temporal::DateTime::from_micros(micros).unwrap();
+        let (opening, later) = (at(34_200_000_000), at(34_201_000_000));
+        let named = apart(
+            &[(opening, 1.0), (later, 2.0)],
+            &[(opening, 4.0), (later, 5.0)],
+        );
+        assert_eq!(named, Some(("2.0".into(), "5.0".into())));
+    }
+
+    /// TST-4. Two numbers that are too far apart are named, as hgraph does, also where a
+    /// key went that the cell does not take away. That key alone names none.
+    #[test]
+    fn the_numbers_are_named_before_a_removed_key() {
+        let seen = DictRecord {
+            change: change(&[(1, 3.0)], &[2]),
+            held: None,
+        };
+        let apart = |expected: f64| {
+            let mut half = Tolerance::new(0.5, 0.0);
+            let cell = DictEdit::Delta(change(&[(1, expected)], &[]));
+            assert!(!seen.meets(&cell, &mut half));
+            half.take_apart()
+        };
+        assert_eq!(apart(5.0), Some(("3.0".into(), "5.0".into())));
+        assert_eq!(apart(3.5), None);
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
@@ -698,12 +931,20 @@ mod tests {
             held: Some(vec![(3, 30), (1, 10)]),
         };
         let whole = |entries: &[(i64, i64)]| DictEdit::Whole(entries.to_vec());
-        assert!(seen.meets(&whole(&[(1, 10), (3, 30)])));
-        assert!(!seen.meets(&whole(&[(1, 10)])));
-        assert!(seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[2]))));
-        assert!(!seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[]))));
-        seen.held = None;
-        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)])));
+        assert!(seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
+        assert!(!seen.meets(&whole(&[(1, 10)]), &mut Tolerance::default()));
+        assert!(seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[2])),
+            &mut Tolerance::default()
+        ));
+        assert!(!seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[])),
+            &mut Tolerance::default()
+        ));
+        let alone = seen.change_alone();
+        assert!(alone.same_change(&seen, &mut Tolerance::default()));
+        seen = alone;
+        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
         assert_eq!(
             [1, 2].map(|now| Held::At(vec![2, 5]).at(now)),
             [false, true]

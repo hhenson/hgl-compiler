@@ -1,0 +1,349 @@
+module given.boundaries
+
+use given.shapes::{Shape, Round, Square, radius}
+
+# LEX-5: a line break separates the fields.
+struct Pair {
+    left: Shape
+    right: Shape
+}
+
+# TIME-9a.1, CTRL-14: each output has its own common struct and sample.
+fn swap(side: bool, a: Round, b: Round) -> f64 {
+    var x: Shape = a
+    var y: Shape = b
+    if side {
+        x = b
+        y = a
+    }
+    return radius(x) - radius(y)
+}
+
+fn listed(side: bool, a: Round, b: Round) -> f64 {
+    let xs: list<Shape, 1> = [a]
+    let ys: list<Shape, 1> = [b]
+    let picked = if side { xs } else { ys }
+    return radius(picked[0])
+}
+
+fn paired(side: bool, a: Round, b: Round, c: Square) -> f64 {
+    let picked = if side { Pair(left: a, right: c) } else { Pair(left: b, right: a) }
+    return radius(picked.left)
+}
+
+fn positions(side: bool, a: Round, b: Round, c: Square) -> f64 {
+    let xs: tuple<Shape, Shape> = (a, c)
+    let ys: tuple<Shape, Shape> = (b, a)
+    let picked = if side { xs } else { ys }
+    return radius(picked[1])
+}
+
+# SVC-13, CTRL-6: the switch owns the feed client.
+export feed offset() -> f64
+adaptor offsets serves offset { offset = 1.0 }
+fn adjusted(route: i64, s: Shape) -> f64 {
+    switch route {
+        case 1: return radius(s) + offset()
+        default: return radius(s)
+    }
+}
+fn adjusted_round(route: i64, a: Round) -> f64 => adjusted(route, a)
+
+test selected_fields {
+    bind offsets
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    let c = Square(name: "c", side: 7.0)
+    assert eval adjusted_round(route: [0, 1, 0], a: [a]) == [2.0, 3.0, 2.0]
+    assert eval swap(side: [true, false], a: [a], b: [b]) == [3.0, -3.0]
+    assert eval listed(side: [true, false], a: [a], b: [b]) == [2.0, 5.0]
+    assert eval paired(side: [true, false], a: [a], b: [b], c: [c]) == [2.0, 5.0]
+    assert raises("struct.unknown") { eval positions(side: [true], a: [a], b: [b], c: [c]) }
+}
+
+# ERR-7, ERR-8.3: an argument and a result keep the additional field.
+fn same(s: Shape) -> Shape => s
+fn across(s: Shape) -> f64 => radius(capture(same, s).value)
+fn caught(a: Round) -> f64 => across(a)
+fn inside(s: Shape) -> f64 => capture(radius, s).value
+fn read_inside(a: Round) -> f64 => inside(a)
+
+# ERR-8.3: a change to radius alone restarts the failed part.
+fn positive(value: f64) -> f64 {
+    when {
+        if value < 0.0 {
+            let failure: result<f64, error> = err(error(message: "negative radius"))
+            return failure
+        }
+        return value
+    }
+}
+fn checked(s: Shape) -> f64 => positive(radius(s))
+fn retry(s: Shape) -> f64 => capture(checked, s).value
+fn restart(a: Round) -> f64 => retry(a)
+
+# RED-2, RED-5: the seed and every position here are Round connections.
+fn pick(total: Shape, next: Shape) -> Shape => next
+fn folded(a: Round, b: Round) -> f64 {
+    let seed: Shape = a
+    let row: list<Shape> = [a, b]
+    return radius(reduce(pick, row, seed))
+}
+
+# RED-5: withdrawal restores every field of the live seed.
+fn keep_total(total: Shape, next: Shape) -> Shape => total
+fn empty_fold(a: Round) -> f64 {
+    let seed: Shape = a
+    let row: list<Shape> = []
+    return radius(reduce(keep_total, row, seed))
+}
+# TIME-7: an input assigned to out passes on its change.
+fn available(active: bool, value: Round) -> Round {
+    inject out
+    when all_valid(value) {
+        if active { out = value }
+        else { invalidate(out) }
+    }
+}
+fn restored(active: bool, a: Round, b: Round) -> str {
+    let seed: Shape = a
+    let member = available(active, b)
+    let row: list<Shape> = [member]
+    let chosen = reduce(pick, row, seed)
+    return chosen.name
+}
+
+# TIME-7, ERR-7: a position publishes independently of its sibling.
+struct Segment : Shape { points: list<i64, 2> }
+fn first_point(s: Shape) -> i64 {
+    let line = s as Segment
+    if line == null { return -1 }
+    return line.points[0]
+}
+fn first_caught(s: Shape) -> i64 => capture(first_point, s).value
+fn first_segment(line: Segment) -> i64 => first_caught(line)
+
+# SET-1: a captured dictionary retains its live keys.
+struct TaggedShape : Shape { tags: dict<str, i64> }
+fn tag_count(s: Shape) -> i64 {
+    let tagged = s as TaggedShape
+    if tagged == null { return -1 }
+    return len(tagged.tags)
+}
+fn count_caught(s: Shape) -> i64 => capture(tag_count, s).value
+fn tagged_count(item: TaggedShape) -> i64 => count_caught(item)
+
+# TIME-1, RED-5, SET-1: a packet of dictionary keys does not make a member valid.
+fn available_tags(active: bool, value: TaggedShape) -> TaggedShape {
+    inject out
+    when all_valid(value) {
+        if active { out = value }
+        else { invalidate(out) }
+    }
+}
+fn keyed_pick(active: bool, a: TaggedShape, b: TaggedShape) -> str {
+    let seed: Shape = a
+    let row: list<Shape> = [a, available_tags(active, b)]
+    let chosen = reduce(pick, row, seed)
+    return chosen.name
+}
+
+# SET-1, MAP-10: a silent row still has positions and keys on first capture.
+struct Rows : Shape { rows: list<dict<i64, i64>> }
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+fn silent(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+fn first_keys(s: Shape) -> set<i64> {
+    let table = s as Rows
+    if table == null { return {-1,} }
+    return keys(table.rows[0])
+}
+fn across_rows(s: Shape) -> set<i64> => capture(first_keys, s).value
+fn silent_keys(rows: list<dict<i64, i64>>) -> set<i64> =>
+    across_rows(Rows(name: "rows", rows: map(silent, rows)))
+
+# ERR-8.3: the second key cannot restart the failed part. A name tick can.
+fn reject_name(s: Shape) -> i64 {
+    when modified(s.name) {
+        let failure: result<i64, error> = err(error(message: s.name))
+        return failure
+    }
+}
+fn failed(fault: error) -> bool {
+    when modified(fault) && valid(fault) { return true }
+}
+fn rejected(s: Shape) -> bool => failed(capture(reject_name, s).error)
+fn attempts(label: str, rows: list<dict<i64, i64>>) -> bool =>
+    rejected(Rows(name: label, rows: map(silent, rows)))
+
+# TYPE-11, END-9: an expiry without an arrival is still a departure.
+struct Recent : Shape { readings: rolling_window<i64, 3us, 1us> }
+fn collect_recent(reading: i64) -> rolling_window<i64, 3us, 1us> {
+    when { return reading }
+}
+fn departure(readings: rolling_window<i64, 3us, 1us>) -> i64 {
+    when modified(readings) {
+        let gone: result<i64, error> = removed_value(readings)
+        if is_ok(gone) { return gone.value }
+    }
+}
+fn last_exit(s: Shape) -> i64 {
+    # EXPR-34.9 permits a test, but a window rules out Recent?.
+    if s is Recent { return departure(s.readings) }
+    return -1
+}
+fn across_window(s: Shape) -> i64 => capture(last_exit, s).value
+fn exited(reading: i64) -> i64 =>
+    across_window(Recent(name: "recent", readings: collect_recent(reading)))
+
+test child_fields {
+    assert eval keyed_pick(active: [true, false], a: [TaggedShape(name: "a", tags: {"x": 1})],
+        b: [TaggedShape(name: "b", tags: {"y": 2})]) == ["b", "a"]
+    assert eval silent_keys(rows: [[{1: 0}],
+        delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})]) ==
+        [{1,}, delta<set<i64>>(added: {3,})]
+    assert eval attempts(label: ["first", _, "next"], rows: [[{1: 0}],
+        delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})]) ==
+        [true, _, true]
+    assert eval exited(reading: [1, 2]) == [_, _, _, _, 1, 2]
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval caught(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
+    assert eval read_inside(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
+    assert eval restart(a: [Round(name: "a", radius: -1.0), delta<Round>(radius: 4.0)]) == [_, 4.0]
+    assert eval tagged_count(item: [
+        TaggedShape(name: "x", tags: {"a": 1}),
+        delta<TaggedShape>(tags: delta<dict<str, i64>>(updated: {"b": 2})),
+        delta<TaggedShape>(tags: delta<dict<str, i64>>(removed: {"a",})),
+    ]) == [1, 2, 1]
+    assert eval first_segment(line: [
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {0: 4})),
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {1: 8})),
+        delta<Segment>(points: delta<list<i64, 2>>(updated: {0: 6})),
+    ]) == [4, _, 6]
+    assert eval empty_fold(a: [a]) == [2.0]
+    assert eval restored(active: [true, _, false], a: [a, delta<Round>(radius: 4.0), _], b: [b]) == ["b", _, "a"]
+    assert eval folded(a: [a], b: [b, delta<Round>(radius: 8.0)]) == [5.0, 8.0]
+}
+
+# TIME-9a.2, FN-11: the call needs both concrete values.
+const fn size(s: Shape) -> f64 => if s is Round { s.radius } else { 0.0 }
+const fn both(pair: Pair) -> f64 => size(pair.left) + size(pair.right)
+const fn count(row: list<Shape>) -> i64 => len(row)
+fn sum_pair(a: Round, b: Round) -> f64 => both(Pair(left: a, right: b))
+fn count_row(a: Round, b: Round) -> i64 {
+    let row: list<Shape> = [a, b]
+    return count(row)
+}
+
+# FN-11, FN-12: a whole read uses the selected extent and detects a gap
+# only after admission of the other argument.
+const fn scaled_size(row: list<Shape>, scale: f64) -> f64 {
+    if len(row) == 1 { return size(row[0]) * scale }
+    return (size(row[0]) + size(row[1])) * scale
+}
+fn sized(short: bool, a: Round, b: Round, scale: f64) -> f64 {
+    let one: list<Shape> = [a]
+    let two: list<Shape> = [a, b]
+    let row = if short { one } else { two }
+    return scaled_size(row, scale)
+}
+
+# IDX-7, FN-11: a moving write can supply a new position.
+fn moved_size(i: i64, a: Round, b: Round) -> f64 {
+    var row: list<Shape> = [a]
+    row[i] = b
+    return scaled_size(row, 1.0)
+}
+
+# TIME-9a.1, RED-5: a fixed write keeps its concrete producer.
+fn written(side: bool, a: Round, b: Round) -> f64 {
+    let seed: Shape = a
+    let original: list<Shape> = [a]
+    var row = original
+    row[0] = b
+    let chosen = if side { row } else { original }
+    return radius(chosen[0]) + radius(reduce(pick, row, seed))
+}
+
+# TIME-9a.1, IDX-7: a moving write can replace the first round or extend
+# the row. The named position keeps its concrete fields on either branch.
+fn written_at(side: bool, i: i64, a: Round, b: Round) -> f64 {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    return radius(chosen[0])
+}
+
+# TIME-9a.1, IDX-7: the second selection keeps the proof for position
+# zero even though the first selection may have other positions.
+fn selected_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> list<Shape> {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    return if again { chosen } else { original }
+}
+fn first_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> f64 {
+    let final_row = selected_again(side, again, i, a, b)
+    return radius(final_row[0])
+}
+
+# TIME-9a.2: the named position alone cannot supply a whole list.
+fn count_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> i64 =>
+    count(selected_again(side, again, i, a, b))
+
+# FN-3: a constant's fields keep their own structs.
+fn left(pair: Pair) -> f64 => radius(pair.left)
+fn fixed(const pair: Pair) -> f64 => left(pair)
+
+test whole_fields {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval sum_pair(a: [a], b: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)]) == [_, 7.0]
+    assert eval sized(short: [true, false, true], a: [a], b: [b], scale: [1.0]) == [2.0, 7.0, 2.0]
+    assert eval sized(short: [false], a: [a], b: [_], scale: [_]) == [_]
+    assert raises("value.unset_read") { eval sized(short: [false], a: [a], b: [_], scale: [1.0]) }
+    assert eval moved_size(i: [1, 0, 1], a: [a], b: [b]) == [7.0, 5.0, 7.0]
+    assert eval written(side: [true, false], a: [a], b: [b]) == [10.0, 7.0]
+    assert eval written_at(side: [true, _, _, false], i: [0, 1, 0, _], a: [a], b: [b]) == [5.0, 2.0, 5.0, 2.0]
+    assert eval first_again(side: [true, _, _, false], again: [true, false, true, _],
+        i: [0], a: [a], b: [b]) == [5.0, 2.0, 5.0, 2.0]
+    assert raises("struct.unknown") {
+        eval count_again(side: [true], again: [true], i: [1], a: [a], b: [b])
+    }
+    assert eval count_row(a: [a], b: [b]) == [2]
+    assert eval fixed(pair: Pair(left: a, right: b)) == [2.0]
+}
+
+# EXPR-34.9: crossing into the branch needs no whole value of the cast.
+fn by_branch(side: bool, s: Shape) -> f64 {
+    let r = s as Round
+    if r == null { return 0.0 }
+    return if side { r.radius } else { 0.0 }
+}
+fn partial(side: bool, a: Round) -> f64 => by_branch(side, a)
+fn some(s: Shape?) -> bool => s != null
+fn parent(a: Round) -> bool => some(a as Shape)
+
+# TYPE-9, ERR-12: a hook reads a field of the struct that is held.
+fn named(s: Shape?) -> str {
+    when all_valid(s) {
+        if s == null { return "none" }
+        return s.name
+    }
+}
+fn parent_name(a: Round) -> str => named(a as Shape)
+
+test cast_fields {
+    assert eval partial(side: [true, false], a: [delta<Round>(radius: 3.0)]) == [3.0, 0.0]
+    assert eval parent(a: [Round(name: "a", radius: 1.0)]) == [true]
+    assert eval parent_name(a: [Round(name: "a", radius: 1.0)]) == ["a"]
+    # A `Shape?` has the fields of `Shape` alone, so a radius does not wake its reader.
+    assert eval parent(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, true]
+    assert eval parent_name(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, "a"]
+}
+
+# eval-run: compiler, 4 tests: concrete fields across hgraph child graphs and whole reads #4724

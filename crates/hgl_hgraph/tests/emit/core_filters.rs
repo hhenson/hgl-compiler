@@ -1,5 +1,5 @@
 //! The hgraph target against the filters core writes in HGL (FILT-1 to
-//! FILT-6), and `abs` and `day_of_week` (NUM-13, TEN-11, TEN-12): a
+//! FILT-6), `abs` and calendar operations (NUM-13, TEN-10 to TEN-12): a
 //! program that calls them with no `use` is written whole. What they
 //! publish is checked by core's own cases, which `hgl_build_tool
 //! check-core` runs.
@@ -51,26 +51,33 @@ fn the_filters_of_core_are_written() {
 }
 
 /// FILT-5: `not_null` of a `T?` whose T has parts passes each change on
-/// through a list of one. The target does not write a connection of a
-/// `dict<str, i64>?` yet, and says so (#2587).
+/// through a list of one, for a set, a dictionary and a growing list (#2587).
 #[test]
-fn a_filter_of_a_nullable_dictionary_is_not_written_yet() {
-    let emitted = emit(concat!(
-        "module demo.filters\n",
-        "fn held(p: dict<str, i64>?) -> dict<str, i64> => not_null(p)\n",
-        "test dictionary {\n",
-        "    assert eval held([{\"a\": 1}]) == [{\"a\": 1}]\n",
-        "}\n",
-    ));
-    let blocked = emitted
-        .blocked("dictionary")
-        .expect("the case is not written");
-    assert!(blocked.contains("dict<str, i64>?"), "{blocked}");
+fn a_filter_of_a_nullable_collection_is_written() {
+    for (ty, cell) in [
+        ("set<i64>", "{1,}"),
+        ("dict<str, i64>", "{\"a\": 1}"),
+        ("list<i64>", "[1]"),
+    ] {
+        let emitted = emit(&format!(
+            concat!(
+                "module demo.filters\n",
+                "fn held(p: {ty}?) -> {ty} => not_null(p)\n",
+                "test collection {{\n",
+                "    assert eval held([{cell}, null]) == [{cell}, _]\n",
+                "}}\n",
+            ),
+            ty = ty,
+            cell = cell
+        ));
+        assert!(emitted.reported.is_empty(), "{ty}: {:?}", emitted.reported);
+        assert_eq!(emitted.blocked("collection"), None, "{ty}");
+    }
 }
 
-/// NUM-13: `abs` of each type core has a candidate for. TEN-11 and
-/// TEN-12: `day_of_week` of a date, an instant and a civil one, and the
-/// number of a weekday. Each lifts onto a connection (FN-6).
+/// NUM-13: `abs` of each type core has a candidate for. TEN-10: month ends.
+/// TEN-11 and TEN-12: weekdays of dates and datetimes, including a
+/// zoned instant whose local date differs from UTC, and weekday numbers.
 #[test]
 fn the_size_and_the_weekday_of_core_are_written() {
     let emitted = emit(concat!(
@@ -83,6 +90,10 @@ fn the_size_and_the_weekday_of_core_are_written() {
         "    assert eval size([-1.5]) == [1.5]\n",
         "}\n",
         "test weekdays {\n",
+        "    assert end_of_month(@2024-02-01) == @2024-02-29\n",
+        "    assert end_of_month(@2026-09-06T00:30) == @2026-09-30T00:30\n",
+        "    assert end_of_month(@2026-09-06T00:30+01:00) == @2026-09-30T23:30Z\n",
+        "    assert day_of_week(@2026-09-06T00:30+01:00[Europe/London]) == DayOfWeek.sunday\n",
         "    assert eval weekday([@2024-02-29]) == [DayOfWeek.thursday]\n",
         "    assert day_of_week(@2026-09-06T00:30) == DayOfWeek.sunday\n",
         "    assert day_of_week(@2026-09-06T00:30+01:00) == DayOfWeek.saturday\n",

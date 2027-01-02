@@ -2041,7 +2041,7 @@ fn operand_holes_keep_independent_diagnostics() {
 }
 
 /// TST-4: a block tail can give a trace. Both supported option names are
-/// reserved for the intrinsic, whose tolerance execution is pending.
+/// reserved for the intrinsic.
 #[test]
 fn configured_trace_comparisons_do_not_select_overloads() {
     let checked = common::module(
@@ -2062,13 +2062,56 @@ test options {
         .iter()
         .map(|finding| finding.code.as_str())
         .collect();
-    assert_eq!(
-        codes,
-        [
-            "name/argument.unknown",
-            "local:operator/trace.tolerance_unsupported",
-            "local:operator/trace.tolerance_unsupported",
-        ],
+    assert_eq!(codes, ["name/argument.unknown",], "{}", checked.report);
+}
+
+/// TST-4, EXPR-13: the options of a comparison are kept in the order written,
+/// each an `f64`, whichever side is the eval. EXPR-5: a whole number fits one.
+#[test]
+fn trace_comparisons_keep_their_tolerances_in_order() {
+    let checked = common::module(
+        r#"fn pass(x: f64) -> f64 => x
+test options {
+    let seen = eval pass([1.0])
+    assert seen =={rel: 0.1, abs: 1} [1.0]
+    assert [1.0] !={abs: 0.1} seen
+    assert seen == [1.0]
+    let close = seen =={abs: 0.1} seen
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let mut found = Vec::new();
+    for statement in &body.statements {
+        let (Stmt::Assert {
+            condition: value, ..
+        }
+        | Stmt::Declare {
+            value: Some(value), ..
+        }) = statement
+        else {
+            continue;
+        };
+        if let ExprKind::TraceCompare { within, .. } = &value.kind {
+            let options = within.iter();
+            let options = options.map(|entry| format!("{}: {}", entry.field, entry.value.ty));
+            found.push(options.collect::<Vec<_>>().join(", "));
+        }
+    }
+    assert_eq!(found, ["rel: f64, abs: f64", "abs: f64", "", "abs: f64"]);
+}
+
+/// TST-4: an option is an `f64`.
+#[test]
+fn a_trace_tolerance_of_another_type_is_refused() {
+    let checked = common::module(
+        "fn pass(x: f64) -> f64 => x\ntest t { assert eval pass([1.0]) =={abs: \"a\"} [1.0] }\n",
+    );
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].contains("type/type.mismatch"),
         "{}",
         checked.report
     );
@@ -2250,14 +2293,41 @@ test options {
     );
 }
 
+/// TYPE-9, TST-3, TST-5.
+#[test]
+fn explicit_atomic_types_in_trace_cells_are_ordinary() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Crate<T> { legs: dict<str, T> }
+struct Basket { legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>> }
+fn structural(what: Crate<atomic<Share>>) -> str {
+    when { return "ok" }
+}
+fn seen(what: Basket) -> str {
+    when { return "ok" }
+}
+test eval_input_trace_ordinary_places {
+    assert eval structural(what: [Crate(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval structural(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval seen(what: [{
+        let legs: dict<str, atomic<Share>> = {"x": Share(id: "a")}
+        Basket(legs: legs, row: [])
+    }]) == ["ok"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TST-3, TST-4, TST-7: notation belongs to one run and its written expectation.
 #[test]
 fn independent_runs_can_use_different_trace_styles() {
     let checked = module(
         "test styles {
     assert eval pass([7]) == eval pass([0s: 7])
-    let timed = eval pass([0s: 7])
-    assert timed == { eval pass([7]) }
+    let timed_run = eval pass([0s: 7])
+    assert timed_run == { eval pass([7]) }
     assert eval pass([7]) == { [0s: 7] }
 }",
     );

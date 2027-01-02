@@ -12,29 +12,78 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::nearest::Allowance;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
 use crate::ParsedFile;
+use crate::rejection_cases::Surviving;
+use crate::store_keys::KeyTypes;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
+    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
 /// whether its warnings are wanted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
-    /// A production build: no test candidate, all diagnostics.
+    /// A production build: every error of the tests' view (TST-24), no
+    /// warning of a tie with a test's candidate, and no test in the program.
     Production,
     /// The tests' view, all diagnostics.
     Tests,
-    /// The tests' view, for its errors only: the search for ties, which
-    /// can only warn (GEN-6h), is left out. The runner still reports the
+    /// The tests' view, for its errors only: the search for ties (GEN-6h) and
+    /// that for a `return` before a label (CTRL-6), which can only warn, are
+    /// left out. The runner still reports the
     /// warnings of brackets (EXPR-9).
     TestErrors,
+}
+
+/// What a caller asks of an analysis.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    view: View,
+    /// Where the calls that the bodies make are observed.
+    reports: Option<&'a values::Reports>,
+    /// For a rejection case, the surviving source beside it: a body that the
+    /// case cannot change is left unread ([`Surviving::left_out`]).
+    surviving: Option<&'a Surviving>,
+}
+
+impl From<View> for Asked<'_> {
+    fn from(view: View) -> Self {
+        Self {
+            view,
+            reports: None,
+            surviving: None,
+        }
+    }
+}
+
+/// The bundled core resolved alone, kept from one analysis to the next
+/// (UNIT-11). Its owner decides how long: whoever analyses several programs
+/// gives each analysis the same one.
+///
+/// The first analysis of a program with the unchanged bundle fills it. It
+/// changes no result: a program that brings another core, or a part of it
+/// changed, is analysed without it.
+#[derive(Default)]
+pub struct Kept {
+    /// `None` inside: the bundle cannot be resolved alone, and that is not
+    /// tried again.
+    core: OnceLock<Option<ResolvedCore>>,
+}
+
+impl Kept {
+    /// One that keeps nothing yet. It is `const`, so a static can hold one.
+    pub const fn new() -> Self {
+        Self {
+            core: OnceLock::new(),
+        }
+    }
 }
 
 /// Analyses a program: every file of every module it is made of.
@@ -42,17 +91,25 @@ enum View {
 /// The files may be given in any order; the result does not depend on it
 /// (UNIT-1). A file whose `module` line the parser could not read belongs
 /// to no module and is left out; the parser has reported it.
+///
+/// It keeps nothing for a later analysis: see [`analyse_with`].
 pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Tests, None).0
+    analyse_with(files, &Kept::new(), diagnostics)
+}
+
+/// [`analyse`], with the core that earlier analyses left in `kept`.
+pub fn analyse_with(files: &[ParsedFile], kept: &Kept, diagnostics: &mut Diagnostics) -> Program {
+    analyse_in(files, kept, diagnostics, View::Tests.into()).0
 }
 
 /// Analyse the same program as [`analyse`], retaining GEN-5 decisions
 /// in source order. Compiler-supplied files and generic bodies are omitted.
 pub fn analyse_with_selections(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<selections::Call>) {
-    analyse_reported(files, diagnostics, values::Reports::default())
+    analyse_reported(files, kept, diagnostics, values::Reports::default())
 }
 
 /// Analyse the same program as [`analyse`], and give the operator calls
@@ -61,9 +118,10 @@ pub fn analyse_with_selections(
 /// out. Every body is asked, a generic one too.
 pub fn analyse_open_calls(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<open_calls::OpenCall>) {
-    let (program, calls) = analyse_every_call(files, diagnostics);
+    let (program, calls) = analyse_every_call(files, kept, diagnostics);
     let calls = open_calls::open_calls(&program, calls);
     (program, calls)
 }
@@ -73,19 +131,25 @@ pub fn analyse_open_calls(
 #[doc(hidden)]
 pub fn analyse_every_call(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<selections::Call>) {
-    analyse_reported(files, diagnostics, values::Reports::of_every_call())
+    analyse_reported(files, kept, diagnostics, values::Reports::of_every_call())
 }
 
 /// The program, and the calls `reports` observes in the files the compiler
 /// did not supply.
 fn analyse_reported(
     files: &[ParsedFile],
+    kept: &Kept,
     diagnostics: &mut Diagnostics,
     reports: values::Reports,
 ) -> (Program, Vec<selections::Call>) {
-    let (mut program, _) = analyse_in(files, diagnostics, View::Tests, Some(&reports));
+    let asked = Asked {
+        reports: Some(&reports),
+        ..View::Tests.into()
+    };
+    let (mut program, _) = analyse_in(files, kept, diagnostics, asked);
     let equalities = program.instance_set.get_mut().test_equalities.take();
     let mut calls = reports.finish(equalities.as_deref());
     calls.retain(|call| {
@@ -98,33 +162,35 @@ fn analyse_reported(
 
 /// Analyse for a production build or run, retaining diagnostics from every body.
 /// Test-view instances are kept out of the resulting production units (TST-1).
-pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Production, None).0
-}
-
-/// The errors of [`analyse`], the same ones in the same order, for a
-/// rejection case that is a whole file (TST-18): a case is judged by its
-/// errors (TST-13). The warnings that come with them are not all there.
-pub fn analyse_errors(files: &[ParsedFile], diagnostics: &mut Diagnostics) {
-    analyse_in(files, diagnostics, View::TestErrors, None);
+pub fn analyse_production(
+    files: &[ParsedFile],
+    kept: &Kept,
+    diagnostics: &mut Diagnostics,
+) -> Program {
+    analyse_in(files, kept, diagnostics, View::Production.into()).0
 }
 
 /// Analyse the surviving source and retain the unbound bodies for TST-13.
-/// Whole-file cases (TST-18) still need a fresh build with that file present.
+/// A whole-file case (TST-18) still needs a fresh build with that file present:
+/// [`RejectionChecks::check_file_errors`].
 pub fn analyse_for_rejections<'a>(
     files: &'a [ParsedFile],
+    kept: &'a Kept,
     diagnostics: &mut Diagnostics,
 ) -> (Program, RejectionChecks<'a>) {
-    analyse_in(files, diagnostics, View::Tests, None)
+    analyse_in(files, kept, diagnostics, View::Tests.into())
 }
 
 /// The original builder output, before name resolution and GEN-14 choices.
 /// Each TST-13 case starts here, never from another case's typed program.
 pub struct RejectionChecks<'a> {
     store: Arc<body::BodyStore>,
-    core: Option<&'static ResolvedCore>,
+    /// For a case that is a whole file, whose program is analysed afresh.
+    kept: &'a Kept,
+    core: Option<&'a ResolvedCore>,
     omitted: Vec<&'a [Span]>,
     rejection_owners: Vec<bool>,
+    surviving: Surviving,
 }
 
 impl RejectionChecks<'_> {
@@ -132,18 +198,61 @@ impl RejectionChecks<'_> {
     /// source (TST-13). The location must name an entry in `ParsedFile::omit`.
     /// Reports all diagnostics of a fresh analysis, in its order.
     pub fn check(&self, owner: Location, diagnostics: &mut Diagnostics) {
-        self.check_in(View::Tests, owner, diagnostics);
+        self.check_in(View::Tests.into(), owner, diagnostics);
     }
 
     /// The errors of [`RejectionChecks::check`], the same ones in the same
-    /// order, in about half its time where core is in the source: a case is
-    /// judged by its errors (TST-13). The warnings that come with them are
-    /// not all there.
-    pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) {
-        self.check_in(View::TestErrors, owner, diagnostics);
+    /// order: a case is judged by its errors (TST-13). The surviving bodies
+    /// that the item cannot change are left unread, so a case costs about
+    /// what its item does. The warnings that come with the errors are not all
+    /// there. Gives whether the case was read whole in the end.
+    pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) -> bool {
+        self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
+            self.check_in(asked, owner, found)
+        })
     }
 
-    fn check_in(&self, view: View, owner: Location, diagnostics: &mut Diagnostics) {
+    /// The errors of [`analyse`] for a rejection case that is a whole file
+    /// (TST-18), as [`RejectionChecks::check_errors`] gives an item's. `files`
+    /// are the surviving source with that file put back.
+    pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {
+        self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
+            let (program, checks) = analyse_in(files, self.kept, found, asked);
+            (program, checks.surviving.into_keys())
+        })
+    }
+
+    /// Runs the check of a case with the bodies it cannot change left unread,
+    /// and once more with all of them where a store key it uses may have
+    /// another type in one of those (TIME-12). `whole` asks for that second
+    /// check. Gives whether all were read.
+    fn errors_in(
+        &self,
+        whole: Asked<'_>,
+        diagnostics: &mut Diagnostics,
+        check: impl Fn(Asked<'_>, &mut Diagnostics) -> (Program, KeyTypes),
+    ) -> bool {
+        let asked = Asked {
+            surviving: Some(&self.surviving),
+            ..whole
+        };
+        let mut found = diagnostics.clone();
+        let (program, keys) = check(asked, &mut found);
+        let all_read = program.left_out.is_empty();
+        if all_read || self.surviving.agrees(&keys) {
+            *diagnostics = found;
+            return all_read;
+        }
+        check(whole, diagnostics);
+        true
+    }
+
+    fn check_in(
+        &self,
+        asked: Asked<'_>,
+        owner: Location,
+        diagnostics: &mut Diagnostics,
+    ) -> (Program, KeyTypes) {
         let index = self
             .store
             .file_index(owner.file)
@@ -170,17 +279,16 @@ impl RejectionChecks<'_> {
             &self.rejection_owners,
             self.core.filter(|_| owner.file.supplied_index().is_none()),
             diagnostics,
-            view,
-            None,
-        );
+            asked,
+        )
     }
 }
 
 fn analyse_in<'a>(
     files: &'a [ParsedFile],
+    kept: &'a Kept,
     diagnostics: &mut Diagnostics,
-    view: View,
-    reports: Option<&values::Reports>,
+    asked: Asked<'_>,
 ) -> (Program, RejectionChecks<'a>) {
     // UNIT-1, UNIT-11: reserve the same headers and preorder owner ids for
     // core in every program. Stable sorting preserves the caller's user
@@ -205,25 +313,27 @@ fn analyse_in<'a>(
         {
             return None;
         }
-        static CORE: OnceLock<Option<ResolvedCore>> = OnceLock::new();
-        CORE.get_or_init(|| ResolvedCore::build(&body::build(prefix), &omitted[..count]))
+        kept.core
+            .get_or_init(|| ResolvedCore::build(&body::build(prefix), &omitted[..count]))
             .as_ref()
             .filter(|core| core.matches(&store))
     });
-    let program = analyse_store(
+    let (program, keys) = analyse_store(
         &store,
         &omitted,
         &rejection_owners,
         core,
         diagnostics,
-        view,
-        reports,
+        asked,
     );
+    let surviving = Surviving::of(&program, keys, !diagnostics.has_errors());
     let checks = RejectionChecks {
         store,
+        kept,
         core,
         omitted,
         rejection_owners,
+        surviving,
     };
     (program, checks)
 }
@@ -297,6 +407,8 @@ fn resolve_store(
     diagnostics: &mut Diagnostics,
 ) -> (Program, usize) {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
+    program.comparisons.compare = Some(values::part_equalities::compare_constants);
+    program.comparisons.has_order = Some(values::part_orders::has_order);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -321,9 +433,8 @@ fn resolve_store(
     (program, before_bodies)
 }
 
-/// TYPE-12, TYPE-14: whether the typing of a node's or a source's body
-/// reports the annotation that `input` stands in: that of a local which is
-/// checked with its whole type (`Typer::ordinary_local`).
+/// TYPE-12, TYPE-14: whether `Typer::ordinary_local` reports the whole
+/// annotation containing `input` when it checks the body.
 fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool {
     use body::terms::Term;
 
@@ -418,18 +529,30 @@ fn check_ordinary_inputs(
     }
 }
 
-/// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
+/// Read declarations up to the point where GEN-6 can judge a call. Gives the
+/// refused blocks whose hint waits for the typed bodies (EXPR-9).
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<read::SetBlock> {
     let selected = program.body_tree.clone();
     let store = &selected;
-    let ordinary_inputs = read::read(program, diagnostics);
+    let indexed = read::index(program, diagnostics);
+    let read::Left {
+        ordinary_inputs,
+        set_blocks,
+    } = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
     let structs = declared::prepare_members(program, diagnostics);
     // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
     // after initial members are in place and before later checks use them.
-    if values::resolve_declared_type_queries(program, diagnostics) {
+    let resolved = values::resolve_declared_type_queries(program, diagnostics);
+    // UNIT-13: a struct constant named in a type is its fields, as at a call.
+    if read::normalize_struct_arguments(program, diagnostics) || resolved {
+        declared::refresh_members(program);
+    }
+    // OPS-2, UNIT-13: each type whose argument compares two struct constants,
+    // in a declaration, a body or a generic argument.
+    if values::settle_declared_comparisons(program) {
         declared::refresh_members(program);
     }
     // SVC-35, TYPE-18: the constants a `serves` writes, once the types
@@ -442,27 +565,35 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     laws::check_requirements(program, store, diagnostics);
     values::check_requirement_operands(program, diagnostics);
     laws::check_properties(program, store, diagnostics);
-    signatures::check_shapes(program, diagnostics, tests);
+    signatures::check_shapes(program, diagnostics);
     signatures::check_parameters(program, store, values::native_relation, diagnostics);
+    // GEN-3: once the types and constants in the clauses are settled.
+    let requires = signatures::read_requires(program);
+    program.keep_requires(requires);
+    set_blocks
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
-/// and TST-20 file-owner flags.
+/// and TST-20 file-owner flags. Gives the types of each store key too (TIME-12).
 fn analyse_store(
     store: &Arc<body::BodyStore>,
     omitted: &[&[Span]],
     rejection_owners: &[bool],
     core: Option<&ResolvedCore>,
     diagnostics: &mut Diagnostics,
-    view: View,
-    reports: Option<&values::Reports>,
-) -> Program {
+    asked: Asked<'_>,
+) -> (Program, KeyTypes) {
+    let unbound = store;
+    let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics, tests);
+    let mut set_blocks = prepare_signatures(&mut program, diagnostics);
+    if let Some(surviving) = asked.surviving {
+        program.left_out = surviving.left_out(&program);
+    }
     values::check_candidate_contracts(&program, diagnostics);
     if view != View::TestErrors {
         // UNIT-11: core alone, merged modules and restored collisions get
@@ -475,13 +606,27 @@ fn analyse_store(
     }
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let headers = values::check(&mut program, diagnostics, reports);
+    values::defer_pack_branch_reports(&mut program, &mut set_blocks, diagnostics, before_bodies);
+    let headers = values::check(&mut program, diagnostics, asked.reports);
+    // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
+    for (site, told, message) in values::hint_set_blocks(&program, &set_blocks, diagnostics) {
+        program.amend_pack_branch_report(site, &told, |mut report| {
+            report.message = message;
+            report
+        });
+    }
     let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
+    // CTRL-6: asked while the program still has its tests. A rejection case is
+    // judged by its errors (TST-13), and these only warn.
+    let by_form = if view == View::TestErrors {
+        Vec::new()
+    } else {
+        warnings::names_before_labels(&program)
+    };
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, &headers, diagnostics);
@@ -494,10 +639,15 @@ fn analyse_store(
     trace_order::check(&program, diagnostics);
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
-    store_keys::key_types(&program, store_key_uses, diagnostics);
+    let keys = store_keys::key_types(&program, store_key_uses, diagnostics);
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
+    // UNIT-13: what a target is told of a struct constant still held by its
+    // name. Only a struct that takes one can hold it.
+    if program.struct_constants.is_some() {
+        program.read_struct_constants = crate::constant::read_struct_constants(&program);
+    }
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -506,10 +656,27 @@ fn analyse_store(
     values::warn_unmatched(&program, diagnostics);
     crate::key_types::warn_unstable_keys(&program, diagnostics);
     diagnostics.publish_warnings();
+    // Every report of this analysis is made. The names are looked for in the
+    // store they were resolved in, before the test declarations go.
+    near_names::suggest(&program, unbound, &Allowance::default(), diagnostics);
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
-    program
+    diagnostics.extend(by_form);
+    (program, keys)
+}
+
+/// Analyse one file with `limits` on the program, through body typing
+/// (`values::check`), for unit tests of per-program limits (GEN-13).
+#[cfg(test)]
+pub(crate) fn check_values_with_limits(source: &str, limits: crate::limits::Limits) -> Diagnostics {
+    let store = crate::tests::store(source);
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) = resolve_store(&store, &[&[]], &[false], None, &mut diagnostics);
+    program.limits = limits;
+    prepare_signatures(&mut program, &mut diagnostics);
+    values::check(&mut program, &mut diagnostics, None);
+    diagnostics
 }
 
 /// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.
@@ -529,7 +696,7 @@ fn embedded_core_has_no_ties() {
     assert_eq!(program.modules.len(), 1);
     assert_eq!(program.core(), Some(0));
     let dependencies = values::CoreTies::build(&program);
-    prepare_signatures(&mut program, &mut diagnostics, false);
+    prepare_signatures(&mut program, &mut diagnostics);
     dependencies.assert_no_ties(&program, &diagnostics);
 }
 
@@ -556,7 +723,7 @@ fn unrelated_enum_preserves_core_set_bounds() {
     assert!(!searched.iter().any(|name| name == "convert"));
 }
 
-/// UNIT-11, TST-13: exercise the process cache itself. Output equality
+/// UNIT-11, TST-13: exercise the kept core itself. Output equality
 /// alone would also pass if every check took the fallback.
 #[test]
 fn resolved_core_requires_all_unchanged_inputs() {
@@ -570,10 +737,9 @@ fn resolved_core_requires_all_unchanged_inputs() {
         parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
             .unwrap()
             .files;
+    let kept = Kept::new();
     values::take_core_searches();
-    let start = std::time::Instant::now();
-    let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
-    let cold = start.elapsed();
+    let (mut first, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert!(values::take_core_searches().is_empty());
     let frozen = checks.core.expect("silent core resolved in isolation");
     let index = frozen.position(&first).unwrap();
@@ -581,27 +747,25 @@ fn resolved_core_requires_all_unchanged_inputs() {
     drop(first);
     drop(checks);
 
-    let start = std::time::Instant::now();
-    let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
-    let warm = start.elapsed();
+    let (second, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert_eq!(values::take_core_searches().len(), 0);
     assert!(std::ptr::eq(frozen, checks.core.unwrap()));
     assert!(!second.modules[index].scope.is_empty());
-    // Time the same semantic passes against the same unbound store with
-    // just scope reuse disabled. Timing is informational on a busy host.
-    let start = std::time::Instant::now();
-    let fresh = analyse_store(
+    // Another owner's core is its own: nothing is kept beside the value.
+    let other = Kept::new();
+    let (_, apart) = analyse_for_rejections(&files, &other, &mut Diagnostics::new());
+    assert!(!std::ptr::eq(frozen, apart.core.unwrap()));
+    drop(apart);
+    values::take_core_searches();
+    // The same semantic passes against the same unbound store, with just
+    // scope reuse disabled, search Core again and find the same scope.
+    let (fresh, _) = analyse_store(
         &checks.store,
         &checks.omitted,
         &checks.rejection_owners,
         None,
         &mut Diagnostics::new(),
-        View::Tests,
-        None,
-    );
-    eprintln!(
-        "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
-        start.elapsed()
+        View::Tests.into(),
     );
     let searched = values::take_core_searches();
     assert!(searched.iter().any(|name| name == "schedule"));
@@ -613,24 +777,93 @@ fn resolved_core_requires_all_unchanged_inputs() {
 
     // A changed omission on just one part invalidates the whole scope.
     files[1].omit.push(Span::empty(0));
-    let (_, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
+    let (_, checks) = analyse_for_rejections(&files, &kept, &mut Diagnostics::new());
     assert!(checks.core.is_none());
+}
+
+/// Parse a small custom core and two user files, building the frozen core and
+/// combined body store for tie-warning tests.
+#[cfg(test)]
+fn three_source_tie_fixture(
+    core: &[u8],
+    first: (&str, Vec<u8>),
+    second: (&str, Vec<u8>),
+) -> (ResolvedCore, Arc<body::BodyStore>) {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), core.to_vec()),
+            (first.0.into(), first.1),
+            (second.0.into(), second.1),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
+    let store = body::build(&files);
+    (frozen, store)
+}
+
+/// GEN-6h, UNIT-14: a type that one application declares can witness a tie,
+/// whichever application comes first and with no comparison that needs the
+/// type (#6003).
+#[test]
+fn a_type_of_any_application_witnesses_a_tie() {
+    let core = b"module core\n\
+        export operator pick<T>(x: i64) -> i64 requires T in enum\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n";
+    let tie = hgl_diagnostics::Code::Catalogued(crate::codes::OPERATOR_CANDIDATES_TIE);
+    // The modules are in path order.
+    for (first, second, expected) in [
+        ("enum Side { buy, sell }\n", "", 2),
+        ("", "enum Side { buy, sell }\n", 2),
+        ("", "", 0),
+    ] {
+        let application = |name: &str, items: &str| {
+            format!("application {name}\n{items}fn g() -> i64 => 1\neval g()\n").into_bytes()
+        };
+        let (frozen, store) = three_source_tie_fixture(
+            core,
+            ("aaa.hgl", application("aaa", first)),
+            ("bbb.hgl", application("bbb", second)),
+        );
+        for core in [None, Some(&frozen)] {
+            let mut diagnostics = Diagnostics::new();
+            let omitted: [&[Span]; 3] = [&[], &[], &[]];
+            let (mut program, _) =
+                resolve_store(&store, &omitted, &[false; 3], core, &mut diagnostics);
+            prepare_signatures(&mut program, &mut diagnostics);
+            values::warn_ties(
+                &program,
+                &mut diagnostics,
+                true,
+                core.map(|core| &core.ties),
+            );
+            diagnostics.publish_warnings();
+            let ties = (diagnostics.as_slice().iter())
+                .filter(|report| report.code == tie)
+                .count();
+            assert_eq!(ties, expected, "{first:?} {second:?}: {}", core.is_some());
+        }
+    }
 }
 
 /// GEN-6h, GEN-16, TST-1: an enum and a test candidate each enable a
 /// different warning. A direct extension creates another tie (UNIT-11).
 #[test]
 fn core_ties_follow_witnesses_and_requirements() {
-    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
-
     let core = b"module core\n\
         export operator helper<T>(value: T) -> i64\n\
         export operator choose<A, B>(a: A, b: B) -> i64\n\
         impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
         impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
         export operator pick<T>(x: i64) -> i64 requires T in enum\n\
-        impl const fn pick(x: i64) -> i64 => 0\n\
-        impl const fn pick(x: i64) -> i64 => 1\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\
@@ -647,19 +880,11 @@ fn core_ties_follow_witnesses_and_requirements() {
         test separate {\n\
         impl const fn other(value: i64) -> i64 => value\n\
         assert true\n}\n";
-    let inputs = ProgramSources {
-        files: vec![
-            ("core.hgl".into(), core.to_vec()),
-            ("aaa.hgl".into(), user.to_vec()),
-            ("bbb.hgl".into(), unrelated.to_vec()),
-        ],
-        trees: Default::default(),
-    };
-    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
-        .unwrap()
-        .files;
-    let frozen = ResolvedCore::build(&body::build(&files[..1]), &[&[]]).unwrap();
-    let store = body::build(&files);
+    let (frozen, store) = three_source_tie_fixture(
+        core,
+        ("aaa.hgl", user.to_vec()),
+        ("bbb.hgl", unrelated.to_vec()),
+    );
     let check = |cache| {
         let mut diagnostics = Diagnostics::new();
         values::take_core_searches();
@@ -669,8 +894,7 @@ fn core_ties_follow_witnesses_and_requirements() {
             &[false, false, false],
             cache,
             &mut diagnostics,
-            View::Tests,
-            None,
+            View::Tests.into(),
         );
         (diagnostics, values::take_core_searches())
     };
@@ -690,4 +914,41 @@ fn core_ties_follow_witnesses_and_requirements() {
     assert_eq!(choices, 1);
     assert!(searched.iter().any(|name| name == "pick"));
     assert!(searched.iter().any(|name| name == "narrow"));
+}
+
+/// FN-4, GEN-8, TYPE-9: probing a paired `instantiate` request restores
+/// `ordinary_inputs`, so committing the chosen role queues `Quote` once.
+#[test]
+fn paired_instantiate_queues_ordinary_input_once() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), b"module core\n".to_vec()),
+            (
+                "m.hgl".into(),
+                concat!(
+                    "module m\n",
+                    "struct Quote { price: i64 }\n",
+                    "const fn both_types<T>(x: T) -> T => x\n",
+                    "fn both_types<T>(x: T) -> T => x\n",
+                    "instantiate both_types<atomic<Quote>>\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let store = body::build(&files);
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) =
+        resolve_store(&store, &[&[], &[]], &[false, false], None, &mut diagnostics);
+    let indexed = read::index(&mut program, &mut diagnostics);
+    let left = read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
+    assert_eq!(left.ordinary_inputs.len(), 1);
 }

@@ -4,6 +4,7 @@
 //! [`super`].
 
 use super::*;
+use crate::values::read_state::ExpressionFit;
 
 impl Typer<'_> {
     /// What a requirement asks of its operator's result, as the call it
@@ -25,7 +26,9 @@ impl Typer<'_> {
         let options = &requirement.asking.options;
         let mut found = options_of_operator(public, options);
         let said = found.iter().any(Option::is_some);
-        let supplied = requirement_inputs(public, &requirement.operands, options);
+        let supplied = requirement
+            .asking
+            .candidate_inputs(public, &requirement.operands);
         from_place(public, arrow, &supplied, &mut found);
         let Requested { place, unfit, .. } =
             self.output_requested(operator, public, found, &supplied, said);
@@ -62,7 +65,7 @@ impl Typer<'_> {
     /// type". The name is an operator when it is bound to one; a
     /// requirement supplied with what is no type is not read here.
     pub(super) fn requirements(&self) -> Vec<Requirement> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Vec::new();
         };
         let mut calls = Vec::new();
@@ -107,6 +110,22 @@ impl Typer<'_> {
         found
     }
 
+    /// GEN-7b, GEN-15: whether the body states a requirement of `operator` that
+    /// holds wherever its `requires` does, alone or for each entry of a pack. Not
+    /// whether that states a given call.
+    pub(in crate::values) fn may_state_call(&self, operator: OperatorRef) -> bool {
+        let program = self.env.program;
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        required_calls(&condition, &mut calls);
+        for each in self.pack_predicates(&condition) {
+            required_calls(&each.body, &mut calls);
+        }
+        (calls.iter()).any(|call| named_operator(program, call) == Some(operator))
+    }
+
     /// GEN-7, GEN-10: the named operator requirements that the enclosing
     /// declaration states of a member of its own packs that `types` name, by
     /// an `each` over the pack's types or keys. Of a member the pack may not
@@ -139,18 +158,23 @@ impl Typer<'_> {
         }
         let members = members.into_inner();
         let Some(condition) = (!members.is_empty())
-            .then(|| self.env.declaration.written_condition(program))
+            .then(|| self.env.declaration.stated_condition(program))
             .flatten()
         else {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for predicate in self.pack_predicates(&condition) {
+        // GEN-7b, condition 2: a side of an `||` is assumed of its own entry.
+        let of_all = self.pack_predicates(&condition).into_iter();
+        let of_one = self.entry_predicates().into_iter();
+        let stated = (of_all.map(|each| (None, each)))
+            .chain(of_one.map(|(entry, each)| (Some(entry), each)));
+        for (entry, predicate) in stated {
             for member in &members {
                 let Type::PackMember { pack, key, .. } = member else {
                     continue;
                 };
-                if *pack != predicate.pack {
+                if *pack != predicate.pack || entry.as_ref().is_some_and(|entry| entry != member) {
                     continue;
                 }
                 let binding = [(predicate.bound, predicate.argument(member, key))];
@@ -180,7 +204,7 @@ impl Typer<'_> {
         operands: &[(SourceUse, Type)],
         result: Option<&Type>,
     ) -> bool {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return false;
         };
         let mut calls = Vec::new();
@@ -190,6 +214,9 @@ impl Typer<'_> {
                 .is_some_and(|(stated, types, arrow, stated_asking)| {
                     stated == operator
                         && stated_asking.options == asking.options
+                        // GEN-16g: `!bump(var T)` says nothing of a
+                        // candidate that takes a T as a value.
+                        && asking.covers(&stated_asking)
                         && types.iter().eq(operands.iter().map(|(_, ty)| ty))
                         && arrow.as_ref() == result
                 })
@@ -208,7 +235,10 @@ impl Typer<'_> {
     ) -> Option<Tested> {
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        self.requirement_read(call, &|node| {
+        // GEN-16b, GEN-8: infer a stated call's result in the declaring
+        // phase. A graph's atomic input can decide the whole result type.
+        let temporal = self.env.declaration_phase() == Some(Phase::Graph);
+        self.requirement_read(call, temporal, &|node| {
             let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
@@ -223,6 +253,7 @@ impl Typer<'_> {
     pub(super) fn requirement_read(
         &self,
         call: &SourceUse,
+        temporal: bool,
         type_at: &dyn Fn(&SourceUse) -> Option<Type>,
     ) -> Option<Tested> {
         let program = self.env.program;
@@ -242,10 +273,8 @@ impl Typer<'_> {
             module,
             declaration,
         };
-        // GEN-16b, condition 5: which kind of candidate the body's own
-        // requirement asks for says nothing of a use it states.
         let asking = self.asking(
-            (false, operator),
+            (temporal, operator),
             call,
             &type_at,
             Some((&operands, result.as_ref())),
@@ -273,7 +302,7 @@ impl Typer<'_> {
                 let at = Location::new(self.env.file, bound.span);
                 self.stated_guarantees(&body, &[(at, Argument::Type(field.clone()))])
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -292,7 +321,7 @@ impl Typer<'_> {
                     Vec::new()
                 }
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -678,21 +707,15 @@ impl Typer<'_> {
             }
             let mut supplied = true;
             for (operand, &(_, argument)) in requirement.operands.iter().zip(&ordered) {
-                supplied &= if argument.retried {
-                    // Read again as the type supplied; what the trial
-                    // reports is taken back.
-                    argument
-                        .node
-                        .as_ref()
-                        .is_some_and(|node| self.fits_place(node, operand, false))
-                } else {
-                    *operand == argument.value.ty
-                        || argument.alone.is_some()
-                            && argument
-                                .node
-                                .as_ref()
-                                .is_some_and(|node| self.fits_place(node, operand, false))
-                };
+                // One with no type of its own yet is read again as the type
+                // supplied; what the trial reports is taken back.
+                supplied = !argument.retried && *operand == argument.value.ty
+                    || (argument.retried || argument.alone.is_some())
+                        && argument.node.as_ref().is_some_and(|node| {
+                            let tried =
+                                self.operand_fit(node, None, operand, ExpressionFit::Value, false);
+                            tried.value.admitted()
+                        });
                 if !supplied {
                     break;
                 }
@@ -825,6 +848,12 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
     } else {
         Err(())
     }
+}
+
+/// Whether two requirements are one, the modifiers they state among what
+/// they ask (GEN-16g).
+fn same_guarantee(left: &Tested, right: &Tested) -> bool {
+    left == right && left.3.marks == right.3.marks
 }
 
 /// GEN-6d, GEN-16: the result that every candidate which meets a
@@ -994,7 +1023,9 @@ pub(in crate::values) fn read_requirement(
     written: &RequirementType<'_>,
     scope: (&[GenericParameter], &[(Location, &Argument)]),
 ) -> Option<Read> {
-    let operator = named_operator(typer.env.program, call)?;
+    let program = typer.env.program;
+    let operator = named_operator(program, call)?;
+    let temporal = asks_as_graph(program, owner);
     let mut operands = Vec::new();
     for part in call.requirement_operands() {
         if !part.source_type() && !part.index_operand() {
@@ -1004,7 +1035,6 @@ pub(in crate::values) fn read_requirement(
         operands.push((part, ty));
     }
     let result = call.requirement_result(written)?;
-    let temporal = asks_as_graph(typer.env.program, owner);
     let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
 }

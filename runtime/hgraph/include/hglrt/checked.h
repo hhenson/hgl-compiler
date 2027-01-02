@@ -108,6 +108,20 @@ T& item(std::array<T, N>& values, i64 index, std::source_location where = std::s
     return values[detail::list_position(index, N, where)];
 }
 
+/// FN-15: the signed argument becomes an absolute position on first use.
+/// Recheck that position on writeback because the list may have shrunk.
+struct PlaceIndex {
+    i64 index;
+};
+
+template <class List>
+decltype(auto) item(List& values, PlaceIndex& held,
+                    std::source_location where = std::source_location::current()) {
+    const auto position = detail::list_position(held.index, values.size(), where);
+    held.index = static_cast<i64>(position);
+    return values[position];
+}
+
 /// `values[index]` of a fixed list that ends with the read's statement: the
 /// element, moved out of it.
 template <class T, std::size_t N>

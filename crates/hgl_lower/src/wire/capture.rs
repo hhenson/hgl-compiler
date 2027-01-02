@@ -204,7 +204,7 @@ impl Builder<'_, '_> {
         let mut order = Order::default();
         // ERR-8, EXPR-2: restart runs once, before any written argument.
         let restart = restart.map(|option| {
-            let changing = order.include(option);
+            let changing = order.include(self.site, option);
             let operand = self.ordinary(option);
             if changing {
                 bind_expression(&mut self.bound, option);
@@ -223,7 +223,7 @@ impl Builder<'_, '_> {
             let arg = &argument.value;
             // EXPR-2, ERR-7: a callback counts for argument order even
             // though it does not cross the boundary as a runtime input.
-            let changing = order.include(arg);
+            let changing = order.include(self.site, arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
@@ -245,7 +245,8 @@ impl Builder<'_, '_> {
                     arg,
                     arg.ty.clone(),
                     configured.then(|| format!("option_{position}")),
-                    true,
+                    // ERR-8.3, TIME-10: a whole ref watches its designation.
+                    !configured && !map.whole_refs.contains(&position),
                 )
             } else {
                 let placed = match &public {
@@ -345,7 +346,9 @@ impl Builder<'_, '_> {
                         ty: input.ty.clone(),
                         at: input.at,
                         source,
-                        restart_on_value: false,
+                        // ERR-8.3, FN-14: the enclosing connection supplies
+                        // a value even if the callback forwards it by ref.
+                        restart_on_value: !map.child.captures.configured.contains(&slot),
                     });
                 }
             }

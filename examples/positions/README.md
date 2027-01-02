@@ -23,6 +23,14 @@ and not the whole book each time.
   [TIME-7][temporal]).
 - A position-book change carried whole to another node as
   `delta<dict<str, i64>>` ([TYPE-16][types]).
+- The properties of a change: an entry that it `updated`, read by its key,
+  and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
+  Where an entry is a struct, the change of each says which of its fields moved.
+- A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
+- A list grown from its own last entry, `append(held, held[-1] + quantity)`
+  ([FN-15][functions], [EXPR-2][expressions]).
+- An empty list from a generic function, which takes its type from the other
+  entries of the list it stands in ([EXPR-9][expressions], [GEN-8][generics]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -138,6 +146,11 @@ a node whose output carries the whole delta ([TYPE-16][types]):
 
 ```hgl
 test a_fill_changes_one_entry {
+    # TST-4, TST-7, TST-16: the book and its explicit change publish
+    # the same update at the first tick.
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+    ]) == eval position_change(book: [0s: {"AAPL": 100}])
     assert eval positions(fill: [
         Fill(instrument: "AAPL", quantity: 100),
         Fill(instrument: "MSFT", quantity: 50),
@@ -154,6 +167,50 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
+}
+```
+
+A node can read what a change says instead of the whole book: the entries
+that it updated, by their keys, and the keys that left
+([TYPE-16][types], [END-3][core-endpoints]):
+
+```hgl
+/** The new position in one instrument, where a change of the book moved it. */
+fn moved_position(book: dict<str, i64>, instrument: str) -> i64 {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, instrument) { return change.updated[instrument] }
+    }
+}
+
+/** How many instruments each change of the prices withdrew. */
+fn withdrawn(prices: dict<str, f64>) -> i64 {
+    when modified(prices) { return len(delta_value(prices).removed) }
+}
+```
+
+```hgl
+test a_change_says_what_moved_and_what_left {
+    assert eval moved_position(
+        book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],
+        instrument: ["AAPL"],
+    ) == [100, _, 60]
+    assert eval withdrawn(prices: [
+        {"AAPL": 10.0, "MSFT": 20.0},
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+    ]) == [0, 1]
+}
+```
+
+The positions of one instrument through the day are a list, each one the
+last plus a fill. The argument of `append` reads the list before the call
+changes it ([FN-15][functions], [EXPR-2][expressions]):
+
+```hgl
+export const fn running_position(quantities: list<i64>) -> list<i64> {
+    var held = [0]
+    for quantity in quantities { append(held, held[-1] + quantity) }
+    return held
 }
 ```
 
@@ -255,8 +312,7 @@ is no tick, and neither is the fourth, as AAPL is on the list already:
 
 ```hgl
 test a_full_watch_list_admits_no_other {
-    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
-        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) == [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 ```
 
@@ -337,6 +393,57 @@ export fn gross_sizes(fill: atomic<Fill>) -> dict<str, i64> =>
     map(measured, positions(fill), gross)
 ```
 
+Fills can come in batches, one from each venue, and `joined` puts them in one
+list:
+
+```hgl
+export const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+```
+
+A venue with no fills sends an empty batch. `nothing` gives a list of any type,
+and the call names none: the other batch says that the list holds fills
+([EXPR-9][expressions], [GEN-8][generics]):
+
+```hgl
+const fn nothing<T>() -> list<T> => []
+```
+
+```hgl
+test a_quiet_venue_sends_an_empty_batch {
+    let batches = [nothing(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert by_instrument(joined(batches)) == {"AAPL": [100]}
+}
+```
+
+A closed venue sends no batch at all. The `if` is then `null`, and its other arm
+still says what the empty batch holds: the list is a `list<list<Fill>?>`
+([CTRL-10][control], [TYPE-14][types]):
+
+```hgl
+const fn batches_sent(batch: list<Fill>, closed: bool) -> i64 {
+    let batches = [nothing(), if closed { null } else { batch }]
+    var sent = 0
+    for each_batch in batches {
+        if each_batch != null { sent += 1 }
+    }
+    return sent
+}
+```
+
+```hgl
+test a_closed_venue_sends_no_batch {
+    let fills = [Fill(instrument: "AAPL", quantity: 100)]
+    assert batches_sent(fills, false) == 2
+    assert batches_sent(fills, true) == 1
+}
+```
+
 A key need not be a scalar. `traded` keeps a total for each side of the
 market, its key an enum ([TYPE-1][types]); a struct or a tuple can be
 one too:
@@ -374,9 +481,59 @@ test each_side_of_the_market_keeps_its_own_total {
 }
 ```
 
-The book has no total. Summing a dictionary's entries is
-`reduce(add_, exposures, 0.0)`, which the hgraph target does not write
-yet (hgl-compiler#370).
+A venue shows several sizes on each side, and sometimes that trading is
+halted. A struct holds them as lists and an optional field
+([TYPE-5][types]). Each position ticks alone, and `all_valid` does not
+wait for the field that is optional ([TIME-9][temporal]):
+
+```hgl
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+```
+
+```hgl
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+```
+
+The first size on one side gives nothing yet, and a halt ticks without one:
+
+```hgl
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
+}
+```
+
+A book's total follows each exposure ([RED-4][core-mapping]), and is zero
+while there is none ([RED-6][core-mapping]). The hgraph target refuses a
+`reduce` over a dictionary so far (hgl-compiler#370), so `positions.hgl` has
+none. hgl-rust runs this one:
+
+```hgl no-run
+/** The exposure of the whole book. */
+export fn total_exposure(exposures: dict<str, f64>) -> f64 => reduce(add_, exposures, 0.0)
+```
+
+```hgl no-run
+test total_exposure_follows_each_instrument {
+    assert eval total_exposure(exposures: [
+        {"AAPL": 1000.0, "MSFT": 1025.0},
+        delta<dict<str, f64>>(updated: {"AAPL": 600.0}),
+        delta<dict<str, f64>>(removed: {"AAPL", "MSFT"}),
+    ]) == [2025.0, 1625.0, 0.0]
+}
+```
 
 For a feed that assigns each venue a position in a growing list of
 prices, the element type matters ([RED-2][core-mapping]). In a
@@ -555,6 +712,11 @@ export fn open_exposure(position: i64, price: f64) -> f64 {
     return exposure(if position == 0 { return 0.0 } else { position }, price)
 }
 
+# NUM-2. Keep the last unit of the position until the exposure is rounded.
+test a_large_position_keeps_its_last_unit {
+    assert eval open_exposure(position: [9007199254740993], price: [3.0]) == [27021597764222980.0]
+}
+
 test a_flat_position_has_no_exposure {
     assert eval open_exposure(position: [100, 0, -40], price: [10.0, 10.0, 10.5]) == [1000.0, 0.0, -420.0]
 }
@@ -632,19 +794,21 @@ test a_snapshot_projects_to_reporting_rows {
 
 A price update belongs to the same session until the quote is withdrawn.
 When the instrument returns, `map` builds a fresh child ([MAP-7][core-mapping]).
-That child takes the next number from the run's shared store before any of
-its nodes start ([FN-9][functions], [CRUN-7][core-execution]).
+Its node takes the next number from the run's shared store in `start`, which
+runs once in each child ([FN-9][functions], [TIME-5][temporal]). A call on
+the store in a graph's own body is evaluated once, before the run, and would
+give every session the same number.
 
 ```hgl
+# FN-9, FN-3: `start` runs in each new child. A store call in a graph runs once, in wiring.
 /** Give each uninterrupted price feed a number shared across the book. */
 fn quote_session(price: f64) -> i64 {
+    state number: i64 = 0
     inject global_state
-    let previous: i64 = get(global_state, "sessions")
-    put(global_state, "sessions", previous + 1)
-    return session_number(price, previous + 1)
-}
-
-fn session_number(price: f64, const number: i64) -> i64 {
+    start {
+        number = get<i64>(global_state, "sessions") + 1
+        put(global_state, "sessions", number)
+    }
     when { return number }
 }
 
@@ -654,13 +818,18 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
     return map(quote_session, prices)
 }
 
+# FN-9, MAP-7: the child that starts for the returning price takes the next number.
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        {"AAPL": 10.0}, {"AAPL": 11.0},
-        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+        {"AAPL": 10.0},
+        {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}),
+        {"AAPL": 12.0},
     ]) == [
-        {"AAPL": 1}, {"AAPL": 1},
-        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+        {"AAPL": 1},
+        {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}),
+        {"AAPL": 2},
     ]
 }
 ```
@@ -681,6 +850,7 @@ fn choose_prices(use_backup: bool, ref primary: dict<str, f64>, ref backup: dict
 fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f64>) -> dict<str, i64> =>
     quote_sessions(choose_prices(use_backup, primary, backup))
 
+# FN-9, MAP-7: only MSFT starts a child at the switch, so AAPL keeps its number.
 test a_feed_switch_keeps_an_uninterrupted_session {
     assert eval feed_sessions(
         use_backup: [false, true, true, false],
@@ -704,7 +874,9 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+        prices: [{"AAPL": 10.0}],
+        instrument: ["AAPL", "MSFT", "AAPL"],
+        trial: [12.0],
     ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 ```
@@ -720,13 +892,15 @@ struct ShareQuote : Quote {}
 struct ContractQuote : Quote { lot: f64 }
 
 dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+
 impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
     when { return quote.price * quote.lot }
 }
 
 test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
-        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+        ShareQuote(price: 3.0),
+        ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
 ```

@@ -187,13 +187,8 @@ void Instance::close(const Lock&) {
 }
 
 void Instance::live(bool is_live, datetime now) {
-    {
-        const Lock held = locked();
-        live_since_ = is_live ? std::optional{now} : std::nullopt;
-    }
-    if (is_live) {
-        beside_.at(now);
-    }
+    const Lock held = locked();
+    live_since_ = is_live ? std::optional{now} : std::nullopt;
 }
 
 bool Instance::sends(bool ticked, datetime now) {
@@ -596,7 +591,7 @@ CallSites::CallSites(std::initializer_list<CallSite> sites)
     : sites_(std::make_shared<services::detail::CallSites>()) {
     const auto set = services::detail::composing();
     for (const CallSite& site : sites) {
-        // SVC-13, SVC-17: keep the first member available without
+        // SVC-13, SVC-17: keep a silent member slot without
         // taking a site belonging to another adaptor's actual call.
         if (site.member_only) {
             sites_->all.push_back({.name = std::string{site.name}, .form = site.form});
@@ -611,6 +606,12 @@ CallSites::CallSites(std::initializer_list<CallSite> sites)
         sites_->all.push_back(
             {.name = std::string{site.name}, .form = site.form, .max_burst = site.max_burst});
         set->sites[{std::string{site.name}, place}] = sites_;
+    }
+}
+
+void CallSites::check_members() const {
+    if (sites_->members && std::ranges::none_of(sites_->all, [](const auto& site) { return site.composed; })) {
+        fail_uncoded("a channel member is read without a composed call");
     }
 }
 
