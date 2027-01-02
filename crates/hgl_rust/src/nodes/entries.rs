@@ -443,6 +443,7 @@ impl Writer<'_> {
                     );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
+                Changes::Size => unreachable!("a list alone has a size"),
             };
             let _ = write!(
                 text,

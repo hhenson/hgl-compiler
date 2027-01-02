@@ -214,17 +214,19 @@ fi
     Ok((root, program))
 }
 
-/// #5379: deleting a cheat-sheet source or moving it out of the sheet still
-/// runs the cheat sheet's SDK case, even though `documents::pack` sees only
-/// surviving files.
+/// #5379: deleting a cheat-sheet source or moving it out of the sheet runs a
+/// bounded check of the surviving sheet (an empty `HGL_DOCUMENT_CASES` list,
+/// which checks all surviving sources and rejections without compiling C++),
+/// instead of a whole cheat-sheet run that exceeds the Linux Ready budget.
 #[test]
-fn a_removed_or_moved_cheat_sheet_source_runs_the_cheat_sheet() -> Result<()> {
+fn a_removed_or_moved_cheat_sheet_source_checks_the_surviving_sheet() -> Result<()> {
     let old = "1111111111111111111111111111111111111111";
+    let new = "2222222222222222222222222222222222222222";
     let zero = "0000000000000000000000000000000000000000";
     let deleted = format!(":100644 000000 {old} {zero} D\0docs/cheat-sheet/test_imports.hgl\0");
     let moved = format!("{deleted}:000000 100644 {zero} {old} A\0docs/moved.hgl\0");
     for (name, raw, files) in [
-        ("deleted", deleted, &[][..]),
+        ("deleted", deleted.clone(), &[][..]),
         (
             "moved",
             moved,
@@ -235,22 +237,46 @@ fn a_removed_or_moved_cheat_sheet_source_runs_the_cheat_sheet() -> Result<()> {
         let tree = root.path();
         for landing in [false, true] {
             let chosen = selected(tree, landing)?;
-            assert!(chosen.cases.is_empty(), "{name} landing={landing}");
+            assert!(chosen.whole.is_empty(), "{name} landing={landing}");
             assert_eq!(
-                chosen.whole.iter().map(|doc| doc.path).collect::<Vec<_>>(),
-                [SHEET],
+                chosen.cases.get(Path::new(SHEET)),
+                Some(&Vec::new()),
                 "{name} landing={landing}"
             );
             let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
             assert_eq!(code, 0, "{name} landing={landing}");
             assert_eq!(
                 fs::read_to_string(tree.join("ran"))?,
-                "documents::the_cheat_sheet_runs_as_shown whole\n",
+                "documents::the_cheat_sheet_runs_as_shown cases=[]\n",
                 "{name} landing={landing}"
             );
             fs::remove_file(tree.join("ran"))?;
         }
     }
+
+    // When a surviving cheat-sheet source also has edited cases, those cases
+    // run (still checking the whole surviving sheet's imports) without a whole run.
+    let edited = format!("{deleted}:100644 100644 {old} {new} M\0docs/cheat-sheet/values.hgl\0");
+    let files = [(
+        "docs/cheat-sheet/values.hgl",
+        "module m\ntest ok { assert true }\n",
+    )];
+    let patch = "@@ -2 +2 @@\n-test ok { assert 1 == 1 }\n+test ok { assert true }\n";
+    let (root, program) = packed_raw(edited.as_bytes(), &files, |_| Ok(patch.as_bytes().to_vec()))?;
+    let tree = root.path();
+    let chosen = selected(tree, false)?;
+    assert!(chosen.whole.is_empty());
+    assert_eq!(chosen.cases[Path::new(SHEET)].len(), 1);
+    let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+    assert_eq!(code, 0);
+    let log = fs::read_to_string(tree.join("ran"))?;
+    let payload = log
+        .trim()
+        .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
+        .expect("targeted cases run");
+    let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
+    assert_eq!(ran_cases.len(), 1);
+    assert_eq!(ran_cases[0].place.file, "values.hgl");
     Ok(())
 }
 

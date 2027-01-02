@@ -24,6 +24,7 @@ const EMIT: &str = "crates/hgl_hgraph/tests/fixtures";
 const PARTS: &str = "crates/hgl_cli/tests/hgraph/part_equality";
 const ANALYSER: &str = "crates/hgl_analyser/tests/analyser/fixtures";
 const LAYOUT: &str = "crates/hgl_format/tests/layout";
+const GOLDENS: &str = "crates/hgl_rust_driver/tests/goldens";
 const CANDIDATE: &str = "crates/hgl_parser/tests/fixtures/slices/candidate.hgl";
 
 fn fixture(path: &Path) -> bool {
@@ -54,6 +55,7 @@ fn program(path: &Path) -> PathBuf {
         || folder == Path::new("crates/hgl_cli/tests/hgraph/fixtures")
         || folder == Path::new(EMIT)
         || folder == Path::new(ANALYSER)
+        || folder == Path::new(GOLDENS)
         || folder == Path::new("crates/hgl_parser/tests/fixtures/slices")
         || folder == Path::new(CLI).join("demo.native_types/alone")
     {
@@ -363,6 +365,16 @@ esac
             .with_file_name("calls")
             .join("demo.inherited_defaults.hgl");
         assert_eq!(program(&suite), suite.parent().unwrap());
+    }
+
+    // UNIT-1: the folders beside a golden are programs of their own, and two of them have a
+    // module `client`.
+    #[test]
+    fn a_golden_of_the_rust_driver_is_checked_alone() {
+        let file = Path::new(GOLDENS).join("lists.hgl");
+        assert_eq!(program(&file), file);
+        let suite = file.with_file_name("callbacks");
+        assert_eq!(program(&suite.join("client.hgl")), suite);
     }
 
     #[test]

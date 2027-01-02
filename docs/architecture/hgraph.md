@@ -1190,9 +1190,11 @@ touches a file, one harness for each, those with an edited case first
 release note runs whole. The cheat sheet has hundreds of generated units and does
 not fit in the limit on Linux. So a surviving source runs the cases that the
 change adds or edits, and all the ordinary cases of a source in which no case
-changed. A removed source or a non-source file such as `hgl.toml` runs the
-cheat sheet whole, with any edited integration case run first because a whole
-run omits integration tests (TST-17). The packer
+changed. Removing or moving a source out of the sheet passes an empty case list
+to the harness, running `hgl test . --rejections-only --target=hgraph` over the
+surviving sources so broken imports fail without compiling C++. A non-source
+file such as `hgl.toml` runs the cheat sheet whole, with any edited integration
+case run first because a whole run omits integration tests (TST-17). The packer
 finds them by the lines that the runner gives each case, and the document's own
 test in `hgraph/documents.rs` runs them.
 The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)

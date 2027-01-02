@@ -665,27 +665,35 @@ fn a_kept_run_has_what_its_comparison_reads() {
     }
 }
 
+/// A type `$name` with the names that a record has for a fixed list: of the HGL type `$ty`,
+/// whose elements are scalars of the type `$element`.
+macro_rules! described_list {
+    ($name:ident, $ty:literal, $element:literal) => {
+        struct $name;
+        impl Described for $name {
+            const NAMES: &'static hgl_engine::composite::Names = &hgl_engine::composite::Names {
+                ty: $ty,
+                kind: hgl_engine::composite::Kind::List,
+                parts: &[(
+                    "",
+                    hgl_engine::composite::Names {
+                        ty: $element,
+                        kind: hgl_engine::composite::Kind::Scalar,
+                        parts: &[],
+                    },
+                )],
+            };
+        }
+    };
+}
+
 /// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
 /// each change of a list, including before the list has a whole value.
 #[test]
 fn nullable_and_fixed_results_keep_their_publications() {
-    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+    use hgl_engine::composite::{Leaf, Moved, Row};
 
-    struct Pair;
-    impl Described for Pair {
-        const NAMES: &'static Names = &Names {
-            ty: "list<i64, 2>",
-            kind: Kind::List,
-            parts: &[(
-                "",
-                Names {
-                    ty: "i64",
-                    kind: Kind::Scalar,
-                    parts: &[],
-                },
-            )],
-        };
-    }
+    described_list!(Pair, "list<i64, 2>", "i64");
     type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
     let tests = [Test {
         name: "parts",
@@ -723,6 +731,66 @@ fn nullable_and_fixed_results_keep_their_publications() {
         "{text}"
     );
     assert!(text.contains("passed 0\n"), "{text}");
+}
+
+/// TST-4, TST-16, TYPE-9. The tolerance reaches the numbers of a nullable list and of a
+/// nullable struct. A null is met by a null alone, however wide the tolerance is.
+#[test]
+fn a_tolerance_holds_the_numbers_of_a_nullable_composite() {
+    use hgl_engine::Dict;
+    use hgl_engine::composite::{Leaf, Row};
+
+    described_list!(Single, "list<f64, 1>", "f64");
+    type Parts = Row<Leaf<f64>, 1>;
+    type Rows = NullRecord<ListRecord<f64>>;
+    fn cell(element: f64) -> NullEdit<ListEdit<f64>> {
+        NullEdit::Held(ListEdit::Whole(vec![element]))
+    }
+    fn kept(test: &mut Running<'_>, first: f64) -> Result<Recording<Rows>, TestFailure> {
+        test.keep::<Rows>(1, None, Kept::Whole, |wiring, _| {
+            let cells = vec![(0, cell(first)), (1, NullEdit::Null)];
+            let made = wiring.replay_nullable::<Dict<i64, f64>, _>(cells);
+            wiring.result(made);
+        })
+    }
+    const fn within(abs: f64) -> Option<Within> {
+        Some(Within {
+            abs,
+            rel: 0.0,
+            at: at(7),
+        })
+    }
+    fn held(seen: &Recording<Rows>, last: NullEdit<ListEdit<f64>>, abs: f64) -> TestResult {
+        seen.expect(Expected {
+            cells: &[(0, cell(1.5)), (1, last)],
+            negated: false,
+            left: false,
+            within: within(abs),
+        })
+    }
+    let tests = [Test {
+        name: "nullable",
+        body: |test| {
+            let (one, other) = (kept(test, 1.0)?, kept(test, 1.5)?);
+            held(&one, NullEdit::Null, 0.5)?;
+            assert!(held(&one, NullEdit::Null, 0.25).is_err());
+            assert!(held(&one, cell(0.0), 9.0).is_err());
+            one.compare(&other, false, within(0.5))?;
+            one.compare(&other, true, within(0.25))
+        },
+    }];
+    let text = results_of("nullable", None, &["nullable"], &tests);
+    assert_eq!(text, "start 0\npassed 0\n");
+
+    let whole = |number| PartsOrNull::<Parts, Single>::of(PartsRecord::whole(Row([number])));
+    let null = PartsOrNull::<Parts, Single>::null();
+    let met = |seen: &PartsOrNull<Parts, Single>, cell: &PartsOrNull<Parts, Single>, abs| {
+        cell.met_by(seen, &mut Tolerance::new(abs, 0.0))
+    };
+    assert!(met(&whole(1.0), &whole(1.5), 0.5));
+    assert!(!met(&whole(1.0), &whole(1.5), 0.25));
+    assert!(met(&null, &null, 0.0));
+    assert!(!met(&null, &whole(0.0), 9.0) && !met(&whole(0.0), &null, 9.0));
 }
 
 /// TST-4, TYPE-14. A date, a time and an instant are recorded as their literals, as hgraph

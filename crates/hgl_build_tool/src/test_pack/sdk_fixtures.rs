@@ -97,11 +97,11 @@ impl Document {
     }
 
     /// Whether a change of `path` runs all of the document. The whole cheat sheet
-    /// does not fit in a Ready run's limit on Linux, so a surviving source of it
-    /// runs the cases that the packer chose instead. A removed source runs the
-    /// document whole, since surviving sources may import it.
-    fn runs_whole_for(&self, path: &str, present: bool) -> bool {
-        let by_cases = present && self.is_cheat_sheet() && path.ends_with(".hgl");
+    /// does not fit in a Ready run's limit on Linux, so its `.hgl` sources never
+    /// run it whole: surviving ones run the cases that the packer chose, and a
+    /// removed one runs a bounded check of the surviving sheet via an empty case list.
+    fn runs_whole_for(&self, path: &str) -> bool {
+        let by_cases = self.is_cheat_sheet() && path.ends_with(".hgl");
         !by_cases && self.reads(path)
     }
 
@@ -129,24 +129,33 @@ struct Selected {
 }
 
 /// The documents that run whole for a changed file, also for one that is gone.
-fn changed_documents(diff: &changed::ChangedPaths) -> BTreeSet<&'static Document> {
-    let present: BTreeSet<_> = diff
-        .present
-        .split(|&byte| byte == 0)
-        .filter_map(|path| std::str::from_utf8(path).ok())
-        .collect();
-    let all: Vec<_> = diff
-        .all
+fn changed_documents(diff: &[u8]) -> BTreeSet<&'static Document> {
+    let changed: Vec<_> = diff
         .split(|&byte| byte == 0)
         .filter_map(|path| std::str::from_utf8(path).ok())
         .collect();
     DOCUMENTS
         .iter()
-        .filter(|document| {
-            all.iter()
-                .any(|path| document.runs_whole_for(path, present.contains(path)))
-        })
+        .filter(|document| changed.iter().any(|path| document.runs_whole_for(path)))
         .collect()
+}
+
+/// Whether the comparison removed or moved out a `.hgl` source of the cheat sheet.
+/// `documents::pack` sees only surviving files, so without an entry here a
+/// deletion-only edit would not check the surviving sheet for broken imports.
+fn removed_cheat_sheet_source(diff: &changed::ChangedPaths) -> bool {
+    let present: BTreeSet<_> = diff
+        .present
+        .split(|&byte| byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .collect();
+    let Some(sheet) = document(Path::new(CHEAT_SHEET)) else {
+        return false;
+    };
+    diff.all
+        .split(|&byte| byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .any(|path| path.ends_with(".hgl") && sheet.reads(path) && !present.contains(path))
 }
 
 /// The harness's test for one fixture or document.
@@ -295,8 +304,17 @@ fn selected(tree: &Path, landing: bool) -> Result<Selected> {
     let mut selected = Selected {
         fixtures: changed_fixtures(tree, &diff.present),
         cases: changed_cases(tree, landing)?,
-        whole: changed_documents(&diff),
+        whole: changed_documents(&diff.all),
     };
+    if removed_cheat_sheet_source(&diff) {
+        // An empty case list runs `hgl test . --rejections-only --target=hgraph`
+        // over the surviving cheat sheet, catching broken imports without
+        // compiling the whole sheet (which exceeds the Linux Ready budget).
+        selected
+            .cases
+            .entry(PathBuf::from(CHEAT_SHEET))
+            .or_default();
+    }
     if landing {
         let gate = gate_tests(tree)?;
         let Selected {
@@ -1173,35 +1191,34 @@ esac
     /// and no other. The landing step leaves out those of the gate's lists.
     #[test]
     fn a_changed_document_runs_its_own_case() -> Result<()> {
-        let names = |present: &[u8], all: &[u8]| -> Vec<_> {
-            let diff = changed::ChangedPaths {
-                present: present.to_vec(),
-                all: all.to_vec(),
-            };
-            let documents = changed_documents(&diff).into_iter();
+        let names = |diff: &[u8]| -> Vec<_> {
+            let documents = changed_documents(diff).into_iter();
             documents.map(|document| document.path).collect()
         };
-        let same = |diff: &[u8]| names(diff, diff);
         assert_eq!(
-            same(b"examples/pricing/gone.hgl\0README.md\0examples/README.md\0docs/rules.md\0"),
+            names(b"examples/pricing/gone.hgl\0README.md\0examples/README.md\0docs/rules.md\0"),
             ["examples/pricing/README.md"]
         );
         assert_eq!(
-            same(b"docs/releases/2026.12.1/demo.hgl\0docs/cheat-sheet/hgl.toml\0"),
+            names(b"docs/releases/2026.12.1/demo.hgl\0docs/cheat-sheet/hgl.toml\0"),
             ["docs/releases/2026.12.1.md", "docs/cheat-sheet.md"]
         );
-        // A surviving source of the cheat sheet runs its cases, and a page runs nothing.
+        // A source of the cheat sheet never triggers a whole run, and a page runs nothing.
         for path in ["docs/cheat-sheet/loops.hgl", "docs/cheat-sheet/loops.md"] {
-            assert!(same(path.as_bytes()).is_empty(), "{path}");
+            assert!(names(path.as_bytes()).is_empty(), "{path}");
             assert_eq!(is_read_by_a_document(path), path.ends_with(".hgl"));
         }
-        // A removed source of the cheat sheet runs the cheat sheet whole.
+        // A removed source of the cheat sheet is detected for a bounded surviving check.
+        assert!(removed_cheat_sheet_source(&changed::ChangedPaths {
+            present: Vec::new(),
+            all: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
+        }));
+        assert!(!removed_cheat_sheet_source(&changed::ChangedPaths {
+            present: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
+            all: b"docs/cheat-sheet/test_imports.hgl\0".to_vec(),
+        }));
         assert_eq!(
-            names(b"", b"docs/cheat-sheet/test_imports.hgl\0"),
-            ["docs/cheat-sheet.md"]
-        );
-        assert_eq!(
-            same(b"docs/releases/2026.12.1.md\0"),
+            names(b"docs/releases/2026.12.1.md\0"),
             ["docs/releases/2026.12.1.md"]
         );
 
@@ -1242,12 +1259,8 @@ esac
         }
 
         // One that the harness does not have fails, and does not pass unseen.
-        let venue = b"examples/venue-link/README.md\0";
         let chosen = Selected {
-            whole: changed_documents(&changed::ChangedPaths {
-                present: venue.to_vec(),
-                all: venue.to_vec(),
-            }),
+            whole: changed_documents(b"examples/venue-link/README.md\0"),
             ..Selected::default()
         };
         let out = &mut Vec::new();

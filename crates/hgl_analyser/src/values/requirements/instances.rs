@@ -3,10 +3,10 @@
 //! that make it (GEN-3, GEN-7, GEN-16). The walk over the instances is
 //! [`crate::values::instance_walk`]. Part of [`super`].
 
-use crate::INSTANCES;
 use crate::declared::{WEIGHT, argument_weight};
 use crate::substitution::Specialization;
 use hgl_diagnostics::ReportId;
+use hgl_program::limits::Limit;
 use std::borrow::Cow;
 
 use super::*;
@@ -626,7 +626,8 @@ pub(in crate::values) fn emit_label_report(
     diagnostics: &mut Diagnostics,
 ) {
     let untold = untold_paths(&report, paths, diagnostics);
-    for (here, calls) in at_outer_calls(&report, &untold, REJECTS_HERE) {
+    let labelled = report.clone().with_related(report.primary, REJECTS_HERE);
+    for (here, calls) in at_outer_calls(&labelled, &untold) {
         let calls = calls.into_iter().flatten();
         let told = |existing: &Diagnostic| told_at(existing, &report, here.primary);
         let Some(index) = diagnostics.as_slice().iter().position(told) else {
@@ -753,17 +754,36 @@ pub(crate) fn emit_labeled_instance_report(
     diagnostics: &mut Diagnostics,
     source: &str,
 ) {
-    for (here, calls) in at_outer_calls(&report, paths, source) {
-        diagnostics.emit(naming_instances(here, calls.into_iter().flatten()));
+    let within = report.primary;
+    emit_at_outer_calls(&report.with_related(within, source), paths, diagnostics);
+}
+
+/// GEN-7p: tell `report` at the outer call of each of `paths`, naming the
+/// instances on the way.
+pub(in crate::values) fn emit_at_outer_calls(
+    report: &Diagnostic,
+    paths: &[&[MakingCall]],
+    diagnostics: &mut Diagnostics,
+) {
+    for (here, calls) in at_outer_calls(report, paths) {
+        let calls = calls.into_iter().flatten();
+        // The call that makes the instance can have told a repeat
+        // (`argument_fails`), and so can another instance that the call leads
+        // to: it is told once, naming both routes (GEN-7p, condition 3).
+        match crate::constant::repeat_told(diagnostics, &here, here.primary) {
+            Some(index) => diagnostics.amend(index, |told| naming_instances(told, calls)),
+            None => {
+                diagnostics.emit(naming_instances(here, calls));
+            }
+        }
     }
 }
 
 /// `report` at each call that ends one of `paths`, in the order written, with
-/// the paths that end there. `source` labels its place in the body.
+/// the paths that end there.
 fn at_outer_calls<'p>(
     report: &Diagnostic,
     paths: &[&'p [MakingCall]],
-    source: &str,
 ) -> Vec<(Diagnostic, Vec<&'p [MakingCall]>)> {
     let mut groups = HashMap::<Location, Vec<&'p [MakingCall]>>::new();
     for &path in paths {
@@ -776,7 +796,7 @@ fn at_outer_calls<'p>(
     groups
         .into_iter()
         .map(|(at, paths)| {
-            let mut here = report.clone().with_related(report.primary, source);
+            let mut here = report.clone();
             here.primary = at;
             (here, paths)
         })
@@ -1517,11 +1537,12 @@ pub(in crate::values) fn argument_fails(
 }
 
 /// Reports each call in `from` whose instances go past what is followed
-/// ([`INSTANCES`], [`ARGUMENTS`]): what is past it is not told, and is
-/// not taken to hold (GEN-3). `callee` is the declaration whose instance
-/// was being followed there. One already rejected for a `requires` is
-/// not reported again (ERR-9: "Do not demand cascaded diagnostics").
-pub(in crate::values) fn past_the_limit(
+/// ([`Limit::Instances`], [`Limit::ArgumentText`], [`Limit::TypeNesting`]):
+/// what is past it is not told, and is not taken to hold (GEN-3). `callee`
+/// is the declaration whose instance was being followed there. One already
+/// rejected for a `requires` is not reported again (ERR-9: "Do not demand
+/// cascaded diagnostics").
+pub(crate) fn past_the_limit(
     from: &[Location],
     (module, declaration): (usize, usize),
     program: &Program,
@@ -1533,13 +1554,16 @@ pub(in crate::values) fn past_the_limit(
     } else {
         "generic arguments"
     };
+    let limit = |limit| program.limits.value(limit);
+    let (instances, text) = (limit(Limit::Instances), limit(Limit::ArgumentText));
+    let nesting = limit(Limit::TypeNesting);
     instance_limit(
         from,
         format!(
             "the instances of `{name}` this call makes do not end within the \
-             {INSTANCES} this compiler follows, with {arguments} no longer than \
-             {ARGUMENTS} characters written out and types in them no deeper than \
-             {NESTING}: the `requires` and the {arguments} of those past them are \
+             {instances} this compiler follows, with {arguments} no longer than \
+             {text} characters written out and types in them no deeper than \
+             {nesting}: the `requires` and the {arguments} of those past them are \
              not told"
         ),
         diagnostics,

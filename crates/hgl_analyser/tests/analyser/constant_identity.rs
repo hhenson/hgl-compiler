@@ -1420,6 +1420,10 @@ fn an_equality_of_struct_constants_is_worked_out_in_a_type() {
         ("LA == LC", false),
         ("A == B && A != C", true),
         ("if A == C { false } else { true }", true),
+        // #5543: an equality within another is worked out first, on each side.
+        ("(A == C) == true", false),
+        ("true == (A == C)", false),
+        ("(A == C) == (B == C)", true),
     ] {
         let text = |value: bool| {
             format!(
@@ -1464,7 +1468,7 @@ fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
         "const HR: Holds = Holds(s: R)\n",
         "const HS: Holds = Holds(s: S)\n",
     );
-    for equality in ["R == S", "HR == HS"] {
+    for equality in ["R == S", "HR == HS", "(HR == HS) == true"] {
         expect(
             &format!("{shared}const fn taken(x: F<({equality})>) -> F<true> => x\n"),
             &["11 type.mismatch"],

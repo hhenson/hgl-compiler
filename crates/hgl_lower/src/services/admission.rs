@@ -26,10 +26,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId};
+use hgl_analyser::limits::Limit;
 use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceKey, InstanceState,
-    ServedInstance,
+    Argument as GenericArgument, DeclarationKind, InstanceKey, InstanceState, ServedInstance,
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
@@ -911,7 +911,10 @@ impl Step<'_, '_, '_> {
         // declaration, and rejects the program where they pass it".
         let graphs = self.state.plan.graphs.iter();
         let made = graphs.filter(|graph| graph.binding == index).count();
-        if made >= INSTANCES || !program.follows_arguments(binding.adaptor, &generics) {
+        if made >= program.most_instances()
+            || !program.follows_arguments(binding.adaptor, &generics)
+        {
+            let most = program.limits.value(Limit::Instances);
             self.fail(
                 Diagnostic::error(
                     Category::Type,
@@ -919,7 +922,7 @@ impl Step<'_, '_, '_> {
                     binding.at,
                     format!(
                         "the instantiations of `{}` that this `bind` is used for do not end within \
-                         the {INSTANCES} this compiler follows, or their generic arguments grow \
+                         the {most} this compiler follows, or their generic arguments grow \
                          past what it does",
                         self.name(binding.adaptor)
                     ),

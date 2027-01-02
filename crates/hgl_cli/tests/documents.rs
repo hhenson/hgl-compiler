@@ -640,3 +640,69 @@ fn a_rejection_case_with_no_name_runs_by_its_file() {
     let problems = run_cases(&checked, &copy, &cases);
     rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
+
+/// #5379, UNIT-2: an empty case list checks the surviving sources and rejection
+/// cases without building executable tests (no SDK required), and still fails
+/// when a surviving source imports a removed module.
+#[test]
+fn an_empty_case_list_checks_surviving_sources_for_broken_imports() {
+    let root = scratch("empty-case-list");
+    write(
+        &root,
+        "helper.hgl",
+        "module sheet.helper\nexport const fn val() -> i64 => 1\n",
+    );
+    write(
+        &root,
+        "consumer.hgl",
+        concat!(
+            "module sheet.consumer\n",
+            "use sheet.helper::{val}\n",
+            "const fn doubled() -> i64 => val() + val()\n",
+            "test not_compiled { assert false }\n",
+        ),
+    );
+    write(
+        &root,
+        "rejected.hgl",
+        concat!(
+            "module sheet.rejected\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn bad() -> i64 => true\n",
+        ),
+    );
+    let sheet = Checked::new(cheat_sheet().document, &root);
+    assert_none(run_cases(&sheet, &scratch("empty-case-list-run"), &[]));
+
+    std::fs::remove_file(root.join("helper.hgl")).unwrap();
+    let problems = run_cases(&sheet, &scratch("empty-case-list-broken"), &[]);
+    rejects(&problems, "import.unknown_module");
+    rejects(&problems, "sheet.helper");
+}
+
+/// LIB-12, NATIVE-7: an example with `hgl.toml` runs selected cases from its
+/// manifest so that providers beside it are found.
+#[test]
+fn an_example_with_a_manifest_uses_it_for_selected_cases() {
+    let root = scratch("manifest-example");
+    write(&root, "hgl.toml", "source = [\".\"]\n");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module demo.manifest\n",
+            "native const fn outline<R>() -> str\n",
+            "    requires R in struct\n",
+            "struct Row { id: i64 }\n",
+            "test checks { assert outline<Row>() == \"\" }\n",
+        ),
+    );
+    let cases = written(&root.join("m.hgl"), "m.hgl");
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("manifest-example-run"),
+        &cases,
+    );
+    rejects(&problems, "it has no header: `hgl prepare` writes one");
+}
