@@ -1391,11 +1391,14 @@ fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
 fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
 
-# TIME-9a, TYPE-14: a nullable struct field leaves it one of its parent's.
+# TIME-9a, TYPE-14: a nullable struct or tuple field leaves it one of its parent's.
 struct Corner { x: f64 }
 struct Tile : Shape { corner: Corner? }
+struct Grid : Shape { origin: tuple<f64, f64>? }
 fn is_tile(shape: Shape) -> bool => shape is Tile
 fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn grid_known(grid: Grid) -> bool => is_tile(grid)
+fn grid_area(grid: Grid) -> f64 => grid.area
 fn round_known(circle: Round) -> bool => is_tile(circle)
 
 # TIME-9a, CTRL-14: each result keeps its concrete fields.
@@ -1510,6 +1513,8 @@ test the_struct_a_graph_is_given {
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
     assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
     assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
+    assert eval grid_known(grid: [Grid(area: 4.0, origin: (0.0, 1.0))]) == [false]
+    assert eval grid_area(grid: [Grid(area: 4.0, origin: null)]) == [4.0]
     let circle = Round(area: 12.5, radius: 2.0)
     assert eval cast_round(circle: [circle]) == [circle]
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
@@ -1592,6 +1597,7 @@ test a_computed_constant {
     assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert sized_by<kept_count<i64>(4)>(3) == 12
+    assert sized_by<(fn(n: i64) => n + 1)(RUNGS)>(3) == 9
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 
@@ -1919,6 +1925,22 @@ const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool =
 struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
 const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
 
+# GEN-2a, GEN-10c, GEN-10d: among structs declaring packs, only one whose
+# sole parameter is a pack admitting none stands bare (all-defaulted structs
+# also stand bare); a flat list gives each later pack one argument.
+struct SinglePack<...Ts> { entry: i64 }
+const fn bare_single_pack(x: SinglePack) -> i64 => x.entry
+struct Columns<...As, ...Bs> { entry: i64 }
+# expect-error(type, "generic.argument_count")
+const fn bare_columns(x: Columns) -> i64 => x.entry
+const fn applied_columns(x: Columns<i64>) -> i64 => x.entry
+struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }
+const fn capped_fits(x: Capped<i64, str>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_over(x: Capped<i64, str, bool>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_spread<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry
+
 # TYPE-9, UNIT-13: a part behind an atomic is a constant too.
 struct LegBook { legs: list<atomic<Order>> }
 const BOOK: LegBook = LegBook(legs: [Order(lots: 4)])
@@ -1948,6 +1970,9 @@ const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
     sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
 
+# GEN-8c, OPS-2: the fields of the two constants say which size is taken.
+const fn chosen_lots() -> i64 => sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)
+
 test constants_in_types {
     assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
     assert sized_by<BOOK.legs[0].lots>(3) == 12
@@ -1958,6 +1983,7 @@ test constants_in_types {
     assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
+    assert chosen_lots() == 2
 }
 
 # GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
@@ -1988,4 +2014,16 @@ test a_type_compares_lists_by_their_parts {
     let each_pool: Cleared<true> = from_each<Pool, (Pool.south), (Pool.north)>(3)
     let each_floor: Cleared<false> = from_each<Floor, (Floor.south), (Floor.north)>(3)
     assert each_pool.lots == each_floor.lots
+}
+
+# TYPE-5: a field left out has its default, or is null.
+struct Slip {
+    id: i64
+    lots: i64 = 1
+    note: str?
+}
+
+test a_field_left_out_has_its_default {
+    assert Slip(id: 7).lots == 1 && Slip(id: 7).note == null
+    assert Slip(lots: 2, id: 7).lots == 2
 }

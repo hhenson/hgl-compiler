@@ -22,6 +22,7 @@ pub(crate) struct Reader {
 }
 
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
+const TARGET: &str = "hgl_rust-lib-hgl_rust";
 
 /// Each such test.
 pub(crate) const READERS: &[Reader] = &[
@@ -44,6 +45,31 @@ pub(crate) const READERS: &[Reader] = &[
         program: DRIVER,
         test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_written",
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
+    },
+    Reader {
+        program: DRIVER,
+        test: "tests::generated::captures::a_reference_made_in_a_part_is_written",
+        inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"],
+    },
+    Reader {
+        program: DRIVER,
+        test: "tests::packs::the_passing_cases_are_written",
+        inputs: &["runtime/rust/ci/passing_cases.toml"],
+    },
+    Reader {
+        program: TARGET,
+        test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/"],
+    },
+    Reader {
+        program: TARGET,
+        test: "tests::whole::the_program_that_prints_once",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/printed_once/"],
+    },
+    Reader {
+        program: TARGET,
+        test: "tests::whole::the_program_with_two_enums_of_one_name",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
     },
 ];
 
@@ -84,12 +110,14 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let passing = "the_passing_cases_are_written";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
                 b"crates/hgl_rust_driver/tests/goldens/windows.hgl\0",
                 &[records],
             ),
+            (b"runtime/rust/ci/passing_cases.toml\0", &[passing]),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\
                   examples/pricing/pricing.hgl\0",
@@ -98,6 +126,18 @@ mod tests {
             (
                 b"examples/pricing/README.md\0examples/pricing/backtest.hgl\0",
                 &[],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/printed_once/printed_once.hgl\0",
+                &[records, "the_program_that_prints_once"],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/listed_enums/listed_enums.inc\0",
+                &[records, "the_program_with_two_enums_of_one_name"],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
+                &[records, "the_golden_is_what_is_written_but_for_its_nodes"],
             ),
             (b"crates/hgl_rust_driver/tests/goldens.hgl\0", &[]),
             (b"", &[]),

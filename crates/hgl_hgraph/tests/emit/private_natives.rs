@@ -3,7 +3,7 @@
 
 use hgl_analyser::{CORE_FILES, Program};
 use hgl_diagnostics::{Category, Diagnostics, render};
-use hgl_hgraph::{CALLABLE_LIMITS, runtime, transpile_for};
+use hgl_hgraph::{runtime, transpile_for};
 use hgl_source::SourceMap;
 
 /// Supply each pending declaration only until the pin carries it. Exercise
@@ -93,12 +93,7 @@ fn linked_units(
         "{}",
         render::to_string(&sources, &diagnostics)
     );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
     assert!(
         diagnostics.is_empty(),

@@ -2,7 +2,7 @@
 //! statements the value writer transforms before emitting them.
 
 use super::{analysed, module};
-use hgl_hgraph::{CALLABLE_LIMITS, RETURNING_PASSES, runtime, transpile_for};
+use hgl_hgraph::{runtime, transpile_for};
 
 fn source(test: &str) -> String {
     format!("module m\nfn pass(x: i64) -> i64 => x\n{test}\n")
@@ -128,12 +128,7 @@ fn hoisted_trace_runs_only_in_its_case() {
 #[track_caller]
 fn refused_once(test: &str, initializer: &str) {
     let (sources, program, mut diagnostics) = analysed(&[("m.hgl", &source(test))]);
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let mut reports = hgl_diagnostics::Diagnostics::new();
     let output = transpile_for(&lowered, &runtime::provides, None, &mut reports);

@@ -8,6 +8,7 @@ pub mod cases;
 pub mod checked;
 pub mod digest;
 pub mod launch;
+pub mod notice;
 pub mod program;
 pub mod progress;
 pub mod record;

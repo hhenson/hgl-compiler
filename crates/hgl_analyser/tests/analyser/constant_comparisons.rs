@@ -890,6 +890,59 @@ const BELOW: M = M(amount: -1, note: "a")
     }
 }
 
+/// GEN-8c, OPS-12, GEN-5: a `compare_` may call an operator of the program, as
+/// it may a plain `const fn`. The value candidates are typed before the calls
+/// that need the comparison's value, so an argument for a parameter that only
+/// the candidate has, and an `expect` line, leave it known (#5867).
+#[test]
+fn a_comparison_whose_body_calls_a_programs_operator_has_a_value() {
+    let line = "\n    expect lhs.amount > 0 raises \"numeric.out_of_range\"\n";
+    for (further, given) in [("", ""), (", forced: bool = false", ", forced: true")] {
+        for line in ["", line] {
+            for (rate, holds, fails) in [(0, "M1 == M2", "M1 != M2"), (1, "M1 < M2", "M1 == M2")] {
+                let declarations = format!(
+                    r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?{further}) -> i64 => {rate}
+struct M {{ amount: i64 }}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult{line} =>
+    if rated(lhs.amount{given}) == 0 {{ .equivalent }} else {{ .less }}
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+"#
+                );
+                compare(&declarations, &[holds], &[fails]);
+            }
+        }
+    }
+}
+
+/// GEN-5, TST-1: a candidate that a test declares may take the call in the
+/// body of a `compare_`. The comparison then has no value in a test, and keeps
+/// the one it has outside.
+#[test]
+fn a_test_candidate_of_a_called_operator_leaves_a_comparison_open() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+operator rated<T>(x: T) -> i64
+impl const fn rated(x: i64?) -> i64 => 0
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if rated(lhs.amount) == 0 { .equivalent } else { .less }
+const M1: M = M(amount: 1)
+const M2: M = M(amount: 2)
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {
+    impl const fn rated(x: i64) -> i64 => 1
+    assert told<(M1 == M2)>()
+}
+"#
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+}
+
 /// OPS-2, ERR-9: as when the program runs, the first part that differs
 /// decides, and a comparison after it that would fail is not made.
 #[test]

@@ -76,9 +76,11 @@ records::fixed_parts_on_the_sdk
 records::formatted_text_on_the_sdk
 records::hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk
 records::hooks_on_the_sdk
+records::lists_on_the_sdk
 records::map_forms_on_the_sdk
 records::map_lists_on_the_sdk
 records::maps_on_the_sdk
+records::nullables_on_the_sdk
 records::ordinary_values_on_the_sdk
 records::reductions_on_the_sdk
 records::references_on_the_sdk

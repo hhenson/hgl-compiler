@@ -1450,6 +1450,10 @@ fn an_equality_of_struct_constants_is_worked_out_in_a_type() {
         ("LA == LC", false),
         ("A == B && A != C", true),
         ("if A == C { false } else { true }", true),
+        // #5543: an equality within another is worked out first, on each side.
+        ("(A == C) == true", false),
+        ("true == (A == C)", false),
+        ("(A == C) == (B == C)", true),
     ] {
         let text = |value: bool| {
             format!(
@@ -1494,7 +1498,7 @@ fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
         "const HR: Holds = Holds(s: R)\n",
         "const HS: Holds = Holds(s: S)\n",
     );
-    for equality in ["R == S", "HR == HS"] {
+    for equality in ["R == S", "HR == HS", "(HR == HS) == true"] {
         expect(
             &format!("{shared}const fn taken(x: F<({equality})>) -> F<true> => x\n"),
             &["11 type.mismatch"],
@@ -2025,7 +2029,9 @@ fn a_computed_constant_and_its_value_make_one_instance() {
 }
 
 /// UNIT-13, GEN-13 (#4749): a constant whose value takes more steps than a read
-/// may keeps its name: it is itself and no other, and the report says so.
+/// may keeps its name: it is itself and no other, and the report says so only
+/// where the two types differ at that constant, never for an omitted offset
+/// (LEX-12) or an unrelated structural mismatch.
 #[test]
 fn a_constant_past_the_bounds_of_a_read_keeps_its_name() {
     let text = format!(
@@ -2042,5 +2048,378 @@ fn a_constant_past_the_bounds_of_a_read_keeps_its_name() {
         (checked.report).contains("does not work out the value of `LONG`"),
         "{}",
         checked.report
+    );
+
+    // Unrelated structural mismatches and LEX-12 omitted-offset constants
+    // must not carry the unvalued-constant note.
+    let unrelated = module(&format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const LONG: i64 = up_to(100_000)\n",
+            "const fn wrong_kind(x: Box<LONG>) -> str => x\n",
+            "const fn wrong_second(x: tuple<Box<LONG>, str>) -> tuple<Box<LONG>, i64> => x\n",
+            "const fn wrong_both(x: tuple<Box<LONG>, str>) -> tuple<Box<4>, i64> => x\n",
+        )
+    ));
+    assert_eq!(
+        found(&unrelated),
+        ["10 type.mismatch", "11 type.mismatch", "12 type.mismatch"],
+        "{}",
+        unrelated.report
+    );
+    assert!(
+        !(unrelated.report).contains("does not work out the value of `LONG`"),
+        "{}",
+        unrelated.report
+    );
+
+    let offset = module(concat!(
+        "const Z: i64 = @2026-09-03T09:30[Europe/London].hour\n",
+        "struct Box<const W: i64> { value: i64 }\n",
+        "const fn other(x: Box<Z>) -> Box<9> => x\n",
+    ));
+    assert_eq!(found(&offset), ["4 type.mismatch"], "{}", offset.report);
+    assert!(
+        !(offset.report).contains("does not work out the value of `Z`"),
+        "{}",
+        offset.report
+    );
+}
+
+/// UNIT-13, NUM-5, GEN-3 (#4749): a NaN or signed zero computed by a loop keeps
+/// its canonical float identity: all NaNs are one type and one instance while
+/// `==` is false; `-0.0` and `0.0` are two types while `==` is true.
+#[test]
+fn a_computed_nan_and_signed_zero_keep_constant_identity() {
+    let shared = concat!(
+        "struct Scaled<const k: f64> { value: f64 }\n",
+        "struct Flag<const X: bool> { v: i64 }\n",
+        "const fn make_nan() -> f64 {\n",
+        "    var x = 0.0\n",
+        "    for i in 0..<1 { x = 0.0 / 0.0 }\n",
+        "    return x\n",
+        "}\n",
+        "const fn neg_zero() -> f64 {\n",
+        "    var x = 0.0\n",
+        "    for i in 0..<1 { x = -x }\n",
+        "    return x\n",
+        "}\n",
+        "const NAN: f64 = make_nan()\n",
+        "const NEG_ZERO: f64 = neg_zero()\n",
+        "const fn reciprocal<const k: f64>() -> f64 => 1.0 / k\n",
+    );
+    let ok = format!(
+        "{shared}{}",
+        concat!(
+            "const fn same_nan(x: Scaled<NAN>) -> Scaled<0.0 / 0.0> => x\n",
+            "const fn zero_eq(x: Flag<(NEG_ZERO == 0.0)>) -> Flag<true> => x\n",
+            "const fn nan_neq(x: Flag<(NAN == NAN)>) -> Flag<false> => x\n",
+            "const fn both() -> f64 => reciprocal<NAN>() + reciprocal<0.0 / 0.0>()\n",
+        )
+    );
+    let checked = module(&ok);
+    assert_eq!(found(&checked), NONE, "{}", checked.report);
+    common::monomorphise(&checked.program);
+    let unit = (checked.program.modules.iter())
+        .position(|unit| unit.path == "m")
+        .expect("the module exists");
+    let reciprocal = (checked.program.modules[unit].declarations.iter())
+        .position(|declaration| declaration.name == "reciprocal")
+        .expect("the function exists");
+    assert_eq!(
+        checked
+            .program
+            .instances()
+            .of_declaration((unit, reciprocal))
+            .len(),
+        1
+    );
+
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const fn wrong_zero(x: Scaled<NEG_ZERO>) -> Scaled<0.0> => x\n",
+                "const fn wrong_nan_eq(x: Flag<(NAN == NAN)>) -> Flag<true> => x\n",
+            )
+        ),
+        &["17 type.mismatch", "18 type.mismatch"],
+    );
+}
+
+/// EXPR-9, UNIT-13 (#4749): a set or dictionary built from locals inside a
+/// called function merges duplicates (keeping the last dictionary value), while
+/// a literal with duplicate written constants is withheld, `set<str>` included.
+#[test]
+fn a_computed_set_or_dict_merges_locals_and_withholds_written_duplicates() {
+    let shared = concat!(
+        "const fn id<T>(x: T) -> T => x\n",
+        "const fn make_set<T>(a: T, b: T) -> set<T> => {a, b}\n",
+        "const fn make_dict<K, V>(k1: K, v1: V, k2: K, v2: V) -> dict<K, V> => {k1: v1, k2: v2}\n",
+        "struct SInt<const S: set<i64>> { v: i64 }\n",
+        "struct SStr<const S: set<str>> { v: i64 }\n",
+        "struct DInt<const D: dict<i64, str>> { v: i64 }\n",
+        "struct DStr<const D: dict<str, i64>> { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const S_INT: set<i64> = make_set(1, 1)\n",
+                "const S_STR: set<str> = make_set(\"a\", \"a\")\n",
+                "const D_INT: dict<i64, str> = make_dict(1, \"x\", 1, \"y\")\n",
+                "const fn s_int(x: SInt<S_INT>) -> SInt<{1,}> => x\n",
+                "const fn s_str(x: SStr<S_STR>) -> SStr<{\"a\",}> => x\n",
+                "const fn d_int(x: DInt<D_INT>) -> DInt<{1: \"y\"}> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}{}",
+            concat!(
+                "const BAD_STR: set<str> = {id(\"a\"), \"a\"}\n",
+                "const BAD_INT: set<i64> = {id(1), 1}\n",
+                "const BAD_DICT: dict<str, i64> = {id(\"a\"): 1, \"a\": 2}\n",
+                "const fn bad_str(x: SStr<BAD_STR>) -> SStr<{\"a\",}> => x\n",
+                "const fn bad_int(x: SInt<BAD_INT>) -> SInt<{1,}> => x\n",
+                "const fn bad_dict(x: DStr<BAD_DICT>) -> DStr<{\"a\": 2}> => x\n",
+            )
+        ),
+        &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
+    );
+}
+
+/// UNIT-13, FN-14, TST-1 (#4749): a module constant read inside a closure is
+/// typed and checked on demand, and a non-generic helper called in a test
+/// demands its test-only operator candidate.
+#[test]
+fn a_constant_read_in_a_closure_and_test_only_candidate_are_demanded() {
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const BASE: i64 = up_to(4)\n",
+                "const CLOSED: i64 = (fn() => BASE)()\n",
+                "const fn closed(x: Box<CLOSED>) -> Box<6> => x\n",
+            )
+        ),
+        &[],
+    );
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const BAD: i64 = \"nope\"\n",
+                "const CLOSED: i64 = (fn() => BAD)()\n",
+                "const fn closed(x: Box<CLOSED>) -> Box<0> => x\n",
+            )
+        ),
+        &["9 type.mismatch", "11 type.mismatch"],
+    );
+    expect(
+        concat!(
+            "abstract struct Base { n: i64 }\n",
+            "struct Tag : Base {}\n",
+            "operator score<T>(t: T) -> i64\n",
+            "impl const fn score(t: Base) -> i64 => t.n + 1\n",
+            "const fn helper(t: Tag) -> i64 => score(t)\n",
+            "fn outside(offset: i64) -> list<i64, 2> => [for i in 0..<helper(Tag(n: 1)): offset + i]\n",
+            "test t {\n",
+            "    impl const fn score(t: Tag) -> i64 => t.n + 3\n",
+            "    let xs: list<i64, 4> = [for i in 0..<helper(Tag(n: 1)): i]\n",
+            "    assert xs[3] == 3\n",
+            "}\n",
+        ),
+        &[],
+    );
+}
+
+/// UNIT-13 (#4749): a composite constant whose element is an own operator or a
+/// configured operator (typed as `Unevaluated` by the source reader) is still
+/// discovered and evaluated on demand.
+#[test]
+fn a_composite_constant_with_own_or_configured_operator_is_evaluated() {
+    expect(
+        concat!(
+            "struct S { n: i64 }\n",
+            "const A: S = S(n: 1)\n",
+            "const B: S = S(n: 3)\n",
+            "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+            "const LISTED: list<i64> = [A + B, 1]\n",
+            "const PAIR: tuple<f64, i64> = (1.0 /{zero: .nan} 0.0, 1)\n",
+            "struct L<const X: list<i64>> { v: i64 }\n",
+            "struct P<const X: tuple<f64, i64>> { v: i64 }\n",
+            "const fn listed(x: L<LISTED>) -> L<[4, 1]> => x\n",
+            "const fn pair(x: P<PAIR>) -> P<(0.0 / 0.0, 1)> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// An operator whose membership names `U` in one alternative alone (#5940).
+const MEMBER: &str = "operator pick<U, T>(x: T) -> i64 requires T in {i64, list<U>}\n";
+
+/// GEN-3c, GEN-8d (#5940): an alternative that does not name `U` says nothing
+/// of it. The type that the caller writes then goes to the candidate, whose
+/// `requires` is held to it, whether `T` is written or an argument gives it.
+#[test]
+fn an_alternative_without_the_name_leaves_it_to_the_caller() {
+    for (used, held) in [
+        ("const fn go() -> i64 => pick<bool, i64>(1)\n", false),
+        ("const fn go() -> i64 => pick<bool>(1)\n", false),
+        ("instantiate pick<bool, i64>\n", false),
+        ("const fn go() -> i64 => pick<str, i64>(1)\n", true),
+        ("const fn go() -> i64 => pick<str>(1)\n", true),
+        ("instantiate pick<str, i64>\n", true),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}impl const fn pick<U>(x: i64) -> i64 requires U == str => 7\n{used}"
+        ));
+        let expected: &[&str] = if held {
+            &[]
+        } else {
+            &["4 operator.no_candidate"]
+        };
+        assert_eq!(found(&checked), expected, "{used}\n{}", checked.report);
+    }
+}
+
+/// GEN-6, GEN-8d (#5940): an alternative that names `U` binds it through the
+/// argument, and the candidate's name for it is free. So is a name that stands
+/// in a parameter of the candidate.
+#[test]
+fn an_alternative_with_the_name_binds_it_through_the_argument() {
+    for (candidate, arguments, value) in [
+        ("pick<U>(x: list<U>)", "bool, list<bool>", "[true]"),
+        ("pick<K>(x: list<K>)", "bool, list<bool>", "[true]"),
+        ("pick<U>(x: U)", "bool, i64", "1"),
+    ] {
+        for used in [
+            format!("const fn go() -> i64 => pick<{arguments}>({value})\n"),
+            format!("instantiate pick<{arguments}>\n"),
+        ] {
+            expect(
+                &format!("{MEMBER}impl const fn {candidate} -> i64 => 1\n{used}"),
+                &[],
+            );
+        }
+    }
+}
+
+/// GEN-6h, GEN-8d (#5940): the trial calls for a tie write a type for a name
+/// that the admitting alternative leaves open.
+#[test]
+fn a_tie_takes_the_name_that_an_alternative_leaves_open() {
+    for (second, expected) in [
+        ("bool", &[][..]),
+        (
+            "str",
+            &["3 operator.candidates_tie", "4 operator.candidates_tie"][..],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}\
+             impl const fn pick<U>(x: i64) -> i64 requires U == str => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == {second} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{second}\n{}", checked.report);
+        assert_eq!(found(&checked), expected, "{second}\n{}", checked.report);
+    }
+}
+
+/// GEN-6h, GEN-8d (#5940): with `T in {i64, U}`, an `i64` leaves `U` to the
+/// caller, whatever the caller writes. The trial calls for a tie write it too,
+/// and a generic body that passes its own type on selects in each instance.
+#[test]
+fn an_alternative_that_is_the_name_itself_leaves_it_to_the_caller() {
+    let declared = |second: &str| {
+        format!(
+            "operator pick<U, T>(x: T) -> i64 requires T in {{i64, U}}\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == str => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == {second} => x + 1\n"
+        )
+    };
+    expect(&declared("bool"), &[]);
+    expect(
+        &declared("str"),
+        &["3 operator.candidates_tie", "4 operator.candidates_tie"],
+    );
+    for (given, line) in [("str", 3), ("bool", 4)] {
+        let checked = module(&format!(
+            "{}const fn via<W>() -> i64 requires W in {{str, bool}} => pick<W>(1)\n\
+             const fn go() -> i64 => via<{given}>()\n",
+            declared("bool")
+        ));
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let mut chosen = Vec::new();
+        visit_selected_in_instances(&checked, "via", |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{given}");
+    }
+    expect(
+        &format!("{}const fn go() -> i64 => pick<f64>(1)\n", declared("bool")),
+        &["5 operator.no_candidate"],
+    );
+}
+
+/// GEN-6, GEN-6h, GEN-8d (#5940): an input that a trial call leaves out has the
+/// type of the candidate's default, which says whether the name is left open.
+#[test]
+fn a_tie_reads_the_type_of_a_default_that_the_call_leaves_out() {
+    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
+    for (first, second, expected) in [
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick<U>(x: i64 = 1) -> i64 requires U == bool",
+            &[][..],
+        ),
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            tie,
+        ),
+        // `U` is open for the first and `bool` for the second: `pick<bool>()`.
+        (
+            "pick(x: i64 = 1) -> i64",
+            "pick(x: list<bool> = [true]) -> i64",
+            tie,
+        ),
+        // The first takes no `bool`, which the second needs.
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick(x: list<bool> = [true]) -> i64",
+            &[],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}impl const fn {first} => 1\nimpl const fn {second} => 2\n"
+        ));
+        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            expected,
+            "{first}, {second}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6h.2, GEN-8d (#5940): the call that tells the types of the defaults
+/// counts toward the 64 lists of a witness. Three parameters that a condition
+/// reads fill the limit, and the search asserts that it keeps to it.
+#[test]
+fn a_tie_search_with_a_default_keeps_to_its_limit() {
+    expect(
+        concat!(
+            "operator pick<A, B, C>(x: i64) -> i64\n",
+            "impl const fn pick<A, B, C>(x: i64 = 1) -> i64 \
+             requires A == str && B == str && C == str => 1\n",
+            "impl const fn pick<A, B, C>(x: i64 = 1) -> i64 \
+             requires A == str && B == str && C == bool => 2\n",
+        ),
+        &[],
     );
 }

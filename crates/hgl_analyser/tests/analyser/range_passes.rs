@@ -454,6 +454,41 @@ fn a_bound_that_a_loop_computes_counts_the_passes() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// GEN-8c, EXPR-16, EXPR-17 (#2944): a closed constant bound rooted at `if`,
+/// a field read, an index or a block still evaluates its own operator or loop
+/// call. When an own operator exceeds the step budget, symbolic and named calls
+/// both give an unsized `list<i64>` without `type/list.size`.
+#[test]
+fn a_compound_constant_bound_counts_the_passes_and_an_exhausted_operator_stays_unsized() {
+    let checked = module(concat!(
+        "struct S { n: i64 }\n",
+        "struct Pair { n: i64 }\n",
+        "const A: S = S(n: 1)\n",
+        "const B: S = S(n: 3)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+        "const fn make_pair() -> Pair => Pair(n: A + B)\n",
+        "fn by_if(offset: i64) -> list<i64, 4> => [for i in 0..<(if true { A + B } else { 0 }): offset + i]\n",
+        "fn by_field(offset: i64) -> list<i64, 4> => [for i in 0..<make_pair().n: offset + i]\n",
+        "fn by_index(offset: i64) -> list<i64, 4> => [for i in 0..<[A + B][0]: offset + i]\n",
+        "fn by_block(offset: i64) -> list<i64, 4> => [for i in 0..<{ A + B }: offset + i]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let exhausted = module(concat!(
+        "struct S { n: i64 }\n",
+        "const A: S = S(n: 50_000)\n",
+        "const B: S = S(n: 50_000)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 {\n",
+        "    var total = 0\n",
+        "    for step in 0..<(lhs.n + rhs.n) { total += 1 }\n",
+        "    return total\n",
+        "}\n",
+        "fn by_symbol(offset: i64) -> list<i64> => [for i in 0..<(A + B): offset + i]\n",
+        "fn by_name(offset: i64) -> list<i64> => [for i in 0..<add_(A, B): offset + i]\n",
+    ));
+    assert!(exhausted.findings.is_empty(), "{}", exhausted.report);
+}
+
 /// LEX-12, EXPR-16, CTRL-16 (#2944): a bound that needs the offset the run's
 /// provider finds is no compile-time constant. The graph's building counts the
 /// passes, and the name is an ordinary value, so both branches are checked.

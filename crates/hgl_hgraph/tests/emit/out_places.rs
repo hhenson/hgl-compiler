@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use hgl_analyser::hir::{NodeMut, Stmt, walk_statement_nodes_mut};
 
 use super::{analysed, emit_with};
-use hgl_hgraph::{CALLABLE_LIMITS, runtime::provides, transpile_for};
+use hgl_hgraph::{runtime::provides, transpile_for};
 
 /// The C++ of the module `m`, whose text is `source`.
 #[track_caller]
@@ -258,12 +258,7 @@ fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
             }
         });
     }
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     transpile_for(&lowered, &provides, None, &mut diagnostics);
     // A delta keeps the place that it was written at.
     let reported: Vec<String> = diagnostics
@@ -276,6 +271,63 @@ fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
         })
         .collect();
     assert!(reported.is_empty(), "{reported:?}");
+}
+
+/// TIME-7g (#5881): a delta for an entry, or for a part of one, is asked whether it
+/// gives the entry anything before the key is added. A whole value always does, and so
+/// does a write of a position that extends a list.
+#[test]
+fn a_delta_for_an_entry_is_asked_before_the_key_is_added() {
+    for (result, place, value, asked) in [
+        ("dict<str, Row>", "out[id]", "q", true),
+        ("dict<str, dict<str, Row>>", "out[id][id]", "q", true),
+        ("dict<str, Desk>", "out[id].row", "q", true),
+        ("dict<str, list<Row, 2>>", "out[id][1]", "q", true),
+        ("dict<str, list<Row>>", "out[id][5]", "q", false),
+        ("list<Row, 2>", "out[1]", "q", false),
+        ("dict<str, Row>", "out[id]", "Row(a: 1, b: 2)", false),
+        ("dict<str, i64>", "out[id]", "5", false),
+    ] {
+        let unit = unit(&format!(
+            "module m\n\
+             struct Row {{ a: i64\n    b: i64 }}\n\
+             struct Desk {{ row: Row\n    n: i64 }}\n\
+             export fn f(id: str, q: Row) -> {result} {{\n    inject out\n    \
+             when {{ {place} = {value} }}\n}}\n"
+        ));
+        let guard = unit.find("if (::hglrt::entry_takes<decltype(");
+        assert_eq!(guard.is_some(), asked, "{place} = {value}:\n{unit}");
+        if asked {
+            assert!(guard < unit.find("auto place_"), "{place}:\n{unit}");
+        }
+    }
+}
+
+/// EXPR-3 (#5881): a position of a fixed list in an entry is checked before the entry is
+/// asked, as a write that gives nothing does not look it up. One that the program shows
+/// to be there needs no check.
+#[test]
+fn a_position_in_an_entry_is_checked_before_the_entry_is_asked() {
+    for (result, place, checks) in [
+        ("dict<str, list<Row, 2>>", "out[id][n]", 1),
+        ("dict<str, list<list<Row, 2>, 3>>", "out[id][n][n]", 2),
+        ("dict<str, list<Row, 2>>", "out[id][1]", 0),
+        ("dict<str, list<Row, 2>>", "out[id][-1]", 0),
+        ("dict<str, Row>", "out[id]", 0),
+    ] {
+        let unit = unit(&format!(
+            "module m\n\
+             struct Row {{ a: i64\n    b: i64 }}\n\
+             export fn f(id: str, n: i64, q: Row) -> {result} {{\n    inject out\n    \
+             when {{ {place} = q }}\n}}\n"
+        ));
+        let check = "::hglrt::check_position<decltype(";
+        assert_eq!(unit.matches(check).count(), checks, "{place}:\n{unit}");
+        if checks > 0 {
+            let guard = unit.find("if (::hglrt::entry_takes<decltype(");
+            assert!(unit.rfind(check) < guard, "{place}:\n{unit}");
+        }
+    }
 }
 
 /// TYPE-14, TIME-7 (#5278): a null for a field whose `?` only marks omission

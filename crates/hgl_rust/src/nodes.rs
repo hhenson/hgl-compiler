@@ -3,18 +3,21 @@
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
 
+use std::cell::Cell;
 use std::fmt::{Display, Write as _};
+use std::rc::Rc;
 
-use hgl_analyser::hir::{LocalId, Stmt};
+use hgl_analyser::hir::{Expr, LocalId, Stmt};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
-use hgl_lower::code::Propagation;
+use hgl_lower::code::{MOST_DEFAULTS, Propagation};
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
+use hgl_lower::runs::Compared;
 
-use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
+use crate::composites::{self, Shape, nullable_shape, port_type};
+use crate::graphs::{self, Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -31,6 +34,7 @@ mod functions;
 mod keyed;
 mod lists;
 mod moves;
+mod nullables;
 mod ordinary;
 mod outcomes;
 mod parts;
@@ -45,8 +49,8 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
-    test_code,
+    Code, boolean_equality, comparing, constant, expression, fitted, function, in_graph,
+    statements_in_graph, test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
 use references::FOLLOWS;
@@ -132,6 +136,7 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        defaults: Default::default(),
         within: capabilities::Within::Handler,
         wiring: false,
         cycle: Cycle::None,
@@ -242,6 +247,14 @@ pub(crate) fn write(
             let places = format!("{}::InPlace<{}>", composites::PATH, shape.places());
             (places, format!(" -> {wire}"), "", None)
         }
+        // TYPE-9. A nullable struct has a leaf for the null before its parts.
+        Some(output) if let Some(shape) = nullable_shape(lowered.program, &output.ty) => {
+            let made = graphs::put_together(lowered, names, module, ("temp0", &output.ty, node.at));
+            joined = Some(writer.piece.expression(made));
+            let places = composites::or_null(&shape.places());
+            let places = format!("{}::InPlace<{places}>", composites::PATH);
+            (places, format!(" -> {}", graphs::STRUCT_WIRE), "", None)
+        }
         Some(output) => {
             let wire = writer.port(&output.ty, node.at, "result");
             // END-9. The arrivals of a window of a duration are the output of
@@ -275,7 +288,13 @@ pub(crate) fn write(
     writer.refuse_capabilities(node, instance);
     writer.clears = writer.clears_output();
     let body = writer.handlers();
-    let edited = writer.edited();
+    // How many leaves the one evaluation of a result with parts has.
+    let edited = match writer.edited() {
+        Some(shape) => Some(shape.leaves().len()),
+        None => writer
+            .gives_null_shape()
+            .map(|shape| 1 + shape.leaves().len()),
+    };
     // FMT-9. Only a text that asks for it reads the time.
     let timed = writer.cycle == Cycle::Read;
     let context = if edited.is_some() || timed || !node.injected.is_empty() {
@@ -409,8 +428,7 @@ pub(crate) fn write(
             "            let {CLEARED} = ::std::cell::Cell::new(false);"
         );
     }
-    if let Some(shape) = edited {
-        let leaves = shape.leaves().len();
+    if let Some(leaves) = edited {
         let _ = writeln!(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
@@ -475,9 +493,18 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
-/// Writes a statement of a test that stands inside an ordinary one, an `eval` or an
-/// `assert` in a loop say, at a depth.
-type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
+/// What is a test's own inside its ordinary code (TST-3).
+#[derive(Clone, Copy)]
+pub(crate) enum Inside<'a> {
+    /// A statement, an `eval` or an `assert` in a loop say.
+    Statement(&'a Stmt),
+    /// TST-4. A comparison of two traces that is a value, as it is written and as lowering
+    /// has it. Its Rust is an expression.
+    Compared(&'a Expr, &'a Compared),
+}
+
+/// Writes what is a test's own, at a depth.
+type Nested<'a> = dyn FnMut(Inside<'_>, usize) -> String + 'a;
 
 /// EXPR-18. The part that a compound assignment updates (`changes`).
 struct Updated {
@@ -485,6 +512,37 @@ struct Updated {
     at: Location,
     /// The Rust that reads it. Its indices and keys are held in temporaries.
     read: String,
+}
+
+/// TYPE-5. The defaults of fields that are being written. Each is written out inside the
+/// construction that takes it, so what stands in one can double at each step
+/// ([`MOST_DEFAULTS`]). All the writers of one text count together, also that of a function
+/// written in place, which lowering gives apart.
+#[derive(Default)]
+struct Defaults {
+    /// How many enclose what is written now.
+    open: Cell<usize>,
+    /// How many were written inside the outermost of them, with that one.
+    count: Cell<usize>,
+}
+
+impl Defaults {
+    /// Begins one. `false` where it is one too many, and then it has not begun.
+    fn enter(&self) -> bool {
+        let open = self.open.get();
+        let count = if open == 0 { 1 } else { self.count.get() + 1 };
+        self.count.set(count);
+        let fits = count <= MOST_DEFAULTS;
+        if fits {
+            self.open.set(open + 1);
+        }
+        fits
+    }
+
+    /// Ends the one that began last.
+    fn leave(&self) {
+        self.open.set(self.open.get() - 1);
+    }
 }
 
 struct Writer<'a> {
@@ -512,6 +570,8 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// The count that it shares with the writers inside it and around it.
+    defaults: Rc<Defaults>,
     /// The hook that is being written.
     within: capabilities::Within,
     /// FN-9. The text stands in a graph, whose store is that of the wiring.
@@ -695,7 +755,9 @@ impl Writer<'_> {
         let whole = !matches!(output.ty, Type::RollingWindow { .. })
             && self.publishes_keyed().is_none()
             && self.publishes_entries().is_none()
-            && self.edited().is_none();
+            && self.edited().is_none()
+            && self.gives_null_keyed().is_none()
+            && self.gives_null_shape().is_none();
         let mut bodies = handlers.iter().map(|handler| &handler.body.code);
         whole && bodies.any(statements::clears_whole)
     }
@@ -755,7 +817,9 @@ impl Writer<'_> {
             .map(|&local| {
                 let view = self.view(local);
                 // TIME-9. An input with parts is asked through each of them.
-                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                if let Some(test) = self.null_test(local, method) {
+                    test
+                } else if self.bindings[local].role == Role::Out && self.edited().is_some() {
                     format!("{}::{method}(&{view}.parts())", composites::PATH)
                 } else if self.composite(local).is_some() {
                     format!("{}::{method}(&{view})", composites::PATH)

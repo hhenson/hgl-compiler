@@ -14,7 +14,6 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::call_checks::fixed_expression;
 use super::constants::INTEGER;
 use super::constants::RangePasses;
 use super::expressions::{ExpressionFit, ListEntry};
@@ -1737,7 +1736,7 @@ impl<'a> Typer<'a> {
         {
             return Some(selected);
         }
-        match self.source_constant(condition, Some(&BOOL)) {
+        match self.guard_constant(condition) {
             Ok(ConstantValue::Bool(value)) => Some(value),
             _ => None,
         }
@@ -1784,27 +1783,12 @@ impl<'a> Typer<'a> {
         let ExprKind::Range { lower, upper } = &sequence.kind else {
             return false;
         };
-        let constant = |local| self.flow.unrolled_range_bindings().contains(&local);
         [(lower, Operand::Lower), (upper, Operand::Upper)]
             .into_iter()
             .all(|(bound, slot)| {
-                let Some(written) = node.operand(slot) else {
-                    return false;
-                };
-                if !self.names_constants(written.view()) {
-                    return false;
-                }
-                if self.bound_value(node, slot, bound).is_some() {
-                    return true;
-                }
-                // One that is a constant all the same has a value that this
-                // compiler does not work out.
-                fixed_expression(bound, &|read| {
-                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
-                        if constant(local))
-                }) && !self
-                    .constants
-                    .reads_left_out(self.env.program, (written.owner, written.used))
+                node.operand(slot)
+                    .is_some_and(|written| self.names_constants(written.view()))
+                    && self.bound_value(node, slot, bound).is_some()
             })
     }
 
@@ -2634,8 +2618,12 @@ impl<'a> Typer<'a> {
                         }
                     } else {
                         // FN-7: a direct call in a label is no composition.
-                        self.with_position(Modes::COMPILE_TIME, true, |typer| {
-                            typer.expression(&written, Some(&of))
+                        // TST-1: a label of a module has its value without
+                        // the candidates of tests.
+                        self.as_written(|typer| {
+                            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                                typer.expression(&written, Some(&of))
+                            })
                         })
                     };
                     let label = self.fit(label, &of, "the selector");
@@ -2678,7 +2666,7 @@ impl<'a> Typer<'a> {
                         ));
                     } else if let Ok(value) = &read
                         && !crate::constant::worked_out(value)
-                        && (self.constants)
+                        && (self.constants_at(written.view()))
                             .reads_left_out(self.env.program, (written.owner, written.used))
                     {
                         // LEX-12: a constant computed from a zoned datetime

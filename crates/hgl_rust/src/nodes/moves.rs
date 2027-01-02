@@ -113,8 +113,8 @@ impl Writer<'_> {
     /// change is not written.
     fn published(&mut self, input: LocalId, at: Location) -> Option<String> {
         let view = self.view(input).to_owned();
-        if self.keyed(input).is_some() {
-            return Some(format!("{view}.delta()"));
+        if let Some(keyed) = self.keyed(input) {
+            return Some(format!("{view}.{}()", keyed.received()));
         }
         // TYPE-11. The change of a window is what arrived, which no read of a whole change
         // has here.
@@ -268,7 +268,9 @@ impl Writer<'_> {
                     shape.places()
                 )
             }
-            (Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..), _) => {
+            // TYPE-16e. A fixed list never changes its size.
+            (Shape::List(..), Changes::Size) => format!("{{ let _ = &{held}; None::<i64> }}"),
+            (Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..), _) | (_, Changes::Size) => {
                 self.missing(at, "a property of the change of a scalar")
             }
         }

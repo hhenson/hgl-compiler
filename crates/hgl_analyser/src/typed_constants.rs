@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::constant::{Typed, fit, open_constants, worked_out};
 use crate::expected_calls::{evaluated_default, instance_of};
-use crate::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt, Value, walk_statements};
-use crate::instance_set::{InstanceKey, called_or_referenced, walk_body_calls};
+use crate::hir::{Answer, Body, Callee, Expr, ExprKind, Stmt};
+use crate::instance_set::{InstanceKey, called_or_referenced, walk_nested_calls};
 use crate::known_constants::{Outcome, builtin_operation, is_written_constant};
 use crate::monomorphise::default_value;
 use crate::types::{ConstantValue, Detail, Scalar, Type};
@@ -91,9 +91,10 @@ struct Found {
 }
 
 impl Found {
-    /// Adds what `body` reads.
+    /// Adds what `body` reads, including inside anonymous function bodies
+    /// (FN-14).
     fn body(&mut self, program: &Program, body: &Body) {
-        walk_statements(&body.statements, &mut |value| {
+        walk_nested_calls(&body.statements, &mut |value| {
             if let ExprKind::Constant {
                 module,
                 declaration,
@@ -101,8 +102,12 @@ impl Found {
             {
                 self.reads.push((module, declaration));
             }
+            if called_or_referenced(value).is_some()
+                || matches!(value.kind, ExprKind::Construct { .. })
+            {
+                self.call(program, value);
+            }
         });
-        walk_body_calls(body, &mut |value| self.call(program, value));
     }
 
     /// Adds what the call, the reference or the construction `value` reads.
@@ -133,7 +138,10 @@ impl Found {
             self.reads.push(*operator);
         }
         self.answers(callee.requirements());
-        if !callee.generics().is_empty() || !callee.type_packs().is_empty() {
+        if !callee.generics().is_empty()
+            || !callee.type_packs().is_empty()
+            || callee.test_candidates().is_some()
+        {
             self.instance_calls.push(value.clone());
         }
     }
@@ -282,49 +290,18 @@ impl Demand {
         self.value(&written.value, ty)
     }
 
-    /// What `expression` comes to, as a value of `ty`.
+    /// What `expression` comes to, as a value of `ty`. UNIT-13, NUM-5: any
+    /// NaN keeps its `ConstantValue::Float` so all NaNs share one constant
+    /// identity while `==` stays false (GEN-3). EXPR-9 duplicate rejection and
+    /// runtime merging run inside [`crate::known_constants`].
     fn value(&self, expression: &Expr, ty: &Type) -> Option<ConstantValue> {
         let program = &self.program;
         let Outcome::Value(value) = evaluated_default(program, expression, &|_: &Callee| None)
         else {
             return None;
         };
-        // NUM-5: a NaN is equal to nothing, so it names no one type.
-        let mut nan = false;
-        value.walk(&mut |part| {
-            nan |= matches!(part.kind, ExprKind::Literal(Value::Float(part)) if part.is_nan());
-        });
-        if nan {
-            return None;
-        }
         let held = default_value(program, &value, ty)?;
         let held = fit(Typed::of(held, Some(ty.clone())), Some(ty), program).ok()?;
-        (worked_out(&held) && is_distinct(&held)).then_some(held)
+        worked_out(&held).then_some(held)
     }
-}
-
-/// Whether no set and no dictionary in `value` holds one member or one key
-/// twice. The run merges two that a call gives, which a constant written out
-/// has none of (EXPR-9).
-fn is_distinct(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Set(members, _) => {
-            told_apart(members.iter().map(ConstantValue::key)) && members.iter().all(is_distinct)
-        }
-        ConstantValue::Dict(entries, _) => {
-            let key = |entry: &ConstantValue| match entry {
-                ConstantValue::Tuple(sides) => sides.first().and_then(ConstantValue::key),
-                _ => None,
-            };
-            told_apart(entries.iter().map(key)) && entries.iter().all(is_distinct)
-        }
-        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => parts.iter().all(is_distinct),
-        _ => true,
-    }
-}
-
-/// Whether each of `keys` is known and no two are one.
-fn told_apart(mut keys: impl Iterator<Item = Option<String>>) -> bool {
-    let mut seen = HashSet::new();
-    keys.all(|key| key.is_some_and(|key| seen.insert(key)))
 }

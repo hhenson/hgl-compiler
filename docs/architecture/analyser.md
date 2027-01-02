@@ -1054,11 +1054,16 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. Each complete choice of types is held to the `requires` before the
-choices are compared. After the first one refused, the conjuncts that can be
-tested with one reading alone prune the search (`PartTest::of`). One prunes
-nothing where it asks a law or an operator, nests a view or a quantifier, or
-visits anything but `arg_keys` of the arguments. There only the construct's
-allowance, which each later step spends, bounds the search (EXPR-5). An
+choices are compared, an operator's own and its candidate's alike. After the
+first one refused, each conjunct is tested with one reading at a time and
+prunes the search (`PartTest::of`). An `each` or an `any` over `arg_keys` of
+the arguments is given that argument's entries alone. Any other conjunct, and
+one that reads more of a pack, as `tuple<...Ps>` does, has both packs whole,
+with the types still to be chosen unknown. One prunes nothing where it asks a
+law or an operator, nests a view or a quantifier in another, or visits the
+fields of a struct. What bounds every search is the construct's allowance:
+each step after the first branch that failed, or after the first complete
+choice, spends some of it (`SearchStep::again`, EXPR-5). An
 operator reads the function under each candidate. One whose `requires` is
 false of those types, or whose alternatives are ambiguous (GEN-34.7), is
 left out first, without reading the body.
@@ -1485,8 +1490,8 @@ operator requirement makes it the required operation; a membership
 `values::selected_calls`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
-however many calls make it, and at most `hgl_analyser::INSTANCES`
-(4096) instances of one declaration from one call, whose arguments are
+however many calls make it, and at most the program's limit `instances`
+(4096) of instances of one declaration from one call, whose arguments are
 no longer than 65536 characters written out; a call whose instances go
 past that is `generic.instance_limit` (GEN-13), for what is
 past it is not told. The target makes no more than that many either
@@ -1743,6 +1748,15 @@ beside their checks still, and move here later. A test holds this table equal to
 `choice-origins`. Each node also adds the parser's nesting limit to `choice-visits`.
 
 The reports of these checks keep their own words for now, and no command sets a limit yet.
+
+Each check of an instance's argument length or type nesting, and each count of
+the instances of one declaration, reads the program's value. These still read
+the default: the type weight; the bounds of `hgl_analyser` on other work that
+take the number of `instances` or `type-nesting`, such as trials, passes, pack
+entries, walks over several declarations, the search of a whole test or
+application for what a dispatch chooses from, and walks of a struct's fields
+that report no limit; and the `choice-` rows, as the body tree is built before
+there is a program.
 
 ## Prelude
 
