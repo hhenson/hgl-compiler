@@ -25,7 +25,6 @@
 //! written in place ([`entry_of_literal`]).
 
 use crate::constant::ConstantSubstitution;
-use easy_ext::ext;
 use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -48,13 +47,13 @@ use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
     Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
 };
+pub(super) use crate::constant_values::position;
+use crate::constant_values::{ConstantParts, Selected, property_of};
 use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::{same_type, substitute_within};
-use crate::type_facts::{
-    StructArguments, held_value, held_value_as, plain_value_type, symbolic, temporal_type,
-};
+use crate::type_facts::{StructArguments, held_value, held_value_as, plain_value_type, symbolic};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -3422,17 +3421,6 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
     Ok(Some(read))
 }
 
-/// What a step selects.
-pub(crate) enum Selected<T> {
-    /// This.
-    Value(T),
-    /// Nothing: the read, or what it reads, fails where it is evaluated
-    /// (EXPR-7).
-    Outside,
-    /// It is not told here.
-    Untold,
-}
-
 /// The application the expression `at` is. GEN-14: `S<1>()` is written as two
 /// comparisons are, and resolution has left the constructor alone among its
 /// readings.
@@ -3909,16 +3897,6 @@ pub(super) fn entries(at: At<'_>) -> Option<Inside<'_>> {
     Some(inside)
 }
 
-/// The date or clock property `name` of `value`, an `i64` (TYPE-2). `None`
-/// for any other member, and of a value that is not known.
-fn property_of(value: &ConstantValue, name: &str) -> Option<ConstantValue> {
-    let ConstantValue::Temporal(parts) = value else {
-        return None;
-    };
-    let (_, property) = temporal_type(parts).property(name)?;
-    parts.property(property).map(ConstantValue::Int)
-}
-
 /// The property `name` of the scalar written at `at`, whose place has the
 /// written type `place`: the scalar is worked out first, as a `str` is for
 /// its character. `None` where the place is no scalar with that property.
@@ -4277,138 +4255,6 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
             has_boolean_index(left) || has_boolean_index(right)
         }
         _ => false,
-    }
-}
-
-/// The position the index `index` reads in a list of `length`: one below
-/// zero counts from the end (EXPR-7).
-pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
-    let length = i64::try_from(length).ok()?;
-    let index = if index < 0 { index + length } else { index };
-    usize::try_from(index).ok().filter(|_| index < length)
-}
-
-/// The entries and fields of a constant.
-#[ext(ConstantParts)]
-impl ConstantValue {
-    /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
-    /// known, or of a list or a tuple whose
-    /// elements are worked out, or of a dictionary. The type of a tuple's read has held its
-    /// index within its length.
-    pub(crate) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
-        match (self, key) {
-            (
-                ConstantValue::List(values) | ConstantValue::Tuple(values),
-                ConstantValue::Int(index),
-            ) => match position(*index, values.len()) {
-                Some(position) => Selected::Value(values[position].clone()),
-                None => Selected::Outside,
-            },
-            (ConstantValue::Octets { octets, .. }, ConstantValue::Int(index)) => {
-                match octets.at(*index) {
-                    Some(octet) => Selected::Value(ConstantValue::Int(octet.into())),
-                    None => Selected::Outside,
-                }
-            }
-            (ConstantValue::Str(text), ConstantValue::Int(index)) => {
-                match crate::hir::character_at(text, *index) {
-                    Some(character) => Selected::Value(ConstantValue::Str(character)),
-                    None => Selected::Outside,
-                }
-            }
-            (ConstantValue::Dict(..), key) => {
-                // EXPR-9, GEN-7l: a later local key can still replace a
-                // known entry. Keep the whole read until its inputs settle.
-                if self.pending_local_entries() {
-                    return Selected::Untold;
-                }
-                let mut told = true;
-                for (name, value) in self.entries() {
-                    match name.equals(key) {
-                        Some(true) => return Selected::Value(value.clone()),
-                        Some(false) => {}
-                        None => told = false,
-                    }
-                }
-                if told {
-                    Selected::Outside
-                } else {
-                    Selected::Untold
-                }
-            }
-            _ => Selected::Untold,
-        }
-    }
-
-    /// `of[key]`: the element, or the read held as it is where `of` or
-    /// `key` is not known yet.
-    pub(crate) fn entry_of(
-        of: &ConstantValue,
-        key: &ConstantValue,
-        projection: ProjectionType,
-    ) -> ConstantValue {
-        match of.entry(key) {
-            Selected::Value(value) => return value,
-            Selected::Outside => return ConstantValue::Unevaluated,
-            Selected::Untold => {}
-        }
-        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), projection);
-        match (of, key) {
-            (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
-            (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
-            // TYPE-8, EXPR-7: an unresolved comparison can depend on a
-            // boxed payload in the dictionary or in the supplied key.
-            (ConstantValue::Dict(..), _) => read(),
-            (ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Tuple(_), _)
-                if key.unsettled() || of.unsettled() =>
-            {
-                read()
-            }
-            (of, _) if of.unsettled() => read(),
-            _ => ConstantValue::Unevaluated,
-        }
-    }
-
-    /// Evaluate a known date or clock property (TYPE-2). A deferred field
-    /// read keeps its declared box and nullability facts (EXPR-7, TYPE-14).
-    pub(crate) fn field_of(
-        of: &ConstantValue,
-        name: &str,
-        projection: ProjectionType,
-    ) -> ConstantValue {
-        if let ConstantValue::Struct(_, fields) = of
-            && let Some((_, field)) = fields.iter().find(|(key, _)| key == name)
-        {
-            return field.clone();
-        }
-        if let Some(value) = property_of(of, name) {
-            return value;
-        }
-        match of {
-            ConstantValue::Unknown => ConstantValue::Unknown,
-            of if of.unsettled() => {
-                ConstantValue::Field(Box::new(of.clone()), name.to_string(), projection)
-            }
-            _ => ConstantValue::Unevaluated,
-        }
-    }
-
-    /// True for a generic value parameter, a constant held by its name,
-    /// and an expression of one.
-    pub(crate) fn unsettled(&self) -> bool {
-        matches!(
-            self,
-            ConstantValue::Parameter { .. }
-                | ConstantValue::Named { .. }
-                | ConstantValue::Constructed { .. }
-                | ConstantValue::PackKeyMembership { .. }
-                | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..)
-                | ConstantValue::Choice(..)
-                | ConstantValue::Field(..)
-                | ConstantValue::Entry(..)
-                | ConstantValue::Octets { .. }
-        )
     }
 }
 

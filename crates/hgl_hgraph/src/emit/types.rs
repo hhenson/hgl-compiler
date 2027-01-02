@@ -18,6 +18,7 @@
 //! | An error's `.context` (ERR-4) | hgraph's `ErrorContext` |
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
+//! | `Option with key {.id}`, in a set or as a dictionary's key (TYPE-25) | `hglrt::keyed<Option, By>`, the whole value, `By` the parts it is compared by |
 //!
 //! Test-local trace choices are written by [`Emitter::storage_type`].
 //! Other temporal types have no ordinary value type here.
@@ -25,7 +26,9 @@
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::runs::{TestPlan, TraceKind, TraceOrigin};
-use hgl_lower::types::{fixed_list_size, is_optional_trace, visit_applied_structs};
+use hgl_lower::types::{
+    KeyBy, fixed_list_size, has_key_parts, is_optional_trace, key_by, visit_applied_structs,
+};
 
 use super::Emitter;
 use super::composites;
@@ -106,6 +109,9 @@ pub(super) fn cpp_type_in_with(
     within: Option<Declaring>,
     keeps: &mut composites::Keeps,
 ) -> Option<String> {
+    if has_key_parts(ty) {
+        return key_type(program, ty, within, keeps);
+    }
     // TYPE-14, TYPE-15: the value of an `atomic<W?>?` is a `W?`, with one null.
     // Whether a field of it was left out is its endpoint's to say.
     if let Some(held) = super::structs::doubly_nullable(ty) {
@@ -229,6 +235,54 @@ pub(super) fn cpp_type_in_with(
         }
         _ => return None,
     })
+}
+
+/// The C++ type of a key that goes by parts of its value (TYPE-25): the plain
+/// value's, and what of it is compared (`hglrt/key_parts.h`). The parts stand in
+/// a key alone, so a type that has them outside a collection of its own is one.
+/// `None` where a generic struct's parameter is to give the parts (#4433).
+fn key_type(
+    program: &Program,
+    ty: &Type,
+    within: Option<Declaring>,
+    keeps: &mut composites::Keeps,
+) -> Option<String> {
+    let by = key_by(program, ty)?;
+    let plain = cpp_type_in_with(program, &ty.without_key_parts(), within, keeps)?;
+    Some(format!(
+        "::{}::keyed<{plain}, {}>",
+        runtime::NAMESPACE,
+        compared(&by)
+    ))
+}
+
+/// `by` as the library writes it (`hglrt::key_by`).
+fn compared(by: &KeyBy) -> String {
+    let library = format!("::{}::key_by", runtime::NAMESPACE);
+    match by {
+        KeyBy::Whole => format!("{library}::whole"),
+        KeyBy::Parts { actual, paths } => {
+            let mut arguments = vec![actual.to_string()];
+            arguments.extend(paths.iter().map(|path| {
+                let fields: Vec<String> = path.iter().map(usize::to_string).collect();
+                format!("{library}::path<{}>", fields.join(", "))
+            }));
+            format!("{library}::parts<{}>", arguments.join(", "))
+        }
+        KeyBy::Positions(positions) => {
+            let positions: Vec<String> = positions.iter().map(compared).collect();
+            format!("{library}::each<{}>", positions.join(", "))
+        }
+        KeyBy::Inside(inner) => format!("{library}::inside<{}>", compared(inner)),
+        KeyBy::Entries(value) => format!("{library}::entries<{}>", compared(value)),
+        KeyBy::Outcome(value, error) => {
+            format!(
+                "{library}::outcome<{}, {}>",
+                compared(value),
+                compared(error)
+            )
+        }
+    }
 }
 
 /// The C++ type of `bytes` (TYPE-1), the runtime library's own.
@@ -421,6 +475,7 @@ impl Emitter<'_> {
             | Type::Set(inner)
             | Type::Delta(inner)
             | Type::RollingWindow { value: inner, .. }
+            | Type::Keyed(inner, _)
             | Type::Atomic(inner) => self.note_types(inner),
             Type::Dict { key, value } => {
                 self.note_types(key);

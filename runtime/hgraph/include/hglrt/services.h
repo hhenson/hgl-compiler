@@ -1465,6 +1465,15 @@ struct Subscribe {
         const auto streams = subscribe<K, S>(wiring, name, key);
         return hgraph::wire<Entry>(wiring, streams, key).template as<S>();
     }
+
+    /// TYPE-25.7: a client gives the plain value, and the instance shares its
+    /// streams by the key's parts.
+    hgraph::Port<S> operator()(hgraph::Wiring& wiring,
+                               const hgraph::Port<hgraph::TS<plain_key_t<K>>>& given) const
+        requires is_keyed<K>::value
+    {
+        return (*this)(wiring, key_port<K>(wiring, given));
+    }
 };
 
 /// The call of the `request` `name`. Its time-out is an option, which the

@@ -6,7 +6,8 @@ use super::*;
 /// TYPE-12, TYPE-14, CTRL-2, CTRL-13, END-2, END-4, ERR-12, IDX-8, OPS-2, FMT-6, FMT-8: a
 /// signal of a text, a struct, a tuple, a selection, in a branch, left out and in a pack,
 /// one whose connection lost its value, a `trigger`, null questions, a payload that a test
-/// proved, and properties. The test `signals_on_the_sdk` of `hgl_cli` holds hgraph to the
+/// proved, and properties. Also the loss of a part, operands that rebind a `var`, and equal
+/// calls with an input left out (END-3, EXPR-2, FN-3). The test `signals_on_the_sdk` of `hgl_cli` holds hgraph to the
 /// same file.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -34,6 +35,16 @@ fn equal_reads_of_a_property_feed_one_sink() {
     let source = inventory::of("signals/signals.txt").source();
     let output = streams(&source, "demo.signals::equal_reads_feed_one_sink");
     assert_eq!(output.stdout, b"1 2\n2 2\n", "{output:?}");
+}
+
+/// FN-3, UNIT-8: an input left out is one connection of its type, so two equal calls that
+/// leave it out are one sink. The test `signals_on_the_sdk` holds hgraph to the same bytes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn equal_calls_that_leave_out_an_input_are_one() {
+    let source = include_str!("../../../tests/goldens/signals/signals.hgl");
+    let output = streams(source, "demo.signals::two_equal_calls");
+    assert_eq!(output.stdout, b"x=7 tick=false\n", "{output:?}");
 }
 
 /// What the test `name` of `source` writes to its process's streams.

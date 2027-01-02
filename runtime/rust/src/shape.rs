@@ -228,7 +228,7 @@ impl StructWire {
         if self.present() {
             self.field(name)
         } else {
-            wiring.replay(vec![])
+            wiring.silent()
         }
     }
 
