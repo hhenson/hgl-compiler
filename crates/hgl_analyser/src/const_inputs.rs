@@ -441,7 +441,7 @@ impl Program {
         given: DefaultInputs<'_>,
         parameter: &crate::Parameter,
     ) -> Result<Option<Expr>, ConstInputFault> {
-        if given.tests_view(default).is_none() {
+        if given.tests_view(self, owner, default).is_none() {
             return Ok(None);
         }
         let mut reports = Diagnostics::new();

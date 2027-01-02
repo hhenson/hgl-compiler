@@ -41,11 +41,13 @@ use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
+use hgl_manifest::Manifest;
+use hgl_parser::ast::{AstNode, TestDecl};
 use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::{TestRun, copy_directory, test_list, test_paths, test_run, workspace};
+use super::common::{TestRun, copy_directory, test_paths, test_run, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -459,12 +461,17 @@ impl Document {
     }
 }
 
+/// `path` with `/` between its parts on every platform.
+fn slash_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// A path as messages show it: relative to the workspace, with `/`.
 fn relative_name(path: &Path) -> String {
     let Ok(relative) = path.strip_prefix(workspace()) else {
         return path.display().to_string();
     };
-    relative.to_string_lossy().replace('\\', "/")
+    slash_path(relative)
 }
 
 /// Lines without the indentation they all share, blank lines as empty.
@@ -828,11 +835,7 @@ pub fn links(document: &Document) -> Vec<String> {
 /// is read on GitHub: `spec/hgl_spec/spec/language/types-and-values.md`
 /// is `https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md`.
 fn chapter_url(chapter: &Path) -> String {
-    let path = chapter
-        .strip_prefix("spec")
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let path = slash_path(chapter.strip_prefix("spec").unwrap());
     let (repository, rest) = path.split_once('/').unwrap();
     format!("https://github.com/hhenson/{repository}/blob/main/{rest}")
 }
@@ -1039,6 +1042,77 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
     problems
 }
 
+/// The tests of an example that none of the commands in its README runs, each as
+/// its source and name. A change that edits one relies on the commands for it
+/// (#5379).
+pub fn tests_not_run(document: &Document) -> Vec<String> {
+    let commands = match commands(document) {
+        Ok(commands) => commands,
+        Err(problems) => return problems,
+    };
+    let kinds: Vec<_> = commands
+        .iter()
+        .map(|command| tests_run_by(document, command))
+        .collect();
+    let run = [0, 1].map(|kind| kinds.iter().any(|kinds| kinds[kind]));
+    let roots = [SourcePath::given(document.sources.clone())];
+    let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
+    let mut problems = Vec::new();
+    for file in parsed.files.iter().filter(|file| !file.compiler_supplied) {
+        for test in file.root.descendants().filter_map(TestDecl::cast) {
+            if let Some(name) = test.name()
+                && !run[usize::from(test.is_integration())]
+            {
+                problems.push(format!(
+                    "{}: the test `{}` is run by no command of the document that takes all \
+                     its sources",
+                    parsed.sources.file(file.file).name(),
+                    name.text()
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Whether `command` runs every unit test of the document, and whether it runs
+/// every integration test. It is `hgl test` on a target over the whole folder: with
+/// the root `.`, or with none where the document's `hgl.toml` names that root. An
+/// option not known here may select fewer tests, so a command with one counts for
+/// none.
+fn tests_run_by(document: &Document, command: &Command) -> [bool; 2] {
+    let mut arguments = command.arguments.iter().map(String::as_str);
+    if arguments.next() != Some("test") || command.status != 0 {
+        return [false; 2];
+    }
+    let mut roots = Vec::new();
+    let mut target = false;
+    let mut kinds = [true, false];
+    while let Some(argument) = arguments.next() {
+        match argument {
+            "--target" => {
+                target = true;
+                arguments.next();
+            }
+            "--jobs" | "--optimise" | "--results-json" => {
+                arguments.next();
+            }
+            "--integration" => kinds = [true, true],
+            "--integration-only" => kinds = [false, true],
+            option if option.starts_with('-') => return [false; 2],
+            root => roots.push(PathBuf::from(root)),
+        }
+    }
+    if roots.is_empty()
+        && let Ok(project) = Manifest::read_project(&document.sources.join("hgl.toml"))
+    {
+        let Manifest { source, tests, .. } = project.manifest;
+        roots.extend(source.into_iter().chain(tests).flatten());
+    }
+    let whole = roots.iter().any(|root| root == Path::new("."));
+    if target && whole { kinds } else { [false; 2] }
+}
+
 /// Runs the tests of the sources of `checked` on hgraph, in a copy made
 /// in `scratch`. Each passes, but those of a source named `not_yet_*.hgl`,
 /// which the target declines: one that comes to run is a problem, so
@@ -1062,7 +1136,8 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
 /// `scratch`, and gives each that did not end as [`unexpected_results`] says.
 /// A rejection case that a declaration owns has no name to select it by, and
 /// each one in the files of `cases` runs (TST-14). The commands of the document
-/// are not run.
+/// are not run. An example with a manifest runs as its project, so that its
+/// natives have their providers (LIB-12, LIB-15).
 pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
     // LIB-12: an example with a manifest keeps its providers beside `hgl.toml`,
@@ -1082,20 +1157,16 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     if named.is_empty() {
         arguments.push("--rejections-only".to_owned());
     } else {
-        // The name of a documentation example counts those of its whole module
-        // (SDOC-9), so the command itself says what each case is called.
-        let listed = HglTest::of(test_list(scratch, root, &files, true), scratch);
-        let names: BTreeSet<_> = listed
-            .rows
-            .iter()
-            .filter(|row| named.iter().any(|case| is(row, case)))
-            .map(|row| format!("--test={}", identity(row)))
-            .collect();
+        let names = match names_of(&named, scratch, manifest) {
+            Ok(names) => names,
+            Err(problem) => return vec![format!("{}: {problem}", checked.name())],
+        };
         // Without a name, a run would select every test of the files.
         if names.is_empty() {
-            return listed.explain(checked, vec!["the sources list no such test".to_owned()]);
+            let name = checked.name();
+            return vec![format!("{name}: the sources list no such test")];
         }
-        arguments.extend(names);
+        arguments.extend(names.iter().map(|name| format!("--test={name}")));
     }
     arguments.push("--target=hgraph".to_owned());
     let ran = HglTest::of(test_run(scratch, root, &arguments), scratch);
@@ -1107,6 +1178,67 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         }
     }
     ran.explain(checked, problems)
+}
+
+/// `path` relative to `directory` (or its canonical path, or `.`), stripped of
+/// any leading `.` and written with `/` on every platform.
+fn relative_in(path: &Path, directory: &Path, canonical: Option<&Path>) -> Option<String> {
+    let strip = |candidate: &Path| {
+        let mut inside = canonical
+            .and_then(|root| candidate.strip_prefix(root).ok())
+            .or_else(|| candidate.strip_prefix(directory).ok())
+            .or_else(|| candidate.strip_prefix(".").ok())?;
+        while let Ok(trimmed) = inside.strip_prefix(".") {
+            inside = trimmed;
+        }
+        Some(slash_path(inside))
+    };
+    strip(path).or_else(|| {
+        if !path.is_absolute() {
+            return None;
+        }
+        strip(&path.canonicalize().ok()?)
+    })
+}
+
+/// The names that `--test` takes for `cases` of the sources in `copy` (TST-14).
+/// That of a documentation example counts those of its whole module (SDOC-9), so
+/// every source of the project is parsed using the same root resolution as
+/// `hgl test` (LIB-6, LIB-12, LIB-13). No rejection case is checked for it
+/// (#5992).
+fn names_of(
+    cases: &[&WrittenCase],
+    copy: &Path,
+    manifest: bool,
+) -> Result<BTreeSet<String>, String> {
+    let roots = if manifest {
+        hgl_cli::project_roots::test_roots(copy)?
+    } else {
+        vec![SourcePath::given(copy.to_owned())]
+    };
+    let parsed = parse_program_as_written(&roots, Default::default(), true)
+        .map_err(|_| "the copied sources could not be read".to_owned())?;
+    let canonical = copy.canonicalize().ok();
+    Ok(
+        hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, true)
+            .into_iter()
+            .filter(|(kind, site)| {
+                let Some(file) =
+                    relative_in(Path::new(&site.place.file), copy, canonical.as_deref())
+                else {
+                    return false;
+                };
+                let place = Place {
+                    file,
+                    ..site.place.clone()
+                };
+                cases
+                    .iter()
+                    .any(|case| case.kind == *kind && case.place == place)
+            })
+            .map(|(_, site)| format!("{}::{}", site.module, site.name))
+            .collect(),
+    )
 }
 
 /// What one `hgl test` of a copy of a document's sources gave, to be judged by
@@ -1131,15 +1263,8 @@ impl HglTest {
             // `.` is the given root, and a manifest resolves from the canonical
             // directory (LIB-12).
             let file = &mut row.site.place.file;
-            let path = Path::new(&*file);
-            let inside = canonical
-                .as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .or_else(|| path.strip_prefix(directory).ok())
-                .or_else(|| path.strip_prefix(".").ok());
-            if let Some(inside) = inside {
-                let inside = inside.strip_prefix(".").unwrap_or(inside);
-                let relative = inside.display().to_string();
+            if let Some(relative) = relative_in(Path::new(&*file), directory, canonical.as_deref())
+            {
                 *file = relative;
             }
         }

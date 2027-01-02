@@ -108,6 +108,35 @@ fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
 }
 
+# TYPE-14, TYPE-12, GEN-10, GEN-17: `Own` shows the atomic that `Led` writes,
+# so its `?` is a null (`[null]`, rejecting bare `null`). `Given` shows the
+# atomic given as its argument, so its `?` marks omission (bare `null`,
+# rejecting `[null]`).
+struct Nth<const k: i64, ...Us> { value: Us[k] }
+struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
+struct Own<T> { held: Led<0, T> }
+fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
+struct Given<T> { held: Led<1, T> }
+fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
+
+test a_null_of_a_struct_that_writes_its_atomic {
+    assert eval own_is_null(xs: [null]) == [true]
+}
+
+test an_atomic_given_as_an_argument {
+    assert eval given_arrives(xs: null) == []
+}
+
+test own_rejects_omission {
+    # expect-error(type, "type.mismatch")
+    assert eval own_is_null(xs: null) == []
+}
+
+test given_rejects_null_cell {
+    # expect-error(type, "type.mismatch")
+    assert eval given_arrives(xs: [null]) == [true]
+}
+
 # TYPE-11: a null arrives as any price does, and a set arrives whole.
 fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
     when { return price }
@@ -585,4 +614,27 @@ fn ask_available(price: f64) -> bool {
 }
 test clears_one_field_once {
     assert eval ask_available([2.0, 1.0, 1.0, 3.0]) == [true, false, _, true]
+}
+
+# TYPE-14, GEN-7d, GEN-17: under `k in {0, 1}`, choice 1 selects the given
+# atomic, so `held = null` rejects; an impossible alternative leaving only
+# choice 0 admits `held = null`.
+struct ChoicePick<const k: i64, ...Us> { value: Us[k] }
+struct ChoiceLed<const k: i64, ...Us> { inner: ChoicePick<k, atomic<list<i64>>, ...Us> }
+fn clear_choice<const k: i64>(x: ChoiceLed<k, atomic<list<i64>>>?) -> bool
+    requires k in {0, 1} {
+    when all_valid(x) {
+        var held = x
+        # expect-error(type, "type.mismatch")
+        held = null
+        return true
+    }
+}
+fn clear_possible_choice<const k: i64, N>(x: ChoiceLed<k, atomic<list<i64>>>?) -> bool
+    requires k in {0, 1} && (k == 0 || (type(N) == i64 && type(N) == bool)) {
+    when all_valid(x) {
+        var held = x
+        held = null
+        return true
+    }
 }

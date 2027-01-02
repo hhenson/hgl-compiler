@@ -290,7 +290,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
-| `strsim` | `hgl_diagnostics` | the edit distance between an unknown name and the one that was probably meant |
+| `strsim` | `hgl_diagnostics` | the edit distance between an unknown name, also a rule or code given to `hgl explain`, and the one that was probably meant |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
 | `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, and makes the named pipe to which a test program writes the times of its tests |
@@ -301,9 +301,8 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
-| `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`, `hgl_build_tool` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the code blocks that rustdoc tests (#5379); the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
@@ -325,18 +324,34 @@ see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
 with gzip compression. By default it includes the workspace and doctests.
 For a pull request, `pack-tests --pull-request` can select list
-checks and changed harnesses from Cargo metadata and Rust module paths.
-Missing bases and uncertain selections keep the full pack. The manifest
-records the kind. Only pull-request checks accept a small pack. The builder
-does not see author-requested names, so a missing program fails its check.
+checks and changed harnesses from Cargo metadata and Rust module paths, those of a
+literal `include!` too.
+A changed file of `runtime/` selects the programs that embed, carry or open it,
+by the list in `list_checks/runtime_readers.rs`, which a list check compares
+with the sources file by file; for the files that `hgl_hgraph` and `hgl_rust` carry,
+with the lists that their build scripts wrote. A runtime package's manifest or build
+script also selects the test programs of the package and of each that depends on it.
+Missing bases and uncertain selections keep the programs of the whole workspace, and
+where the changed paths are not known its doctests too. The last line of the step
+then starts with `Full test pack:` and names the file or other cause. Otherwise
+doctests are packed only for a package that has some, in its sources or in a file that
+its documentation includes, and of which one of these, the manifest or the build script
+changed (#5379). The pack also has
+Cargo's metadata, for the tester has no Cargo: without it the step fails and makes no
+pack. It lists the removed paths apart from the others, so that a source taken out of
+an example still runs the case of its document. The manifest records the kind. Only
+pull-request checks accept a small pack. The builder does not see author-requested
+names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
 A test that only lost lines is edited too. So is one that a macro makes, where
 the change is in the macro's row with its name (#5943).
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
-A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
-`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
+A test that reads a changed HGL program and needs no Cargo counts as edited.
+`test_pack/changed/embedded.rs` finds those that embed it with `include_str!` or
+`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open it
+when they run, also for a removed program (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`
@@ -349,11 +364,14 @@ is counted. A test passes only with a result under its name (#5874). The step
 fails without a base, where a program's tests were not listed in time, and where
 a planned test has no result at its limit of seven minutes (#5877).
 After the temporary pause, restore `train` on the full producer, list checks
-and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+and kept runtime, set `OCCASION` in `crates/hgl_build_tool/src/pr_steps.rs`
+and the `on` of `runtime-changed-test` back to `pull-request`, and do the same
+in `list_checks.rs`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
-source steps. This copies the limits, filters and commands from the full
-steps and changes the trigger, archive, flags and step references. It also
-makes `macos-runtime-changed-test` of `runtime-changed-test`.
+source steps or the engine's tests in `inert`. This copies the limits, filters
+and commands from the full steps and changes the trigger, archive, flags and
+step references. It also makes `macos-runtime-changed-test` of
+`runtime-changed-test`.
 On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 

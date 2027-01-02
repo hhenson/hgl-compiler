@@ -603,11 +603,11 @@ libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
 is passed over, and an `hgl.toml` that is no file is none. A manifest that is
 there and cannot be read stops the command before any file is changed, also for
-a library outside `source`: it may name one inside. One in a tree that the
-cache has an inventory for (LIB-11), also a damaged tree, is not read, as a
-fetched library names no directory (LIB-7), unless the project is in that tree
-too. Any other library below the cache is read. Giving a path reads no
-library's manifest for this.
+a library outside `source`: it may name one inside. One at the root of a tree
+that the cache has an inventory for (LIB-11), also a damaged tree, is not read,
+as a fetched library names no directory (LIB-7), unless the project is in that
+tree too. Any other library below the cache, including one nested inside a
+fetched checkout, is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts
@@ -818,7 +818,8 @@ No other command reads them.
 - A code local to this compiler is in no catalogue, and is unknown here.
 
 The exit status is 2 for an unknown rule or code. The message names the
-nearest one, if at most a third of the name differs.
+nearest one, if at most a third of the longer name differs. Where several are
+as near, it names none.
 
 `--json` writes one object. For a rule it is `{"version": 1, "rule": {...}}`.
 For a code it has these keys:
