@@ -603,11 +603,8 @@ impl<'a> Defaults<'a> {
         &mut self,
         default: Location,
         used: DefaultUse,
-        (callee, (generics, type_packs), at): (
-            (usize, usize),
-            (&[Argument], &[hir::TypePackArgument]),
-            Location,
-        ),
+        (callee, at): ((usize, usize), Location),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Option<usize> {
         let uses = self.seen.entry(default).or_default();
         let Some(&(_, followed)) = uses.iter().find(|(earlier, _)| *earlier == used) else {
@@ -771,8 +768,9 @@ impl<'a> Defaults<'a> {
                 tests: None,
                 expected: expected.clone(),
             };
-            let call = (owner, (&arguments[..], &owner_packs[..]), value.at);
-            let Some(used) = self.first_use(default.value.at, used, call) else {
+            let given = (&arguments[..], &owner_packs[..]);
+            let Some(used) = self.first_use(default.value.at, used, (owner, value.at), given)
+            else {
                 continue;
             };
             let mut reports = Diagnostics::new();
@@ -963,8 +961,9 @@ impl<'a> Defaults<'a> {
             tests,
             expected: parameter.ty.clone(),
         };
-        let call = (owner, (generics, type_packs), at);
-        let Some(used) = self.first_use(default.value.at, used, call) else {
+        let call = (owner, at);
+        let Some(used) = self.first_use(default.value.at, used, call, (generics, type_packs))
+        else {
             return;
         };
         let mut reports = Diagnostics::new();

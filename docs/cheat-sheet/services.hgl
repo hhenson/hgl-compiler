@@ -16,6 +16,13 @@ struct Pick<const k: i64, ...Us> { value: Us[k] }
 struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
 channel headed<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Event>>>?)
 
+# GEN-17a, SVC-41. One key reads both packs. Key 1 is an i64 in each.
+struct BothPacks<const k: i64, H, G, ...Us> {
+    first: Pick<k, H, ...Us>
+    second: Pick<k, G, ...Us>
+}
+channel paired<const k: i64>(send: BothPacks<k, i64, atomic<Event>, i64>?)
+
 const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
     var quotes: dict<str, i64> = {:}
     for symbol in symbols { quotes[symbol] = prices[symbol] }

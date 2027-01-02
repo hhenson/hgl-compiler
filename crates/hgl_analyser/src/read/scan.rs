@@ -648,14 +648,9 @@ impl Reader<'_> {
             .iter()
             .copied()
             .filter(|&index| {
-                matches!(
-                    self.program.modules[*module].declarations[index].kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(_)
-                        | DeclarationKind::Operator
-                )
+                self.program.modules[*module].declarations[index]
+                    .kind
+                    .instantiates()
             })
             .map(|index| (*module, index))
             .collect()
