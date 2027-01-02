@@ -69,6 +69,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A live map or capture keeps even unread argument producers. Their failures remain outside the child (FN-3 item 5, TIME-2 item 3, #4825).
 - Before each graph call, wiring reports `graph.depth_limit` if 512 calls are
   active, as on hgraph, or half of `Settings::host_stack_bytes`, 16 MiB by default,
   is used (RUN-4). `Wiring::on_stack` counts from a mark, `StackStart::here()`, that
