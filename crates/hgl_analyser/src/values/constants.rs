@@ -347,6 +347,14 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// [`Self::computed_value`] of `node` with its comparisons of constants as
+    /// they are written, so that what fails in it can still be told (ERR-9).
+    pub(super) fn uncompared_value(&self, node: Written<'_>) -> Result<Typed, Fault> {
+        self.value_scope(node, |used, scope| {
+            crate::constant::computed(used, None, scope)
+        })
+    }
+
     /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
     /// the supplied arguments in place, before selecting a branch.
     pub(super) fn computed_default_part(
@@ -362,7 +370,9 @@ impl<'a> Typer<'a> {
                 arguments: &arguments,
                 ..*scope
             };
-            crate::constant::computed_default(used, expected, &scope)
+            self.in_default_scope(node.owner, &scope, |scope| {
+                crate::constant::computed_default(used, expected, scope)
+            })
         })
     }
 
@@ -590,7 +600,9 @@ impl<'a> Typer<'a> {
                 present: &present,
                 ..*scope
             };
-            crate::constant::typed((default.owner, default.used), expected, &scope)
+            self.in_default_scope(default.owner, &scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
         })
     }
 
@@ -741,6 +753,38 @@ impl<'a> Typer<'a> {
     ) -> Result<Typed, Fault> {
         self.in_constant_scope(node, parameter, arguments, |scope| {
             crate::constant::typed((node.owner, node.used), expected, scope)
+        })
+    }
+
+    /// GEN-2d.8, TST-1: runs `read` in `scope`, where it reads a default that
+    /// the declaration at `owner` writes for a generic parameter. The default of
+    /// a struct is read with the candidates that its declaration sees, whoever
+    /// constructs one.
+    fn in_default_scope<R>(
+        &self,
+        owner: OwnerId,
+        scope: &Scope<'_>,
+        read: impl FnOnce(&Scope<'_>) -> R,
+    ) -> R {
+        let apart = self.constants.of_default(self.env.program, owner);
+        read(&Scope {
+            constants: apart.as_ref().unwrap_or(scope.constants),
+            ..*scope
+        })
+    }
+
+    /// [`Self::typed_value`] of `default`, which a declaration writes for a
+    /// generic parameter ([`Self::in_default_scope`]).
+    pub(super) fn typed_own_default(
+        &self,
+        default: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        self.value_scope(default.view(), |used, scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed(used, expected, scope)
+                    .map(|read| crate::constant::compared_in(read, scope))
+            })
         })
     }
 
@@ -1045,7 +1089,12 @@ impl<'a> Typer<'a> {
         // GEN-2d: nothing that the caller is given is in the default's scope.
         let expected = expected.filter(|expected| whole(expected));
         let fit = |read| crate::constant::fit(read, expected, self.env.program);
-        let value = match self.typed_in_scope(default, expected, &|_| None, &[]) {
+        let read = self.in_constant_scope(default, &|_| None, &[], |scope| {
+            self.in_default_scope(default.owner, scope, |scope| {
+                crate::constant::typed((default.owner, default.used), expected, scope)
+            })
+        });
+        let value = match read {
             Err(Fault::NotConstant) if declaration.kind == DeclarationKind::Struct => self
                 .computed_struct_default(declaration, default, expected)
                 .and_then(fit)

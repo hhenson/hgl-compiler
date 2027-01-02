@@ -183,7 +183,7 @@ impl Program {
     /// is followed of a declaration whose instances may never end: how
     /// long they are written out, and how deep their types are (GEN-13).
     pub fn follows_arguments(&self, id: (usize, usize), generics: &[Argument]) -> bool {
-        bounded_instance_key(id, generics, &[], &[]).is_some()
+        bounded_instance_key(&self.limits, id, generics, &[], &[]).is_some()
     }
 
     /// How a report names the instance of the generic declaration `id` for
