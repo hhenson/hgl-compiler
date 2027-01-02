@@ -214,131 +214,86 @@ fi
     Ok((root, program))
 }
 
-/// #6055: a case-less source needs the bounded import check. Another source's
-/// selected case still runs, and each run's payload is checked independently.
-#[test]
-fn a_case_less_sheet_source_checks_imports_without_losing_selected_cases() -> Result<()> {
-    let old = "1111111111111111111111111111111111111111";
-    let new = "2222222222222222222222222222222222222222";
-    let market = "docs/cheat-sheet/market.hgl";
-    let market_source = "module sheet.market\nexport fn replay() -> i64 => 1\n";
-    let market_raw = format!(":100644 100644 {old} {new} M\0{market}\0");
-    let values = "docs/cheat-sheet/values.hgl";
-    let values_source = "module m\ntest ok { assert true }\n";
-    let both = format!("{market_raw}:100644 100644 {old} {new} M\0{values}\0");
-    for (name, raw, files) in [
-        ("alone", market_raw, vec![(market, market_source)]),
-        (
-            "beside",
-            both,
-            vec![(market, market_source), (values, values_source)],
-        ),
-    ] {
-        let (root, program) = packed_raw(raw.as_bytes(), &files, |path| {
-            Ok(if path.ends_with("values.hgl") {
-                b"@@ -2 +2 @@\n-test ok { assert 1 == 1 }\n+test ok { assert true }\n".to_vec()
-            } else {
-                b"@@ -2 +2 @@\n-export fn old() -> i64 => 1\n+export fn replay() -> i64 => 1\n"
-                    .to_vec()
-            })
-        })?;
-        let tree = root.path();
-        let chosen = selected(tree, false)?;
-        assert!(chosen.whole.is_empty(), "{name}");
-        assert!(chosen.check_sheet, "{name}");
-        let selected = usize::from(name == "beside");
-        assert_eq!(
-            chosen.cases.get(Path::new(SHEET)).map_or(0, Vec::len),
-            selected,
-            "{name}"
-        );
-        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
-        assert_eq!(code, 0, "{name}");
-        let log = fs::read_to_string(tree.join("ran"))?;
-        let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines.len(), selected + 1, "{name}: {log}");
-        if selected == 1 {
-            let payload = lines[0]
-                .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
-                .expect("targeted case runs first");
-            let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
-            assert_eq!(ran_cases.len(), 1, "{name}");
-            assert_eq!(ran_cases[0].place.file, "values.hgl", "{name}");
-        }
-        let payload = lines[selected]
+/// Check that the pack plans no whole run of the sheet, and runs the chosen case of
+/// each source in `edited`, if any, before one bounded import check.
+fn assert_bounded_sheet_check(
+    (root, program): &(tempfile::TempDir, Program),
+    landing: bool,
+    edited: &[&str],
+    name: &str,
+) -> Result<()> {
+    let tree = root.path();
+    let chosen = selected(tree, landing)?;
+    assert!(chosen.whole.is_empty(), "{name}");
+    assert!(chosen.check_sheet, "{name}");
+    let code = run_fixtures(tree, program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
+    assert_eq!(code, 0, "{name}");
+    let log = fs::read_to_string(tree.join("ran"))?;
+    let mut runs: Vec<Vec<String>> = Vec::new();
+    for line in log.lines() {
+        let payload = line
             .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
-            .expect("bounded import check");
-        let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
-        assert!(ran_cases.is_empty(), "{name}");
+            .expect("a run of chosen cases");
+        let cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
+        runs.push(cases.into_iter().map(|case| case.place.file).collect());
     }
+    let mut expected: Vec<Vec<String>> = Vec::new();
+    if !edited.is_empty() {
+        expected.push(edited.iter().map(|&file| file.to_owned()).collect());
+    }
+    expected.push(Vec::new());
+    assert_eq!(runs, expected, "{name}: {log}");
+    fs::remove_file(tree.join("ran"))?;
     Ok(())
 }
 
-/// #5379: deleting a cheat-sheet source or moving it out of the sheet runs a
-/// bounded check of the surviving sheet (an empty `HGL_DOCUMENT_CASES` list,
-/// which checks all surviving sources and rejections without compiling C++),
-/// instead of a whole cheat-sheet run that exceeds the Linux Ready budget.
+/// #5379, #6055: a cheat-sheet source that is deleted, moved out of the sheet or
+/// has no cases runs a bounded check of the surviving sheet (an empty
+/// `HGL_DOCUMENT_CASES` list, which checks all surviving sources and rejections
+/// without compiling C++), instead of a whole cheat-sheet run that exceeds the
+/// Linux Ready budget. The edited cases of another source run before it.
 #[test]
-fn a_removed_or_moved_cheat_sheet_source_checks_the_surviving_sheet() -> Result<()> {
+fn a_sheet_source_without_a_case_to_run_checks_the_surviving_sheet() -> Result<()> {
+    fn patch(path: &Path) -> Result<Vec<u8>> {
+        let patch: &[u8] = if path.ends_with("values.hgl") {
+            b"@@ -2 +2 @@\n-test ok { assert 1 == 1 }\n+test ok { assert true }\n"
+        } else if path.ends_with("market.hgl") {
+            b"@@ -2 +2 @@\n-export fn old() -> i64 => 1\n+export fn replay() -> i64 => 1\n"
+        } else {
+            b""
+        };
+        Ok(patch.to_vec())
+    }
     let old = "1111111111111111111111111111111111111111";
     let new = "2222222222222222222222222222222222222222";
     let zero = "0000000000000000000000000000000000000000";
     let deleted = format!(":100644 000000 {old} {zero} D\0docs/cheat-sheet/test_imports.hgl\0");
     let moved = format!("{deleted}:000000 100644 {zero} {old} A\0docs/moved.hgl\0");
-    for (name, raw, files) in [
-        ("deleted", deleted.clone(), &[][..]),
+    let case_less = format!(":100644 100644 {old} {new} M\0docs/cheat-sheet/market.hgl\0");
+    let passes = "module m\ntest ok { assert true }\n";
+    let market = "module sheet.market\nexport fn replay() -> i64 => 1\n";
+    for (name, raw, mut files) in [
+        ("deleted", deleted, vec![]),
+        ("moved", moved, vec![("docs/moved.hgl", passes)]),
         (
-            "moved",
-            moved,
-            &[("docs/moved.hgl", "module m\ntest ok { assert true }\n")][..],
+            "case-less",
+            case_less,
+            vec![("docs/cheat-sheet/market.hgl", market)],
         ),
     ] {
-        let (root, program) = packed_raw(raw.as_bytes(), files, |_| Ok(Vec::new()))?;
-        let tree = root.path();
+        let pack = packed_raw(raw.as_bytes(), &files, patch)?;
         for landing in [false, true] {
-            let chosen = selected(tree, landing)?;
-            assert!(chosen.whole.is_empty(), "{name} landing={landing}");
-            assert!(chosen.check_sheet, "{name} landing={landing}");
-            let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
-            assert_eq!(code, 0, "{name} landing={landing}");
-            assert_eq!(
-                fs::read_to_string(tree.join("ran"))?,
-                "documents::the_cheat_sheet_runs_as_shown cases=[]\n",
-                "{name} landing={landing}"
-            );
-            fs::remove_file(tree.join("ran"))?;
+            let name = format!("{name} landing={landing}");
+            assert_bounded_sheet_check(&pack, landing, &[], &name)?;
         }
-    }
 
-    // When a surviving cheat-sheet source also has edited cases, those cases run
-    // before the bounded import check, without a whole run.
-    let edited = format!("{deleted}:100644 100644 {old} {new} M\0docs/cheat-sheet/values.hgl\0");
-    let files = [(
-        "docs/cheat-sheet/values.hgl",
-        "module m\ntest ok { assert true }\n",
-    )];
-    let patch = "@@ -2 +2 @@\n-test ok { assert 1 == 1 }\n+test ok { assert true }\n";
-    let (root, program) = packed_raw(edited.as_bytes(), &files, |_| Ok(patch.as_bytes().to_vec()))?;
-    let tree = root.path();
-    let chosen = selected(tree, false)?;
-    assert!(chosen.whole.is_empty());
-    assert!(chosen.check_sheet);
-    assert_eq!(chosen.cases[Path::new(SHEET)].len(), 1);
-    let code = run_fixtures(tree, &program, &chosen, LIMITS[0], &mut Vec::<u8>::new())?;
-    assert_eq!(code, 0);
-    let log = fs::read_to_string(tree.join("ran"))?;
-    let lines: Vec<_> = log.lines().collect();
-    assert_eq!(lines.len(), 2, "{log}");
-    let payload = lines[0]
-        .strip_prefix("documents::the_cheat_sheet_runs_as_shown cases=")
-        .expect("targeted cases run first");
-    let ran_cases: Vec<WrittenCase> = serde_json::from_str(payload)?;
-    assert_eq!(ran_cases.len(), 1);
-    assert_eq!(ran_cases[0].place.file, "values.hgl");
-    assert_eq!(
-        lines[1],
-        "documents::the_cheat_sheet_runs_as_shown cases=[]"
-    );
+        let values = "docs/cheat-sheet/values.hgl";
+        files.push((values, passes));
+        let raw = format!("{raw}:100644 100644 {old} {new} M\0{values}\0");
+        let pack = packed_raw(raw.as_bytes(), &files, patch)?;
+        let name = format!("{name} beside an edited case");
+        assert_bounded_sheet_check(&pack, false, &["values.hgl"], &name)?;
+    }
     Ok(())
 }
 
