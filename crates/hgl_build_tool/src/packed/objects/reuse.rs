@@ -14,10 +14,10 @@
 //! has a piece of such a folder's path in it would show the path of another
 //! run, and is not kept. Nor is one that read a file outside those directories,
 //! as through `"../config.h"`: no key would show that the file has changed.
-//! A dependency that uses `__has_include` keeps the object out too (#6047):
-//! an absent target leaves no dependency, and one outside those directories
-//! could appear later without changing the key. Where anything here is in
-//! doubt, the unit is compiled.
+//! A dependency that uses `__has_include`, or could form it by splicing lines
+//! or pasting tokens, keeps the object out too (#6047): an absent target leaves
+//! no dependency, and one outside those directories could appear later without
+//! changing the key. Where anything here is in doubt, the unit is compiled.
 
 use std::collections::HashSet;
 use std::env;
@@ -52,7 +52,7 @@ const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
-const FORMAT: &[u8] = b"hgl packed object 3";
+const FORMAT: &[u8] = b"hgl packed object 4";
 /// The list in an entry, and its first line. A line `KEY DIGEST` follows for
 /// each object, in the order of the keys.
 const LIST: &str = "list";
@@ -63,6 +63,8 @@ const MARK: &str = "@hgl-step-";
 const STEP_PATH: &str = "step-path";
 /// The same, as the unit read a file that the key does not cover.
 const OUTSIDE: &str = "outside-file";
+/// The same, as a dependency uses or could form an optional header probe.
+const OPTIONAL: &str = "optional-header";
 /// The shortest piece of a path that is looked for in an object. A compiler
 /// that copies a text with its instructions does it in pieces of this size.
 const PIECE: usize = 8;
@@ -397,8 +399,11 @@ impl Reuse {
             return Ok(Some(STEP_PATH));
         }
         let deps = fs::read_to_string(dep)?;
-        if !self.covered.holds_all(&deps)? {
+        if !self.covered.holds_all(&deps) {
             return Ok(Some(OUTSIDE));
+        }
+        if optional_dependency(&deps)? {
+            return Ok(Some(OPTIONAL));
         }
         let Some(deps) = self.folders.portable(&deps) else {
             return Ok(Some(STEP_PATH));
@@ -420,19 +425,9 @@ struct Covered {
 }
 
 impl Covered {
-    /// Whether the key holds every file that `deps` names, and no dependency
-    /// can gain an optional header that the key does not hold.
-    fn holds_all(&self, deps: &str) -> io::Result<bool> {
-        let Some(files) = named(deps) else {
-            return Ok(false);
-        };
-        for file in files {
-            let path = Path::new(file);
-            if !self.holds(path) || optional_include(&fs::read(path)?) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    /// Whether the key holds every file that the dependency file `deps` names.
+    fn holds_all(&self, deps: &str) -> bool {
+        named(deps).is_some_and(|files| files.iter().all(|file| self.holds(Path::new(file))))
     }
 
     /// The digest of a tree follows its links, so a path that only goes down
@@ -450,11 +445,29 @@ impl Covered {
     }
 }
 
+/// Whether any dependency file uses an optional header probe or a
+/// construction that can form one.
+fn optional_dependency(deps: &str) -> io::Result<bool> {
+    let Some(files) = named(deps) else {
+        return Ok(false);
+    };
+    for file in files {
+        if optional_include(&fs::read(file)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether source bytes test for a header with `__has_include` or
-/// `__has_include_next`.
+/// `__has_include_next`, or could form either by splicing lines or pasting
+/// tokens. Such a construction is left out even where it does not form a probe.
 fn optional_include(source: &[u8]) -> bool {
     let token = b"__has_include".as_slice();
     source.windows(token.len()).any(|part| part == token)
+        || source
+            .windows(2)
+            .any(|part| part == b"##" || (part[0] == b'\\' && matches!(part[1], b'\n' | b'\r')))
 }
 
 /// The files that a dependency file names, or `None` where it escapes a
@@ -773,9 +786,15 @@ mod tests {
     }
 
     #[test]
-    fn optional_header_tests_are_found_in_source_bytes() {
+    fn optional_header_tests_and_ways_to_form_them_are_found() {
         assert!(optional_include(b"#if __has_include(\"a.h\")"));
         assert!(optional_include(b"__has_include_next(<a.h>)"));
+        assert!(optional_include(
+            br#"__has_\
+include("a.h")"#
+        ));
+        assert!(optional_include(b"__has_ ## include"));
+        assert!(optional_include(b"#define JOIN(a, b) a ## b"));
         assert!(!optional_include(b"#include \"a.h\""));
     }
 
