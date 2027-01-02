@@ -14,7 +14,7 @@ use std::rc::Rc;
 use crate::body::{OwnerId, Site, Slot, TermKey};
 use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 
-use crate::constant::key_parameters;
+use crate::constant_values::key_parameters;
 use crate::declared::{names_one_of, substitute_within};
 use crate::hir::walk_statements;
 use crate::layout_queries::{

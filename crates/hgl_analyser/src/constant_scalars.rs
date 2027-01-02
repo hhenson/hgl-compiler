@@ -1,7 +1,6 @@
-//! Scalar operations for the analyser's constant reader (layer 5).
-//! The reader supplies operands. These helpers handle unary and binary
-//! arithmetic, date and duration arithmetic, and comparisons of constant
-//! values.
+//! Scalar operations on constant values (layer 5).
+//! The caller supplies operands. These helpers handle unary operations,
+//! date and duration arithmetic, and comparisons of constant values.
 
 use crate::hir::{BinaryOperator, Temporal, UnaryOperator};
 use crate::type_facts::{from_civil_parts, instant, temporal_type};
@@ -43,7 +42,11 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
 }
 
 /// OPS-10: apply core's checked date arithmetic and return the civil parts.
-fn displaced_date(date: &Temporal, micros: i64, operator: BinaryOperator) -> Option<Temporal> {
+pub(crate) fn displaced_date(
+    date: &Temporal,
+    micros: i64,
+    operator: BinaryOperator,
+) -> Option<Temporal> {
     use rules::temporal::{Date, Duration};
 
     let date = date.date?;
@@ -72,7 +75,7 @@ fn displaced_date(date: &Temporal, micros: i64, operator: BinaryOperator) -> Opt
 /// result rounded to the nearest duration the type holds, a tie to the
 /// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
 /// and for a quotient out of range.
-fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+pub(crate) fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
     // An `i128` holds every step, the least `i64` by -1 included.
     let sign = i128::from(divisor.signum());
     let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
@@ -120,7 +123,7 @@ fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option
 /// one out of range, and for a NaN or an infinity, which is out of range
 /// too. Worked out as the runtime library works it out
 /// (`runtime/hgraph/src/temporal.cpp`).
-pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
+pub(crate) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
     if !factor.is_finite() {
         return None;
     }
@@ -146,7 +149,7 @@ pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
 /// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
 /// (NUM-12), for a NaN or an infinity, and for a quotient out of range
 /// (OPS-10).
-pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
+pub(crate) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
     if !divisor.is_finite() || divisor == 0.0 {
         return None;
     }
@@ -174,131 +177,15 @@ pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
 
 /// An `f64` result as a constant: a NaN and an infinity too (UNIT-13:
 /// "any two NaNs, `0.0 / 0.0` among them, are one constant").
-fn float(value: f64) -> Option<ConstantValue> {
+pub(crate) fn float(value: f64) -> Option<ConstantValue> {
     Some(ConstantValue::Float(value))
-}
-
-/// Fold arithmetic and string concatenation after both operands are known.
-pub(super) fn constant_arithmetic(
-    operator: BinaryOperator,
-    left: &ConstantValue,
-    right: &ConstantValue,
-) -> ConstantValue {
-    use BinaryOperator as Op;
-    use ConstantValue as V;
-    let worked_out = match (operator, left, right) {
-        // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
-        // i64"; NUM-2: one that does not fit is an error, and no value.
-        // "Integer floor division rounds toward negative infinity;
-        // modulo has the divisor's sign when nonzero." A zero divisor of
-        // two `i64` fails under the default `.fail` (NUM-12). `ok` makes
-        // each fault a `None`: which one it was is not told here.
-        (Op::Add, V::Int(left), V::Int(right)) => rules::add(*left, *right).ok().map(V::Int),
-        (Op::Subtract, V::Int(left), V::Int(right)) => {
-            rules::subtract(*left, *right).ok().map(V::Int)
-        }
-        (Op::Multiply, V::Int(left), V::Int(right)) => {
-            rules::multiply(*left, *right).ok().map(V::Int)
-        }
-        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
-            rules::floor_divide(*left, *right).ok().map(V::Int)
-        }
-        (Op::Modulo, V::Int(left), V::Int(right)) => rules::modulo(*left, *right).ok().map(V::Int),
-        // NUM-3: `/` of numbers is true division, an `f64`, under the
-        // `ieee` zero policy by default: a finite nonzero numerator by a
-        // zero is a signed infinity, and zero by zero a NaN, which is a
-        // constant, the same as any NaN constant (UNIT-13).
-        (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
-        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
-        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::add(*n, *x))
-        }
-        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
-        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
-        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::multiply(*n, *x))
-        }
-        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
-        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
-        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
-            return constant_arithmetic(operator, &V::Float(*whole as f64), right);
-        }
-        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
-            return constant_arithmetic(operator, left, &V::Float(*whole as f64));
-        }
-        // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
-        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right)) => float(match operator {
-            Op::FloorDivide => rules::floor_divide_f64(*left, *right),
-            _ => rules::modulo_f64(*left, *right),
-        }),
-        (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
-        (Op::Subtract, V::Float(left), V::Float(right)) => float(left - right),
-        (Op::Multiply, V::Float(left), V::Float(right)) => float(left * right),
-        (Op::Divide, V::Float(left), V::Float(right)) => float(left / right),
-        // OPS-1: durations add and subtract, and a duration times an
-        // `i64`, in either order, is a duration. OPS-10: one outside the
-        // type's range is an error.
-        (Op::Add, V::Duration(left), V::Duration(right)) => {
-            left.checked_add(*right).map(V::Duration)
-        }
-        (Op::Subtract, V::Duration(left), V::Duration(right)) => {
-            left.checked_sub(*right).map(V::Duration)
-        }
-        (Op::Multiply, V::Duration(left), V::Int(right))
-        | (Op::Multiply, V::Int(right), V::Duration(left)) => {
-            left.checked_mul(*right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Int(right)) => {
-            rounded_quotient(*left, *right).map(V::Duration)
-        }
-        // OPS-1, OPS-10: by an `f64` the same, from the exact value the
-        // `f64` holds. The ratio of two durations is an `f64` (NUM-3),
-        // under the `ieee` zero policy by default (NUM-12).
-        (Op::Multiply, V::Duration(left), V::Float(right))
-        | (Op::Multiply, V::Float(right), V::Duration(left)) => {
-            scaled_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Float(right)) => {
-            divided_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Duration(right)) => float(rules::divide(*left, *right)),
-        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
-        // "the duration left by the floor of their quotient" (OPS-13):
-        // the count of microseconds two `i64` counts give.
-        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
-            rules::floor_divide(*left, *right).ok().map(V::Int)
-        }
-        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
-            rules::modulo(*left, *right).ok().map(V::Duration)
-        }
-        // OPS-10: a duration displaces a date from civil midnight.
-        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
-        | (Op::Add, V::Duration(micros), V::Temporal(date))
-            if temporal_type(date) == Scalar::Date =>
-        {
-            displaced_date(date, *micros, operator).map(V::Temporal)
-        }
-        // TEN-2: "A sum, a difference, a negation, and a scaling apply
-        // to each count. The operands of a sum or a difference are of
-        // one form".
-        (Op::Add, V::Tenor(left), V::Tenor(right)) => left.plus(*right).ok().map(V::Tenor),
-        (Op::Subtract, V::Tenor(left), V::Tenor(right)) => left.minus(*right).ok().map(V::Tenor),
-        (Op::Multiply, V::Tenor(tenor), V::Int(factor))
-        | (Op::Multiply, V::Int(factor), V::Tenor(tenor)) => {
-            tenor.times(*factor).ok().map(V::Tenor)
-        }
-        // OPS-1: "`+` | `str` and `str` | `str`".
-        (Op::Add, V::Str(left), V::Str(right)) => Some(V::Str(format!("{left}{right}"))),
-        _ => None,
-    };
-    worked_out.unwrap_or(V::Unevaluated)
 }
 
 /// False where `left` and `right` are known to be values of two types,
 /// which OPS-2 gives no `==`: `1` and `"a"`, two enums' members, a date
 /// and a time, lists of those. An `i64` and an `f64` compare (OPS-2,
 /// "an `i64` with an `f64` included").
-pub(super) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
+pub(crate) fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
     use ConstantValue as V;
     match (left, right) {
         (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => true,
@@ -383,5 +270,75 @@ fn mixed(whole: i64, real: f64) -> std::cmp::Ordering {
     match whole.cmp(&floor_whole) {
         Ordering::Equal if real > floor => Ordering::Less,
         order => order,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OPS-10: a duration times or divided by an `f64` is the exact
+    /// result rounded to the microsecond, a tie to the even one. The
+    /// cases are those of the runtime library
+    /// (`runtime/hgraph/tests/temporal_tests.cpp`), so that a constant
+    /// has the value its expression has when the program runs.
+    #[test]
+    fn a_duration_is_scaled_by_a_fraction_exactly() {
+        const S: i64 = 1_000_000;
+        let tiny = f64::from_bits(1);
+        for (count, factor, product) in [
+            (10 * S, 0.5, Some(5 * S)),
+            (1, 0.5, Some(0)),
+            (3, 0.5, Some(2)),
+            (5, 0.5, Some(2)),
+            (-3, 0.5, Some(-2)),
+            (3, -0.5, Some(-2)),
+            (-5, -0.5, Some(2)),
+            // No tie: the `f64` 0.1 is a little more than a tenth.
+            (5, 0.1, Some(1)),
+            (S, 1.5, Some(1_500_000)),
+            (1, tiny, Some(0)),
+            (i64::MIN, tiny, Some(0)),
+            (1, -0.0, Some(0)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 1.0, Some(i64::MAX)),
+            (1, 2f64.powi(62), Some(1 << 62)),
+            (S, f64::INFINITY, None),
+            (0, f64::NAN, None),
+            (i64::MIN, -1.0, None),
+            (1, 2f64.powi(63), None),
+            (-1, 2f64.powi(63), Some(i64::MIN)),
+            (S, 1e300, None),
+        ] {
+            assert_eq!(
+                scaled_duration(count, factor),
+                product,
+                "{count} * {factor}"
+            );
+        }
+        for (count, divisor, quotient) in [
+            (5 * S, 2.0, Some(2_500_000)),
+            (3, 2.0, Some(2)),
+            (1, 3.0, Some(0)),
+            (1, 1e300, Some(0)),
+            (-3, 0.5, Some(-6)),
+            (1, 2f64.powi(-62), Some(1 << 62)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 2f64.powi(63), Some(1)),
+            (i64::MIN, 2f64.powi(64), Some(0)),
+            (0, tiny, Some(0)),
+            (1, 2f64.powi(-63), None),
+            (S, tiny, None),
+            (S, f64::INFINITY, None),
+            (S, f64::NAN, None),
+            (5 * S, 0.0, None),
+            (5 * S, -0.0, None),
+        ] {
+            assert_eq!(
+                divided_duration(count, divisor),
+                quotient,
+                "{count} / {divisor}"
+            );
+        }
     }
 }

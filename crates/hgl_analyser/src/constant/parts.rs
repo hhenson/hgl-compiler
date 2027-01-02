@@ -24,8 +24,7 @@
 //! An operand of a `requires` may also read an entry of a list or a tuple
 //! written in place ([`entry_of_literal`]).
 
-use crate::constant::ConstantSubstitution;
-use easy_ext::ext;
+use crate::constant_values::ConstantSubstitution;
 use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -48,13 +47,16 @@ use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
     Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
 };
+pub(super) use crate::constant_values::position;
+use crate::constant_values::{
+    ConstantParts, Selected, comparison_answer, decided_equality, is_collection,
+    position_child_shape, position_types, property_of,
+};
 use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::{same_type, substitute_within};
-use crate::type_facts::{
-    StructArguments, held_value, held_value_as, plain_value_type, symbolic, temporal_type,
-};
+use crate::type_facts::{StructArguments, held_value, held_value_as, plain_value_type, symbolic};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -1071,19 +1073,6 @@ pub(super) fn read_out(
     }
 }
 
-/// Whether `value` is a collection or a tuple, which is compared by its parts
-/// (OPS-2).
-fn collection(value: &ConstantValue) -> bool {
-    matches!(
-        value,
-        ConstantValue::List(_)
-            | ConstantValue::Tuple(_)
-            | ConstantValue::StringSet(_)
-            | ConstantValue::Set(..)
-            | ConstantValue::Dict(..)
-    )
-}
-
 /// OPS-2, OPS-12, GEN-7l: named and inline operands use the same
 /// scoped comparison. Core structural equality can read the fields here.
 fn compare(
@@ -1110,7 +1099,7 @@ fn compare(
         [
             ConstantValue::Compared(left, _),
             ConstantValue::Compared(right, _),
-        ] if equality && collection(left) && collection(right) => {
+        ] if equality && is_collection(left) && is_collection(right) => {
             if constants.defer_comparisons || symbolic(left) || symbolic(right) {
                 return None;
             }
@@ -1392,18 +1381,8 @@ fn equal_by_parts(
     operands: [&ConstantValue; 2],
 ) -> Option<ConstantValue> {
     let mut steps = super::computed::STEPS;
-    equal_fields(known, of, operands, DEPTH, &mut steps).map(|equal| answer(operator, equal))
-}
-
-/// What `==` or `!=`, the `operator`, gives where the `==` of its operands gives
-/// `equal`. One that fails does so for both (ERR-9).
-fn answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
-    match equal {
-        ConstantValue::Bool(equal) => {
-            ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
-        }
-        failure => failure,
-    }
+    equal_fields(known, of, operands, DEPTH, &mut steps)
+        .map(|equal| comparison_answer(operator, equal))
 }
 
 /// TST-1: what selects for a comparison in a type, which the declaration that
@@ -1482,7 +1461,7 @@ fn compare_scalars(
     ) else {
         // GEN-5: two other empty collections, such as sets, do not say of what
         // they are one, nor then which candidate takes them.
-        if !positional && collection(left) && collection(right) {
+        if !positional && is_collection(left) && is_collection(right) {
             return None;
         }
         return untyped();
@@ -1620,7 +1599,7 @@ fn equal_positions(
             let mut equal = V::Bool(left.len() == right.len());
             if left.len() == right.len() {
                 for (index, (left, right)) in left.iter().zip(right).enumerate() {
-                    if let Some(answer) = decided(position([left, right], Some(index))?) {
+                    if let Some(answer) = decided_equality(position([left, right], Some(index))?) {
                         equal = answer;
                         break;
                     }
@@ -1633,80 +1612,7 @@ fn equal_positions(
         }
         _ => return None,
     };
-    Some(answer(operator, equal))
-}
-
-/// OPS-2, TYPE-10: preserves each position's known declared type when present
-/// so a `null` or `[]` elsewhere cannot replace it with a value-inferred one.
-/// A bare `[]` beside a typed list takes only its element type, not its fixed size.
-fn position_types(pair: [&ConstantValue; 2], pair_types: [Option<&Type>; 2]) -> Option<[Type; 2]> {
-    let bare_list =
-        |ty: &Type| matches!(ty, Type::List { element, size: None } if element.is_untold());
-    let inferred_list = |other: &Type| match super::non_null(other) {
-        Type::List { element, .. } => Type::List {
-            element: element.clone(),
-            size: None,
-        },
-        _ => other.clone(),
-    };
-    match pair_types {
-        [Some(left_ty), Some(right_ty)]
-            if bare_list(right_ty)
-                && matches!(super::non_null(left_ty), Type::List { .. })
-                && !left_ty.any_part(&Type::is_untold, &|_| false) =>
-        {
-            Some([left_ty.clone(), inferred_list(left_ty)])
-        }
-        [Some(left_ty), Some(right_ty)]
-            if bare_list(left_ty)
-                && matches!(super::non_null(right_ty), Type::List { .. })
-                && !right_ty.any_part(&Type::is_untold, &|_| false) =>
-        {
-            Some([inferred_list(right_ty), right_ty.clone()])
-        }
-        [Some(left_ty), Some(right_ty)] => Some([left_ty.clone(), right_ty.clone()]),
-        [Some(ty), None] | [None, Some(ty)]
-            if !ty.any_part(&Type::is_untold, &|_| false)
-                && !matches!(pair[0], ConstantValue::Null)
-                && !matches!(pair[1], ConstantValue::Null) =>
-        {
-            Some([ty.clone(), ty.clone()])
-        }
-        _ => None,
-    }
-}
-
-/// Extracts the nested collection shape for one position of `operand`, when
-/// `shape` records it.
-fn position_child_shape(
-    operand: &ConstantValue,
-    shape: Option<&ConstantValue>,
-    child: &ConstantValue,
-    index: Option<usize>,
-) -> Option<ConstantValue> {
-    use ConstantValue as V;
-    let shape = shape?;
-    match (operand, shape, index) {
-        (V::List(_), V::List(parts), Some(index)) => parts.get(index).cloned(),
-        (V::Tuple(_), V::Tuple(parts), Some(index))
-            if !matches!(parts.first(), Some(V::Int(_))) =>
-        {
-            parts.get(index).cloned()
-        }
-        (V::Dict(..), _, None) => {
-            if let Some(entries) = super::dict_shape_entries(Some(shape)) {
-                let (at, (key, _)) = operand
-                    .entries()
-                    .enumerate()
-                    .find(|(_, (_, value))| std::ptr::eq(*value, child))?;
-                super::dict_entry_shapes(entries, at, key).1.cloned()
-            } else {
-                matches!(shape, V::Bool(false)).then_some(V::Bool(false))
-            }
-        }
-        (_, V::Bool(false), _) => Some(V::Bool(false)),
-        _ => None,
-    }
+    Some(comparison_answer(operator, equal))
 }
 
 /// OPS-14: whether two values of the type of `value` may have a `compare_` in
@@ -2611,13 +2517,6 @@ fn equal_entries(
     }
 }
 
-/// OPS-2: what the parts of two values come to, in their order. As when the
-/// program runs, the first that differs decides, and none after it is
-/// compared. `None` where all are equal.
-fn decided(part: ConstantValue) -> Option<ConstantValue> {
-    (!matches!(part, ConstantValue::Bool(true))).then_some(part)
-}
-
 /// GEN-7l, NUM-5: project through nested structs before reading the leaves.
 /// Two values of `ty` compare by the order of their parts where `ordered`,
 /// and else by the `==` of each.
@@ -2703,7 +2602,7 @@ fn equal_fields(
                 Type::List { element, .. } => element,
                 _ => return None,
             };
-            if let Some(answer) = decided(compare_part(ty, [left, right])?) {
+            if let Some(answer) = decided_equality(compare_part(ty, [left, right])?) {
                 return Some(answer);
             }
         }
@@ -2762,7 +2661,7 @@ fn equal_fields(
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
         let ty = member_type(program, of, arguments, &member.name)?;
         let ty = ordinary(program, &ty);
-        if let Some(answer) = decided(compare_part(&ty, [&fields[0], &fields[1]])?) {
+        if let Some(answer) = decided_equality(compare_part(&ty, [&fields[0], &fields[1]])?) {
             return Some(answer);
         }
     }
@@ -3507,17 +3406,6 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
     Ok(Some(read))
 }
 
-/// What a step selects.
-pub(crate) enum Selected<T> {
-    /// This.
-    Value(T),
-    /// Nothing: the read, or what it reads, fails where it is evaluated
-    /// (EXPR-7).
-    Outside,
-    /// It is not told here.
-    Untold,
-}
-
 /// The application the expression `at` is. GEN-14: `S<1>()` is written as two
 /// comparisons are, and resolution has left the constructor alone among its
 /// readings.
@@ -3994,16 +3882,6 @@ pub(super) fn entries(at: At<'_>) -> Option<Inside<'_>> {
     Some(inside)
 }
 
-/// The date or clock property `name` of `value`, an `i64` (TYPE-2). `None`
-/// for any other member, and of a value that is not known.
-fn property_of(value: &ConstantValue, name: &str) -> Option<ConstantValue> {
-    let ConstantValue::Temporal(parts) = value else {
-        return None;
-    };
-    let (_, property) = temporal_type(parts).property(name)?;
-    parts.property(property).map(ConstantValue::Int)
-}
-
 /// The property `name` of the scalar written at `at`, whose place has the
 /// written type `place`: the scalar is worked out first, as a `str` is for
 /// its character. `None` where the place is no scalar with that property.
@@ -4362,138 +4240,6 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
             has_boolean_index(left) || has_boolean_index(right)
         }
         _ => false,
-    }
-}
-
-/// The position the index `index` reads in a list of `length`: one below
-/// zero counts from the end (EXPR-7).
-pub(crate) fn position(index: i64, length: usize) -> Option<usize> {
-    let length = i64::try_from(length).ok()?;
-    let index = if index < 0 { index + length } else { index };
-    usize::try_from(index).ok().filter(|_| index < length)
-}
-
-/// The entries and fields of a constant.
-#[ext(ConstantParts)]
-impl ConstantValue {
-    /// What `self[key]` selects of a `str`, of a `bytes` whose octets are
-    /// known, or of a list or a tuple whose
-    /// elements are worked out, or of a dictionary. The type of a tuple's read has held its
-    /// index within its length.
-    pub(crate) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
-        match (self, key) {
-            (
-                ConstantValue::List(values) | ConstantValue::Tuple(values),
-                ConstantValue::Int(index),
-            ) => match position(*index, values.len()) {
-                Some(position) => Selected::Value(values[position].clone()),
-                None => Selected::Outside,
-            },
-            (ConstantValue::Octets { octets, .. }, ConstantValue::Int(index)) => {
-                match octets.at(*index) {
-                    Some(octet) => Selected::Value(ConstantValue::Int(octet.into())),
-                    None => Selected::Outside,
-                }
-            }
-            (ConstantValue::Str(text), ConstantValue::Int(index)) => {
-                match crate::hir::character_at(text, *index) {
-                    Some(character) => Selected::Value(ConstantValue::Str(character)),
-                    None => Selected::Outside,
-                }
-            }
-            (ConstantValue::Dict(..), key) => {
-                // EXPR-9, GEN-7l: a later local key can still replace a
-                // known entry. Keep the whole read until its inputs settle.
-                if self.pending_local_entries() {
-                    return Selected::Untold;
-                }
-                let mut told = true;
-                for (name, value) in self.entries() {
-                    match name.equals(key) {
-                        Some(true) => return Selected::Value(value.clone()),
-                        Some(false) => {}
-                        None => told = false,
-                    }
-                }
-                if told {
-                    Selected::Outside
-                } else {
-                    Selected::Untold
-                }
-            }
-            _ => Selected::Untold,
-        }
-    }
-
-    /// `of[key]`: the element, or the read held as it is where `of` or
-    /// `key` is not known yet.
-    pub(crate) fn entry_of(
-        of: &ConstantValue,
-        key: &ConstantValue,
-        projection: ProjectionType,
-    ) -> ConstantValue {
-        match of.entry(key) {
-            Selected::Value(value) => return value,
-            Selected::Outside => return ConstantValue::Unevaluated,
-            Selected::Untold => {}
-        }
-        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()), projection);
-        match (of, key) {
-            (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
-            (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
-            // TYPE-8, EXPR-7: an unresolved comparison can depend on a
-            // boxed payload in the dictionary or in the supplied key.
-            (ConstantValue::Dict(..), _) => read(),
-            (ConstantValue::Str(_) | ConstantValue::List(_) | ConstantValue::Tuple(_), _)
-                if key.unsettled() || of.unsettled() =>
-            {
-                read()
-            }
-            (of, _) if of.unsettled() => read(),
-            _ => ConstantValue::Unevaluated,
-        }
-    }
-
-    /// Evaluate a known date or clock property (TYPE-2). A deferred field
-    /// read keeps its declared box and nullability facts (EXPR-7, TYPE-14).
-    pub(crate) fn field_of(
-        of: &ConstantValue,
-        name: &str,
-        projection: ProjectionType,
-    ) -> ConstantValue {
-        if let ConstantValue::Struct(_, fields) = of
-            && let Some((_, field)) = fields.iter().find(|(key, _)| key == name)
-        {
-            return field.clone();
-        }
-        if let Some(value) = property_of(of, name) {
-            return value;
-        }
-        match of {
-            ConstantValue::Unknown => ConstantValue::Unknown,
-            of if of.unsettled() => {
-                ConstantValue::Field(Box::new(of.clone()), name.to_string(), projection)
-            }
-            _ => ConstantValue::Unevaluated,
-        }
-    }
-
-    /// True for a generic value parameter, a constant held by its name,
-    /// and an expression of one.
-    pub(crate) fn unsettled(&self) -> bool {
-        matches!(
-            self,
-            ConstantValue::Parameter { .. }
-                | ConstantValue::Named { .. }
-                | ConstantValue::Constructed { .. }
-                | ConstantValue::PackKeyMembership { .. }
-                | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..)
-                | ConstantValue::Choice(..)
-                | ConstantValue::Field(..)
-                | ConstantValue::Entry(..)
-                | ConstantValue::Octets { .. }
-        )
     }
 }
 
