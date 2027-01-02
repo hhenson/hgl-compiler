@@ -51,8 +51,11 @@ pub struct Value {
     pub compare: Option<Box<Compare>>,
     /// TYPE-5, EXPR-8. What a typed construction is made of.
     pub make: Option<Box<Make>>,
-    /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
+    /// EXPR-9, EXPR-17, TYPE-16. What a typed set, dictionary or change of one is, or a
+    /// list made by a loop.
     pub collection: Option<Box<Collection>>,
+    /// TYPE-7. The number or the name that a typed value of an enum is the member of.
+    pub enum_from: Option<Box<Value>>,
     /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
     /// read of this cycle's window change.
     pub result_op: Option<ResultOp>,
@@ -101,6 +104,26 @@ pub enum ResultOp {
 }
 
 impl Value {
+    /// TYPE-14. The null of `ty`, for what the program leaves out at `at`.
+    pub(super) fn null(at: Location, ty: Type) -> Self {
+        Self {
+            at,
+            ty,
+            fails: false,
+            changes: false,
+            null_only: true,
+            kind: ValueKind::Literal(Constant::Written(Literal::Null)),
+            part: None,
+            member: None,
+            compare: None,
+            make: None,
+            collection: None,
+            enum_from: None,
+            result_op: None,
+            waking: None,
+        }
+    }
+
     /// FMT-2. The checked plan, if this is a resolved renderer.
     pub fn format(&self) -> Option<&Format> {
         match &self.kind {
@@ -174,9 +197,16 @@ impl Value {
         self.make.as_deref()
     }
 
-    /// EXPR-9, TYPE-16. The set, the dictionary or the change of one that it is.
+    /// EXPR-9, EXPR-17, TYPE-16. The set, the dictionary, the change of one or the list
+    /// made by a loop that it is.
     pub fn collection(&self) -> Option<&Collection> {
         self.collection.as_deref()
+    }
+
+    /// TYPE-7. The `i64` or the `str` of `Side(1)` or `Side("buy")`. Its member is this
+    /// value, and one that no member has fails with `enum.no_member`.
+    pub fn enum_from(&self) -> Option<&Value> {
+        self.enum_from.as_deref()
     }
 
     /// ERR-2 to ERR-4, ERR-14. What it does with a result or an error, or reads of this
@@ -471,6 +501,9 @@ impl Values<'_> {
                 value.compare = self.compare(expr).map(Box::new);
                 value.make = self.make(expr).map(Box::new);
                 value.collection = self.collection(expr).map(Box::new);
+                if let ExprKind::EnumFrom { value: from, .. } = &expr.kind {
+                    value.enum_from = Some(Box::new(self.apart(from)));
+                }
                 selectors.close(before);
             }
             value
@@ -600,6 +633,7 @@ impl Values<'_> {
             compare: None,
             make: None,
             collection: None,
+            enum_from: None,
             result_op: None,
             waking: None,
         }

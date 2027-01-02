@@ -1,7 +1,7 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
 use super::capabilities::{Capability, Within};
 use super::repr::Repr;
-use super::{Cycle, Nested, Writer, indent};
+use super::{Cycle, Defaults, Nested, Writer, indent};
 use crate::{
     composites::OUTCOME,
     graphs::Piece,
@@ -16,6 +16,7 @@ use hgl_lower::{
     nodes::Local,
 };
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 impl<'a> Writer<'a> {
     pub(super) fn ordinary(
@@ -42,6 +43,7 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            defaults: Default::default(),
             within: Within::Handler,
             wiring: false,
             cycle: Cycle::None,
@@ -143,15 +145,17 @@ pub(crate) fn function(
 
 /// FN-14, FN-17. The Rust closure of a value function written in place, for the crate of
 /// `module`. Its parameters are those of the function and then what it captures. The text
-/// around it is at `depth`.
+/// around it is at `depth`, and has the count `defaults` too.
 pub(super) fn anonymous(
     lowered: &Lowered,
     names: &ProgramNames,
     module: usize,
     function: &Anonymous,
+    defaults: &Rc<Defaults>,
     depth: usize,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
+    writer.defaults = Rc::clone(defaults);
     let given = (
         function.result.as_ref(),
         function.propagates,

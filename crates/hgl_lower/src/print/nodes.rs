@@ -140,6 +140,7 @@ fn value_form(value: &Value) -> String {
         ("compare", value.compare().is_some()),
         ("make", value.make().is_some()),
         ("collection", value.collection().is_some()),
+        ("enum", value.enum_from().is_some()),
         ("member", value.member().is_some()),
         ("part", value.part().is_some()),
     ];
@@ -639,6 +640,10 @@ impl Printer<'_> {
         }
         if let Some(make) = value.make() {
             make.parts.iter().for_each(|(_, part)| inside(part));
+            make.left_out.iter().for_each(|field| inside(&field.value));
+        }
+        if let Some(from) = value.enum_from() {
+            inside(from);
         }
         match value.collection() {
             Some(Collection::Set(members)) => members.iter().for_each(inside),
@@ -647,6 +652,13 @@ impl Printer<'_> {
                     inside(key);
                     inside(entry);
                 }
+            }
+            Some(Collection::Each(each)) => {
+                match &each.over {
+                    Over::Range { from, to } => [from, to].into_iter().for_each(|end| inside(end)),
+                    Over::Values { value, .. } => inside(value),
+                }
+                inside(&each.entry);
             }
             Some(Collection::Delta(properties)) => {
                 properties.iter().for_each(|(_, from)| inside(from));
