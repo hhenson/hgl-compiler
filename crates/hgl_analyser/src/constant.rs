@@ -1477,7 +1477,11 @@ pub(crate) fn sized_name(
 /// than the size expected is no value of it, at any depth. A constant
 /// of `list<list<i64>>` holding `[[1, 2]]` is no `list<list<i64, 3>>`,
 /// though its type says no size.
-fn sizes_hold(value: &ConstantValue, expected: &Type, program: &Program) -> Result<(), Fault> {
+pub(super) fn sizes_hold(
+    value: &ConstantValue,
+    expected: &Type,
+    program: &Program,
+) -> Result<(), Fault> {
     check_sizes(value, expected, program, &mut HashSet::new())
 }
 
@@ -1545,7 +1549,7 @@ fn fits(ty: &Type, expected: &Type) -> bool {
 }
 
 // TYPE-3: an existing aggregate cannot convert its elements in place.
-fn fits_part(ty: &Type, expected: &Type) -> bool {
+pub(super) fn fits_part(ty: &Type, expected: &Type) -> bool {
     match (ty, expected) {
         _ if unknown(ty) || unknown(expected) => true,
         (Type::Nullable(left), Type::Nullable(right)) => fits_part(left, right),

@@ -435,6 +435,19 @@ fn may_hold(
                 ) => {
                     matches!(leaf, Shape::Collection(_))
                 }
+                (Shape::Declared(expected), value) => value_ty
+                    .filter(|ty| !ty.is_untold())
+                    .cloned()
+                    .or_else(|| super::given_type(program, value))
+                    .is_none_or(|ty| match ty {
+                        Type::Named {
+                            module,
+                            declaration,
+                            kind: NamedKind::Struct,
+                            ..
+                        } => descends(program, (module, declaration), expected),
+                        ty => may_take(Shape::Declared(expected), &ty),
+                    }),
                 (leaf, value) => value_ty
                     .filter(|ty| !ty.is_untold())
                     .cloned()
@@ -469,8 +482,6 @@ fn may_hold(
                     .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
             })
     };
-    // GEN-10: a pack stands for any number of types.
-    let pack = || inputs.iter().any(Input::is_expansion);
     match constructor {
         Of::Atomic => return holds(0, resolved, value, value_ty, shape),
         Of::Nullable => {
@@ -501,19 +512,22 @@ fn may_hold(
         {
             return false;
         }
-        return named_shape
-            .as_deref()
-            .is_none_or(|shape| named_shape_fits(program, of, (used, resolved), shape));
+        if let Some(expected) = resolved
+            && value_ty.is_some_and(|ty| !super::non_null(ty).is_untold())
+        {
+            return !matches!(
+                super::sizes_hold(value, expected, program),
+                Err(super::Fault::Mismatch(_))
+            );
+        }
+        return named_shape.is_none()
+            || named_shape_fits(program, of, (used, resolved), value, &mut HashSet::new());
     }
     if matches!(value, V::Field(..) | V::Entry(..)) {
         return value_ty.is_none_or(|ty| may_hold_type(program, of, (used, resolved), ty));
     }
     match (constructor, value) {
         (Of::Tuple, V::Tuple(values)) => {
-            let resolved_parts = match resolved {
-                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
-                _ => None,
-            };
             let value_parts = match value_ty {
                 Some(Type::Tuple(parts)) => Some(parts.as_slice()),
                 _ => None,
@@ -527,8 +541,7 @@ fn may_hold(
             // A literal tuple (`shape_parts.is_some()`) fits its positions
             // individually (EXPR-5, TYPE-14); an existing typed tuple checks
             // its position types strictly (`fits_part`).
-            let position_fits = |at: usize, value: &V| {
-                let resolved_part = resolved_parts.and_then(|parts| parts.get(at));
+            tuple_slots_fit(inputs, resolved, values, |at, resolved_part, value| {
                 let part_ty = value_parts
                     .and_then(|parts| parts.get(at))
                     .filter(|ty| !super::non_null(ty).is_untold());
@@ -538,13 +551,7 @@ fn may_hold(
                     holds_type(at, resolved_part, part_ty)
                         && holds(at, resolved_part, value, part_ty, shape)
                 }
-            };
-            pack()
-                || inputs.len() == values.len()
-                    && values
-                        .iter()
-                        .enumerate()
-                        .all(|(at, value)| position_fits(at, value))
+            })
         }
         (Of::List, V::List(values)) => {
             if !list_size_fits(body, inputs, resolved, values.len()) {
@@ -609,23 +616,50 @@ fn may_hold(
     }
 }
 
-/// UNIT-13, TYPE-10: whether the collection nesting and lengths retained on a
-/// [`ConstantValue::Named`] fit a written parameter slot `used`. Leaf payloads
-/// pruned to [`ConstantValue::Null`] by `collection_shape` and leaf `Named`
-/// constants (`shape: None`) are checked via [`may_hold_type`] on the declared
-/// type.
+/// GEN-10: check tuple arity (admitting pack expansions) and each element
+/// against its written input slot and optional resolved part type.
+fn tuple_slots_fit<T>(
+    inputs: &[Input],
+    resolved: Option<&Type>,
+    items: &[T],
+    mut fits: impl FnMut(usize, Option<&Type>, &T) -> bool,
+) -> bool {
+    if inputs.iter().any(Input::is_expansion) {
+        return true;
+    }
+    if inputs.len() != items.len() {
+        return false;
+    }
+    let resolved_parts = match resolved {
+        Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+        _ => None,
+    };
+    items
+        .iter()
+        .enumerate()
+        .all(|(at, item)| fits(at, resolved_parts.and_then(|parts| parts.get(at)), item))
+}
+
+/// UNIT-13, TYPE-10: written-slot fallback checking whether the collection
+/// nesting and lengths retained on a [`ConstantValue::Named`] fit a written
+/// parameter slot `used`, memoized by shared `Arc` shape and slot.
 fn named_shape_fits(
     program: &Program,
     of: (OwnerId, &OwnerBody),
     (used, resolved): (Use, Option<&Type>),
     shape: &ConstantValue,
+    checked: &mut HashSet<(*const ConstantValue, Use)>,
 ) -> bool {
     use ConstantValue as V;
     use TypeConstructor as Of;
     if let V::Named { shape, .. } = shape {
-        return shape
-            .as_deref()
-            .is_none_or(|inner| named_shape_fits(program, of, (used, resolved), inner));
+        let Some(arc) = shape else {
+            return true;
+        };
+        if !checked.insert((std::sync::Arc::as_ptr(arc), used)) {
+            return true;
+        }
+        return named_shape_fits(program, of, (used, resolved), arc, checked);
     }
     if matches!(shape, V::Null) {
         return true;
@@ -636,12 +670,11 @@ fn named_shape_fits(
         SlotKind::Any => return true,
         SlotKind::Leaf(leaf) => return matches!(leaf, Shape::Collection(_)),
     };
-    let fits = |input: usize, resolved: Option<&Type>, part: &V| {
-        inputs
-            .get(input)
-            .is_none_or(|input| named_shape_fits(program, of, (input.value, resolved), part))
+    let mut fits = |input: usize, resolved: Option<&Type>, part: &V| {
+        inputs.get(input).is_none_or(|input| {
+            named_shape_fits(program, of, (input.value, resolved), part, checked)
+        })
     };
-    let pack = || inputs.iter().any(Input::is_expansion);
     match (constructor, shape) {
         (Of::Atomic, shape) => fits(0, resolved, shape),
         (Of::Nullable, shape) => {
@@ -659,17 +692,7 @@ fn named_shape_fits(
             list_size_fits(body, inputs, resolved, values.len())
                 && values.iter().all(|part| fits(0, resolved_element, part))
         }
-        (Of::Tuple, V::Tuple(values)) => {
-            let resolved_parts = match resolved {
-                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
-                _ => None,
-            };
-            pack()
-                || inputs.len() == values.len()
-                    && values.iter().enumerate().all(|(at, part)| {
-                        fits(at, resolved_parts.and_then(|parts| parts.get(at)), part)
-                    })
-        }
+        (Of::Tuple, V::Tuple(values)) => tuple_slots_fit(inputs, resolved, values, fits),
         (Of::Dict, V::Dict(..)) => {
             let (resolved_key, resolved_value) = match resolved {
                 Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
@@ -685,10 +708,11 @@ fn named_shape_fits(
     }
 }
 
-/// OPS-2, TYPE-10, TYPE-14, EXPR-5: whether a parameter slot written as `used`
-/// (with optional resolved `Type`) matches an already-typed aggregate's known
-/// element or entry type `value_ty`. Existing aggregates cannot convert their
-/// elements in place (neither gaining `?` nor widening `i64` to `f64`).
+/// OPS-2, TYPE-3, TYPE-10, TYPE-14, EXPR-5: whether a parameter slot written as
+/// `used` (with optional resolved `Type`) matches an already-typed aggregate's
+/// known element or entry type `value_ty`. Existing aggregates cannot convert
+/// their elements in place (neither gaining `?`, widening `i64` to `f64`, nor
+/// substituting an unrelated or parent struct).
 fn may_hold_type(
     program: &Program,
     of: (OwnerId, &OwnerBody),
@@ -704,14 +728,27 @@ fn may_hold_type(
         SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
         SlotKind::Any => return true,
         SlotKind::Leaf(shape) => {
-            return !matches!(value_ty, Type::Nullable(_)) && may_take(shape, value_ty);
+            if let Some(expected) = resolved {
+                return super::fits_part(value_ty, expected);
+            }
+            return !matches!(value_ty, Type::Nullable(_))
+                && match (shape, value_ty) {
+                    (
+                        Shape::Declared(expected),
+                        Type::Named {
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ) => expected == (*module, *declaration),
+                    _ => may_take(shape, value_ty),
+                };
         }
     };
     let holds = |input: usize, resolved: Option<&Type>, ty: &Type| {
         (inputs.get(input))
             .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
     };
-    let pack = || inputs.iter().any(Input::is_expansion);
     match constructor {
         Of::Atomic => holds(0, resolved, value_ty),
         Of::Nullable => match value_ty {
@@ -725,17 +762,7 @@ fn may_hold_type(
             _ => false,
         },
         Of::Tuple => match value_ty {
-            Type::Tuple(parts) => {
-                let resolved_parts = match resolved {
-                    Some(Type::Tuple(parts)) => Some(parts.as_slice()),
-                    _ => None,
-                };
-                pack()
-                    || inputs.len() == parts.len()
-                        && parts.iter().enumerate().all(|(at, part)| {
-                            holds(at, resolved_parts.and_then(|p| p.get(at)), part)
-                        })
-            }
+            Type::Tuple(parts) => tuple_slots_fit(inputs, resolved, parts, holds),
             _ => false,
         },
         Of::List => match value_ty {

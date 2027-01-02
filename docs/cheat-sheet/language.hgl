@@ -294,6 +294,10 @@ const fn before<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool 
 # GEN-7c. Each side admits only what the called function takes.
 const fn text_or_real<T>(x: T) -> bool requires T in {str, f64} => true
 const fn on_either_side<T>(x: T) -> bool requires T in {str} || T == f64 => text_or_real(x)
+# GEN-3b.5, GEN-7c, GEN-13b. A side that admits no type for N need prove nothing.
+const fn needs_text<M>() -> bool requires type(M) == str => true
+const fn on_possible_side<N>() -> bool
+    requires type(N) == str || (type(N) == i64 && type(N) == bool) => needs_text<N>()
 # GEN-7c, GEN-13b. The mark T of N is the type that the called function asks.
 const fn value_of_type<T, N>(x: T) -> bool requires type(N) == T => true
 const fn marked_value<T, const N: T>(x: T) -> bool => value_of_type<T, N>(x)
@@ -612,6 +616,7 @@ test operators_and_packs {
     assert smaller(1, 2)
     assert before(1, 2) && before(1.5, 2.5)
     assert on_either_side("a") && on_either_side(1.5)
+    assert on_possible_side<"a">()
     assert marked_value<i64, 1>(2)
     assert entries_text((4, true)) == "(4, true)"
     assert negative<-1>()

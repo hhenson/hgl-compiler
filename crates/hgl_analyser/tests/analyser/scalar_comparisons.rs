@@ -1349,6 +1349,22 @@ impl const fn compare_(lhs: list<str, 1>, rhs: list<str, 1>) -> CmpResult => .eq
         "struct Item { n: i64 }\nconst L: list<Item> = [Item(n: 1)]\nimpl const fn compare_(lhs: tuple<list<Item?>, i64?>, rhs: tuple<list<Item?>, i64?>) -> CmpResult => .less\n",
         &[("(L, null) == (L, null)", true)],
     );
+    holds(
+        "struct Item { n: i64 }\nstruct Other { n: i64 }\nconst L: list<Item> = [Item(n: 1)]\nimpl const fn compare_(lhs: tuple<list<Other>, i64?>, rhs: tuple<list<Other>, i64?>) -> CmpResult => .less\n",
+        &[("(L, null) == (L, null)", true)],
+    );
+    holds(
+        "abstract struct Base { n: i64 }\nstruct Item : Base {}\nconst L: list<Item> = [Item(n: 1)]\nimpl const fn compare_(lhs: tuple<list<Base>, i64?>, rhs: tuple<list<Base>, i64?>) -> CmpResult => .less\n",
+        &[("(L, null) == (L, null)", true)],
+    );
+    rejects_constant_argument(
+        "struct Item { n: i64 }\nconst L0: list<Item> = [Item(n: 1)]\nconst L1: list<list<Item>> = [L0, L0, [Item(n: 1)]]\nconst L2: list<list<list<Item>>> = [L1, L1, [[Item(n: 1)]]]\nimpl const fn compare_(lhs: tuple<list<list<list<Item>>>, i64?>, rhs: tuple<list<list<list<Item>>>, i64?>) -> CmpResult => .less\n",
+        "(L2, null) == (L2, null)",
+    );
+    holds(
+        "struct Item { n: i64 }\nconst L0: list<Item> = [Item(n: 1)]\nconst L1: list<list<Item>> = [L0, L0, [Item(n: 1)]]\nconst L2: list<list<list<Item>>> = [L1, L1, [[Item(n: 1)]]]\nimpl const fn compare_(lhs: tuple<list<list<list<Item, 2>>>, i64?>, rhs: tuple<list<list<list<Item, 2>>>, i64?>) -> CmpResult => .less\n",
+        &[("(L2, null) == (L2, null)", true)],
+    );
 }
 
 /// TST-1, GEN-6f, OPS-14 (#6002): an invisible test `eq_`, an `eq_` that needs
