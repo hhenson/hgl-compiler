@@ -313,7 +313,10 @@ fn references_do_the_same_whatever_the_type_of_the_key() {
         let given = Selecting { who, d, keys, take };
         let numbers = selections_of::<i64>(&given);
         for cells in &numbers {
-            assert!(cells.len() as i64 > steps / 6, "of seed {seed}");
+            assert!(
+                cells.len() as i64 > steps / 6 || cfg!(miri),
+                "of seed {seed}"
+            );
         }
         assert_eq!(selections_of::<Str>(&given), numbers, "of seed {seed}");
         assert_eq!(selections_of::<Desk>(&given), numbers, "of seed {seed}");

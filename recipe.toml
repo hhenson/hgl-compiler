@@ -193,6 +193,202 @@ memcap_gb = 8
 time = "40m"
 parser = "cargo"
 
+# Miri, for the one crate with `unsafe` (#3003). The step installs the nightly that the crate
+# names into its own build directory. The builder's Rust stays as it is.
+# Standalone engine test files come from `inert` via `hgl_build_tool generate-pr-steps`, so a
+# new test file stays unknown to the planner (#5141) and starts every eligible step.
+# It takes 10 to 22 minutes, so no single change runs it: one that raises the nightly is tried
+# with `hgl-ai roles run-build --steps engine-miri`.
+[[step]]
+name = "engine-miri"
+compile = "check"
+on = ["main", "nightly", "release", "workflow-dispatch"]
+paths = [
+    "runtime/rust/miri-nightly",
+    "runtime/rust/Cargo.toml",
+    "runtime/rust/src/**",
+    "runtime/rust/tests/common/**",
+    "runtime/rust/tests/baseline/keys.hgl",
+    "runtime/rust/benches/table.rs",
+    "runtime/rust/benches/table/**",
+    "runtime/rust/alloc_count/src/lib.rs",
+    "crates/hgl_value_rules/**",
+    "runtime/hgraph/tests/value_cases.inc",
+    # Generated engine test paths from `inert` by hgl_build_tool generate-pr-steps.
+    "runtime/rust/tests/counts.rs",
+    "runtime/rust/tests/counts/activity.rs",
+    "runtime/rust/tests/counts/alarms.rs",
+    "runtime/rust/tests/counts/branches.rs",
+    "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
+    "runtime/rust/tests/counts/reduce.rs",
+    "runtime/rust/tests/graph/activity.rs",
+    "runtime/rust/tests/graph/branch_parts.rs",
+    "runtime/rust/tests/graph/branches.rs",
+    "runtime/rust/tests/graph/capture.rs",
+    "runtime/rust/tests/graph/composites.rs",
+    "runtime/rust/tests/graph/drivers.rs",
+    "runtime/rust/tests/graph/ending.rs",
+    "runtime/rust/tests/graph/given.rs",
+    "runtime/rust/tests/graph/hooks.rs",
+    "runtime/rust/tests/graph/keys.rs",
+    "runtime/rust/tests/graph/main.rs",
+    "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/map_forms.rs",
+    "runtime/rust/tests/graph/maps.rs",
+    "runtime/rust/tests/graph/mesh.rs",
+    "runtime/rust/tests/graph/misuse.rs",
+    "runtime/rust/tests/graph/nodes.rs",
+    "runtime/rust/tests/graph/order.rs",
+    "runtime/rust/tests/graph/panics.rs",
+    "runtime/rust/tests/graph/programs.rs",
+    "runtime/rust/tests/graph/reduce.rs",
+    "runtime/rust/tests/graph/reduce_graphs.rs",
+    "runtime/rust/tests/graph/refs.rs",
+    "runtime/rust/tests/graph/rewalk.rs",
+    "runtime/rust/tests/graph/selections.rs",
+    "runtime/rust/tests/graph/sources.rs",
+    "runtime/rust/tests/graph/timed.rs",
+    "runtime/rust/tests/graph/timers.rs",
+    "runtime/rust/tests/graph/traces.rs",
+    "runtime/rust/tests/graph/unused.rs",
+    "runtime/rust/tests/graph/waits.rs",
+    "runtime/rust/tests/graph/waking.rs",
+    "runtime/rust/tests/graph/windows.rs",
+    "runtime/rust/tests/stored.rs",
+    "runtime/rust/tests/types.rs",
+    "runtime/rust/tests/window.rs",
+    # End of generated engine test paths.
+]
+run = '''
+set -eu
+pin=$(cat runtime/rust/miri-nightly)
+case $HGL_AI_BUILD_DIR in
+  /*) build=$HGL_AI_BUILD_DIR ;;
+  *) build=$PWD/$HGL_AI_BUILD_DIR ;;
+esac
+unset CARGO RUSTC
+export RUSTUP_TOOLCHAIN="$pin" RUSTUP_HOME="$build/miri/rustup"
+export MIRI_SYSROOT="$build/miri/sysroot-$pin" CARGO_TARGET_DIR="$build/miri/target"
+sysroot=$(RUSTUP_AUTO_INSTALL=0 rustup run "$pin" rustc --print sysroot 2>/dev/null || true)
+if [ -z "$sysroot" ] || [ ! -x "$sysroot/bin/cargo-miri" ]; then
+  rustup toolchain install "$pin" --profile minimal -c miri,rust-src --no-self-update
+  sysroot=$(rustup run "$pin" rustc --print sysroot)
+fi
+export PATH="$sysroot/bin:$PATH"
+cargo miri --version
+cargo miri setup
+# Compile all engine test targets once before fanning out Miri workers.
+cargo miri test -p hgl_engine --locked --no-run
+
+workers=${CARGO_BUILD_JOBS:-1}
+if [ "$workers" -gt 7 ]; then workers=7; fi
+if [ "$workers" -lt 1 ]; then workers=1; fi
+
+work="$build/miri/work"
+rm -rf "$work"
+mkdir -p "$work/tasks"
+: > "$work/task-ids"
+
+# Discover every test of a target and split large targets round-robin across shards.
+add_target() {
+  target=$1
+  flags=$2
+  cargo miri test -p hgl_engine --locked $flags -- --list --format=terse \
+    | sed -n 's/: test$//p' > "$work/$target.all"
+  count=$(wc -l < "$work/$target.all" | tr -d ' ')
+  if [ "$count" -eq 0 ]; then
+    echo "error: no tests listed for $target" >&2
+    exit 1
+  fi
+  shards=$(( (count + 15) / 16 ))
+  if [ "$shards" -gt 24 ]; then shards=24; fi
+  if [ "$shards" -le 1 ]; then
+    printf '%s\n' "$flags" > "$work/tasks/$target.flags"
+    printf '%s\n' "$target" >> "$work/task-ids"
+    return
+  fi
+  awk -v n="$shards" -v dir="$work/tasks" -v t="$target" \
+    '{ print > (dir "/" t "." ((NR - 1) % n) ".list") }' "$work/$target.all"
+  for list in "$work/tasks/$target".*.list; do
+    id=$(basename "$list" .list)
+    printf '%s\n' "$flags" > "$work/tasks/$id.flags"
+    printf '%s\n' "$id" >> "$work/task-ids"
+  done
+}
+
+add_target lib "--lib"
+for file in runtime/rust/tests/*.rs; do
+  [ -f "$file" ] || continue
+  name=$(basename "$file" .rs)
+  add_target "test-$name" "--test $name"
+done
+for file in runtime/rust/tests/*/main.rs; do
+  [ -f "$file" ] || continue
+  name=$(basename "$(dirname "$file")")
+  add_target "test-$name" "--test $name"
+done
+printf '%s\n' "--bench table" > "$work/tasks/bench-table.flags"
+printf '%s\n' "bench-table" >> "$work/task-ids"
+
+for borrows in "" -Zmiri-tree-borrows; do
+  mode=${borrows:-stacked}
+  echo "Miri, $pin: ${borrows:-stacked borrows} ($workers workers)"
+  export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check $borrows"
+  rm -rf "$work/out"
+  mkdir -p "$work/out"
+  xargs -P "$workers" -I{} sh -c '
+    id=$1
+    work=$2
+    out="$work/out/$id.log"
+    flags=$(cat "$work/tasks/$id.flags")
+    if [ -f "$work/tasks/$id.list" ]; then
+      CARGO_BUILD_JOBS=1 cargo miri test -p hgl_engine --locked $flags -- \
+        --exact -Z unstable-options --report-time $(cat "$work/tasks/$id.list") >"$out" 2>&1
+    elif [ "$flags" = "--bench table" ]; then
+      CARGO_BUILD_JOBS=1 cargo miri test -p hgl_engine --locked $flags >"$out" 2>&1
+    else
+      CARGO_BUILD_JOBS=1 cargo miri test -p hgl_engine --locked $flags -- \
+        -Z unstable-options --report-time >"$out" 2>&1
+    fi
+    if [ $? -ne 0 ]; then
+      touch "$work/out/$id.fail"
+    fi
+    exit 0
+  ' _ '{}' "$work" < "$work/task-ids"
+  if ls "$work/out"/*.fail >/dev/null 2>&1; then
+    for fail in "$work/out"/*.fail; do
+      id=$(basename "$fail" .fail)
+      echo "=== FAILED: $id ($mode) ==="
+      cat "$work/out/$id.log"
+    done
+    exit 1
+  fi
+  for log in "$work/out"/*.log; do
+    [ -f "$log" ] || continue
+    awk '
+      /^test result:/ { print; next }
+      /^test .+ <[0-9]+\.[0-9]+s>$/ {
+        t = $NF
+        gsub(/[^0-9.]/, "", t)
+        if (t + 0 >= 5.0) print
+      }
+    ' "$log"
+  done
+  cargo miri test -p hgl_engine --locked --doc
+done
+'''
+platforms = ["linux"]
+cargo_group = "engine-miri"
+parallel_safe = true
+memory_per_job_mib = 768
+job_budget_mib = 5376
+memcap_gb = 8
+time = "30m"
+parser = "lines"
+patterns = { error = ['^(?:test .+ \.\.\. )?error: (?P<message>.+)'] }
+needs = ["tool:cargo", "tool:rustup"]
+
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.
 [[step]]
@@ -426,6 +622,8 @@ paths = [
     "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",

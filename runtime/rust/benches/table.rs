@@ -61,8 +61,9 @@ fn allocations(size: i64) {
     // First churn reserves the slot alongside the one still in the delta.
     step(&mut table, size + 2, Some(0), size);
     write(&mut dict, size + 3, Some(0), size);
+    let churn = if cfg!(miri) { 32 } else { 2048 };
     no_allocations(|| {
-        for k in 1..=2048 {
+        for k in 1..=churn {
             step(&mut table, size + 2 + k, Some(k), size + k);
             write(&mut dict, size + 3 + k, Some(k), size + k);
         }
@@ -141,7 +142,12 @@ fn large() {
 }
 
 fn main() {
-    for size in [1, 16, 17, 64, 1000, 10_000] {
+    let sizes: &[i64] = if cfg!(miri) {
+        &[1, 16, 17, 64]
+    } else {
+        &[1, 16, 17, 64, 1000, 10_000]
+    };
+    for &size in sizes {
         allocations(size);
     }
     println!("Empty, quiet tick, update and steady churn allocated nothing.");

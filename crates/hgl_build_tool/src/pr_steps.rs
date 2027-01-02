@@ -32,6 +32,9 @@ const PATHS_END: &str = "# End of generated paths.";
 const ENGINE: &str = "runtime/rust/";
 const ENGINE_BEGIN: &str = "    # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.\n";
 const ENGINE_END: &str = "    # End of generated engine paths.\n";
+const MIRI_TESTS_BEGIN: &str =
+    "    # Generated engine test paths from `inert` by hgl_build_tool generate-pr-steps.\n";
+const MIRI_TESTS_END: &str = "    # End of generated engine test paths.\n";
 const FIXTURES_BEGIN: &str =
     "    # Generated fixture paths from hgl-rust-cargo by hgl_build_tool generate-pr-steps.\n";
 const FIXTURES_END: &str = "    # End of generated fixture paths.\n";
@@ -55,10 +58,20 @@ pub(crate) fn write() -> Result<()> {
 }
 
 fn generate(build: &str, tests: &str) -> Result<(String, String)> {
-    let build = fixture_paths(build)?;
+    let build = fixture_paths(&miri_engine_test_paths(build)?)?;
     let tests = engine_paths(&build, &gate_paths(tests)?)?;
     let tests = macos_runtime(&variants(&tests, CHECKS)?)?;
     Ok((variants(&build, &[PRODUCER])?, tests))
+}
+
+/// Give `engine-miri` the standalone engine test paths from `inert`, keeping any new test file
+/// unknown to the planner (#3003, #5141).
+fn miri_engine_test_paths(build: &str) -> Result<String> {
+    let recipe: toml::Value = toml::from_str(build)?;
+    let inert = recipe["inert"].as_array().ok_or("missing inert paths")?;
+    let paths = inert.iter().filter_map(toml::Value::as_str);
+    let paths = paths.filter(|path| path.starts_with(ENGINE));
+    between(build, MIRI_TESTS_BEGIN, MIRI_TESTS_END, paths)
 }
 
 /// Add `macos-runtime-changed-test`, the copy of `runtime-changed-test` for macOS, as the last
@@ -319,7 +332,9 @@ mod tests {
         assert!(build.contains(inert));
         let added = "    \"runtime/rust/tests/graph/added.rs\",\n";
         let build = build.replacen(inert, &format!("{inert}{added}"), 1);
-        let (_, generated) = generate(&build, tests)?;
+        let (generated_build, generated) = generate(&build, tests)?;
+        // `inert` and `engine-miri`.
+        assert_eq!(generated_build.matches(added).count(), 2);
         // `test-changed` and its pull-request variant.
         assert_eq!(generated.matches(added).count(), 2);
         assert_eq!(generated.replace(added, ""), tests);
