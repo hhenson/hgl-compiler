@@ -16,7 +16,7 @@ An interface input ends with its type followed by `)`. A trailing comma here is 
 
 | Write | Get | Rule |
 | --- | --- | --- |
-| `adaptor`<br>`desk{rate: i64} serves fee { fee = rate }` | An adaptor with options and a graph that assigns the feed. At file scope its name may follow one line break | [SVC-10][svc] |
+| `adaptor`<br>`desk{rate: i64} serves fee { fee = rate }` | An adaptor with options and a graph that assigns the feed. At file scope its name may follow one line break. Its body is a graph’s: `inject clock`, a `state` or a `when` there is refused with `node.in_composition` | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
 | `let number = applied(fn(base: i64) => base + members(price.keys), 10)`, `fee = number` | In an adaptor that serves `price`, a function given to a call can read `price.keys`. The call gives a connection, which a `let` can hold and an output can take | [SVC-9][svc], [FN-6][fn] |
 | `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |

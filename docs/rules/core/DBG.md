@@ -24,16 +24,17 @@ hgraph: partial
 hgl-rust: partial
 
 - Writes a line in each cycle an argument ticks, over scalars, and over an enum, a set, a
-  dictionary of scalars or of tuples, a tuple or a fixed list.
+  dictionary of scalars or of tuples, a tuple or a fixed list. So it does over a type whose text
+  needs a `convert` of the program's, such as a struct or a dictionary of structs: Core's
+  specialization then stands in the program's crate (GEN-16, #5308). Test:
+  `a_line_of_a_type_of_the_programs_is_written_in_its_crate`.
 - With no arguments and no option it writes one line as the graph is built. With an option each
   start is one occasion to print, which `sample` counts: 1 writes the line, a greater rate
   skips it, and one below 1 fails at the start with `numeric.out_of_range` (DBG-4, FN-3,
   #5310). Tests: `hgl_rust`'s `graph_code`.
 - A line of what follows an early `return` is written once as the graph is built, though two
   branches have a copy of it (CTRL-5). Test: `what_follows_a_return_prints_once`.
-- Left: an argument whose text needs a `convert` of the program's, such as a struct or a
-  dictionary of structs, since Core's specialization cannot call back into the program (DBG-3
-  too); and a dictionary whose entries are or hold a fixed list.
+- Left: a dictionary whose entries are or hold a fixed list.
 
 ## DBG-3
 
@@ -46,11 +47,10 @@ hgraph: done
 
 - Value functions and handlers execute Core's line write at the call.
 
-hgl-rust: partial
+hgl-rust: done
 
-- Value functions and handlers write at the call, with the mark of a `Marked`.
-- Left: an argument whose text needs a `convert` of the program's (DBG-2). `write` of its
-  `format` is written.
+- Value functions and handlers write at the call, with the mark of a `Marked`, also where the
+  text needs a `convert` of the program's (DBG-2).
 
 ## DBG-4
 

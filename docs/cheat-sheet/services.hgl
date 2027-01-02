@@ -54,6 +54,13 @@ export adaptor office{prices: dict<str, i64>, limit: i64 = 100, on_demand: bool 
 adaptor
 desk{rate: i64} serves fee { fee = rate }
 
+# SVC-10. The body is composition, so it injects no clock.
+adaptor clocked serves fee {
+    # expect-error(phase, "node.in_composition")
+    inject clock
+    fee = 5
+}
+
 const fn left(outcome: result<i64, error>) -> i64 {
     if is_ok(outcome) { return outcome.value }
     return -1
