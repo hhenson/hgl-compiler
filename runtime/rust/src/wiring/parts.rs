@@ -209,8 +209,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         into: &mut dyn Any,
     ) {
         if let Some(entry) = self.had {
-            let (dict, nth) = (*dict, nth.0);
-            beyond::tell::<T>(Some(Box::new(EntryPart { dict, entry, nth })), into);
+            beyond::tell::<T>(Some(Box::new(EntryPart::new(*dict, entry, nth.0))), into);
         }
     }
 }

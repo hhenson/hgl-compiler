@@ -126,6 +126,29 @@ impl<'c> Lower<'c> {
         self.outer(link, now)
     }
 
+    /// Where `link` lies, here or further up, with no view of the cycle's time.
+    pub(crate) fn place<T: Stored>(&self, link: Link<T>) -> Option<&'c Stamped<T>> {
+        if link.levels() == 0 {
+            return Some(self.output(link));
+        }
+        const NO_HOST: &str = "there is no host so many levels up";
+        let mut up = self.up.expect(NO_HOST);
+        for _ in 1..link.levels() {
+            up = up.host.up.expect(NO_HOST);
+        }
+        let Some(split) = link.split() else {
+            return Some(up.host.output(link));
+        };
+        let split = usize::from(split);
+        let slot = up.slots[split];
+        if !is_slot(slot) {
+            return None;
+        }
+        let dict = up.splits[split].filter(|dict| !up.stops || dict.held(slot))?;
+        let entry = dict.entry(slot)?;
+        Some(entry.downcast_ref().expect("the split is of this type"))
+    }
+
     /// What the input published on a particular walk at this time.
     pub(crate) fn publication<'a, T: Stored>(
         &'a self,

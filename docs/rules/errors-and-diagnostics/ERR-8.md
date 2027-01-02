@@ -93,15 +93,16 @@ hgl-rust: partial
   of a struct is held and published alone (`generated::captures`, #5191). Its readers and
   those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
 - ERR-8.5: `.value` goes on with an endpoint outside that it observed through a reference:
-  the entry that `d[key]` selected, what a branch gave, or an argument that is such a
-  reference where the `capture` takes it. So it does through an inner capture or in one part
-  of a composite, wherever in the part it was selected (#5488). It hears of its ticks and
-  losses, in the failing cycle too, until a new part has a value. A later entry of the key is
-  another one (END-10). A switch whose selector then matches no case leaves the endpoint of
-  its last branch (CTRL-6, #5685). An ordinary argument that the part gives straight back is
-  no reference: `.value` keeps what it held (#5899). Tests: `graph::capture`,
-  `graph::rewalk`, `generated::captures` (with `review.capture_endpoints.hgl` and the cheat
-  sheet's `unmatched_switch.hgl`).
-- Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
-  dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).
-  hgraph follows the entry behind a branch (`review.capture_copied_entries.hgl`).
+  the entry that `d[key]` selected (also where a branch or an inner `capture` in the part
+  gave `d`, #5501), what a branch gave, or an argument that is such a reference where the
+  `capture` takes it. So it does through an inner capture or in one part of a composite,
+  wherever in the part it was selected (#5488). It hears of its ticks and losses, in the
+  failing cycle too, until a new part has a value. A later entry of the key is another one
+  (END-10). A switch whose selector then matches no case leaves the endpoint of its last
+  branch (CTRL-6, #5685). An ordinary argument that the part gives straight back is no
+  reference: `.value` keeps what it held (#5899). Tests: `graph::capture`, `graph::rewalk`,
+  `generated::captures` (with `review.capture_endpoints.hgl`,
+  `review.capture_copied_entries.hgl` and the cheat sheet's `unmatched_switch.hgl`).
+- Left: an outside endpoint behind a member of a `map` (where hgraph keeps the last value
+  too, #5957) or a mesh ask (mesh generation awaits #3905) keeps its value and is not
+  followed (#5501).

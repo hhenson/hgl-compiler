@@ -208,11 +208,12 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
     }
 
     /// What the result of the live branch observes outside it, if anything (ERR-8.5).
-    fn reach(&self, own: &mut State<K>) -> Option<Left> {
+    fn reach(&self, host: Lower<'_>, own: &mut State<K>) -> Option<Left> {
         let (_, index) = own.active.as_ref()?;
         let Branch { plan, result, .. } = &self.branches[*index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let mut from = Reach::new(plan, region.write(), &[]);
+        let up = whole::around(host);
+        let mut from = Reach::new(plan, region.write().inside(&up), &[]);
         let left: Left = Box::new(V::reach(result, &mut from));
         from.found.then_some(left)
     }
@@ -232,7 +233,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         let chosen = value.map(|key| (key, self.chosen(key)));
         if matches!(chosen, Some((_, None))) && !self.omitted_else {
             // ERR-8.5. The result stays, and its branch is asked before it goes.
-            own.left = self.reach(own);
+            own.left = self.reach(host, own);
         }
         self.stop(host, own, cx)?;
         let Some((key, index)) = chosen else {
@@ -408,11 +409,13 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
             }
             Job::Beyond(frame, output, into) => {
-                let own = &mut frame.split(self.at).1.own;
+                let (host, node) = frame.split(self.at);
+                let own = &mut node.own;
                 if let Some((_, index)) = &own.active {
                     let Branch { plan, result, .. } = &self.branches[*index];
                     let region = own.storage.frame.as_mut().expect("the branch is live");
-                    let mut from = Reach::new(plan, region.write(), &[]);
+                    let up = whole::around(host);
+                    let mut from = Reach::new(plan, region.write().inside(&up), &[]);
                     V::seek(result, &mut from, self.at.link(), output, into);
                 } else if let Some(left) = &own.left
                     && let Some(left) = left.downcast_ref::<V::Held>()

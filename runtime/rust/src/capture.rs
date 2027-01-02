@@ -194,7 +194,7 @@ impl<V: BranchResult> Host<V> {
                 Err(failure) if escapes(failure) => return walked,
                 _ if part.replacing => {}
                 Ok(Walked::Done) => state.held = None,
-                Err(_) => state.held = self.reach(part),
+                Err(_) => state.held = self.reach(host, part),
             }
         }
         let held = state.held.as_ref();
@@ -205,8 +205,9 @@ impl<V: BranchResult> Host<V> {
     }
 
     /// What the result of `part` observes outside it, if anything.
-    fn reach(&self, part: &mut Part) -> Option<Held> {
-        let mut from = Reach::new(&self.plan, part.frame.write(), &self.plain);
+    fn reach(&self, host: Lower<'_>, part: &mut Part) -> Option<Held> {
+        let up = whole::around(host);
+        let mut from = Reach::new(&self.plan, part.frame.write().inside(&up), &self.plain);
         let held: Held = Box::new(V::reach(self.result.as_ref()?, &mut from));
         from.found.then_some(held)
     }
@@ -376,11 +377,14 @@ impl<V: BranchResult> Called for Host<V> {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)
             }
             Job::Beyond(frame, output, into) => {
-                let State { live, held, .. } = &mut frame.split(self.at).1.own.own;
+                let (host, node) = frame.split(self.at);
+                let State { live, held, .. } = &mut node.own.own;
                 let at = self.at.link();
                 if let Some(part) = live.as_mut().filter(|part| !part.replacing) {
                     if let Some(result) = &self.result {
-                        let mut from = Reach::new(&self.plan, part.frame.write(), &self.plain);
+                        let up = whole::around(host);
+                        let mut from =
+                            Reach::new(&self.plan, part.frame.write().inside(&up), &self.plain);
                         V::seek(result, &mut from, at, output, into);
                     }
                 } else if let Some(held) = held

@@ -335,6 +335,7 @@ paths = [
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_copied_entries.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",

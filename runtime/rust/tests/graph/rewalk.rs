@@ -722,17 +722,21 @@ node! {
 fn a_captured_part_is_told_once_for_each_edit() {
     for fails_at in [1, 2, 5, 8] {
         for late in [false, true] {
-            check_captured(fails_at, late);
+            for chosen in [false, true] {
+                check_captured(fails_at, late, chosen);
+            }
         }
     }
 }
 
 /// The part fails at the step `fails_at`, before its selection runs or, if `late`, after.
-fn check_captured(fails_at: usize, late: bool) {
+/// With `chosen`, the dictionary comes through a branch inside the part (#5501).
+fn check_captured(fails_at: usize, late: bool, chosen: bool) {
     check_quotes(EDITS, |graph, quotes, ask| {
         // Their own times are after all of the steps: only the wakes at a step play them.
         let key = maybe(graph, vec![(100, Some(1))]);
         let fails = maybe(graph, vec![(100, Some(1))]);
+        let on = graph.replay(vec![(0, true)]);
         let c = graph.capture_with_restart(MAP, false, |part| {
             let (quotes, key) = (part.outer(quotes), part.outer(key));
             // TIME-2. The selection is a rank after the node that fails, or before it.
@@ -743,6 +747,12 @@ fn check_captured(fails_at: usize, late: bool) {
             }
             part.node::<Fails>((), (failing,));
             let key = part.node::<Positive>((), (key,));
+            let quotes = if chosen {
+                let on = part.outer(on);
+                part.if_then(MAP, on, |b| b.outer(quotes))
+            } else {
+                quotes
+            };
             let parts = part.select_parts(quotes, key);
             if ask { parts.rest.first } else { parts.first }
         });

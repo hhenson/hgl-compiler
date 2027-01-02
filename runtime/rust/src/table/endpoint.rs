@@ -217,6 +217,18 @@ impl<K: Key, V: Stored> Dict<K, V> {
         self.place(each!(self, table => table.resolve(entry))?)
     }
 
+    /// The key that `entry` designates, if that entry is still held (END-10).
+    pub(crate) fn key_of(&self, entry: EntryId) -> Option<K> {
+        let at = each!(self, table => table.resolve(entry))?;
+        Some(self.key(at))
+    }
+
+    /// The entry that `key` designates now, if the dictionary holds it.
+    pub(crate) fn entry_of(&self, key: &K) -> Option<EntryId> {
+        let slots = self.slots();
+        slots.member(key).map(|slot| slots.entry_id(slot))
+    }
+
     /// The slots that a reader looks at in the cycle at `now`: those touched in
     /// it, or, for one that is new to the dictionary, all.
     fn looked_at(&self, now: Time, all: bool) -> LookedAt<'_, K, V> {
