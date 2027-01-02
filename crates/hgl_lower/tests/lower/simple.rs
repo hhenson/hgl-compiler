@@ -103,14 +103,13 @@ fn a_returning_loop_with_a_generic_call_bound_expands() {
     let program = program(&[("m.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
     let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
-    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diagnostics());
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let module = program.module_index("m").unwrap();
     let pick = declaration(&program.modules[module], "pick");
     assert!(
         lowered
             .graphs
             .body(BodyId::Declared((module, pick)))
-            .and_then(Option::as_ref)
-            .is_some()
+            .is_some_and(Result::is_ok)
     );
 }
