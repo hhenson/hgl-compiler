@@ -1503,15 +1503,18 @@ impl<'a> Typer<'a> {
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
     /// name its fields, where its parameter is of a struct type with what
     /// `found` has for the other parameters: the `s` of `<T, const s: T>`.
-    /// Returns any EXPR-9 duplicate members or keys revealed by folding for
-    /// the caller to report.
+    /// When `repeats` is `Some`, any EXPR-9 duplicate member or key revealed
+    /// by folding is recorded there and the offending constant becomes
+    /// [`ConstantValue::Unknown`]. When `repeats` is `None` (speculative
+    /// candidate trials), a constant with repeats is left untouched so its
+    /// entry origins survive until final reporting.
     pub(super) fn give_struct_fields(
         &self,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
-    ) -> Vec<crate::constant::Repeated> {
+        mut repeats: Option<&mut Vec<crate::constant::Repeated>>,
+    ) {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
-        let mut repeats = Vec::new();
         for (index, generic) in generics.iter().enumerate() {
             let (GenericKind::Value(declared), Some(Argument::Constant(constant))) =
                 (&generic.kind, &found[index])
@@ -1528,9 +1531,11 @@ impl<'a> Typer<'a> {
                 &self.constants,
             );
             if !folded.repeats.is_empty() {
-                repeats.extend(folded.repeats);
-                if let Some(Argument::Constant(constant)) = &mut found[index] {
-                    constant.value = ConstantValue::Unknown;
+                if let Some(out) = repeats.as_mut() {
+                    out.extend(folded.repeats);
+                    if let Some(Argument::Constant(constant)) = &mut found[index] {
+                        constant.value = ConstantValue::Unknown;
+                    }
                 }
             } else if let (Some(fields), Some(Argument::Constant(constant))) =
                 (folded.value, &mut found[index])
@@ -1538,7 +1543,6 @@ impl<'a> Typer<'a> {
                 constant.value = fields;
             }
         }
-        repeats
     }
 
     /// [`Self::give_struct_fields`], emitting any EXPR-9 repeats it found.
@@ -1548,7 +1552,8 @@ impl<'a> Typer<'a> {
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
     ) -> bool {
-        let repeats = self.give_struct_fields(generics, found);
+        let mut repeats = Vec::new();
+        self.give_struct_fields(generics, found, Some(&mut repeats));
         if repeats.is_empty() {
             return false;
         }

@@ -1252,6 +1252,12 @@ const fn use_hold<const s: set<Hold>>() -> i64 => 1
              const fn f(x: OpenBag<K, {K1,}>) -> i64 => wrap<K>(x)\n",
             "type/set.duplicate_member",
         ),
+        (
+            "operator pick<const s: set<T>, T>(x: T) -> i64\n\
+             impl const fn pick<const s: set<T>, T>(x: T) -> i64 => 1\n\
+             const fn f() -> i64 => pick<{K1, K(n: 1)}>(K(n: 1))\n",
+            "type/set.duplicate_member",
+        ),
     ] {
         let checked = module(&format!("{shared}{tail}"));
         let found: Vec<&str> = checked
@@ -1267,6 +1273,33 @@ const fn use_hold<const s: set<Hold>>() -> i64 => 1
         );
         assert!(
             checked.report.contains("EXPR-9"),
+            "{tail}:\n{}",
+            checked.report
+        );
+    }
+    // EXPR-9: a named aggregate with two independently duplicated children
+    // reports both repeats rather than stopping at the first.
+    let two_sets = format!("{shared}const K2: K = K(n: 2)\n");
+    for tail in [
+        "struct TwoSets<const p: tuple<set<K>, set<K>>> { q: i64 }\n\
+         const PAIR: tuple<set<K>, set<K>> = ({K1, K(n: 1)}, {K2, K(n: 2)})\n\
+         const fn f(x: TwoSets<PAIR>) -> i64 => x.q\n",
+        "struct ListSets<const xs: list<set<K>>> { q: i64 }\n\
+         const LIST: list<set<K>> = [{K1, K(n: 1)}, {K2, K(n: 2)}]\n\
+         const fn f(x: ListSets<LIST>) -> i64 => x.q\n",
+        "struct StructSets {\n    a: set<K>\n    b: set<K>\n}\n\
+         struct HeldSets<const s: StructSets> { q: i64 }\n\
+         const HELD: StructSets = StructSets(a: {K1, K(n: 1)}, b: {K2, K(n: 2)})\n\
+         const fn f(x: HeldSets<HELD>) -> i64 => x.q\n",
+    ] {
+        let checked = module(&format!("{two_sets}{tail}"));
+        let found: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            found, ["type/set.duplicate_member"; 2],
             "{tail}:\n{}",
             checked.report
         );

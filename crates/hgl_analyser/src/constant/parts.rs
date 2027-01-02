@@ -1884,6 +1884,33 @@ fn taken_struct<'p>(
     (admits(written, slot) && admits(own, written)).then_some(own)
 }
 
+/// Decodes every item with `decode`, stopping only if `fold.room.exhausted`.
+/// Continues across siblings when an earlier child fails (such as a set with a
+/// duplicate member) so sibling EXPR-9 repeats are also collected, while
+/// returning `None` for the enclosing aggregate whenever any child failed.
+fn read_all<T, I>(
+    items: I,
+    fold: &mut FieldFold,
+    mut decode: impl FnMut(T, &mut FieldFold) -> Option<ConstantValue>,
+) -> Option<Vec<ConstantValue>>
+where
+    I: IntoIterator<Item = T>,
+{
+    let mut values = Vec::new();
+    let mut ok = true;
+    for item in items {
+        if fold.room.exhausted {
+            return None;
+        }
+        match decode(item, fold) {
+            Some(value) if ok => values.push(value),
+            Some(_) => {}
+            None => ok = false,
+        }
+    }
+    ok.then_some(values)
+}
+
 /// Read nested and inherited fields in their constructor slot order.
 /// The shared budget prevents duplicating large trees of named values.
 fn read_struct(
@@ -1940,19 +1967,24 @@ fn read_struct(
         };
         return read_struct(&held, concrete, scope, depth, fold);
     }
-    let fields = structure
-        .members
-        .iter()
-        .map(|member| {
-            let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
-            let ty = member_type(scope.program, of, arguments, &member.name)?;
-            Some((
-                member.name.clone(),
-                read_struct(&field, &ty, scope, depth, fold)?,
-            ))
-        })
-        .collect::<Option<_>>()?;
-    Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
+    let mut fields = Vec::with_capacity(structure.members.len());
+    let mut ok = true;
+    for member in &structure.members {
+        if fold.room.exhausted {
+            return None;
+        }
+        let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
+        let Some(ty) = member_type(scope.program, of, arguments, &member.name) else {
+            ok = false;
+            continue;
+        };
+        match read_struct(&field, &ty, scope, depth, fold) {
+            Some(read) if ok => fields.push((member.name.clone(), read)),
+            Some(_) => {}
+            None => ok = false,
+        }
+    }
+    ok.then(|| ConstantValue::Struct(Box::new(ty.clone()), fields))
 }
 
 /// [`read_struct`] for a type that holds a struct and is none itself: a
@@ -1976,23 +2008,21 @@ fn read_holder(
         (ConstantValue::Null, Type::Nullable(_)) => Some(ConstantValue::Null),
         (_, Type::Nullable(inner)) => read_struct(&held, inner, scope, depth, fold),
         (ConstantValue::List(values), Type::List { element, .. }) => {
-            let values = values
-                .iter()
-                .map(|value| read_struct(value, element, scope, depth, fold));
-            values.collect::<Option<_>>().map(ConstantValue::List)
+            read_all(values, fold, |value, fold| {
+                read_struct(value, element, scope, depth, fold)
+            })
+            .map(ConstantValue::List)
         }
         (ConstantValue::Tuple(values), Type::Tuple(types)) if values.len() == types.len() => {
-            let values = values
-                .iter()
-                .zip(types)
-                .map(|(value, ty)| read_struct(value, ty, scope, depth, fold));
-            values.collect::<Option<_>>().map(ConstantValue::Tuple)
+            read_all(values.iter().zip(types), fold, |(value, ty), fold| {
+                read_struct(value, ty, scope, depth, fold)
+            })
+            .map(ConstantValue::Tuple)
         }
         (ConstantValue::Set(members, origins), Type::Set(element)) => {
-            let members: Vec<_> = members
-                .iter()
-                .map(|member| read_struct(member, element, scope, depth, fold))
-                .collect::<Option<_>>()?;
+            let members = read_all(members, fold, |member, fold| {
+                read_struct(member, element, scope, depth, fold)
+            })?;
             let found = super::repeats_in(Keyed::Member, &members, origins);
             if !found.is_empty() {
                 fold.repeats.extend(found);
@@ -2001,16 +2031,15 @@ fn read_holder(
             apart(super::distinct(Keyed::Member, members, origins))
         }
         (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
-            let entries: Vec<_> = held
-                .entries()
-                .map(|(name, value)| {
-                    let sides = vec![
-                        read_struct(name, key, scope, depth, fold)?,
-                        read_struct(value, of, scope, depth, fold)?,
-                    ];
-                    Some(ConstantValue::Tuple(sides))
-                })
-                .collect::<Option<_>>()?;
+            let entries = read_all(held.entries(), fold, |(name, value), fold| {
+                let k = read_struct(name, key, scope, depth, fold);
+                let v = if fold.room.exhausted {
+                    None
+                } else {
+                    read_struct(value, of, scope, depth, fold)
+                };
+                Some(ConstantValue::Tuple(vec![k?, v?]))
+            })?;
             let found = super::repeats_in(Keyed::Key, &entries, origins);
             if !found.is_empty() {
                 fold.repeats.extend(found);

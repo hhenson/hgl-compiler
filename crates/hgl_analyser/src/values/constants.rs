@@ -584,44 +584,31 @@ impl<'a> Typer<'a> {
         arguments: &[Argument],
         widths: Option<&[usize]>,
     ) {
-        let Some(known) = &self.env.program.struct_constants else {
-            return;
-        };
-        if arguments.is_empty() {
+        if self.env.program.struct_constants.is_none() || arguments.is_empty() {
             return;
         }
-        let Some(Detail::Struct(read)) = self.env.program.modules[struct_.0].details.get(struct_.1)
-        else {
-            return;
-        };
         let mut repeats = Vec::new();
-        for (place, slot) in crate::substitution::named_arguments(read, arguments, widths) {
-            if let Argument::Constant(constant) = &arguments[place]
-                && crate::constant::holds_name(&constant.value)
-            {
-                let folded = crate::constant::known_struct_argument(
-                    &constant.value,
-                    &slot,
-                    self.env.program,
-                    known,
-                );
-                repeats.extend(folded.repeats);
-            }
-        }
-        for member in &read.members {
-            if names_parameter(&member.ty)
-                && member.ty.any_part(&|_| false, &|constant| {
-                    crate::constant::holds_name(&constant.value)
-                })
-                && let Some(placed) = self
-                    .env
-                    .program
-                    .checked_struct_type_in(read, arguments, widths, &member.ty)
-            {
-                let _ = self
-                    .env
-                    .program
-                    .normalize_keys_with_repeats(placed, &mut repeats);
+        self.env
+            .program
+            .application_struct_repeats(struct_, arguments, widths, &mut repeats);
+        if let Some(Detail::Struct(read)) =
+            self.env.program.modules[struct_.0].details.get(struct_.1)
+        {
+            for member in &read.members {
+                if names_parameter(&member.ty)
+                    && member.ty.any_part(&|_| false, &|constant| {
+                        crate::constant::holds_name(&constant.value)
+                    })
+                    && let Some(placed) = self
+                        .env
+                        .program
+                        .checked_struct_type_in(read, arguments, widths, &member.ty)
+                {
+                    let _ = self
+                        .env
+                        .program
+                        .normalize_keys_with_repeats(placed, &mut repeats);
+                }
             }
         }
         self.emit_struct_repeats(&repeats);
