@@ -112,7 +112,7 @@ impl LocalNames {
     /// selection children keep them separate even across nested captures.
     ///
     /// No disambiguated name collides with [`identifier`] (which ends with
-    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`), [`input_observer`] (`input_observer_{n}_`), [`input_count`], [`input_held`],
+    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_observer`] (`input_observer_{n}_`), [`input_count`], [`input_held`],
     /// [`template_parameter`] (`_p_`), `candidate_identifier` (`_d{n}_`), or
     /// fixed target-owned names.
     pub(crate) fn local(&self, locals: &[Local], id: LocalId) -> String {
@@ -456,13 +456,6 @@ pub(super) fn function(
 /// the last, and a plain one does not end with `_`.
 pub(super) fn temporary(word: &str, number: usize) -> String {
     format!("{word}_0{number}_")
-}
-
-/// The unchecked input that watches `local` for failure (ERR-12, ERR-15).
-/// It ends in `_` and contains `_w`, which [`identifier`] never does
-/// in a name ending in `_`.
-pub(super) fn input_watch(local: usize) -> String {
-    format!("input_watch_{local}_")
 }
 
 /// The unchecked `REF` input that observes which list `local` designates
@@ -1039,7 +1032,6 @@ mod tests {
         }
         given.extend([
             super::temporary("answer", 1),
-            super::input_watch(1),
             super::input_observer(1),
             super::input_count(1),
             super::input_held(1),

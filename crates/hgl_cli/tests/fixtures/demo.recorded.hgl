@@ -28,7 +28,7 @@ const fn share(units: i64) -> result<f64, error> {
     return ok(1.0 / convert<f64>(units))
 }
 
-fn per_unit(units: i64) -> f64 => share(units)
+fn per_unit(units: i64) -> f64 { when { return share(units) } }
 
 fn dropped(value: i64) {
     when { write("") }

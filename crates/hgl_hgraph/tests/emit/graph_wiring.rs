@@ -87,13 +87,11 @@ fn static_callbacks_preserve_argument_holding() {
     assert!(!code.contains("[&] { const auto argument_"));
 }
 
-/// GEN-2, ERR-12: the same read of two specialized producers has two
-/// distinct consumer variants, even when both have the same schema.
+/// GEN-2, ERR-12: the nullables of two specialized producers are given to one
+/// consumer, which reads each in its handler and has no variant for it.
 #[test]
-fn contextual_readers_keep_specialized_operands_distinct() {
+fn specialized_nullables_share_their_consumer() {
     let code = graph_calls();
-    for number in [0, 1] {
-        let call = format!("::take_hgl_read_{number}_(wiring_,");
-        assert_eq!(code.matches(&call).count(), 1, "{call}");
-    }
+    assert_eq!(code.matches("::take_hgl(wiring_,").count(), 2, "{code}");
+    assert!(!code.contains("take_hgl_read_"), "{code}");
 }

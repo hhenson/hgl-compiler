@@ -443,8 +443,9 @@ impl<'a> Typer<'a> {
     /// CTRL-10: "In a value function the condition of an `if` or a
     /// `while` is a `bool`: a `bool?` there is read, and a null fails the
     /// read (ERR-12); a number, or any other type, rejects." CTRL-13: in
-    /// composition "A `bool?` there is read as ERR-12 says". ERR-15: "a
-    /// condition ... expect[s] the T": a `result<bool, error>` there is
+    /// composition an ordinary `bool?` there is read where the graph is
+    /// built, and a connection of one rejects. ERR-15: "a condition ...
+    /// expect[s] the T": an ordinary `result<bool, error>` there is
     /// its `bool`, a failure raised. For `result<bool?, error>`, the
     /// condition takes the `bool?` and then reads it.
     pub(super) fn condition(&mut self, node: &SourceUse) -> Expr {
@@ -454,7 +455,7 @@ impl<'a> Typer<'a> {
 
     /// Checks the condition's type and takes the reads required by CTRL-13.
     pub(super) fn fit_condition(&mut self, value: Expr) -> Expr {
-        if let Some(taken) = self.taken(&BOOL, &value.ty) {
+        if let Some(taken) = self.taken_of(&BOOL, &value) {
             return self.take(value, taken);
         }
         if !value.ty.is_untold() && value.ty != BOOL {

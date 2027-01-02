@@ -10,6 +10,7 @@ use super::dependent_packs::{
 use super::fit::{
     fitted_input_pattern, fixed_list_for_parameter, negated, no_context, open, placed, whole,
 };
+use super::forms::Taken;
 use super::held::held_type;
 use super::inference::{
     Misfit, defaulted_argument, infer_from_place, known_arguments, mentions,
@@ -41,6 +42,19 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::{codes, error, hir};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
+
+/// How the result of a candidate's call meets the type asked of it (GEN-5c).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputForm {
+    /// As the type it is: a requirement asks for a result as written (GEN-16).
+    Written,
+    /// An ordinary value, which the place reads (ERR-12, ERR-15).
+    Value,
+    /// A connection, taken as ERR-15's table has it. `makes_success` is false
+    /// where the operator itself declares a result whose success the candidate
+    /// guarantees instead (condition 4).
+    Connection { makes_success: bool },
+}
 
 /// What a call of an operator requests of its candidates: see
 /// [`Typer::output_requested`].
@@ -382,7 +396,8 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
-    /// may take the output's payload (ERR-12, ERR-15). A requirement
+    /// may take an ordinary output's payload (ERR-12, ERR-15), and takes a
+    /// connection as ERR-15's table has it (condition 3). A requirement
     /// probe takes the requested result as written: a candidate that
     /// gives a `result<R, error>` or an `R?` does not answer an arrow
     /// of the payload, because a required call cannot materialize the
@@ -396,11 +411,11 @@ impl<'a> Typer<'a> {
         &self,
         wanted: &Wanted,
         result: Option<&Type>,
-        probe: bool,
+        form: OutputForm,
     ) -> bool {
         let Some(lifted) = &wanted.lifted else {
             return match (wanted.place, result) {
-                (Some(expected), Some(result)) => self.result_meets(expected, result, probe),
+                (Some(expected), Some(result)) => self.result_meets(expected, result, form),
                 (Some(_), None) => false,
                 (None, _) => true,
             };
@@ -409,27 +424,34 @@ impl<'a> Typer<'a> {
             return false;
         };
         if wanted.place == Some(&lifted.place) && held_type(self.env.program, result) == *result {
-            return self.result_meets(&lifted.place, result, probe);
+            return self.result_meets(&lifted.place, result, form);
         }
-        self.result_meets(&lifted.known, result, probe)
-            && self.result_passes(&lifted.place, result, probe)
+        self.result_meets(&lifted.known, result, form)
+            && self.result_passes(&lifted.place, result, form)
     }
 
-    /// Whether a result of type `result` meets a request for `expected`, a
-    /// `probe` of a requirement taking it as written (GEN-16).
-    pub(super) fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+    /// Whether a result of type `result` meets a request for `expected`, the
+    /// call giving it as `form` says.
+    pub(super) fn result_meets(&self, expected: &Type, result: &Type, form: OutputForm) -> bool {
         self.admits(expected, result)
-            || !probe
-                && (matches!(result, Type::Nullable(_))
-                    || matches!(result, Type::Result { error, .. } if **error == Type::Error))
-                && self.taken(expected, result).is_some()
+            || match form {
+                OutputForm::Written => false,
+                OutputForm::Value => {
+                    (matches!(result, Type::Nullable(_))
+                        || matches!(result, Type::Result { error, .. } if **error == Type::Error))
+                        && self.taken(expected, result).is_some()
+                }
+                OutputForm::Connection { makes_success } => self
+                    .taken_as(expected, result, true)
+                    .is_some_and(|taken| makes_success || taken != Taken::Success),
+            }
     }
 
     /// GEN-5c, condition 6: whether a parameter of type `place` takes the value
     /// that lifting passes of a connection of `result` (FN-12).
-    pub(super) fn result_passes(&self, place: &Type, result: &Type, probe: bool) -> bool {
+    pub(super) fn result_passes(&self, place: &Type, result: &Type, form: OutputForm) -> bool {
         let passed = held_type(self.env.program, result);
-        self.result_meets(place, &passed, probe)
+        self.result_meets(place, &passed, form)
             // TYPE-10, GEN-5d: a parameter `list<V>` takes any size.
             || fixed_list_for_parameter(place, &passed)
     }

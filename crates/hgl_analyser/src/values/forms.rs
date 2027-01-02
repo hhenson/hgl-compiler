@@ -13,9 +13,15 @@
 //! Each is recorded as an expression of its own, [`ExprKind::Raised`],
 //! [`ExprKind::OrNull`] or [`ExprKind::NullRead`], with where a failure
 //! is raised ([`Raise`]), so that a target reads what the place takes and
-//! decides none of it. In composition, where the value is a connection,
-//! which node raises is settled once the categories are
-//! (`lifting::record`).
+//! decides none of it.
+//!
+//! In composition a connection is not read by its place (ERR-15). It is
+//! taken as the table of that rule has it ([`Typer::connection_taken`]):
+//! as it is, as a `T?`, or made a success, none of which can fail. Any
+//! other place rejects it. One whose category only settles with the graph
+//! is checked then: its place is fitted again in each instance where a
+//! connection would take another form ([`Typer::waits_for_connection`]), and
+//! a read left in the graph is rejected (`lifting::connection_reads`).
 
 use hgl_diagnostics::{Category, Location};
 
@@ -65,6 +71,8 @@ pub(super) enum Taken {
     Nullable,
     /// A `T?`'s T: its value, a null failing the read.
     Read,
+    /// A connection of T made the success that `ok` of it gives.
+    Success,
 }
 
 impl<'a> Typer<'a> {
@@ -115,7 +123,135 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// `value` in the form `taken` says its place takes ([`Typer::taken`]).
+    /// What a place that expects `expected` takes of `value`: of an
+    /// ordinary value the form [`Typer::taken`] gives, and of a connection
+    /// in composition the one [`Typer::connection_taken`] gives.
+    pub(super) fn taken_of(&self, expected: &Type, value: &Expr) -> Option<Taken> {
+        self.taken_as(expected, &value.ty, self.composes(value))
+    }
+
+    /// [`Typer::taken_of`] for a type alone, of a `connection` or of an
+    /// ordinary value.
+    pub(super) fn taken_as(&self, expected: &Type, ty: &Type, connection: bool) -> Option<Taken> {
+        if connection && !self.omission_waits(ty) {
+            self.connection_taken(expected, ty)
+        } else {
+            self.taken(expected, ty)
+        }
+    }
+
+    /// GEN-7, ERR-15: whether what a place that expects `expected` takes of
+    /// `value` waits for an instance. What an operation the graph requires
+    /// gives is a connection in one instance and an ordinary value in
+    /// another, and ERR-15 gives the two other forms here.
+    pub(super) fn waits_for_connection(&self, expected: &Type, value: &Expr) -> bool {
+        !self.omission_waits(&value.ty)
+            && (self.connection_taken(expected, &value.ty))
+                .is_some_and(|taken| self.taken(expected, &value.ty) != Some(taken))
+            && self.category_waits(value)
+    }
+
+    /// GEN-7: whether only an instance says if `value` is a connection.
+    pub(super) fn category_waits(&self, value: &Expr) -> bool {
+        self.in_composition()
+            && !self.env.signature.generics.is_empty()
+            && self.env.instance().is_empty()
+            && self.category(value) == ValueCategory::Unsettled
+    }
+
+    /// TYPE-9, TYPE-14: whether only an instance says if the `?` of an
+    /// `atomic<T>?` marks omission, which publishes no null, or is that of a
+    /// T that is a scalar. The instance judges what its place takes of it
+    /// (`lifting::connection_reads`).
+    fn omission_waits(&self, ty: &Type) -> bool {
+        matches!(super::held::omission_removed(self.env.program, ty),
+            Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)))
+    }
+
+    /// ERR-15's table of a connection of a T, a `T?`, a `result<T, error>`
+    /// or a `result<T?, error>`, T not nullable. Either result is taken as
+    /// a `T?`: "A success's value, a null included; null for a failure". A
+    /// T is made a success where a `result<T, error>` is expected, and a
+    /// `T?` where a `result<T?, error>` is: "A connection of T given where
+    /// `result<T?, error>` is expected is not widened first and then made a
+    /// success". So the payload is the type given itself, which may be a
+    /// result (TYPE-13). `None` where the place takes the connection itself,
+    /// or where it rejects it.
+    fn connection_taken(&self, expected: &Type, ty: &Type) -> Option<Taken> {
+        // TYPE-14: a `?` that marks omission is no part of what is published.
+        let given = super::held::omission_removed(self.env.program, ty);
+        if self.admits(expected, given) || !whole(given) {
+            return None;
+        }
+        match (expected, given) {
+            (Type::Nullable(inner), Type::Result { value, error }) if **error == Type::Error => {
+                let success: &Type = match value.as_ref() {
+                    Type::Nullable(payload) => payload,
+                    value => value,
+                };
+                self.admits(inner, success).then_some(Taken::Nullable)
+            }
+            (Type::Result { value, error }, given)
+                // Each admits the other where neither is widened: an i64 is
+                // a `delta<i64?>` (TYPE-16), which is no i64.
+                if **error == Type::Error
+                    && self.admits(value, given)
+                    && self.admits(given, value) =>
+            {
+                Some(Taken::Success)
+            }
+            _ => None,
+        }
+    }
+
+    /// The part of a parameter's `pattern` that `value`, of type `actual`,
+    /// says the generics of: of a `result<T, error>` its T, where `value` is
+    /// a connection that the place makes a success (GEN-5d, ERR-15), or may
+    /// be one in an instance (GEN-7). A result is one itself, unless the
+    /// pattern holds a result in a result and it does not, or one of them
+    /// has another error (TYPE-13).
+    pub(super) fn success_pattern<'p>(
+        &self,
+        pattern: &'p Type,
+        value: &Expr,
+        actual: &Type,
+    ) -> &'p Type {
+        match pattern {
+            Type::Result {
+                value: success,
+                error,
+            } if **error == Type::Error
+                && whole(actual)
+                && !self.results_match(pattern, actual.omission_removed())
+                && (self.composes(value) || self.category_waits(value)) =>
+            {
+                success
+            }
+            _ => pattern,
+        }
+    }
+
+    /// TYPE-13: whether `actual` has each result that `pattern` writes, the
+    /// success of the one around it, with the error written there.
+    fn results_match(&self, pattern: &Type, actual: &Type) -> bool {
+        match (pattern, actual) {
+            (
+                Type::Result { value, error },
+                Type::Result {
+                    value: given,
+                    error: raised,
+                },
+            ) => {
+                let generic = |ty: &Type| matches!(ty, Type::Parameter { .. });
+                (error.any_part(&generic, &|_| false) || self.admits(error, raised))
+                    && self.results_match(value, given)
+            }
+            (Type::Result { .. }, _) => false,
+            _ => true,
+        }
+    }
+
+    /// `value` in the form `taken` says its place takes ([`Typer::taken_of`]).
     /// A result raised where its error may not be is reported
     /// (`result.propagation_type`), and is taken all the same, so that
     /// nothing more is reported of it (ERR-9).
@@ -188,6 +324,18 @@ impl<'a> Typer<'a> {
                 };
                 (kind, *payload)
             }
+            (Taken::Success, ty) => {
+                let success = super::held::omission_removed(self.env.program, &ty).clone();
+                let kind = ExprKind::Tagged {
+                    success: true,
+                    payload: Box::new(value),
+                };
+                let ty = Type::Result {
+                    value: Box::new(success),
+                    error: Box::new(Type::Error),
+                };
+                (kind, ty)
+            }
             _ => return value,
         };
         if let Some(reports) = self.results.reports() {
@@ -196,7 +344,8 @@ impl<'a> Typer<'a> {
                 Taken::Value => Read::ResultValue,
                 Taken::Nullable => Read::ResultNullable,
                 Taken::Read => Read::NullableValue,
-                Taken::ValueRead => unreachable!("handled as two reads above"),
+                Taken::Success => Read::Success,
+                Taken::ValueRead => unreachable!("handled above"),
             };
             reports.push(super::read_results::Event::Read(at, read));
         }

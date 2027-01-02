@@ -338,17 +338,19 @@ impl<'a> Typer<'a> {
         if !self.composes(from) {
             return true;
         }
+        self.reject_null_step(step.at, &from.ty);
+        false
+    }
+
+    /// Reports the step at `at`, a connection of the nullable `given` (ERR-12).
+    pub(super) fn reject_null_step(&mut self, at: Location, given: &Type) {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
-            step.at,
-            format!(
-                "the step of a slice is an `i64`, and this is a connection of `{}`",
-                from.ty
-            ),
+            at,
+            format!("the step of a slice is an `i64`, and this is a connection of `{given}`"),
             "ERR-12",
         ));
-        false
     }
 
     /// Reads the parts of a slice whose base says nothing of it, so that

@@ -307,21 +307,28 @@ test an_unset_f64_position_is_read_as_nan {
     assert raises("order.price") { eval unpriced_of(step: [1]) }
 }
 
-fn via_result(r: result<i64, error>) -> i64 => halved(r)
-fn via_nullable(p: i64?) -> i64 => halved(p)
+# ERR-15: the node is given the result as its nullable, null for a failure.
+fn halved_or_null(price: i64?) -> i64?
+    expect price == null || price // 2 > 0 raises "order.price"
+{
+    when modified(price) { return price }
+}
+
+fn via_result(r: result<i64, error>) -> i64? => halved_or_null(r)
+fn via_nullable(p: i64?) -> i64? => halved_or_null(p)
 
 test a_result_input_is_read_through_its_reader {
     assert eval via_result(r: [ok(4)]) == [4]
     assert raises("order.price") { eval via_result(r: [ok(1)]) }
-    assert raises("numeric.division_by_zero") {
-        eval via_result(r: [err(error(message: "given", code: "numeric.division_by_zero"))])
-    }
+    assert eval via_result(
+        r: [err(error(message: "given", code: "numeric.division_by_zero")), ok(6)],
+    ) == [null, 6]
 }
 
 test a_nullable_input_is_read_through_its_reader {
     assert eval via_nullable(p: [4]) == [4]
     assert raises("order.price") { eval via_nullable(p: [1]) }
-    assert raises("value.null") { eval via_nullable(p: [null]) }
+    assert eval via_nullable(p: [null, 4]) == [null, 4]
 }
 
 fn write_book(step: i64) -> dict<i64, i64> {

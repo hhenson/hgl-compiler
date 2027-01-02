@@ -24,8 +24,9 @@ impl<'a> Typer<'a> {
                 // FN-3, ERR-12, ERR-15: count the nullable read even
                 // after taking a result or before wiring a constant.
                 let payload = self.wired_atomic(ty, &given.value);
+                let expected = payload.as_ref().unwrap_or(ty);
                 matches!(
-                    self.taken(payload.as_ref().unwrap_or(ty), given.ty()),
+                    self.taken_given(expected, given),
                     Some(Taken::Read | Taken::ValueRead)
                 )
             })

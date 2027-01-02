@@ -48,8 +48,6 @@ fn above_payload(x: i64) -> bool {
     when { return x > 3 }
 }
 fn guarded_argument(x: i64?) -> bool => x != null && above_payload(x)
-fn guarded_generic<const missing: i64?>(x: i64?) -> bool => x != missing && x > 3
-fn generic_or<const missing: i64?>(x: i64?) -> bool => x == missing || x > 3
 
 # EXPR-6, ERR-12: projections and constructed arguments can require a payload.
 fn bid_above(q: Quote?) -> bool => q != null && q.bid > 3
@@ -72,10 +70,10 @@ fn in_block(x: i64?) -> bool => x != null && ({
 # EXPR-6, ERR-12, CTRL-14: an assignment stands even on the stop path.
 fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
     var x: i64? = a
-    let fine = x != null && ({
+    let fine = a != null && ({
         x = b
         c > 0
-    }) && x > 3
+    }) && a > 3
     return (fine, x)
 }
 fn separate(c: i64, b: i64, a: i64?) -> tuple<bool, i64> {
@@ -154,8 +152,6 @@ test temporal_null_guards {
         [true, false, true, false]
     assert eval guarded_selector(x: [null, 5, 2, null]) == [false, true, false, false]
     assert eval guarded_argument(x: [null, 5, 2, null]) == [false, true, false, false]
-    assert eval guarded_generic<null>(x: [null, 5, 2, null]) == [false, true, false, false]
-    assert eval generic_or<null>(x: [null, 5, 2, null]) == [true, true, false, true]
 }
 
 # eval-run: compiler, 4 tests: The payload port that hgraph's `TS` of an optional struct is projected to (#2309, #2744) and temporal Boolean guards around nullable payload reads (#4317)
