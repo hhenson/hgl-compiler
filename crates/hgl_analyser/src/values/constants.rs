@@ -31,7 +31,7 @@ use crate::constant::{
     ConstantLiterals, ConstantSubstitution, Constants, Fault, Refused, Scope, Typed,
 };
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
+use crate::hir::{BinaryOperator, DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -111,17 +111,19 @@ fn with_operand_scope<R>(
     })
 }
 
-/// GEN-3: whether two operands of the `requires` of a declaration with
-/// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]).
-pub(super) fn equal_operands(
+/// GEN-3: whether `operator`, `==` or `!=`, holds of two operands of the
+/// `requires` of a declaration with these generic parameters, `given` in their
+/// place ([`crate::constant::compares`]).
+pub(super) fn related_operands(
+    operator: BinaryOperator,
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
 ) -> Option<bool> {
     with_operand_scope(left.at().file, generics, given, constants, |scope| {
-        crate::constant::equal((left.owner, left.used), (right.owner, right.used), scope)
+        let (left, right) = ((left.owner, left.used), (right.owner, right.used));
+        crate::constant::compares(operator, left, right, scope)
     })
 }
 
@@ -1181,16 +1183,100 @@ impl<'a> Typer<'a> {
     pub(super) fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
         let domain = ungrouped(domain.clone());
         let bound = |slot| self.range_bound(&domain, slot);
-        let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
-        match (&lower, &upper) {
+        self.passes_between(&bound(Operand::Lower)?, &bound(Operand::Upper)?)
+    }
+
+    /// The passes of a range from `lower` up to `upper`.
+    fn passes_between(&self, lower: &ConstantValue, upper: &ConstantValue) -> Option<RangePasses> {
+        match (lower, upper) {
             (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
                 Some(RangePasses::Known(*lower..(*upper).max(*lower)))
             }
-            _ if self.left_to_instances(&lower) || self.left_to_instances(&upper) => {
+            _ if self.left_to_instances(lower) || self.left_to_instances(upper) => {
                 Some(RangePasses::InInstance)
             }
             _ => None,
         }
+    }
+
+    /// EXPR-16, GEN-8c: the value of the bound `slot` of the range `domain`,
+    /// which was read as `read`. Sizing, unrolling and the kind of the range
+    /// all ask here.
+    ///
+    /// The constant reader has the value where core has the operators. Any
+    /// other operator or function is run as the typed bound selects it: GEN-8c
+    /// admits one whoever declares it.
+    pub(super) fn bound_value(
+        &self,
+        domain: &SourceUse,
+        slot: Operand,
+        read: &Expr,
+    ) -> Option<ConstantValue> {
+        let folded = if self.answered_by_core(read) {
+            self.range_bound(domain, slot)
+                .filter(crate::constant::worked_out)
+        } else {
+            None
+        };
+        folded.or_else(|| {
+            let node = domain.operand(slot)?;
+            self.names_constants(node.view())
+                .then(|| self.evaluated_bound(read))?
+        })
+    }
+
+    /// Whether `written` names no local and no `const` parameter. The name of
+    /// a pass over a constant range is itself a constant (CTRL-16). An instance
+    /// can hold a `const` parameter's value in place of its name, so the names
+    /// are those written.
+    pub(super) fn names_constants(&self, written: Written<'_>) -> bool {
+        walk::references(written.body(), written.used)
+            .filter_map(|name| self.local_use(written.to(name)))
+            .all(|local| self.flow.unrolled_range_bindings().contains(&local))
+    }
+
+    /// The value of a bound that the constant reader does not work out, run
+    /// with the bodies its calls select. What an instance or a pass gives a
+    /// name is no part of where it is written, so only a value read outside
+    /// both is kept for the next question.
+    fn evaluated_bound(&self, read: &Expr) -> Option<ConstantValue> {
+        let program = self.env.program;
+        let evaluate = program.comparisons.evaluate?;
+        let mut called = false;
+        read.walk(&mut |part| {
+            called |= matches!(
+                part.kind,
+                ExprKind::Call { .. } | ExprKind::Construct { .. }
+            );
+        });
+        if !called {
+            return None;
+        }
+        if self.env.instance().is_empty() && self.flow.range_counts().is_empty() {
+            let at = (read.at, self.env.test_candidates);
+            program
+                .comparisons
+                .evaluate_once(at, || evaluate(program, read))
+        } else {
+            evaluate(program, read)
+        }
+    }
+
+    /// [`Typer::range_bounds`] of `domain`, read as `sequence`, with the
+    /// bounds that the program's own code gives too.
+    pub(super) fn passes_over(&self, domain: &SourceUse, sequence: &Expr) -> Option<RangePasses> {
+        if self.bounds_answered_by_core(sequence)
+            && let Some(passes) = self.range_bounds(domain)
+        {
+            return Some(passes);
+        }
+        let ExprKind::Range { lower, upper } = &sequence.kind else {
+            return None;
+        };
+        let domain = ungrouped(domain.clone());
+        let lower = self.bound_value(&domain, Operand::Lower, lower)?;
+        let upper = self.bound_value(&domain, Operand::Upper, upper)?;
+        self.passes_between(&lower, &upper)
     }
 
     /// True where `value` names a generic argument or a loop's name
@@ -2385,7 +2471,7 @@ impl Program {
     /// EXPR-6, GEN-8: the negation, the connective or the comparison of two
     /// boxes that `value` leaves to the run, as [`Self::constant`] gives it.
     pub(crate) fn boolean_constant(&self, value: &ConstantValue, at: Location) -> Option<ExprKind> {
-        use crate::hir::{BinaryOperator, UnaryOperator};
+        use crate::hir::UnaryOperator;
         let written = |kind: ExprKind, ty: Type| Expr {
             kind,
             ty,

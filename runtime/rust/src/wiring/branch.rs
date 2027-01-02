@@ -327,6 +327,8 @@ impl Wiring {
             self.take(edge.node());
         }
         let whole = self.host(kind, index, edges, uses);
+        // CTRL-13. Its readers move between the connections of its branches.
+        self.graph.mark_reference(whole.node.index);
         W::followed(whole, self)
     }
 }

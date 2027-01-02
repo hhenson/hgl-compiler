@@ -924,6 +924,15 @@ template <class K>
 [[noreturn]] void unmatched(const K& key, std::source_location where) {
     fail(codes::switch_unmatched, "no case of the `switch` has the value " + hglrt::text_of(key), where);
 }
+
+/// ERR-8.5: `failing`, the node of an unmatched branch that stands for its
+/// result, is about to fail. The captured part around it, if any, notes that
+/// where its own result comes from that selection (capture.cpp).
+void note_unmatched(const hgraph::NodeView& failing, hgraph::DateTime now);
+
+/// Whether `node` is wired in a branch, at any depth, of the selection that
+/// `reader`, an input, is given the result of.
+bool is_in_selection_read(const hgraph::NodeView& node, const hgraph::TSInputView& reader, hgraph::DateTime now);
 } // namespace detail
 
 /// The node of the branch a `switch` with no `default` selects where no
@@ -935,7 +944,8 @@ struct Unmatched {
     static constexpr auto name = detail::unmatched_name;
 
     static void eval(hgraph::In<"key", hgraph::TS<hgraph::Optional<K>>> key, hgraph::Scalar<"hgl.caller", Caller> caller,
-                     [[maybe_unused]] hgraph::Out<S> out) {
+                     hgraph::NodeView node, hgraph::DateTime now, [[maybe_unused]] hgraph::Out<S> out) {
+        detail::note_unmatched(node, now);
         detail::unmatched(key.value().value().template checked_as<K>(), caller.value().where);
     }
 };

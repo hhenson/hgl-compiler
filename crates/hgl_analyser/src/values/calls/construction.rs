@@ -386,8 +386,8 @@ impl<'a> Typer<'a> {
         };
         // A literal in braces does not write the struct's name (EXPR-9).
         let call = crate::near_names::call_site(list.owner, list.used);
-        let reports = &mut self.results.diagnostics;
-        reports.name_callee(before, call, (module, declaration));
+        self.results
+            .name_callee(before, call, (module, declaration));
         let ty = if reported {
             Type::Unknown
         } else {

@@ -460,8 +460,9 @@ test a_returned_part {
     ) == [_, (7, 7), (7, 11), (9, 11)]
 }
 
-# ERR-8: once stopped for good, a graph that returns an ordinary argument
-# leaves `.value` as it was, whatever that argument does next.
+# ERR-8.5: once stopped for good, a graph that returns an ordinary argument, with
+# no selection or `ref` between, leaves `.value` as it was, whatever that argument
+# does next (#4492).
 fn check_limit(price: i64, limit: i64) {
     state share: i64 = 0
     when { share = 10 // (limit - price) }
@@ -853,6 +854,113 @@ test an_outside_price_is_withdrawn {
     assert eval price_after_stop([1, 1, 1, 1], [1, 3], [7, _, 0, 9]) == [7, 7, -1, 9]
 }
 
+# ERR-8.5, CTRL-6 (#5887): a switch that matches no case fails with nothing in
+# the place of its result. `.value` goes on with the price that the last case
+# gave, also through a branch in it.
+fn case_price(key: i64, price: i64) -> i64 {
+    switch key { case 1: return price }
+    return 0
+}
+
+fn case_branch_price(key: i64, on: bool, bid: i64, ask: i64) -> i64 {
+    switch key { case 1: return if on { bid } else { ask } }
+    return 0
+}
+
+fn last_case(key: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(case_price, key, price)
+    return seen.value
+}
+
+fn last_case_restart(key: i64, price: i64) -> i64 {
+    let seen = capture(case_price, key, price)
+    return seen.value
+}
+
+fn last_case_branch(key: i64, on: bool, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(case_branch_price, key, on, bid, ask)
+    return seen.value
+}
+
+# The bid is itself a selection, outside the part.
+fn last_case_quote(key: i64, on: bool, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(case_branch_price, key, on, quote(side, bid, ask), ask)
+    return seen.value
+}
+
+test an_unmatched_switch_leaves_the_outside_price {
+    assert eval last_case([1, 2, _], [7, _, 8]) == [7, _, 8]
+    assert eval last_case([1, 2, _], [7, 6, 8]) == [7, 6, 8]
+    assert eval last_case([2, _], [7, 8]) == []
+    assert eval last_case_branch([1, 2, _], [true], [7, _, 8], [5, _, 4]) == [7, _, 8]
+    # CTRL-13: the price moved within the case, also to an equal one.
+    assert eval last_case_branch([1, _, 2, _], [true, false], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
+    assert eval last_case_branch([1, _, 2, _], [true, false], [7, _, _, 8], [7, _, _, 4]) == [7, 7, _, 4]
+    assert eval last_case_quote([1, _, 2, _], [true], [1, 2], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
+}
+
+# The same where another node of the part fails, and the selection stands.
+fn side_then_fail(n: i64, side: bool, bid: i64, ask: i64) -> i64 {
+    check_share(n)
+    return if side { bid } else { ask }
+}
+
+fn last_side(n: i64, side: bool, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(side_then_fail, n, side, bid, ask)
+    return seen.value
+}
+
+test a_failure_beside_a_selection_leaves_the_outside_price {
+    assert eval last_side([1, 0, _], [true], [7, _, 8], [5, _, 4]) == [7, _, 8]
+    assert eval last_side([1, _, 0, _], [true, false], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
+}
+
+# ERR-8.3, CTRL-13: a part that starts on the same key fails before it has a
+# result, and leaves the price observed. One that has a result takes over.
+test a_second_unmatched_switch_leaves_the_outside_price {
+    assert eval last_case_restart([1, 2, _, _, 1], [7, _, 8, 9, _]) == [7, _, 8, 9, 9]
+}
+
+# END-4: the withdrawal of that price clears `.value`, and it can come back.
+fn last_case_at(probe: i64, key: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(case_price, key, price_or_clear(price))
+    return price_at(probe, seen.value)
+}
+
+test an_unmatched_switch_leaves_a_price_that_is_withdrawn {
+    assert eval last_case_at([1, 1, 1, 1], [1, 2], [7, _, 0, 9]) == [7, 7, -1, 9]
+}
+
+# END-10: the same of an entry that the case selected.
+fn case_entry(key: i64, book: dict<i64, i64>, name: i64) -> i64 {
+    switch key { case 1: return book[name] }
+    return 0
+}
+
+fn last_case_entry(key: i64, book: dict<i64, i64>, name: i64) -> i64 {
+    let seen = capture{restart: false}(case_entry, key, book, name)
+    return seen.value
+}
+
+test an_unmatched_switch_leaves_the_entry_of_its_case {
+    assert eval last_case_entry([1, 2, _], [{1: 7}, {1: 6}, {1: 8}], [1]) == [7, 6, 8]
+}
+
+# What a node of the case gave was the part's own. It stays without a tick.
+fn case_own_price(key: i64, price: i64) -> i64 {
+    switch key { case 1: return copied(price) }
+    return 0
+}
+
+fn last_own_case(probe: i64, key: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(case_own_price, key, price)
+    return price_at(probe, seen.value)
+}
+
+test an_unmatched_switch_keeps_the_own_price_of_its_case {
+    assert eval last_own_case([1, 1, 1], [1, 2], [7, _, 8]) == [7, 7, 7]
+}
+
 # SET-1, MAP-10, ERR-8.5: a new map member can have a key and no value.
 fn positive_price(x: i64) -> i64 {
     when { if x > 0 { return x } }
@@ -1080,4 +1188,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 57 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134, #4492)
+# eval-run: compiler, 63 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134, #4492, #5887)

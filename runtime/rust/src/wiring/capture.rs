@@ -66,6 +66,8 @@ impl Wiring {
         wire(&mut child);
         self.finish_child(&mut child);
         let rank = self.child_rank(&child);
+        let given = child.result.iter().flat_map(|result| &result.nodes);
+        let given: Vec<_> = given.map(|&node| child.graph.is_reference(node)).collect();
         let (edges, mut uses) = child.argument_edges(0, Some(restart), |_| false);
         uses.stops = true;
         let error = Rc::new(Cell::new(None));
@@ -98,6 +100,13 @@ impl Wiring {
             to.rank -= 1;
         });
         let value = W::of(value, self);
+        // FN-16. Where the part gives a reference, so does `.value`.
+        let mut given = given.into_iter();
+        value.nodes(&mut |node, _| {
+            if given.next() == Some(true) {
+                self.graph.mark_reference(node.index);
+            }
+        });
         Captured { value, error }
     }
 }
@@ -138,6 +147,7 @@ impl<V: BranchResult> Kind for Hosts<V> {
         let host = &self.0[node as usize];
         let mut child = host.child.take().expect("one plan per capture");
         let ports = child.capture_ports(from);
+        let plain = child.plain_ports(&ports);
         let mut plan = child.plan();
         let result = plan.has_result().then(|| plan.take_result());
         // Error, key, value. Every combination the host can announce
@@ -156,6 +166,7 @@ impl<V: BranchResult> Kind for Hosts<V> {
                 result,
                 plan,
                 ports,
+                plain,
                 errors,
                 grouped: readers.grouped,
                 splitters: readers.splitters,

@@ -403,6 +403,10 @@ pub struct Program {
     /// bodies are typed, and in a program with no struct that can take such a
     /// constant.
     pub read_struct_constants: HashMap<(usize, usize), usize>,
+    /// UNIT-13: the value of each module constant that only its typed
+    /// expression tells, by module and declaration. It is known before any
+    /// type is read, so every reader has the one value.
+    pub constant_values: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -1271,6 +1275,7 @@ const _: fn(&Program, &Module) = |program, module| {
         body_tree: _,
         has_dependent_type_queries: _,
         struct_constants: _,
+        constant_values: _,
         read_struct_constants: _,
         rejected_recursive_fields: _,
         argument_typed: _,

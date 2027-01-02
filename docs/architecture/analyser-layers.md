@@ -28,11 +28,15 @@ block. The other layers follow, one cut at a time (#3727).
 - `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
   its uses: `[exceptions."from"]`, then `"to" = uses`.
 
-`cargo test -p hgl_analyser --test layers` fails where a file no `mod` reaches
+`cargo test -p hgl_source_checks analyser_layers` fails where a file no `mod` reaches
 has no unit, a unit has no layer, a dependency against the order has no row, or
 a row or a count is not exactly what the source gives. It also fails where an
 upward use is no door's call (below). A fall must be written
 down, as in a row of `WRITTEN_FORMS` in `boundary/mod.rs`. Test code is not read.
+
+The same program has a guard of crates, `test_crates`: it fails where a manifest
+makes the tests of the analyser, or of a crate beside it, build lowering or the
+driver (#5591).
 
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
@@ -66,7 +70,7 @@ reader is gone.
 | 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`); reads again the patterns that waited for a helper's body |
 | 14 | Instances | The checks after body typing (`values/instance_checks`), including the walk over the instances that calls make (`values/instance_walk`) and the walks over forwarded pack instances (`values/forwarding_walk`) and over omitted defaults (`values/omitted_defaults`); a generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`); the types bound to global store keys (`store_keys`) |
 | 15 | Whole-program checks | Constant and time cycles, order of timed trace keys after instance selection (`trace_order`), coverage of a dispatch or a mesh, and dispatch rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). The checks a command asks for with `--deny` (`denied`) |
-| 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
+| 16 | Output | What the stages after the analyser read; the value of a constant that only its typed expression tells, which the pipeline asks for between two readings of the signatures (`typed_constants`); the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
 | 17 | Entry | The order of the passes; core's files, parsed once for every program (`core_base`); the bodies a rejection case leaves unread (`rejection_cases`) |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that
@@ -151,7 +155,7 @@ and the reviewer checks it.
 1. Move the thing, or its caller, so the user is not below it: a type to the
    layer of its lowest user, a helper down, a caller whose users are all above
    it up. A call a recursion needs is a door.
-2. Run `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`
+2. Run `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`
    and write the `[counts]` and `[exceptions]` it prints. Add a unit to
    `[layers]`; a file that makes a new unit needs its layer.
 3. The totals of rows, uses and each held count fall, or the change is refused.

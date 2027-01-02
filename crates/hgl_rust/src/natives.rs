@@ -2,7 +2,7 @@
 //! Rust for a node of a lifted call (FN-6).
 
 use hgl_analyser::{
-    Argument, ConstantValue, Declaration, DeclarationKind, Scalar, Signature, Type,
+    Argument, ConstantValue, Declaration, DeclarationKind, Program, Scalar, Signature, Type,
 };
 use hgl_lower::operations::OperationId;
 use hgl_lower::simple::Simple;
@@ -347,6 +347,7 @@ pub(crate) fn candidates(id: OperationId) -> impl Iterator<Item = (usize, &'stat
 /// Select a body for a checked operation. A refusal carries the unsupported
 /// policy option when the table has bodies for the operation (NATIVE-7).
 pub(crate) fn resolve(
+    program: &Program,
     id: OperationId,
     signature: &Signature,
     arguments: &[Argument],
@@ -354,7 +355,7 @@ pub(crate) fn resolve(
     // OPS-3. Only the concrete core outcome uses this enum equality.
     if id.get().name == "eq_"
         && id.get().parameters == ["T", "T"]
-        && matches!(arguments, [Argument::Type(ty)] if crate::graphs::scalar_type(ty) == Some(crate::graphs::CMP))
+        && matches!(arguments, [Argument::Type(ty)] if crate::graphs::scalar_type(program, ty) == Some(crate::graphs::CMP))
     {
         return Ok((boolean_equality_row() + 1, &BOOL_EQUAL));
     }
@@ -445,11 +446,11 @@ pub(crate) fn is_keys(id: OperationId) -> bool {
 /// OPS-2. Whether `id` is core's structural `==`, called for two values of `ty`. It has
 /// no row here: the parts of the two are compared (`nodes::ordinary`). That of two
 /// `CmpResult` is a scalar's ([`resolve`]).
-pub(crate) fn is_structural(id: OperationId, ty: &Type) -> bool {
+pub(crate) fn is_structural(program: &Program, id: OperationId, ty: &Type) -> bool {
     let row = id.get();
     row.name == "eq_"
         && row.parameters == ["T", "T"]
-        && crate::graphs::scalar_type(ty) != Some(crate::graphs::CMP)
+        && crate::graphs::scalar_type(program, ty) != Some(crate::graphs::CMP)
 }
 
 /// NUM-11. Both signs of numeric zero are the default tolerance.

@@ -1,8 +1,9 @@
-//! `check-lists`: every check of a hand-kept count or list, in one run
-//! (hgl-compiler#2694).
+//! `check-lists`: the checks of hand-kept counts and lists that are not in
+//! `hgl_source_checks`, in one run (hgl-compiler#2694).
 //!
-//! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests. The tester runs the same tests from
+//! Those that only read source files move there, where no list names them:
+//! `cargo test -p hgl_source_checks` runs them (#5594). Name each other test of a
+//! hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
 //! checks compare the analyser's layer table and release notes with the merge
 //! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
@@ -64,6 +65,7 @@ const STATIC: &[Check] = &[
             "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
+            "wiring::role_tests::each_scalar_has_its_roles",
         ],
     },
     Check {
@@ -72,25 +74,17 @@ const STATIC: &[Check] = &[
         tests: &["shared_value_pairs"],
     },
     Check {
+        krate: "hgl_test_host",
+        program: Program::Lib,
+        tests: &["tests::each_scalar_is_recorded_as_its_role_says"],
+    },
+    Check {
         krate: "hgl_io",
         program: Program::Lib,
         tests: &[
             "the_kernel_boundary_is_at_most_650_lines",
             "unsafe_stays_in_kernel",
         ],
-    },
-    Check {
-        krate: "hgl_net",
-        program: Program::Test("layers"),
-        tests: &[
-            "each_layer_names_only_those_below_it",
-            "the_table_has_every_layer",
-        ],
-    },
-    Check {
-        krate: "hgl_analyser",
-        program: Program::Test("layers"),
-        tests: &["the_analyser_matches_its_layer_table"],
     },
     Check {
         krate: "hgl_analyser",
@@ -131,7 +125,6 @@ const STATIC: &[Check] = &[
         tests: &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
-            "file_length::workspace_crates_fit_within_limit",
             "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
             "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
@@ -139,6 +132,7 @@ const STATIC: &[Check] = &[
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
+            "list_checks::step_inputs::a_change_runs_each_rust_case_that_it_can_reach",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
             "list_checks::step_inputs::the_changed_tests_start_for_each_file_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
@@ -146,6 +140,7 @@ const STATIC: &[Check] = &[
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
+            "list_checks::step_inputs::the_steps_of_a_rust_target_change_match_main",
             "list_checks::the_constant_reader_only_shrinks",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
@@ -221,11 +216,6 @@ const STATIC: &[Check] = &[
         ],
     },
     Check {
-        krate: "hgl_cli",
-        program: Program::Test("target_boundary"),
-        tests: &["cli_sources_do_not_name_target_dependencies"],
-    },
-    Check {
         krate: "hgl_diagnostics",
         program: Program::Test("catalogue"),
         tests: &[
@@ -242,11 +232,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_format",
-        program: Program::Test("dependencies"),
-        tests: &["the_formatter_uses_only_the_crates_below_it"],
-    },
-    Check {
-        krate: "hgl_format",
         program: Program::Test("corpus"),
         tests: &["std_keeps_its_program_at_each_width"],
     },
@@ -259,11 +244,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
-    },
-    Check {
-        krate: "hgl_hgraph",
-        program: Program::Test("graph_boundary"),
-        tests: &["graph_form_reads_match_the_table"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -323,12 +303,12 @@ const STATIC: &[Check] = &[
             "natives::tests::every_entry_is_a_native_candidate_of_core",
             "natives::tests::every_rust_body_has_one_operation",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
+            "tests::limits::a_node_has_at_most_twelve_inputs",
+            "tests::limits::a_node_with_a_text_or_a_list_has_at_most_twelve_settings",
+            "tests::limits::a_source_with_a_text_or_a_list_has_at_most_twelve_settings",
+            "tests::limits::a_lifted_function_has_at_most_twelve_of_each",
+            "tests::limits::a_map_splits_at_most_four_collections",
         ],
-    },
-    Check {
-        krate: "hgl_rust",
-        program: Program::Test("boundary"),
-        tests: &["no_source_reads_an_expression_or_a_callee"],
     },
     Check {
         krate: "hgl_rust",
@@ -554,7 +534,7 @@ fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
         "hgl_io" => root.join("runtime/rust/io"),
-        "hgl_net" => root.join("runtime/rust/net"),
+        "hgl_test_host" => root.join("runtime/rust/test_host"),
         _ => root.join("crates").join(krate),
     }
 }
@@ -603,6 +583,8 @@ fn static_tests_are_those_of_the_one_program() {
     let parser = static_tests("hgl_parser-test-corpus");
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
     assert!(static_tests("rust-lib-hgl_engine").len() > 1);
+    let host = static_tests("test_host-lib-hgl_test_host");
+    assert_eq!(host, ["tests::each_scalar_is_recorded_as_its_role_says"]);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
 }
 
@@ -846,17 +828,19 @@ fn release_paths_select_the_release_note_check() {
     }
 }
 
-/// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// An SDK case runs in one of the three lists (#4146, #4398).
+/// Each list, including the gate's runtime subset, is in byte order
 /// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let remaining = include_str!("../../hgl_cli/tests/hgraph/remaining.txt");
     let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
     for (list, text) in [
         ("gate.txt", gate),
         ("integration.txt", integration),
+        ("remaining.txt", remaining),
         ("runtime.txt", runtime),
     ] {
         let names: Vec<_> = text.lines().collect();
@@ -866,11 +850,14 @@ fn no_sdk_case_is_in_both_lists() {
             "{list}: out of order or repeated: {unsorted:?}"
         );
     }
-    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+    let mut names: Vec<_> = gate
+        .lines()
+        .chain(integration.lines())
+        .chain(remaining.lines())
+        .collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
-    assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
-    assert!(!integration.is_empty(), "integration.txt is empty");
+    assert!(twice.is_empty(), "listed twice: {twice:?}");
 }
 
 /// The name, host and step of each standalone runtime build and of its CTest.
