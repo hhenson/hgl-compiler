@@ -123,8 +123,14 @@ fn graph_instances_check_settled_error_parts() {
     for (types, finding) in [
         ("error, str", "#! type/type.mismatch ERR-15"),
         ("result<error, error>, str", "#! type/type.mismatch ERR-15"),
-        ("error, bool", "#! type/type.mismatch ERR-15"),
-        ("result<error, str>, str", "#! type/type.mismatch EXPR-5"),
+        (
+            "error, bool",
+            "#! type/type.mismatch ERR-15; type/type.mismatch EXPR-5",
+        ),
+        (
+            "result<error, str>, str",
+            "#! type/result.propagation_type ERR-5",
+        ),
     ] {
         let source = format!(
             r#"module m
