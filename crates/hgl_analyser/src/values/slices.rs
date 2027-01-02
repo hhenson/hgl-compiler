@@ -36,7 +36,7 @@ use crate::hir::{
 use crate::program::LocalKind;
 use crate::program_tables::{Given, Key};
 use crate::types::{CallArguments, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
-use crate::{codes, error, local_error};
+use crate::{codes, local_error};
 
 impl<'a> Typer<'a> {
     /// `x[a:b:c]` (EXPR-35).
@@ -340,17 +340,6 @@ impl<'a> Typer<'a> {
         }
         self.reject_null_step(step.at, &from.ty);
         false
-    }
-
-    /// Reports the step at `at`, a connection of the nullable `given` (ERR-12).
-    pub(super) fn reject_null_step(&mut self, at: Location, given: &Type) {
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            format!("the step of a slice is an `i64`, and this is a connection of `{given}`"),
-            "ERR-12",
-        ));
     }
 
     /// Reads the parts of a slice whose base says nothing of it, so that

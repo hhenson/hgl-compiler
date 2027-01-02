@@ -31,13 +31,14 @@ pub(crate) const DESK: (&str, &str) = (
     include_str!("../../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.desk.hgl"),
 );
 
-/// A module whose `N` and `M` are constants that lowering does not work out.
-/// A graph or an adaptor called with `N` has an instance, which reads it, and
-/// one called with `N + 1` has none (GEN-2, UNIT-13).
+/// A module whose `N` and `M` are constants supplied by a native provider
+/// (NATIVE-7), so the compiler does not work them out. A graph or an adaptor
+/// called with `N` has an instance, which reads it, and one called with
+/// `N + 1` has none (GEN-2, UNIT-13).
 pub(crate) const UNMADE: &str = r#"module m
-const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
-const M: i64 = same(3)
+native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
+const M: i64 = unknown_i64()
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
 subscribe second<const K: i64>(symbol: str) -> f64

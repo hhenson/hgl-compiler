@@ -558,8 +558,8 @@ fn core_is_found_once_in_a_search() {
         let last = count - 1;
         let source = format!(
             "module m
-const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 subscribe quotes(symbol: str) -> f64
 fn all(keys: set<str>) -> dict<str, f64> {{ when {{ }} }}
 adaptor fix serves quotes {{ quotes = all(quotes.keys) }}
