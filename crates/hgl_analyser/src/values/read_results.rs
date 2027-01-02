@@ -414,10 +414,10 @@ impl<'a> Results<'a> {
         self.diagnostics.remove(index)
     }
 
-    /// The diagnostics sink, for a function outside the read that may add
-    /// reports to it.
-    pub(super) fn report_sink(&mut self) -> &mut Diagnostics {
-        self.diagnostics
+    /// Takes over the reports and deferred warnings collected by a check
+    /// that ran into its own [`Diagnostics`] sink.
+    pub(super) fn absorb_diagnostics(&mut self, reports: Diagnostics) {
+        self.diagnostics.absorb(reports);
     }
 
     /// [`Diagnostics::name_callee`] for the reports of this read.

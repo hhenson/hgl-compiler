@@ -155,7 +155,6 @@ const STD_METHODS: &[&str] = &[
     "flat_map",
     "flatten",
     "fold",
-    "reduce",
     "enumerate",
     "peekable",
     "peek",
