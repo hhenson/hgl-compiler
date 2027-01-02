@@ -309,8 +309,8 @@ pub(super) struct Hunk {
     /// `count` is zero.
     start: usize,
     count: usize,
-    /// The text that the change removed here.
-    removed: String,
+    /// The bytes that the change removed here.
+    removed: Vec<u8>,
 }
 
 impl Hunk {
@@ -326,13 +326,22 @@ impl Hunk {
 
 pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
     let mut hunks = Vec::<Hunk>::new();
+    let mut after_removed = false;
     for line in patch.split(|&byte| byte == b'\n') {
+        // `\ No newline at end of file` is of the line above it.
+        if line.starts_with(b"\\")
+            && after_removed
+            && let Some(hunk) = hunks.last_mut()
+        {
+            hunk.removed.pop();
+        }
+        after_removed = line.starts_with(b"-");
         // The file's own `---` line comes before the first hunk.
         if let Some(text) = line.strip_prefix(b"-")
             && let Some(hunk) = hunks.last_mut()
         {
-            hunk.removed.push_str(&String::from_utf8_lossy(text));
-            hunk.removed.push('\n');
+            hunk.removed.extend_from_slice(text);
+            hunk.removed.push(b'\n');
         }
         if !line.starts_with(b"@@ ") {
             continue;
@@ -349,10 +358,44 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
         hunks.push(Hunk {
             start,
             count,
-            removed: String::new(),
+            removed: Vec::new(),
         });
     }
     Ok(hunks)
+}
+
+/// The bytes of a file before `hunks` made `text` of it, and the number that
+/// each line which they kept had there, by its number in `text`. None where the
+/// hunks do not fit `text`.
+pub(super) fn before(text: &[u8], hunks: &[Hunk]) -> Option<(Vec<u8>, BTreeMap<usize, usize>)> {
+    let ends = |&byte: &u8| byte == b'\n';
+    let lines: Vec<_> = text.split_inclusive(ends).collect();
+    let (mut before, mut kept) = (Vec::new(), BTreeMap::new());
+    // How many lines of `text` and of `before` are done.
+    let (mut next, mut old) = (0, 0);
+    for hunk in hunks.iter().map(Some).chain([None]) {
+        let start = match hunk {
+            // A hunk that wrote nothing names the line before it.
+            Some(hunk) => hunk.start.checked_sub(usize::from(hunk.count != 0))?,
+            None => lines.len(),
+        };
+        for (number, line) in (next + 1..).zip(lines.get(next..start)?) {
+            before.extend_from_slice(line);
+            old += 1;
+            kept.insert(number, old);
+        }
+        let Some(hunk) = hunk else {
+            break;
+        };
+        // The file's last line can lack its end.
+        if before.last().is_some_and(|last| !ends(last)) {
+            before.push(b'\n');
+        }
+        before.extend_from_slice(&hunk.removed);
+        old += hunk.removed.split_inclusive(ends).count();
+        next = start + hunk.count;
+    }
+    Some((before, kept))
 }
 
 // Rust's libtest reports the span of the function name. Use that line to
@@ -1233,6 +1276,29 @@ mod fixture_second;
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A change, a deletion and an addition: each kept line has its old number.
+    #[test]
+    fn a_patch_gives_the_text_before_it() -> Result<()> {
+        let patch = "--- a/m\n+++ b/m\n@@ -1,2 +1 @@\n-one\n-two\n+ONE\n\
+                     @@ -4 +2,0 @@\n-four\n@@ -5,0 +4,2 @@\n+six\n+seven\n";
+        let text = b"ONE\nthree\nfive\nsix\nseven\n";
+        let (old, kept) = before(text, &hunks(patch.as_bytes())?).expect("it fits");
+        assert_eq!(old, b"one\ntwo\nthree\nfour\nfive\n");
+        assert_eq!(kept, BTreeMap::from([(2, 3), (3, 5)]));
+
+        // The bytes come back as they were, and so does a last line with no end.
+        let marker = b"\n\\ No newline at end of file\n";
+        let ended = [b"@@ -2 +2 @@\n-\xff".as_slice(), marker, b"+b\n"].concat();
+        let (old, _) = before(b"a\nb\n", &hunks(&ended)?).expect("it fits");
+        assert_eq!(old, b"a\n\xff");
+        let unended = [b"@@ -2 +2 @@\n-b\n+c".as_slice(), marker].concat();
+        let (old, _) = before(b"a\nc", &hunks(&unended)?).expect("it fits");
+        assert_eq!(old, b"a\nb\n");
+
+        assert!(before(b"a\n", &hunks(b"@@ -3 +3 @@\n-b\n+c\n")?).is_none());
+        Ok(())
+    }
 
     #[test]
     fn exact_batches_agree_with_single_runs_and_retry_missing_results() -> HarnessResult<()> {

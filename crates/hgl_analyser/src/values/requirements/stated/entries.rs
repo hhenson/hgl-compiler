@@ -5,7 +5,7 @@
 //! ([`super::super::type_pass`]) judges the entries that the call writes.
 
 use super::super::pack_predicates::quantified_type;
-use super::super::{conjoined_terms, pack_view};
+use super::super::{conjuncts_of, pack_view};
 use super::{Given, KeyedEntry};
 use crate::body::Site;
 use crate::body::terms::{CollectionMode, Predicate};
@@ -20,17 +20,6 @@ use hgl_diagnostics::Location;
 /// A quantifier of a callee's `requires`, and a pack of the body for whose
 /// entries alone it is known to hold.
 pub(in crate::values::requirements) type StatedEntry = (Site, Location);
-
-/// The conditions that `condition` joins by `&&`, or itself alone.
-fn conjuncts_of(condition: &SourceUse) -> Vec<SourceUse> {
-    let mut terms = Vec::new();
-    conjoined_terms(
-        condition,
-        &|node| node.predicate() != Some(Predicate::And),
-        &mut terms,
-    );
-    terms
-}
 
 impl Typer<'_> {
     /// GEN-7c.2: the quantifiers of `condition`, the `requires` of `callee`,

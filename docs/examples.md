@@ -126,11 +126,18 @@ where it runs no test, as with no target it runs none. A rejection case
   the program lists as ignored.
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
-- A pull request runs the tests that it adds or edits in the sources of an
-  example or of the cheat sheet, and no other test or command of the
-  document. Changes of a page, a comment beside a test or a helper select
-  none. They run after the changed SDK fixtures, in the ten minutes that both
-  share. A document that does not fit fails the step and is named.
+- A pull request runs the cases that it adds or edits in the sources of an
+  example or of the cheat sheet: a test, a runnable fence of a documentation
+  comment (SDOC-9), or a rejection case with its `# expect-error`. A change
+  that removes the `# expect-error` of a test or of a whole file adds each
+  case that this uncovers. An integration test is among them. Each rejection
+  case of a declaration, an import or a file in the same sources runs with
+  them, as no name leaves one out (TST-14). Where only such cases changed, the
+  tests with an expected error in those sources run too. No other test or
+  command of the document runs. Changes of a page, a comment beside a test or
+  a helper select none. They run after the changed SDK fixtures, in the ten
+  minutes that both share. A document that does not fit fails the step and is
+  named.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
