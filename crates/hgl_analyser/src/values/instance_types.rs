@@ -790,3 +790,23 @@ fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
         );
     }
 }
+
+/// GEN-10c, GEN-10d: a retained `widths` split checks each pack against its
+/// own cardinality bounds rather than the combined total alone.
+#[test]
+fn inferred_widths_are_checked_per_slot() {
+    let program = crate::tests::analyse_callback(
+        "module m\n\
+         struct Split<...As{0:1}, ...Bs{2}> { left: tuple<...As>\n right: tuple<...Bs> }\n",
+    );
+    let args = [
+        Argument::Type(Type::Scalar(crate::Scalar::I64)),
+        Argument::Type(Type::Scalar(crate::Scalar::Str)),
+        Argument::Type(Type::Scalar(crate::Scalar::Bool)),
+    ];
+    // Three arguments total: [1, 2] fits As{0:1} and Bs{2}; [2, 1] fails both.
+    assert!(miscounted(&program, (0, 0), &args, Some(&[1, 2])).is_none());
+    assert!(miscounted(&program, (0, 0), &args, Some(&[2, 1])).is_some());
+    // Without a retained split, the flat split gives Bs 1 argument, failing Bs{2}.
+    assert!(miscounted(&program, (0, 0), &args, None).is_some());
+}

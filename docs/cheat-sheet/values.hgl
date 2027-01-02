@@ -1914,8 +1914,9 @@ const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool =
 struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
 const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
 
-# GEN-2a, GEN-10c, GEN-10d: only a struct whose only parameter is a pack
-# admitting none stands bare; a flat list gives each later pack one argument.
+# GEN-2a, GEN-10c, GEN-10d: among structs declaring packs, only one whose
+# sole parameter is a pack admitting none stands bare (all-defaulted structs
+# also stand bare); a flat list gives each later pack one argument.
 struct SinglePack<...Ts> { entry: i64 }
 const fn bare_single_pack(x: SinglePack) -> i64 => x.entry
 struct Columns<...As, ...Bs> { entry: i64 }

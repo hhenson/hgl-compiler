@@ -705,6 +705,9 @@ struct Reader<'a> {
     /// (UNIT-13).
     constants: Constants,
     diagnostics: &'a mut Diagnostics,
+    /// What was reported before each list of arguments being read whose
+    /// reports are kept apart, the innermost last (ERR-9).
+    set_aside: Vec<Diagnostics>,
 }
 
 impl<'a> Reader<'a> {
@@ -748,6 +751,7 @@ impl<'a> Reader<'a> {
             paired_default_names: HashMap::new(),
             constants: Constants::deferred(),
             diagnostics,
+            set_aside: Vec::new(),
         })
     }
 }
