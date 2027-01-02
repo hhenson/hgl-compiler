@@ -21,15 +21,12 @@ pub enum Root {
 
 /// The bound endpoint from which `value` descends, if any (END-8, FN-14).
 pub fn bound_local(value: &Expr) -> Option<LocalId> {
-    let mut root = value.place_root();
-    // ERR-12, TYPE-9: a part of a binding proved not null is one of its V.
-    while !std::ptr::eq(root, value)
-        && let ExprKind::PresentChild(inner) = &root.kind
-        && has_members(&root.ty)
-    {
-        root = inner.place_root();
+    // ERR-12: a bare `PresentChild` unwraps the bound endpoint's value;
+    // only a projection through it descends from the endpoint's V (TYPE-9).
+    if matches!(value.kind, ExprKind::PresentChild(_)) {
+        return None;
     }
-    match root.kind {
+    match value.place_root().kind {
         ExprKind::BoundChild(local) => Some(local),
         _ => None,
     }
@@ -498,6 +495,13 @@ fn f(book: Book) -> bool {
         return valid(q.bid)
     }
 }
+fn g(book: Book) -> Quote {
+    when all_valid(book) && all_valid(book.entry) {
+        let q = book.entry
+        if q == null { return Quote(bid: 0, ask: 0) }
+        return q
+    }
+}
 "#,
         )]);
         let f = body(&program, "m", "f");
@@ -516,6 +520,10 @@ fn f(book: Book) -> bool {
             declared(&program, &f.locals, value, |_| panic!("bound root")),
             Some(Declared::Endpoint(Type::Scalar(Scalar::I64)))
         );
+        // ERR-12: the proved binding itself unwraps its value and is no bound child.
+        let whole = returned(body(&program, "m", "g"));
+        assert!(matches!(whole.kind, ExprKind::PresentChild(_)));
+        assert_eq!(bound_local(whole), None);
     }
 
     /// TIME-9, TYPE-14: only a nullable payload can supply an admitted null.

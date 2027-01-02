@@ -2620,6 +2620,85 @@ fn wired(a: i64, b: i64) -> i64 => second(a, b)
     );
 }
 
+/// ERR-12, ERR-14, FN-19, TIME-1, TIME-9: after a null test on a `let` that
+/// holds a pack entry, an anonymous function reading only a child captures the
+/// entry as an endpoint, while one reading the binding itself captures it by
+/// value.
+#[test]
+fn a_narrowed_held_pack_entry_captures_its_endpoint_for_a_child() {
+    let checked = common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Book {
+    quote: Quote
+}
+fn read_bid(quotes: ...Quote?) -> f64 {
+    when valid(quotes[0]) && valid(quotes[0].bid) {
+        let q = quotes[0]
+        if q != null {
+            return (fn() -> f64 => q.bid)()
+        }
+    }
+}
+fn read_whole(books: ...Book?) -> Book {
+    when all_valid(books[0]) {
+        let q = books[0]
+        if q != null {
+            return (fn() -> Book => q)()
+        }
+    }
+}
+fn wired_bid(q: Quote?) -> f64 => read_bid(q)
+fn wired_whole(b: Book?) -> Book => read_whole(b)
+"#,
+    )]);
+    common::monomorphise(&checked.program);
+    let capture_type = |name: &str| {
+        let program = &checked.program;
+        let module = program.module_index("m").expect("module m exists");
+        let declaration = program.modules[module]
+            .declarations
+            .iter()
+            .position(|declaration| declaration.name == name)
+            .expect("the declaration exists");
+        let made = program
+            .instances()
+            .of_declaration((module, declaration))
+            .to_vec();
+        let [made] = made[..] else {
+            panic!("`{name}` has one instance");
+        };
+        let mut found = None;
+        walk_statements(&program.instance(made).body().statements, &mut |expr| {
+            if let ExprKind::Call {
+                callee: Callee::Anonymous(function),
+                ..
+            } = &expr.kind
+            {
+                assert_eq!(function.captures.len(), 1);
+                found = Some(function.capture_type(0).clone());
+            }
+        });
+        found.expect("the hook calls an anonymous function")
+    };
+    assert!(
+        matches!(
+            capture_type("read_bid"),
+            hgl_analyser::Type::Endpoint(ref inner)
+                if matches!(inner.as_ref(), hgl_analyser::Type::Nullable(_))
+        ),
+        "child read must capture the pack entry's endpoint"
+    );
+    assert!(
+        matches!(capture_type("read_whole"), hgl_analyser::Type::Nullable(_)),
+        "whole read must capture the pack entry by value"
+    );
+}
+
 /// TIME-1, TIME-4 and GEN-7a/l/p: opposite pack positions can guard
 /// the same delta in a one-entry pack. Bounds can rule out that match.
 #[test]

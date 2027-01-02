@@ -1094,3 +1094,60 @@ fn again(p: Priced) -> Priced { when { return delta_value(p) } }
         ]
     );
 }
+
+/// ERR-14, FN-19, TIME-1, TIME-9: after a null test on a held pack entry, an
+/// anonymous function that reads only a child captures the entry as an endpoint
+/// (which hgl-rust declines as `Pass::Endpoint` instead of reading the whole
+/// entry), while a control that reads the binding itself captures it by value.
+#[test]
+fn a_narrowed_pack_entry_child_is_captured_as_an_endpoint() {
+    let found = super::hooks::blocked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Book {
+    quote: Quote
+}
+fn read_bid(quotes: ...Quote?) -> f64 {
+    when valid(quotes[0]) && valid(quotes[0].bid) {
+        let q = quotes[0]
+        if q != null {
+            return (fn() -> f64 => q.bid)()
+        }
+    }
+}
+fn read_whole(books: ...Book?) -> Book {
+    when all_valid(books[0]) {
+        let q = books[0]
+        if q != null {
+            return (fn() -> Book => q)()
+        }
+    }
+}
+test narrowed_pack_entry_child {
+    assert eval read_bid([delta<Quote?>(value: delta<Quote>(bid: 10.5))]) == [10.5]
+}
+test narrowed_pack_entry_whole {
+    assert raises("value.unset_read") {
+        eval read_whole([delta<Book?>(value: delta<Book>(quote: delta<Quote>(bid: 10.5)))])
+    }
+}
+"#,
+    )]);
+    assert_eq!(
+        found,
+        [
+            (
+                "narrowed_pack_entry_child".to_owned(),
+                Some(
+                    "the hgl-rust target does not write `Pass::Endpoint` in a call of `fn(..)` yet"
+                        .to_owned(),
+                ),
+            ),
+            ("narrowed_pack_entry_whole".to_owned(), None),
+        ]
+    );
+}

@@ -384,3 +384,59 @@ test unset_in_a_list_of_a_struct {
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes, [const { CaseOutcome::Passed }; 9]);
 }
+
+/// ERR-14, FN-19, TIME-1, TIME-9: after a null test on a held pack entry, an
+/// anonymous function reading a child captures the entry's endpoint (refused
+/// here as `Pass::Endpoint` instead of miscompiling to a whole read), while
+/// the control reading the binding itself fails with `value.unset_read`.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_narrowed_pack_entry_reads_whole_only_for_the_control() {
+    let source = r#"module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Book {
+    quote: Quote
+}
+fn read_bid(quotes: ...Quote?) -> f64 {
+    when valid(quotes[0]) && valid(quotes[0].bid) {
+        let q = quotes[0]
+        if q != null {
+            return (fn() -> f64 => q.bid)()
+        }
+    }
+}
+fn read_whole(books: ...Book?) -> Book {
+    when all_valid(books[0]) {
+        let q = books[0]
+        if q != null {
+            return (fn() -> Book => q)()
+        }
+    }
+}
+test narrowed_pack_entry_child {
+    assert eval read_bid([delta<Quote?>(value: delta<Quote>(bid: 10.5))]) == [10.5]
+}
+test narrowed_pack_entry_whole {
+    assert raises("value.unset_read") {
+        eval read_whole([delta<Book?>(value: delta<Book>(quote: delta<Quote>(bid: 10.5)))])
+    }
+}
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert!(
+        matches!(
+            &outcomes[0],
+            CaseOutcome::Unsupported { details, .. }
+                if details.contains("the hgl-rust target does not write `Pass::Endpoint` in a call of `fn(..)` yet")
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(outcomes[1], CaseOutcome::Passed);
+}
