@@ -118,13 +118,12 @@ use equality::{compares_required_boxes, differ, equated, implies, nullable};
 pub(crate) use given::{
     default_failure, fails_beside_repeats, fails_when_given, given_to, unvalued_when_given,
 };
-pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
     ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
 };
-pub(crate) use refusals::{NoDefault, Refused, Repeated, Unvalued, unknown_reason};
+pub(crate) use refusals::{Fault, Keyed, LEFT_OUT, NoDefault, Refused, Repeated, Unvalued};
 use scalars::{constant_arithmetic, one_type};
 #[cfg(test)]
 use scalars::{divided_duration, scaled_duration};
@@ -391,39 +390,35 @@ impl Constants {
 
 // ---- What a reading gives ----
 
-/// Why a constant has no value for its place.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Fault {
-    /// It is no compile-time constant (GEN-8: "Any other rejects"): it
-    /// reads a local, a parameter, a field, or calls a function.
-    NotConstant,
-    /// It is a value of another type than its place expects (EXPR-5):
-    /// this one, or `null` where the type has no `?` (TYPE-14).
-    Mismatch(Option<Box<Type>>),
-    /// It names a member its enum does not have (TYPE-7): what it names,
-    /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    /// And the name alone, where it is one.
-    NoMember(String, Option<String>),
-    /// It is `.member` where no enum is expected (TYPE-7: "With no enum
-    /// type expected, `.member` rejects").
-    NoEnum,
-    /// NUM-12: an integer division has a floating-only zero policy.
-    /// The location is the operator symbol (GEN-5).
-    IntegerZeroPolicy(Location),
-    /// A member of a written set, or a key of a written dictionary, is
-    /// the same constant as one before it (EXPR-9).
-    Duplicate {
-        kind: Keyed,
-        first: Location,
-        again: Location,
-    },
-    /// Something in it has been reported already: a name nothing binds,
-    /// a literal the lexer rejected, a constant in a cycle (ERR-9).
-    Reported,
-    /// It is a module's constant whose evaluation fails ([`fails`]),
-    /// which is reported where it is declared (`constant.failure`) and
-    /// says nothing more where it is read (ERR-9).
-    Failed,
+/// Why the constant written at `used` of `owner`, which is not
+/// [`worked_out`], is no compile-time constant, for a report.
+pub(crate) fn unknown_reason(
+    program: &Program,
+    used: (OwnerId, Use),
+    constants: &Constants,
+) -> &'static str {
+    if constants.reads_left_out(program, used) {
+        LEFT_OUT
+    } else {
+        "this compiler does not work out its value"
+    }
+}
+
+impl Refused {
+    /// Why the constant read at `used`, which is not [`worked_out`], is
+    /// refused. `failed` says whether evaluating it fails.
+    pub(crate) fn unvalued(
+        program: &Program,
+        used: (OwnerId, Use),
+        failed: bool,
+        constants: &Constants,
+    ) -> Self {
+        if failed {
+            Refused::Fails
+        } else {
+            Refused::NoConstant(unknown_reason(program, used, constants))
+        }
+    }
 }
 
 /// A constant as it was read, before it is held to its place's type.
@@ -715,33 +710,7 @@ impl Fault {
     }
 }
 
-/// What EXPR-9 lets no two entries of a written collection share.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Keyed {
-    /// A member of a set.
-    Member,
-    /// A key of a dictionary.
-    Key,
-}
-
 impl Keyed {
-    /// The report of a repeated member or key at `again`, the first one
-    /// written at `first` (EXPR-9).
-    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
-        let (code, message) = match self {
-            Self::Member => (
-                codes::SET_DUPLICATE_MEMBER,
-                "this member of the set is the same constant as an earlier member",
-            ),
-            Self::Key => (
-                codes::DICT_DUPLICATE_KEY,
-                "this dictionary key is the same constant as an earlier key",
-            ),
-        };
-        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
-            .with_related(first, "first written here")
-    }
-
     /// What no two of the collection are the same in: the whole of a
     /// member, and the key of an entry, a tuple of its key and its value.
     fn of(self, part: &ConstantValue) -> &ConstantValue {

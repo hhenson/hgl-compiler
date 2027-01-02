@@ -902,115 +902,135 @@ impl<'p> Fields<'p> {
                 part.shown.lost.add(run);
             }
         }
-        let projection = |given: &Given, (front, back): (Span, Span), area: Area| {
-            if given.spread {
-                given.where_seen(scope, (front, back), area)
-            } else {
-                scope
-                    .fitting(&[(front, area.front), (back, area.back)])
-                    .map_or_else(Part::default, |run| given.part.within(run))
-            }
-        };
         if !shown.selections.is_empty() {
-            // The arguments that a key can select in a part of the pack, each
-            // with the numbers with which it does, where its own types of the
-            // pack then are, and what the key then is.
-            let members = |reach: Reach| -> Vec<(Run, &Part, Reach, Vec<Tie>)> {
-                given
-                    .iter()
-                    .zip(&sides)
-                    .filter_map(|(given, &(front, back))| {
-                        let run = scope.fitting(&[
-                            (
-                                front.with(given.spread),
-                                (reach.front.saturating_add(1), END),
-                            ),
-                            (back.with(given.spread), (reach.back.saturating_add(1), END)),
-                        ])?;
-                        let mut own = if given.spread {
-                            Given::reached(scope, (front, back), reach)?
-                        } else {
-                            scope.reach()
-                        };
-                        let tied = reach.at.and_then(|at| {
-                            let beside = match at.side {
-                                Side::Front => front,
-                                Side::Back => back,
-                            };
-                            scope.selected(at, whole, beside, given.spread)
-                        });
-                        let mut ties = Vec::new();
-                        if let Some((ends, at)) = tied {
-                            ties.extend(ends);
-                            own.at = at;
-                        }
-                        Some((run, &given.part, own, ties))
-                    })
-                    .collect()
-            };
-            let fitted = |counts: &Runs| {
-                let mut fitted = Runs::default();
-                for run in counts.iter() {
-                    if let Some(run) = scope.fitting(&[(whole, run)]) {
-                        fitted.add(run);
-                    }
-                }
-                fitted
-            };
-            // What a tie of the inner struct says by this one's arguments.
-            let outer = |inner: &Tie| {
-                let bound = inner.bound.of(scope.number(whole))?;
-                Some(Tie { bound, ..*inner })
-            };
-            let empty = Part::default();
-            for selection in &shown.selections {
-                let mut asked = Selection {
-                    counts: fitted(&selection.counts),
-                    choices: Vec::new(),
-                };
-                for choice in &selection.choices {
-                    // What one choice shows has to be ordinary together.
-                    let mut shared = Part::default();
-                    for area in choice.places.iter() {
-                        for (given, &sides) in given.iter().zip(&sides) {
-                            shared.add(&projection(given, sides, area));
-                        }
-                    }
-                    let members = match choice.member {
-                        Some(reach) => members(reach),
-                        None => vec![(ALL, &empty, scope.reach(), Vec::new())],
-                    };
-                    let shared_ties: Vec<Tie> = choice.ties.iter().filter_map(outer).collect();
-                    let counts = fitted(&choice.counts);
-                    for (run, member, own, own_ties) in counts
-                        .iter()
-                        .flat_map(|counts| members.iter().map(move |one| (counts, one)))
-                        .filter_map(|(counts, (run, member, own, ties))| {
-                            Some((common(counts, *run)?, member, *own, ties))
-                        })
-                    {
-                        let mut all = shared.within(run);
-                        all.add(&member.within(run));
-                        let mut ties = shared_ties.clone();
-                        tie(&mut ties, own_ties);
-                        asked.offer(run, &all, own, &ties);
-                    }
-                }
-                // An ordinary nested choice must show an outer argument when
-                // every eligible one either shows one or is no ordinary type.
-                let nonempty = (scope.fixed().saturating_add(1), END);
-                part.shown.select(&asked.within(nonempty));
-            }
+            applied_selections(scope, &shown.selections, &given, (whole, &sides), &mut part);
         }
         for (given, &sides) in given.iter().zip(&sides) {
             if given.shows_nothing() {
                 continue;
             }
             for area in shown.places.iter() {
-                part.add(&projection(given, sides, area));
+                part.add(&project_given(scope, given, sides, area));
             }
         }
         part
+    }
+}
+
+/// Projects `given` at `sides` through a single inner `area` into the outer
+/// `scope`.
+fn project_given(
+    scope: &Scope<'_>,
+    given: &Given,
+    (front, back): (Span, Span),
+    area: Area,
+) -> Part {
+    if given.spread {
+        given.where_seen(scope, (front, back), area)
+    } else {
+        scope
+            .fitting(&[(front, area.front), (back, area.back)])
+            .map_or_else(Part::default, |run| given.part.within(run))
+    }
+}
+
+/// Translates each symbolic-key `selection` of an applied struct into `part`
+/// in terms of the outer `scope` and its `given` arguments.
+fn applied_selections(
+    scope: &Scope<'_>,
+    selections: &[Selection],
+    given: &[Given],
+    (whole, sides): (Span, &[(Span, Span)]),
+    part: &mut Part,
+) {
+    // The arguments that a key can select in a part of the pack, each with
+    // the numbers with which it does, where its own types of the pack then
+    // are, and what the key then is.
+    let members = |reach: Reach| -> Vec<(Run, &Part, Reach, Vec<Tie>)> {
+        given
+            .iter()
+            .zip(sides)
+            .filter_map(|(given, &(front, back))| {
+                let run = scope.fitting(&[
+                    (
+                        front.with(given.spread),
+                        (reach.front.saturating_add(1), END),
+                    ),
+                    (back.with(given.spread), (reach.back.saturating_add(1), END)),
+                ])?;
+                let mut own = if given.spread {
+                    Given::reached(scope, (front, back), reach)?
+                } else {
+                    scope.reach()
+                };
+                let tied = reach.at.and_then(|at| {
+                    let beside = match at.side {
+                        Side::Front => front,
+                        Side::Back => back,
+                    };
+                    scope.selected(at, whole, beside, given.spread)
+                });
+                let mut ties = Vec::new();
+                if let Some((ends, at)) = tied {
+                    ties.extend(ends);
+                    own.at = at;
+                }
+                Some((run, &given.part, own, ties))
+            })
+            .collect()
+    };
+    let fitted = |counts: &Runs| {
+        let mut fitted = Runs::default();
+        for run in counts.iter() {
+            if let Some(run) = scope.fitting(&[(whole, run)]) {
+                fitted.add(run);
+            }
+        }
+        fitted
+    };
+    // What a tie of the inner struct says by this one's arguments.
+    let outer = |inner: &Tie| {
+        let bound = inner.bound.of(scope.number(whole))?;
+        Some(Tie { bound, ..*inner })
+    };
+    let empty = Part::default();
+    for selection in selections {
+        let mut asked = Selection {
+            counts: fitted(&selection.counts),
+            choices: Vec::new(),
+        };
+        for choice in &selection.choices {
+            // What one choice shows has to be ordinary together.
+            let mut shared = Part::default();
+            for area in choice.places.iter() {
+                for (given, &sides) in given.iter().zip(sides) {
+                    shared.add(&project_given(scope, given, sides, area));
+                }
+            }
+            let members = match choice.member {
+                Some(reach) => members(reach),
+                None => vec![(ALL, &empty, scope.reach(), Vec::new())],
+            };
+            let shared_ties: Vec<Tie> = choice.ties.iter().filter_map(outer).collect();
+            let counts = fitted(&choice.counts);
+            for (run, member, own, own_ties) in counts
+                .iter()
+                .flat_map(|counts| members.iter().map(move |one| (counts, one)))
+                .filter_map(|(counts, (run, member, own, ties))| {
+                    Some((common(counts, *run)?, member, *own, ties))
+                })
+            {
+                let mut all = shared.within(run);
+                all.add(&member.within(run));
+                let mut ties = shared_ties.clone();
+                tie(&mut ties, own_ties);
+                asked.offer(run, &all, own, &ties);
+            }
+        }
+        // An ordinary nested choice must show an outer argument when every
+        // eligible one either shows one or is no ordinary type.
+        let nonempty = (scope.fixed().saturating_add(1), END);
+        part.shown.select(&asked.within(nonempty));
     }
 }
 

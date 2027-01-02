@@ -9,23 +9,76 @@
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::{Constants, Fault, Keyed, LEFT_OUT};
-use crate::body::{OwnerId, Use};
 use crate::codes;
-use crate::program::Program;
+use crate::types::Type;
 
-/// Why the constant written at `used` of `owner`, which is not
-/// [`worked_out`](super::worked_out), is no compile-time constant, for a report.
-pub(crate) fn unknown_reason(
-    program: &Program,
-    used: (OwnerId, Use),
-    constants: &Constants,
-) -> &'static str {
-    if constants.reads_left_out(program, used) {
-        LEFT_OUT
-    } else {
-        "this compiler does not work out its value"
+/// What a `zoned_datetime` literal written without its offset is, for a
+/// message that needs a constant (LEX-12).
+pub(crate) const LEFT_OUT: &str = "it reads a `zoned_datetime` written without its offset, which \
+     is found only when the program runs: write the offset, as in \
+     `@2026-09-03T09:30+01:00[Europe/London]`";
+
+/// What EXPR-9 lets no two entries of a written collection share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Keyed {
+    /// A member of a set.
+    Member,
+    /// A key of a dictionary.
+    Key,
+}
+
+impl Keyed {
+    /// The report of a repeated member or key at `again`, the first one
+    /// written at `first` (EXPR-9).
+    pub(crate) fn report(self, first: Location, again: Location) -> Diagnostic {
+        let (code, message) = match self {
+            Self::Member => (
+                codes::SET_DUPLICATE_MEMBER,
+                "this member of the set is the same constant as an earlier member",
+            ),
+            Self::Key => (
+                codes::DICT_DUPLICATE_KEY,
+                "this dictionary key is the same constant as an earlier key",
+            ),
+        };
+        crate::error(Category::Type, code, again, message.to_string(), "EXPR-9")
+            .with_related(first, "first written here")
     }
+}
+
+/// Why a constant has no value for its place.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Fault {
+    /// It is no compile-time constant (GEN-8: "Any other rejects"): it
+    /// reads a local, a parameter, a field, or calls a function.
+    NotConstant,
+    /// It is a value of another type than its place expects (EXPR-5):
+    /// this one, or `null` where the type has no `?` (TYPE-14).
+    Mismatch(Option<Box<Type>>),
+    /// It names a member its enum does not have (TYPE-7): what it names,
+    /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
+    /// And the name alone, where it is one.
+    NoMember(String, Option<String>),
+    /// It is `.member` where no enum is expected (TYPE-7: "With no enum
+    /// type expected, `.member` rejects").
+    NoEnum,
+    /// NUM-12: an integer division has a floating-only zero policy.
+    /// The location is the operator symbol (GEN-5).
+    IntegerZeroPolicy(Location),
+    /// A member of a written set, or a key of a written dictionary, is
+    /// the same constant as one before it (EXPR-9).
+    Duplicate {
+        kind: Keyed,
+        first: Location,
+        again: Location,
+    },
+    /// Something in it has been reported already: a name nothing binds,
+    /// a literal the lexer rejected, a constant in a cycle (ERR-9).
+    Reported,
+    /// It is a module's constant whose evaluation fails, which is reported
+    /// where it is declared (`constant.failure`) and says nothing more
+    /// where it is read (ERR-9).
+    Failed,
 }
 
 /// Why what a call gives a generic value parameter is refused (GEN-8:
@@ -39,21 +92,6 @@ pub(crate) enum Refused {
 }
 
 impl Refused {
-    /// Why the constant read at `used`, which is not [`worked_out`](super::worked_out), is
-    /// refused. `failed` says whether evaluating it fails.
-    pub(crate) fn unvalued(
-        program: &Program,
-        used: (OwnerId, Use),
-        failed: bool,
-        constants: &Constants,
-    ) -> Self {
-        if failed {
-            Refused::Fails
-        } else {
-            Refused::NoConstant(unknown_reason(program, used, constants))
-        }
-    }
-
     /// The report of the argument at `at`, given to `place`: `` `n` ``.
     pub(crate) fn report(self, at: Location, place: &str) -> Diagnostic {
         let (code, why) = match self {

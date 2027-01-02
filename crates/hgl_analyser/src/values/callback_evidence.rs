@@ -1722,10 +1722,37 @@ impl<'a> Typer<'a> {
                 (PackKey::Name((*name).to_string()), ty)
             })
             .collect();
+        let (readings, refused) = self.choose_reflected_readings(
+            (evidence, &resolved),
+            &choices,
+            (&taken, &open),
+            (supplied, inputs.law_inputs),
+            function.at(),
+            &complete,
+        )?;
+        if let Some(inferred) = inputs.inferred {
+            inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+        }
+        let readings: Vec<_> = readings.into_iter().map(Some).collect();
+        Ok((Cow::Owned(complete(&readings)), refused))
+    }
+
+    /// GEN-34.3, GEN-34.6: pick the unique best reading of `choices` that
+    /// satisfies the receiver's `requires`, falling back to the best reading
+    /// without it when every trial was refused so the caller can report why.
+    fn choose_reflected_readings<'r>(
+        &mut self,
+        (evidence, resolved): (&CallbackEvidence, &[Supplied]),
+        choices: &'r [Vec<MemberReading<'r>>],
+        (taken, open): (&[Option<ReachedInput<'_>>], &[(PackKey, Type)]),
+        (supplied, law_inputs): (&[(Option<&str>, &Expr)], &[CallbackLawInput]),
+        function_at: Location,
+        complete: impl Fn(&[Option<&MemberReading<'r>>]) -> FunctionType,
+    ) -> Result<(Vec<&'r MemberReading<'r>>, bool), ReadingFailure> {
         let variable = choices.iter().any(|options| options.len() > 1);
         let mut possible: Option<PossibleReadings> = None;
         let (mut tried, mut stopped) = (false, false);
-        let selected = select_readings(&choices, |trial, step| {
+        let selected = select_readings(choices, |trial, step| {
             // EXPR-5: the way to the first complete trial is part of reading
             // the candidate. Each step after that trial, or after a branch
             // that failed before it, spends the allowance, and the search
@@ -1734,7 +1761,7 @@ impl<'a> Typer<'a> {
             if stopped
                 || possible
                     .as_ref()
-                    .is_some_and(|possible| !possible.allows(&choices, trial))
+                    .is_some_and(|possible| !possible.allows(choices, trial))
             {
                 return false;
             }
@@ -1743,43 +1770,38 @@ impl<'a> Typer<'a> {
             }
             tried = true;
             let refused = self.refuses_inputs(
-                (evidence, &resolved),
+                (evidence, resolved),
                 trial,
-                (&complete(trial), function.at()),
-                (supplied, inputs.law_inputs),
+                (&complete(trial), function_at),
+                (supplied, law_inputs),
             );
             // Most calls take their first trial. Where it is refused, what no
             // trial can satisfy is found once, for all the others.
             if refused && variable && possible.is_none() {
                 possible =
-                    Some(self.possible_readings((evidence, &resolved), &choices, (&taken, &open)));
+                    Some(self.possible_readings((evidence, resolved), choices, (taken, open)));
             }
             !refused
         });
         if stopped {
             return Err(ReadingFailure::Limit);
         }
-        let (readings, refused) = match selected {
-            Ok(readings) => (readings, false),
+        match selected {
+            Ok(readings) => Ok((readings, false)),
             Err(ReadingFailure::NoMatch) if tried => {
-                let best = select_readings(&choices, |_, step| {
+                let best = select_readings(choices, |_, step| {
                     stopped = stopped || step.again && !self.may_reread();
                     !stopped
                 });
                 if stopped {
                     return Err(ReadingFailure::Limit);
                 }
-                (best?, true)
+                Ok((best?, true))
             }
             // Only shared bindings refused a reading, as they would again,
             // or the best readings differ.
-            Err(failure) => return Err(failure),
-        };
-        if let Some(inferred) = inputs.inferred {
-            inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
+            Err(failure) => Err(failure),
         }
-        let readings: Vec<_> = readings.into_iter().map(Some).collect();
-        Ok((Cow::Owned(complete(&readings)), refused))
     }
 
     /// GEN-3, GEN-34.3: whether a receiver's `requires` is false whatever
