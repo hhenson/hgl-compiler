@@ -238,15 +238,16 @@ case $HGL_AI_BUILD_DIR in
   /*) build=$HGL_AI_BUILD_DIR ;;
   *) build=$PWD/$HGL_AI_BUILD_DIR ;;
 esac
+unset CARGO RUSTC
 export RUSTUP_TOOLCHAIN="$pin" RUSTUP_HOME="$build/miri/rustup"
 export MIRI_SYSROOT="$build/miri/sysroot-$pin" CARGO_TARGET_DIR="$build/miri/target"
-RUSTUP_AUTO_INSTALL=0 cargo miri --version 2>/dev/null ||
+RUSTUP_AUTO_INSTALL=0 rustup run "$pin" cargo miri --version 2>/dev/null ||
   rustup toolchain install "$pin" --profile minimal -c miri,rust-src --no-self-update
-cargo miri setup
+rustup run "$pin" cargo miri setup
 for borrows in "" -Zmiri-tree-borrows; do
   echo "Miri, $pin: ${borrows:-stacked borrows}"
   MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-symbolic-alignment-check $borrows" \
-    cargo miri test -p hgl_engine --locked
+    rustup run "$pin" cargo miri test -p hgl_engine --locked
 done
 '''
 platforms = ["linux"]
