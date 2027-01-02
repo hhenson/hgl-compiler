@@ -523,6 +523,10 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<K, T>`: `dict`,
   `at(key)`). `wiring.follow(w)` wires the one resolver of a `ref` result, and `wiring.select(d, key)` that of `d[key]`; both give
   a plain `Wire<T>`. A member takes a dictionary with `inner.outer_dict(d)`, and what a reference outside leads to with `inner.outer_ref(w)`.
+- `inner.outer(w)` keeps the reference too: a `ref` parameter inside that is given its wire has what `w` follows. The port
+  for it goes where nothing reads it, and is no argument of a `capture` (#5301).
+- In generated code an ordinary input that is named is given to the node once more as a `Named`, and the node keeps in its
+  struct which one its result follows. A wake by that input alone gives the new designation on and runs no handler (#5301).
 - The value is always copied (`T: Copy`). Reading through, and the delta at a move, are later slices.
 - A resolver has its record and its place in the order as a node has, after the reference and all candidates. Its readers are in
   one list: those of the value, of both, of the designation. A tick of the target wakes no follower of the designation.
