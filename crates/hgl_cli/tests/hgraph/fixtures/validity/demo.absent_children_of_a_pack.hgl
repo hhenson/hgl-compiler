@@ -1,6 +1,6 @@
 module demo.absent_children_of_a_pack
 
-# eval-run: compiler, 7 tests: reading captured pack entries through endpoints
+# eval-run: compiler, 8 tests: reading captured pack entries through endpoints
 # ERR-14, TIME-1, TIME-9 (#2436)
 # A child of a captured pack entry is read of the entry's endpoint, at
 # a constant key and at one known when it runs (FN-14, FN-19).
@@ -190,4 +190,37 @@ test a_held_entry_is_read_where_it_is_used {
     assert eval held_pair_one(p: [delta<Pair>(low: 1), delta<Pair>(high: 2)]) == [1, 3]
     assert eval held_in_a_call_one(a: [1, _], b: [_, 5]) == [0, 5]
     assert eval held_present_one(a: [null, 4]) == [0, 4]
+}
+
+# ERR-14, FN-19, TIME-1, TIME-9: a child of a held pack entry is captured as
+# its endpoint after a null test, while a read of the binding itself still
+# takes the whole entry by value.
+struct Quote {
+    bid: f64
+    ask: f64
+}
+struct Book {
+    quote: Quote
+}
+fn read_bid(quotes: ...Quote?) -> f64 {
+    when valid(quotes[0]) && valid(quotes[0].bid) {
+        let q = quotes[0]
+        if q != null {
+            return (fn() -> f64 => q.bid)()
+        }
+    }
+}
+fn read_whole(books: ...Book?) -> Book {
+    when all_valid(books[0]) {
+        let q = books[0]
+        if q != null {
+            return (fn() -> Book => q)()
+        }
+    }
+}
+test narrowed_pack_entry_child {
+    assert eval read_bid([delta<Quote?>(value: delta<Quote>(bid: 10.5))]) == [10.5]
+    assert raises("value.unset_read") {
+        eval read_whole([delta<Book?>(value: delta<Book>(quote: delta<Quote>(bid: 10.5)))])
+    }
 }

@@ -3739,7 +3739,8 @@ impl Expr {
 
     /// The root of a place, such as `book` in `book.orders[0]`, even when
     /// a field's position awaits its instance (GEN-7, FN-15).
-    /// A struct proof preserves the binding's place (EXPR-34, FN-15).
+    /// A struct proof (EXPR-34, FN-15) and a proved-present child (ERR-12)
+    /// preserve the binding's place.
     /// GEN-20g permits a projection through an ordinary nullable place.
     pub fn place_root(&self) -> &Expr {
         let mut root = self;
@@ -3788,6 +3789,7 @@ impl Expr {
             ExprKind::Field { base, .. }
             | ExprKind::DeferredMember { base, .. }
             | ExprKind::Index { base, .. }
+            | ExprKind::PresentChild(base)
             | ExprKind::ProvedStruct(base) => Some(base),
             _ => None,
         }
@@ -3889,5 +3891,49 @@ impl ExprKind {
             } => arguments.last().map(|operand| (*operator, &operand.value)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ERR-12, ERR-14, GEN-20g: `place_root` looks through a proved-present
+    /// child, both directly and under a projection, without treating that
+    /// proof as a runtime nullable receiver check.
+    #[test]
+    fn place_root_looks_through_present_child() {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", "module m").expect("a short file");
+        let at = Location::new(file, hgl_source::Span::new(0, 1));
+        let expr = |kind| Expr::unsettled(kind, Type::Unknown, at);
+
+        let entry = expr(ExprKind::PackEntry {
+            pack: 0,
+            key: PackKey::Position(0),
+            ordinary: false,
+        });
+        let present = expr(ExprKind::PresentChild(Box::new(entry.clone())));
+        assert_eq!(present.place_root(), &entry);
+        assert!(!present.has_nullable_receiver());
+
+        let field = expr(ExprKind::Field {
+            base: Box::new(present),
+            member: 0,
+        });
+        assert_eq!(field.place_root(), &entry);
+        assert!(!field.has_nullable_receiver());
+
+        let null_read = expr(ExprKind::NullRead {
+            value: Box::new(entry.clone()),
+            raise: Raise::Execution,
+            code: NULL_READ_CODE,
+        });
+        let field_through_null = expr(ExprKind::Field {
+            base: Box::new(expr(ExprKind::PresentChild(Box::new(null_read)))),
+            member: 0,
+        });
+        assert_eq!(field_through_null.place_root(), &entry);
+        assert!(field_through_null.has_nullable_receiver());
     }
 }

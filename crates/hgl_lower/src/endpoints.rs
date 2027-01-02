@@ -21,17 +21,15 @@ pub enum Root {
 
 /// The bound endpoint from which `value` descends, if any (END-8, FN-14).
 pub fn bound_local(value: &Expr) -> Option<LocalId> {
-    let mut root = value.place_root();
-    // ERR-12, TYPE-9: a part of a binding proved not null is one of its V.
-    while !std::ptr::eq(root, value)
-        && let ExprKind::PresentChild(inner) = &root.kind
-        && has_members(&root.ty)
-    {
-        root = inner.place_root();
+    // ERR-12, TYPE-9: stay consistent with `path` so projections through
+    // `PresentChild` or `NullRead` only resolve when the payload has members,
+    // and a bare `NullRead` (like a bare `PresentChild`) is not a bound child.
+    if matches!(value.kind, ExprKind::NullRead { .. }) {
+        return None;
     }
-    match root.kind {
-        ExprKind::BoundChild(local) => Some(local),
-        _ => None,
+    match path(value)?.root {
+        Root::Bound(local) => Some(local),
+        Root::Local(_) => None,
     }
 }
 
@@ -498,6 +496,13 @@ fn f(book: Book) -> bool {
         return valid(q.bid)
     }
 }
+fn g(book: Book) -> Quote {
+    when all_valid(book) && all_valid(book.entry) {
+        let q = book.entry
+        if q == null { return Quote(bid: 0, ask: 0) }
+        return q
+    }
+}
 "#,
         )]);
         let f = body(&program, "m", "f");
@@ -516,6 +521,37 @@ fn f(book: Book) -> bool {
             declared(&program, &f.locals, value, |_| panic!("bound root")),
             Some(Declared::Endpoint(Type::Scalar(Scalar::I64)))
         );
+        // ERR-12: the proved binding itself unwraps its value and is no bound child.
+        let whole = returned(body(&program, "m", "g"));
+        assert!(matches!(whole.kind, ExprKind::PresentChild(_)));
+        assert_eq!(bound_local(whole), None);
+    }
+
+    /// ERR-12, NATIVE-6, TYPE-9: a property of a native value reached through
+    /// a proved-present binding is not a bound child endpoint.
+    #[test]
+    fn a_native_property_of_a_proved_binding_is_no_bound_child() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+native type Wire { number: i64 }
+struct Holder { wire: Wire? }
+fn f(holder: Holder) -> i64 {
+    when all_valid(holder) {
+        let w = holder.wire
+        if w == null { return 0 }
+        return w.number
+    }
+}
+"#,
+        )]);
+        let value = returned(body(&program, "m", "f"));
+        assert!(matches!(
+            &value.kind,
+            ExprKind::Field { base, .. } if matches!(base.kind, ExprKind::PresentChild(_))
+        ));
+        assert_eq!(bound_local(value), None);
+        assert!(path(value).is_none());
     }
 
     /// TIME-9, TYPE-14: only a nullable payload can supply an admitted null.
