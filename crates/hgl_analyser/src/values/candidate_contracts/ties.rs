@@ -2153,13 +2153,15 @@ fn judge_witness<'t>(
         return CachedOutcome::MissingPublicConfiguration;
     }
     let mut found = vec![None; public.generics.len()];
-    from_place(
-        public,
-        witness.output,
-        &public_inputs(public, given),
-        &mut found,
-    );
-    let inputs = found.clone();
+    let supplied = public_inputs(public, given);
+    from_place(public, witness.output, &supplied, &mut found);
+    // The place says nothing of a parameter that only an input names.
+    let mut inputs = found.clone();
+    for (parameter, actual) in public.parameters.iter().zip(&supplied) {
+        if let Some(actual) = actual {
+            infer(&parameter.ty, actual, &public.generics, &mut inputs);
+        }
+    }
     let request = typer.argument_output_requested(operator, public, found, given, false);
     if request.unfit.is_some() {
         typer.take_back(mark, false);

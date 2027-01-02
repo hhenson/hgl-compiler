@@ -523,12 +523,17 @@ fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)
 
 /// True where `literal` constructs a tuple, and not a list.
 fn is_tuple(literal: At<'_>) -> bool {
+    constructs(literal, Aggregate::Product)
+}
+
+/// True where `literal` constructs an `aggregate`.
+fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
     matches!(
         literal.term(),
         Term::Apply {
-            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            head: Head::Primitive(Primitive::Aggregate(written)),
             ..
-        }
+        } if *written == aggregate
     )
 }
 
@@ -557,7 +562,7 @@ pub(crate) fn type_choosing_indices(program: &Program, used: (OwnerId, Use)) -> 
             })
         })
         .filter(|at| reads_a_part(*at))
-        .filter(|at| base_of(*at).is_none_or(|base| base.form() != WrittenForm::Sequence))
+        .filter(|at| base_of(*at).is_none_or(|base| !constructs(base, Aggregate::Sequence)))
         .filter_map(|at| Some(operand(at, Operand::Key)?.value))
         .collect()
 }

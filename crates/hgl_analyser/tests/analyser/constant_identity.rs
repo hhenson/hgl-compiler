@@ -1972,6 +1972,8 @@ fn a_candidate_declares_a_type_parameter_that_an_input_leaves_open() {
         ("L == list<T>", &[][..]),
         ("L in {list<T>, set<T>}", &[]),
         ("T in {L, list<L>}", open),
+        // An `i64` input says nothing of `T` (#5940).
+        ("L in {i64, list<T>}", open),
     ] {
         expect(
             &format!(
