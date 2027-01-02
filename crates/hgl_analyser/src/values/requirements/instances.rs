@@ -515,13 +515,24 @@ impl InstanceChain<'_> {
     }
 }
 
-/// GEN-7 D1: rereading a rejected list literal can put the concrete
-/// count in the message. Match that TYPE-10 mismatch by its location.
+/// GEN-7 D1, ERR-9: rereading a rejected list literal or size expression can
+/// put a concrete type in the message. Match those TYPE-10/TYPE-11 faults by
+/// their location so an instance does not report what the declaration did.
 pub(in crate::values) fn body_already_reported(
     diagnostics: &Diagnostics,
     report: &Diagnostic,
 ) -> bool {
-    if report.rule != Some("TYPE-10") || report.code != Code::Catalogued(codes::TYPE_MISMATCH) {
+    let by_location = matches!(
+        (report.rule, &report.code),
+        (
+            Some("TYPE-10"),
+            Code::Catalogued(codes::TYPE_MISMATCH | codes::LIST_SIZE)
+        ) | (
+            Some("TYPE-11"),
+            Code::Catalogued(codes::ROLLING_WINDOW_SIZE_KIND)
+        )
+    );
+    if !by_location {
         return diagnostics.contains(report);
     }
     diagnostics.as_slice().iter().any(|existing| {
@@ -1088,7 +1099,9 @@ impl InstanceCallRejections {
     ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
-            if diagnostics.contains(report) || unresolved_there(body, diagnostics, report) {
+            if body_already_reported(diagnostics, report)
+                || unresolved_there(body, diagnostics, report)
+            {
                 continue;
             }
             // GEN-7i: a bound that settles in a graph names the same
