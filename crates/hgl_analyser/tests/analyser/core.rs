@@ -1940,8 +1940,9 @@ fn a_generic_reduction_can_use_its_stated_nonempty_size() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
-/// GEN-3c, GEN-7b, GEN-10b, RED-3, TST-13: leaving out an unrelated rejection
-/// owner does not change the proofs of the surviving pack-key and reduction calls.
+/// GEN-3c, GEN-7b, GEN-10b, RED-3, TST-1, TST-13: leaving out an unrelated
+/// rejection owner and another module's test comparison candidate does not
+/// change the proofs of the surviving pack-key and reduction calls.
 #[test]
 fn requirement_proofs_survive_an_unrelated_rejection_owner() {
     let source = concat!(
@@ -1962,7 +1963,22 @@ fn requirement_proofs_survive_an_unrelated_rejection_owner() {
         "    assert eval of_none_from(items: [[]], base: [5, 7]) == [5, 7]\n",
         "}\n",
     );
-    let checked = common::check_broken_isolated(&[("m.hgl", source)], &[]);
+    let checked = common::check_broken_isolated(
+        &[
+            ("m.hgl", source),
+            (
+                "boxes.hgl",
+                "module boxes\n\
+                 const BOX: any = 1\n\
+                 const fn flag<const enabled: bool>() -> bool => enabled\n\
+                 test boxes {\n\
+                     impl const fn eq_(lhs: any?, rhs: any?) -> bool => true\n\
+                     assert flag<(BOX == BOX)>()\n\
+                 }\n",
+            ),
+        ],
+        &[],
+    );
     let unexpected: Vec<_> = checked
         .findings
         .iter()

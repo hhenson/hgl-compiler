@@ -195,6 +195,7 @@ pub(crate) fn compare_constants(
         .iter()
         .find(|(of, op, _)| of == ty && *op == operator)
         .map(|(_, _, selected)| selected.clone());
+    let was_cached = cached.is_some();
     let selected = cached.unwrap_or_else(|| {
         let key = TypeKey::of(program, ty);
         let kept = program.comparisons.selected(scope, operator, (&key, ty));
@@ -219,6 +220,9 @@ pub(crate) fn compare_constants(
             .push((ty.clone(), operator, selected.clone()));
         selected
     });
+    if *ty == Type::Scalar(crate::Scalar::I64) && operator == BinaryOperator::NotEqual {
+        eprintln!("COMPARISON_DEBUG scope={scope:?}, cached={was_cached}, selected={selected:#?}");
+    }
     match selected.as_deref() {
         Some(ComparisonSelection::Structural) => Comparison::Structural,
         Some(ComparisonSelection::Ordered) => Comparison::Ordered,
