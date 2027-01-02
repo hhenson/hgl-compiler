@@ -8,7 +8,7 @@ use crate::body::terms::{
     Role as InputRole, Term,
 };
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program};
@@ -2204,11 +2204,26 @@ impl Reader<'_> {
     }
 
     /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
-    /// a call in a body that the typing pass may give one, with the declarations
-    /// read: a direct call, or a comparison of two struct constants, decides it.
+    /// a call that the typing pass may give one, with the declarations read: a
+    /// direct call, or a comparison of two struct constants, decides it. That
+    /// pass types bodies, conditions, a constant's value and the defaults of
+    /// parameters and fields, and no written type.
     fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
-        let root = self.body().parents.root(node.term);
-        matches!(root, Some(Slot::Body | Slot::Expect(_)))
+        let body = self.body();
+        let typed = match body.parents.root(node.term) {
+            Some(
+                Slot::Body
+                | Slot::Expect(_)
+                | Slot::Value
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_),
+            ) => true,
+            // TYPE-18: an enum's numbers and an operator's properties are read
+            // with the declarations.
+            Some(Slot::MemberValue(_)) => body.declaration.role == OwnerRole::Struct,
+            _ => false,
+        };
+        typed
             && self.argument_of_a_call(node)
             && !self.rejected_comparison_run(node)
             && !self.may_read_field_name_at_call(node)
@@ -2852,6 +2867,7 @@ impl Reader<'_> {
         let source = (self.program, owner);
         offers.bind(source, &mut arguments);
         let at_name = self.at(name.span);
+        let mut taken = vec![false; forms.len()];
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
             if dependencies.iter().any(|&index| arguments[index].is_none()) {
@@ -2897,6 +2913,7 @@ impl Reader<'_> {
             } else {
                 value
             };
+            taken[position] = true;
             Some(Argument::Constant(Constant { text, value }))
         };
         crate::constant_terms::take_defaults(&mut arguments, resolve, |found| {
@@ -2912,6 +2929,23 @@ impl Reader<'_> {
             ));
             // ERR-9: the arity is correct. Recover as for missing arguments.
             return Some(Vec::new());
+        }
+        // GEN-2d.8, TST-1: two struct constants are compared once the fields
+        // are read, and with the candidates that the declaration sees. Where the
+        // reader sees others, such a default waits with the arguments in it.
+        if apart.is_some() {
+            for ((argument, at), _) in
+                (arguments.iter_mut().zip(&own).zip(taken)).filter(|(_, taken)| *taken)
+            {
+                if let Some(Argument::Constant(constant)) = argument
+                    && crate::constant::holds_comparison(&constant.value)
+                    && !crate::constant::has_deferred_type_query(&constant.value)
+                {
+                    let waiting = ConstantValue::DeferredDefaultQuery(*at);
+                    let value = std::mem::replace(&mut constant.value, waiting);
+                    self.program.keep_bare_default(*at, owner, value);
+                }
+            }
         }
         arguments.into_iter().collect()
     }

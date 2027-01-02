@@ -19,9 +19,7 @@ use crate::references::follow::Path;
 /// typed statements and values in them, and of those with a plan. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
-    super::by_view(lowered, only, |view, module| {
-        node_dump(view, module, true, true)
-    })
+    node_dump(lowered, only, true, true)
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
@@ -142,6 +140,7 @@ fn value_form(value: &Value) -> String {
         ("compare", value.compare().is_some()),
         ("make", value.make().is_some()),
         ("collection", value.collection().is_some()),
+        ("enum", value.enum_from().is_some()),
         ("member", value.member().is_some()),
         ("part", value.part().is_some()),
     ];
@@ -158,10 +157,6 @@ fn value_form(value: &Value) -> String {
 /// count of the typed statements and values that remain in them, and of those with a
 /// plan (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
-    super::by_view(lowered, only, function_dump)
-}
-
-fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let functions: Vec<_> = lowered
         .functions
         .iter()
@@ -636,6 +631,7 @@ impl Printer<'_> {
                 inside(message);
                 code.iter().for_each(|code| inside(code));
             }
+            Some(ResultOp::Compared(of)) => of.within.iter().for_each(|(_, value)| inside(value)),
             Some(ResultOp::Arrival(_) | ResultOp::Departure(_) | ResultOp::Recorded(_)) | None => {}
         }
         if let Some(of) = value.compare() {
@@ -644,6 +640,10 @@ impl Printer<'_> {
         }
         if let Some(make) = value.make() {
             make.parts.iter().for_each(|(_, part)| inside(part));
+            make.left_out.iter().for_each(|field| inside(&field.value));
+        }
+        if let Some(from) = value.enum_from() {
+            inside(from);
         }
         match value.collection() {
             Some(Collection::Set(members)) => members.iter().for_each(inside),
@@ -652,6 +652,13 @@ impl Printer<'_> {
                     inside(key);
                     inside(entry);
                 }
+            }
+            Some(Collection::Each(each)) => {
+                match &each.over {
+                    Over::Range { from, to } => [from, to].into_iter().for_each(|end| inside(end)),
+                    Over::Values { value, .. } => inside(value),
+                }
+                inside(&each.entry);
             }
             Some(Collection::Delta(properties)) => {
                 properties.iter().for_each(|(_, from)| inside(from));

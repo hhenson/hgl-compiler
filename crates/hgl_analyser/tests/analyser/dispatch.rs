@@ -618,23 +618,31 @@ test diamond {
 /// from a specialized field, a binding and the entry's type argument.
 #[test]
 fn an_application_uses_types_in_fields_and_at_its_root() {
-    let checked = marked(&[(
-        "app.hgl",
-        r#"application app
-abstract struct Item {}
-struct A : Item {}
-struct Entry<T> : Item { value: T }
-struct Box<T> { child: Entry<T> }
-struct Holder { boxed: Box<i64> }
-dispatch label(x: atomic<Item>) -> str
+    let checked = marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export abstract struct Item {}
+export struct A : Item {}
+export struct Entry<T> : Item { value: T }
+export struct Box<T> { child: Entry<T> }
+export dispatch label(x: atomic<Item>) -> str
 impl fn label(x: atomic<A>) -> str => "a"
-publish sent<T>(value: T)
-adaptor every<T> serves sent<T> {}
+export publish sent<T>(value: T)
+export adaptor every<T> serves sent<T> {}
+"#,
+        ),
+        (
+            "app.hgl",
+            r#"application app
+use m::{A, Box, Entry, every, label}
+struct Holder { boxed: Box<i64> }
 fn entry<T>() -> str requires T in struct => label(A())
 bind every<Entry<bool>>
 eval entry<Entry<str>>() #! operator/impl.missing GEN-39d
 "#,
-    )]);
+        ),
+    ]);
     for name in ["Entry<i64>", "Entry<bool>", "Entry<str>"] {
         assert!(
             checked.findings[0].message.contains(name),

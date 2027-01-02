@@ -32,8 +32,8 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
-/// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
-/// candidate ([`ConstantValue::Compared`]).
+/// GEN-5, OPS-12: whether a comparison in `value` waits for its candidate, one
+/// of two scalars or of two collections ([`ConstantValue::Compared`]).
 fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
@@ -107,7 +107,10 @@ pub(super) fn told_in(read: Typed, scope: &Scope) -> Typed {
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
 pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
-    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
+    awaits_selection(value)
+        || comparisons_in(value)
+            .flatten()
+            .any(|operand| typed_operand(operand).is_some())
 }
 
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
@@ -147,9 +150,9 @@ pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
     comparisons_in(value).next().is_some()
 }
 
-/// The left operand of each comparison in `value` that has a constructed or
-/// named constant on a side.
-fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+/// The operands of each comparison in `value` that has a constructed or named
+/// constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = [&ConstantValue; 2]> {
     computed::copied_parts(value).filter_map(|part| match part {
         ConstantValue::Binary(operator, left, right)
             if operator.is_comparison()
@@ -157,10 +160,10 @@ fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue>
                 && (has_comparison_operand(left) || has_comparison_operand(right)) =>
         {
             // The mark of a comparison of scalars is no part of its operand.
-            Some(match &**left {
-                ConstantValue::Compared(left) => left,
-                left => left,
-            })
+            Some([left, right].map(|operand| match &**operand {
+                ConstantValue::Compared(operand) => &**operand,
+                operand => operand,
+            }))
         }
         _ => None,
     })
@@ -197,16 +200,21 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
 }
 
 /// Whether the reader tells each comparison in `value` of a constructed or
-/// named constant ([`parts::compares_every_part`]). One of two outcomes,
-/// `(A <=> B) == .less`, is told where the `<=>` in it is.
+/// named constant ([`parts::compares_every_part`]). OPS-2: its operands are of
+/// one type, so the one whose type is known tells it. One that is an operation,
+/// `(A == C) == true` or `(A <=> B) == .less`, is worked out first, and the
+/// comparisons in it are asked of by themselves.
 fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
     let told = |ty: &Type| parts::compares_every_part(program, ty);
-    comparisons_in(value).all(|operand| match typed_operand(operand) {
-        Some((ty, _)) => told(ty),
-        None => {
-            matches!(operand, ConstantValue::Binary(BinaryOperator::Compare, ..))
-                || given_type(program, operand).is_some_and(|ty| told(&ty))
-        }
+    let told = |operand: &ConstantValue| match (typed_operand(operand), operand) {
+        (Some((ty, _)), _) => Some(told(ty)),
+        (None, ConstantValue::Unary(..) | ConstantValue::Binary(..)) => Some(true),
+        (None, operand) => given_type(program, operand).map(|ty| told(&ty)),
+    };
+    comparisons_in(value).all(|operands| match operands.map(told) {
+        [Some(left), Some(right)] => left && right,
+        [Some(told), None] | [None, Some(told)] => told,
+        [None, None] => false,
     })
 }
 
@@ -356,7 +364,9 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                    false => {
+                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
+                    }
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

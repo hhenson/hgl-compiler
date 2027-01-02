@@ -22,10 +22,10 @@ pub enum Limit {
     /// The most a type may weigh ([`crate::WEIGHT`]).
     TypeWeight,
     /// How long an instance's generic arguments may be, written out
-    /// ([`crate::instance_set::ARGUMENTS`]).
+    /// ([`crate::instance_set::bounded_instance_key`]).
     ArgumentText,
     /// How deep a type in an instance's generic arguments may nest
-    /// ([`crate::instance_set::NESTING`]).
+    /// ([`crate::instance_set::bounded_instance_key`]).
     TypeNesting,
     /// The witness paths one call may try, in all its groups together (GEN-10b).
     WitnessPaths,
@@ -175,9 +175,17 @@ impl Limits {
         Limits(values)
     };
 
-    /// The value of `limit`.
+    /// The value of `limit`, for a count of things in memory. One past what
+    /// this host can count is as much as it can count, so that it still
+    /// admits whatever [`Limits::budget`] does.
     pub const fn of(&self, limit: Limit) -> usize {
-        self.0[limit as usize] as usize
+        // Nothing is cut: the value is no more than `usize::MAX`.
+        at_most(self.0[limit as usize], usize::MAX as u64) as usize
+    }
+
+    /// The value of `limit` as it was set, for a report.
+    pub const fn value(&self, limit: Limit) -> u64 {
+        self.0[limit as usize]
     }
 
     /// These limits with `limit` at `value`.
@@ -198,6 +206,11 @@ impl Limits {
             left: self.0[limit as usize],
         }
     }
+}
+
+/// `value`, or `most` where it is more. `Ord::min` does not run in a constant.
+const fn at_most(value: u64, most: u64) -> u64 {
+    if value < most { value } else { most }
 }
 
 impl Default for Limits {
@@ -242,7 +255,7 @@ impl Met {
     /// Reports the limit at `at`, once for a limit and a place.
     pub fn report(self, at: Location, limits: &Limits, to: &mut Diagnostics) {
         let row = self.0.row();
-        let value = limits.of(self.0);
+        let value = limits.value(self.0);
         let message = format!("{}: the limit `{}` is {value}", row.says, row.name);
         let (code, category) = (row.code.clone(), Category::Type);
         let report = match row.when_met {
@@ -255,8 +268,7 @@ impl Met {
                 && earlier.message == report.message
         };
         if !to.as_slice().iter().any(told) {
-            let note = format!("raise it with `--limit {}=N`", row.name);
-            to.emit(report.with_rule(row.rule).with_note(note));
+            to.emit(report.with_rule(row.rule));
         }
     }
 }
@@ -314,6 +326,7 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
+    use crate::program::WitnessPaths;
 
     /// The documented table is [`TABLE`], row by row.
     #[test]
@@ -360,6 +373,37 @@ mod tests {
         assert_eq!(left.spend(1), Err(Met(Limit::ChoiceVisits)));
     }
 
+    /// A 32-bit host counts to less than a limit may be. The limit is then
+    /// all that it counts to, and never the low half of the value.
+    #[test]
+    fn a_limit_past_what_the_host_counts_is_not_cut() {
+        let narrow = u64::from(u32::MAX);
+        assert_eq!(at_most(1 << 32, narrow), narrow);
+        assert_eq!(at_most(narrow, narrow), narrow);
+        assert_eq!(at_most(2, narrow), 2);
+        // GEN-10b: on a host of any width the first path is allowed.
+        let program = crate::Program {
+            limits: Limits::DEFAULT.with(Limit::WitnessPaths, 1 << 32),
+            ..Default::default()
+        };
+        assert!(program.limits.budget(Limit::WitnessPaths).spend(1).is_ok());
+        let _call = crate::program::WitnessAllowance::enter(&program);
+        assert!(program.start_witness_path());
+        let left = Some(WitnessPaths::Left((1 << 32) - 1));
+        assert_eq!(program.witness_paths(), left);
+    }
+
+    /// GEN-10b: no path of the greatest allowance is kept back.
+    #[test]
+    fn the_greatest_witness_allowance_is_whole() {
+        let program = crate::Program {
+            limits: Limits::DEFAULT.with(Limit::WitnessPaths, u64::MAX),
+            ..Default::default()
+        };
+        let _call = crate::program::WitnessAllowance::enter(&program);
+        assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(u64::MAX)));
+    }
+
     /// GEN-10b: a search takes its limit from the program.
     #[test]
     fn a_program_gives_its_limit_to_a_witness_search() {
@@ -393,7 +437,8 @@ mod tests {
             first.message,
             "one call makes too many instances of one declaration: the limit `instances` is 2"
         );
-        assert_eq!(first.notes, ["raise it with `--limit instances=N`"]);
+        // No command sets a limit yet, so the report advises none.
+        assert!(first.notes.is_empty());
         assert_eq!(first.rule, Some("GEN-13"));
     }
 }

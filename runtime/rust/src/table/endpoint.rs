@@ -391,8 +391,10 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// what its readers find (MAP-10, END-5).
     pub(crate) fn settle(&mut self) -> News {
         let was = self.was_valid();
-        let (valid, (ticks, keyed)) =
-            each!(self.inside(), table => (table.has_value(), table.so_far()));
+        let (valid, (ticks, keyed), null) =
+            each!(self.inside(), table => (table.has_value(), table.so_far(), table.null));
+        // TYPE-9. An empty dictionary in place of a null is a change, and has no entry.
+        let ticks = ticks || self.null_changed(null);
         if valid && (ticks || !was) {
             self.publish();
             News::Value

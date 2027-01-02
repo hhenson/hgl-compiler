@@ -359,7 +359,7 @@ impl<'a> Typer<'a> {
         let _call = crate::program::WitnessAllowance::enter(self.env.program);
         let before = self.results.mark();
         let answer = read(self);
-        if self.env.program.witness_paths.get() != Some(0) {
+        if self.env.program.witness_paths.get() != Some(crate::program::WitnessPaths::PastLimit) {
             return Some(answer);
         }
         self.results.discard_selections(&before);

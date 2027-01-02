@@ -62,15 +62,12 @@ pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_lab
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
-    instance_name, warn_unmatched,
+    instance_name, past_the_limit, warn_unmatched,
 };
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
 pub(crate) use anonymous::{remap_locals, used_function_parameters};
-// The modules' declarations as each application sees them (UNIT-14).
-mod application_views;
-pub(crate) use application_views::{declared_in_view, told, unlike_released};
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -151,7 +148,7 @@ pub(crate) use graph_instance::GraphDestinations;
 mod held;
 mod held_entries;
 pub(crate) use held::{
-    check_omission_limits, connection_in_ordinary, struct_with_a_window,
+    check_omission_limits, connection_in_ordinary, is_ordinary, struct_with_a_window,
     written_struct_with_a_window,
 };
 pub use held::{held_type, omission_removed};

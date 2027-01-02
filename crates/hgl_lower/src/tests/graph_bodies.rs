@@ -412,13 +412,11 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
     }
 }
 
-/// UNIT-14: the source index of q is outside the first view. A filter
-/// must follow q's path into the view that contains it.
+/// UNIT-14: a filter by the index of one application prints no graph of another.
 #[test]
 fn graph_filter_uses_the_source_module_index() {
     let source = two_applications();
     let lowered = crate::lower(&source, LIMITS, PASSES, &mut Diagnostics::new());
-    assert_eq!(lowered.other_applications.len(), 1);
     let printed = crate::print::graphs(&lowered, source.module_index("q"));
     assert!(printed.contains("--- q graph `g` @"), "{printed}");
     assert!(!printed.contains("--- p "), "{printed}");

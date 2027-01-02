@@ -1008,7 +1008,7 @@ impl Typer<'_> {
             // GEN-3c, GEN-8d: an equality may need the selected value
             // before the request can tell which defaults its output uses.
             let mut instance = dependent;
-            let read = match self.typed_value(default.view(), expected) {
+            let read = match self.typed_own_default(default, expected) {
                 Err(Fault::NotConstant) if default.operations().any(|part| part.conditional()) => {
                     instance |= default
                         .generic_reads(program)
@@ -1159,6 +1159,20 @@ impl Typer<'_> {
                 _ => None,
             }
         };
+        // GEN-7, OPS-2: the types in a comparison it holds name the operator's
+        // parameters too, and the candidate's stand for them.
+        let types: Vec<_> = (theirs.iter().enumerate())
+            .filter_map(|(index, &at)| {
+                let stands = match own_index(at) {
+                    Some(own) => symbolic_argument(&signature.generics[own]),
+                    None => asked.get(index)?.clone(),
+                };
+                Some((at, stands))
+            })
+            .collect();
+        let types: Vec<_> = types.iter().map(|(at, stands)| (*at, stands)).collect();
+        read.constant.value =
+            crate::substitution::operand_types_placed(read.constant.value, &types);
         let known = (self.env.program, &self.constants);
         read.failure = (read.failure).or_else(|| {
             crate::constant::default_failure(
@@ -1204,7 +1218,7 @@ impl Typer<'_> {
                 let argument = if fails {
                     Some(Argument::Constant(unsaid()))
                 } else {
-                    defaulted_argument(self, default, index, own, found)
+                    defaulted_argument(self, declaration, default, index, own, found)
                 };
                 if argument.is_some() {
                     defaulted.push(index);

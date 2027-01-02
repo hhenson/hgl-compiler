@@ -1046,6 +1046,24 @@ pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argu
     placed_with(argument, map, &|ty| substitute_within(ty, map))
 }
 
+/// GEN-7, OPS-2: `value` with the types that `map` gives in place in each
+/// comparison it holds with the types of its operands: `[A] == [B]` of two `T`
+/// is one of two `list<str>` where `map` has `T = str`. The values stay as they
+/// are, for a reader that gives them itself and asks why one fails (ERR-9).
+pub(crate) fn operand_types_placed(
+    value: ConstantValue,
+    map: &[(Location, &Argument)],
+) -> ConstantValue {
+    if !crate::constant::awaits_instance(&value) {
+        return value;
+    }
+    let types = |descriptor: &ConstantValue| match descriptor {
+        ConstantValue::Type(ty) => ConstantValue::Type(Box::new(substitute_within(ty, map))),
+        other => other.clone(),
+    };
+    value.placed(&|_| None, &types, true)
+}
+
 /// GEN-8, GEN-10: use the caller's type projection for both type
 /// arguments and type descriptors passed as constants.
 pub(crate) fn placed_with(
@@ -2609,6 +2627,83 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
         | Type::ErrorContext
         | Type::Unknown
         | Type::Hole => {}
+    }
+}
+
+/// Calls `change` with `ty` and then with each type at any depth in it, also
+/// those that its constants hold. A type is changed before its parts are met.
+pub(crate) fn change_types(ty: &mut Type, change: &mut dyn FnMut(&mut Type)) {
+    change(ty);
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(part) | TypePart::Key(part) => change_types(part, change),
+        TypePart::Constant(constant) => change_held_types(&mut constant.value, change),
+    });
+}
+
+/// [`change_types`] of each type that `value` holds. Nothing is evaluated:
+/// `value` keeps its form.
+pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMut(&mut Type)) {
+    use ConstantValue as V;
+    match value {
+        V::Type(ty) => change_types(ty, change),
+        V::Boxed(ty, value, _) => {
+            change_types(ty, change);
+            change_held_types(value, change);
+        }
+        V::Struct(ty, fields) => {
+            change_types(ty, change);
+            for (_, value) in fields {
+                change_held_types(value, change);
+            }
+        }
+        V::InstanceTypeQuery { bindings, .. } => {
+            for (_, argument) in bindings {
+                match argument {
+                    Argument::Type(ty) => change_types(ty, change),
+                    Argument::Constant(constant) => change_held_types(&mut constant.value, change),
+                    Argument::NoResult => {}
+                }
+            }
+        }
+        V::BoxRead(_, operand)
+        | V::Compared(operand)
+        | V::Unary(_, operand)
+        | V::Field(operand, _, _)
+        | V::PackKeyMembership { key: operand, .. }
+        | V::Octets { read: operand, .. }
+        | V::Constructed { from: operand, .. } => change_held_types(operand, change),
+        V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+            change_held_types(left, change);
+            change_held_types(right, change);
+        }
+        V::Choice(parts) => {
+            for value in parts.iter_mut() {
+                change_held_types(value, change);
+            }
+        }
+        V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+            for value in values {
+                change_held_types(value, change);
+            }
+        }
+        // These hold no type.
+        V::Int(_)
+        | V::Float(_)
+        | V::Bool(_)
+        | V::Str(_)
+        | V::Null
+        | V::Duration(_)
+        | V::Tenor(_)
+        | V::Temporal(_)
+        | V::Member(_)
+        | V::StringSet(_)
+        | V::Unbounded
+        | V::Parameter { .. }
+        | V::Named { .. }
+        | V::DeferredTypeQuery(_)
+        | V::DeferredDefaultQuery(_)
+        | V::Unevaluated
+        | V::Unknown => {}
     }
 }
 

@@ -34,9 +34,10 @@ use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
+use self::traces::in_order;
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
 use crate::program::{TestPiece, krate, main, pieces};
-use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
+use crate::{Output, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
 pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
@@ -84,12 +85,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
 fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
     let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
 }
@@ -1142,15 +1138,6 @@ test nullable {
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
 }
 
-/// The `parts` are in `text`, each after the one before it.
-fn in_order(text: &str, parts: &[&str]) {
-    let mut from = 0;
-    for part in parts {
-        let found = text[from..].find(part);
-        from += found.unwrap_or_else(|| panic!("{part}\n{text}")) + part.len();
-    }
-}
-
 /// TST-4, EXPR-13. The left trace, the options as they are written, and the right trace are
 /// evaluated in this order. With no option a trace is checked as the eval runs.
 #[test]
@@ -1768,12 +1755,17 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: list<i64>) { null_sink(xs) }
-fn again(xs: list<i64>) { keep(xs) }
-test t { eval again([[1]]) }
+export fn keep(xs: dict<str, i64>) { null_sink(map(row, xs)) }
+fn row(x: i64) -> dict<i64, i64> { inject out
+    when { out[x] = x } }
+fn again(xs: dict<str, i64>) { keep(xs) }
+test t { eval again([{\"a\": 1}]) }
 ",
     )]);
-    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
+    assert_eq!(
+        said,
+        ["2: the type `dict<str, dict<i64, i64>>` of the input `value`"]
+    );
     assert!(out.tests[0].blocked.is_some());
 }
 
@@ -1798,44 +1790,21 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
-/// written once, with the value it has without the application (#5296).
-#[test]
-fn a_modules_test_reads_its_constant_without_an_application() {
-    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
-    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
-    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
-    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
-    assert_eq!(tests, ["p::own", "z::alone"]);
-    // The first program is the modules alone, and the second the application's.
-    let files = output.files.iter();
-    let with_tests: Vec<_> = files
-        .filter(|file| file.text.contains("pub mod tests"))
-        .map(|file| file.path.as_str())
-        .collect();
-    let [alone, own] = with_tests.as_slice() else {
-        panic!("{with_tests:?}");
-    };
-    assert!(alone.contains("view0_z"), "{alone}");
-    assert!(own.contains("view1_p"), "{own}");
-}
-
-/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
-/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+/// Two applications `p` and `q` of the module `z`, each with a test (UNIT-14).
+/// The texts of `z`, `p` and `q`.
 fn two_applications() -> [String; 3] {
-    let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
-    let app = |name: &str, by: i64| {
+    let lib = "module z\nexport operator o<T>(x: T) -> i64\nimpl const fn o<T>(x: T) -> i64 => 3\nexport const base: i64 = o(3)\ntest shared { assert base == 3 }\n";
+    let app = |name: &str| {
         format!(
-            "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
+            "application {name}\nuse z::{{base}}\ntest own {{ assert base == 3 }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    [lib.to_owned(), app("p", 1), app("q", 7)]
+    [lib.to_owned(), app("p"), app("q")]
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
+/// UNIT-14, TST-1: each application has its tests and its run diagnostic. The module's own test is registered once.
 #[test]
-fn tests_of_applications_with_distinct_constants() {
+fn tests_of_two_applications_of_one_module() {
     let [z, p, q] = two_applications();
     let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
