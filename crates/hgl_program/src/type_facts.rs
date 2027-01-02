@@ -1751,6 +1751,7 @@ mod tests {
             (delta(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(atomic(three())), Some("list<i64,3>")),
             (delta(window(ConstantValue::Int(3))), Some("i64")),
+            (atomic(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(window(ConstantValue::Unknown)), Some("i64")),
             (atomic(list(ConstantValue::Unknown)), None),
             (delta(list(ConstantValue::Unknown)), None),
@@ -1758,6 +1759,20 @@ mod tests {
         ] {
             assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
         }
+    }
+
+    #[test]
+    fn raw_and_constructed_window_deltas_agree() {
+        let window = || Type::RollingWindow {
+            value: Box::new(int()),
+            maximum: constant(ConstantValue::Int(3)),
+            minimum: None,
+        };
+        let raw = atomic(delta(window()));
+        let formed = Type::atomic(Type::delta(window()));
+        assert_eq!(raw.identity(), formed.identity());
+        assert_eq!(raw.canonical_spelling(), formed.canonical_spelling());
+        assert_eq!(raw.identity().as_deref(), Some("i64"));
     }
 
     /// TYPE-18, ERR-9: the text of an atomic or a delta ends where a part is not

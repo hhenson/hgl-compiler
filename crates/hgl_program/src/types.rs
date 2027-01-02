@@ -1022,7 +1022,8 @@ fn is_settled_own_delta(of: &Type) -> bool {
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
         // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
         // whose delta is its payload. Keep outer delta and atomic until then.
-        Type::StripNull(_) | Type::RollingWindow { .. } => false,
+        Type::StripNull(_) => false,
+        Type::RollingWindow { .. } => true,
         _ => true,
     }
 }

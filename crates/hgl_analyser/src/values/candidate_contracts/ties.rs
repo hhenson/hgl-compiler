@@ -529,6 +529,7 @@ fn pair_tied(ties: &Ties, left: (usize, usize), right: (usize, usize)) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SEARCHES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static NAMED_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -537,6 +538,12 @@ thread_local! {
 /// Take the GEN-6h searches performed on this test thread in order.
 pub(crate) fn take_core_searches() -> Vec<String> {
     SEARCHES.take()
+}
+
+#[cfg(test)]
+/// Take the admissions the tie search asked of the matcher on this test thread.
+pub(crate) fn take_admissions() -> usize {
+    ADMISSIONS.take()
 }
 
 /// Check typed witnesses in an ordinary value function and in composition.
@@ -2141,6 +2148,18 @@ fn witness_constants(
     choices
 }
 
+fn admit_for_tie<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    candidates: &[Candidate<'t>],
+    given: &[Given],
+    wanted: &Wanted<'_>,
+) -> (Vec<Chosen<'t>>, bool) {
+    #[cfg(test)]
+    ADMISSIONS.with(|admissions| admissions.set(admissions.get() + 1));
+    typer.admitted(operator, candidates, given, wanted, None)
+}
+
 fn judge_witness<'t>(
     typer: &mut Typer<'t>,
     operator: OperatorRef,
@@ -2184,12 +2203,22 @@ fn judge_witness<'t>(
         "GEN-6h.2: a witness asks the matcher for at most {MAX_WRITINGS} lists"
     );
     let mut first = None;
+    let mut probed = told.selection;
     let mut mark = Some(mark);
     for said in &writings {
-        let wanted = trial_request(said, place, among.clone());
-        let mark = mark.take().unwrap_or_else(|| typer.mark());
-        let (selected, unknown) = typer.admitted(operator, candidates, given, &wanted, None);
-        let outcome = if !typer.take_back(mark, false) || unknown {
+        let repeated = told.probes == 1 && said.iter().all(Option::is_none) && probed.is_some();
+        let (selected, unknown) = if repeated {
+            probed.take().expect("the preliminary admission is present")
+        } else {
+            let wanted = trial_request(said, place, among.clone());
+            let mark = mark.take().unwrap_or_else(|| typer.mark());
+            let admitted = admit_for_tie(typer, operator, candidates, given, &wanted);
+            if !typer.take_back(mark, false) {
+                return CachedOutcome::Unknown;
+            }
+            admitted
+        };
+        let outcome = if unknown {
             CachedOutcome::Unknown
         } else {
             surviving(typer, operator, public, witness, (given, said), selected)
@@ -2234,7 +2263,7 @@ fn trial_request<'w>(
 }
 
 /// What a witness says of the operator's parameters.
-struct Told {
+struct Told<'t> {
     /// One list of arguments for each way that the candidates take the call.
     arguments: Vec<Vec<Option<Argument>>>,
     /// The types of the inputs that the call leaves out.
@@ -2242,6 +2271,8 @@ struct Told {
     /// How many calls the matcher judged to tell this. They count toward
     /// [`MAX_WRITINGS`].
     probes: usize,
+    /// The admission made to learn the defaults, for a writing that asks it again.
+    selection: Option<(Vec<Chosen<'t>>, bool)>,
 }
 
 /// GEN-6, GEN-8d: what the witness with the inputs `supplied` says of the
@@ -2265,11 +2296,12 @@ fn told_by_candidate<'t>(
         arguments: Vec::new(),
         omitted: Vec::new(),
         probes: 0,
+        selection: None,
     };
     if by_name && left_out.contains(&true) {
         // The matcher knows the types that a default or a `requires` settles.
         let mark = typer.mark();
-        let (selected, _) = typer.admitted(operator, candidates, given, wanted, None);
+        let (selected, unknown) = admit_for_tie(typer, operator, candidates, given, wanted);
         told.probes += 1;
         typer.take_back(mark, false);
         for &(module, index, signature) in candidates {
@@ -2307,6 +2339,7 @@ fn told_by_candidate<'t>(
                 told.arguments.push(arguments);
             }
         }
+        told.selection = Some((selected, unknown));
     }
     if told.arguments.is_empty() {
         told.arguments.push(known);
