@@ -26,7 +26,7 @@
 
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -980,28 +980,39 @@ fn compare(
         Comparison::Ordered if !equality => None,
         Comparison::Structural | Comparison::Ordered => {
             let ordered = matches!(selected, Comparison::Ordered);
-            let mut steps = super::computed::STEPS;
-            let result = equal_fields(
-                (program, constants, field_selection),
-                (&ty, ordered),
-                [left, right],
-                DEPTH,
-                &mut steps,
-            )?;
-            match result {
-                ConstantValue::Bool(equal) => Some(ConstantValue::Bool(
-                    equal == (operator == BinaryOperator::Equal),
-                )),
-                failure => Some(failure),
-            }
+            let known = (program, constants, field_selection);
+            equal_by_parts(operator, known, (&ty, ordered), [left, right])
         }
     }
 }
 
-/// GEN-5, OPS-12: what the comparison `held` of two scalars, or of two
-/// members of an enum, comes to by the candidate selected in the view of
-/// `constants`. `None` for any other value, and where an operand or the
-/// selection is not known.
+/// What `==` or `!=`, the `operator`, gives for two values of the type `ty` by
+/// their parts ([`equal_fields`]).
+fn equal_by_parts(
+    operator: BinaryOperator,
+    known: (&Program, &Constants, Option<FieldSelection<'_>>),
+    of: (&Type, bool),
+    operands: [&ConstantValue; 2],
+) -> Option<ConstantValue> {
+    let mut steps = super::computed::STEPS;
+    equal_fields(known, of, operands, DEPTH, &mut steps).map(|equal| answer(operator, equal))
+}
+
+/// What `==` or `!=`, the `operator`, gives where the `==` of its operands gives
+/// `equal`. One that fails does so for both (ERR-9).
+fn answer(operator: BinaryOperator, equal: ConstantValue) -> ConstantValue {
+    match equal {
+        ConstantValue::Bool(equal) => {
+            ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
+        }
+        failure => failure,
+    }
+}
+
+/// GEN-5, OPS-12: what the comparison `held` of two scalars, of two members
+/// of an enum, or of two collections (OPS-2) comes to by the candidate
+/// selected in the view of `constants`. `None` for any other value, and where
+/// an operand or the selection is not known.
 fn compare_scalars(
     held: &ConstantValue,
     program: &Program,
@@ -1012,22 +1023,44 @@ fn compare_scalars(
     if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
         return None;
     }
-    let core = || Some(super::combined(operator, left, right));
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let positional = equality
+        && matches!(
+            (left, right),
+            (ConstantValue::List(_), ConstantValue::List(_))
+                | (ConstantValue::Tuple(_), ConstantValue::Tuple(_))
+                | (ConstantValue::Dict(..), ConstantValue::Dict(..))
+        )
+        && super::one_type(left, right);
+    let core = |open| match positional {
+        true => equal_positions((operator, open), [left, right], program, constants, select),
+        false => Some(super::combined(operator, left, right)),
+    };
+    // A `null` or an empty list leaves the type of the two open, and so
+    // whether a candidate that this view sees is selected for the whole of
+    // them. What is known of their positions rules the others out.
+    let untyped = || {
+        let open = positional && {
+            let seen = constants.left_out.borrow();
+            super::operator_calls::may_take_whole(program, [left, right], seen.candidates())
+        };
+        if open { None } else { core(true) }
+    };
     // A null beside a `T`, and an `i64` beside an `f64`, whose candidates of
     // core are exact: no candidate of the one type takes the two.
     let (Some(ty), Some(other)) = (
         super::given_type(program, left),
         super::given_type(program, right),
     ) else {
-        // GEN-5: an empty collection does not say of what it is one, nor then
-        // which candidate takes it.
-        if collection(left) && collection(right) {
+        // GEN-5: two other empty collections, such as sets, do not say of what
+        // they are one, nor then which candidate takes them.
+        if !positional && collection(left) && collection(right) {
             return None;
         }
-        return core();
+        return untyped();
     };
     if ty != other {
-        return core();
+        return untyped();
     }
     let select = select?;
     let view = constants.left_out.borrow().view();
@@ -1038,9 +1071,113 @@ fn compare_scalars(
     match selected {
         Comparison::Value(value) => Some(value),
         Comparison::Failed => Some(super::computed::failing()),
+        // OPS-14: core's `compare_` of two collections asks that of each part.
+        Comparison::Ordered if equality && !matches!(ty, Type::Scalar(_) | Type::Named { .. }) => {
+            let known = (program, constants, Some((select, view, &selections)));
+            equal_by_parts(operator, known, (&ty, true), [left, right])
+        }
         // A scalar and an enum have no parts to order (OPS-14).
         Comparison::Deferred | Comparison::Ordered | Comparison::NoOrder => None,
-        Comparison::Structural => core(),
+        Comparison::Structural => core(false),
+    }
+}
+
+/// OPS-2: `==` or `!=` of two lists or two tuples with no `compare_` of their
+/// own: "equal when they are of one length and each position is equal", each
+/// "as `==` of its own type has it, at every depth". Two dictionaries have the
+/// same keys, and so compare the values ([`equal_entries`]). `None` where a
+/// position is not told, and where the type of the two is `open` and core's
+/// `compare_` of the whole would have another answer for a number (OPS-14).
+fn equal_positions(
+    (operator, open): (BinaryOperator, bool),
+    operands: [&ConstantValue; 2],
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let equality = BinaryOperator::Equal;
+    // OPS-12: core's own `==` of two numbers is the one selected, but where the
+    // program declares an `eq_` or a `ne_` of them.
+    let number = |value: &V| {
+        matches!(value, V::Int(_) | V::Float(_))
+            && !super::ordinary_type(program, value)
+                .is_some_and(|ty| super::operator_calls::may_select(program, true, Some(&ty)))
+    };
+    // Core's `compare_` of two dictionaries asks the `==` of their values, and
+    // a number's `compare_` is not its `==`.
+    let may_order = LazyCell::new(|| {
+        operands.into_iter().all(|operand| {
+            matches!(operand, V::List(_) | V::Tuple(_))
+                && may_order(operand, program, constants, select)
+        })
+    });
+    // TST-1: by a candidate that this view sees.
+    let ordered_apart = |value: &V| {
+        super::ordinary_type(program, value).is_some_and(|ty| {
+            let seen = constants.left_out.borrow();
+            super::may_compare(program, false, [&ty, &ty], Some(seen.candidates()))
+        })
+    };
+    let mut position = |pair: [&V; 2]| {
+        if pair.into_iter().all(number) {
+            if open && pair.into_iter().any(ordered_apart) && *may_order {
+                return None;
+            }
+            return Some(super::combined(equality, pair[0], pair[1]));
+        }
+        let part = compare(equality, pair, program, constants, select).or_else(|| {
+            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
+            let held = V::Binary(equality, left, right);
+            compare_scalars(&held, program, constants, select)
+        })?;
+        // ERR-9: an entry is the comparison of a position that fails.
+        matches!(part, V::Bool(_) | V::Entry(..)).then_some(part)
+    };
+    let equal = match operands {
+        [V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)] => {
+            let mut equal = V::Bool(left.len() == right.len());
+            if left.len() == right.len() {
+                for (left, right) in left.iter().zip(right) {
+                    if let Some(answer) = decided(position([left, right])?) {
+                        equal = answer;
+                        break;
+                    }
+                }
+            }
+            equal
+        }
+        [V::Dict(..), V::Dict(..)] => equal_entries(operands[0], operands[1], &mut position)?,
+        _ => return None,
+    };
+    Some(answer(operator, equal))
+}
+
+/// OPS-14: whether two values of the type of `value` may have a `compare_` in
+/// the view of `constants`. A list or a tuple has one only where each part has,
+/// so one known part without an order rules it out, whatever a `null` or an
+/// empty list leaves open beside it. A `T?` has none.
+fn may_order(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> bool {
+    if let Some(ty) = super::given_type(program, value) {
+        let view = constants.left_out.borrow().view();
+        let selections = super::ComparisonSelections::default();
+        let compare = BinaryOperator::Compare;
+        return select.is_none_or(|select| {
+            let selected = select(program, &ty, view, compare, [value, value], &selections);
+            !matches!(selected, Comparison::NoOrder)
+        });
+    }
+    match value {
+        ConstantValue::Null => false,
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            (parts.iter()).all(|part| may_order(part, program, constants, select))
+        }
+        _ => true,
     }
 }
 
