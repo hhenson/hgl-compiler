@@ -22,10 +22,11 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
 
 use crate::body::{Site, Use};
-use crate::declared::{names_parameter, substitute_within};
+use crate::declared::{MemberTypes, names_parameter, substitute_within};
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::services::callable_value_patterns;
+use crate::substitution::Specialization;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     NamedKind, Scalar, Signature, Type,
