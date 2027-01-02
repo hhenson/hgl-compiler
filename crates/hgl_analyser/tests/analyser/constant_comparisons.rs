@@ -1232,6 +1232,26 @@ const fn use_hold<const s: set<Hold>>() -> i64 => 1
             "instantiate use_bag<{K1, K(n: 1)}>\n",
             "type/set.duplicate_member",
         ),
+        (
+            "const KS: set<K> = {K1, K(n: 1)}\nconst fn f(x: Bag<KS>) -> i64 => x.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "const KD: dict<K, i64> = {K1: 1, K(n: 1): 2}\nconst fn f(x: Book<KD>) -> i64 => x.q\n",
+            "type/dict.duplicate_key",
+        ),
+        (
+            "struct OpenBag<T, const s: set<T>> { q: i64 }\n\
+             struct Holder<T> { b: OpenBag<T, {K1, K(n: 1)}> }\n\
+             const fn f(x: Holder<K>) -> i64 => x.b.q\n",
+            "type/set.duplicate_member",
+        ),
+        (
+            "struct OpenBag<T, const s: set<T>> { q: i64 }\n\
+             const fn wrap<T>(x: OpenBag<T, {K1, K(n: 1)}>) -> i64 => x.q\n\
+             const fn f(x: OpenBag<K, {K1,}>) -> i64 => wrap<K>(x)\n",
+            "type/set.duplicate_member",
+        ),
     ] {
         let checked = module(&format!("{shared}{tail}"));
         let found: Vec<&str> = checked
@@ -1255,16 +1275,20 @@ const fn use_hold<const s: set<Hold>>() -> i64 => 1
 
 /// UNIT-13 (#5962): expanding named struct constants within one argument shares
 /// the per-argument step budget so repeated references in a collection cannot
-/// multiply the bound.
+/// multiply the bound. Exhausting the budget on a later sibling still preserves
+/// EXPR-9 duplicate diagnostics discovered earlier in the same argument.
 #[test]
 fn struct_constant_materialization_is_bounded_per_argument() {
     let text = "a".repeat(2500);
     let shared = format!(
         r#"
 struct Tag {{ text: str }}
+struct K {{ n: i64 }}
 struct Maybe<const s: Tag?> {{ q: i64 }}
 struct Listed<const xs: list<Tag>> {{ q: i64 }}
+struct Both<const p: tuple<set<K>, list<Tag>>> {{ q: i64 }}
 const BIG: Tag = Tag(text: "{text}")
+const K1: K = K(n: 1)
 const fn single(x: Maybe<BIG>) -> Maybe<Tag(text: "{text}")> => x
 "#
     );
@@ -1276,6 +1300,22 @@ const fn single(x: Maybe<BIG>) -> Maybe<Tag(text: "{text}")> => x
         "{shared}const fn pair(x: Listed<[BIG, BIG]>) -> Listed<[Tag(text: \"{text}\"), Tag(text: \"{text}\")]> => x\n"
     );
     assert_eq!(codes(&over), ["type/type.mismatch"]);
+    // EXPR-9: a duplicate set member found before a later sibling exhausts the
+    // materialization budget is still reported with both entry origins.
+    let mixed =
+        format!("{shared}const fn mixed(x: Both<({{K1, K(n: 1)}}, [BIG, BIG])>) -> i64 => x.q\n");
+    let checked = module(&mixed);
+    let found: Vec<&str> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(found, ["type/set.duplicate_member"], "{}", checked.report);
+    assert!(
+        checked.report.contains("first written here"),
+        "{}",
+        checked.report
+    );
 }
 
 /// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the

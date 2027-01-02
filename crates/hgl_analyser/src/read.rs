@@ -371,7 +371,7 @@ fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>
 
 /// UNIT-13, TYPE-3: gives a struct constant that a written type holds by its
 /// name, the `C` of `W<C>`, the value a call's argument has: its fields
-/// ([`crate::constant::struct_argument`]). The two spellings are then one
+/// ([`crate::constant::fold_struct_argument`]). The two spellings are then one
 /// type. It runs once each struct's members are known, which an inherited
 /// field needs. EXPR-9: a set member or dictionary key that folding makes the
 /// same constant as an earlier entry is reported to `diagnostics` with both
@@ -405,18 +405,12 @@ pub(crate) fn normalize_struct_arguments(
     let mut repeats = Vec::new();
     let mut read = (held.iter())
         .map(|(value, slot)| {
-            let before = repeats.len();
-            let folded = crate::constant::struct_argument_with_repeats(
-                value,
-                slot,
-                program,
-                &constants,
-                Some(&mut repeats),
-            );
-            if repeats.len() > before {
+            let folded = crate::constant::fold_struct_argument(value, slot, program, &constants);
+            if !folded.repeats.is_empty() {
+                repeats.extend(folded.repeats);
                 Some(ConstantValue::Unknown)
             } else {
-                folded
+                folded.value
             }
         })
         .collect::<Vec<_>>()
@@ -448,8 +442,9 @@ pub(crate) fn normalize_struct_arguments(
             let Detail::Constant(own) = program.modules[id.0].details.get(id.1)? else {
                 return None;
             };
-            let fields = crate::constant::struct_argument_cost(&value, own, program, &constants)?;
-            Some((id, fields))
+            let folded = crate::constant::fold_struct_argument(&value, own, program, &constants);
+            let fields = folded.value?;
+            Some((id, (fields, folded.cost)))
         })
         .collect();
     program.struct_constants = Some(open);

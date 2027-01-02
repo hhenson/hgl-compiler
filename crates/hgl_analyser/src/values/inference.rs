@@ -1491,13 +1491,15 @@ impl<'a> Typer<'a> {
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
     /// name its fields, where its parameter is of a struct type with what
     /// `found` has for the other parameters: the `s` of `<T, const s: T>`.
-    /// Used by speculative candidate admission, which emits no diagnostics.
+    /// Returns any EXPR-9 duplicate members or keys revealed by folding for
+    /// the caller to report.
     pub(super) fn give_struct_fields(
         &self,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
-    ) {
+    ) -> Vec<crate::constant::Repeated> {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let mut repeats = Vec::new();
         for (index, generic) in generics.iter().enumerate() {
             let (GenericKind::Value(declared), Some(Argument::Constant(constant))) =
                 (&generic.kind, &found[index])
@@ -1507,59 +1509,39 @@ impl<'a> Typer<'a> {
             if !crate::constant::holds_name(&constant.value) {
                 continue;
             }
-            let fields = crate::constant::struct_argument(
+            let folded = crate::constant::fold_struct_argument(
                 &constant.value,
                 &generic_value_place(declared, &own, found),
                 self.env.program,
                 &self.constants,
             );
-            if let (Some(fields), Some(Argument::Constant(constant))) = (fields, &mut found[index])
+            if !folded.repeats.is_empty() {
+                repeats.extend(folded.repeats);
+                if let Some(Argument::Constant(constant)) = &mut found[index] {
+                    constant.value = ConstantValue::Unknown;
+                }
+            } else if let (Some(fields), Some(Argument::Constant(constant))) =
+                (folded.value, &mut found[index])
             {
                 constant.value = fields;
             }
         }
+        repeats
     }
 
-    /// [`Self::give_struct_fields`], also reporting any duplicate set member
-    /// or dictionary key revealed by folding (EXPR-9). Returns whether any
-    /// repeat was reported.
+    /// [`Self::give_struct_fields`], emitting any EXPR-9 repeats it found.
+    /// Returns whether any repeat was reported.
     pub(super) fn give_struct_fields_reporting(
         &mut self,
         generics: &[GenericParameter],
         found: &mut [Option<Argument>],
     ) -> bool {
-        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
-        let mut reported = false;
-        for (index, generic) in generics.iter().enumerate() {
-            let (GenericKind::Value(declared), Some(Argument::Constant(constant))) =
-                (&generic.kind, &found[index])
-            else {
-                continue;
-            };
-            if !crate::constant::holds_name(&constant.value) {
-                continue;
-            }
-            let mut repeats = Vec::new();
-            let fields = crate::constant::struct_argument_with_repeats(
-                &constant.value,
-                &generic_value_place(declared, &own, found),
-                self.env.program,
-                &self.constants,
-                Some(&mut repeats),
-            );
-            if !repeats.is_empty() {
-                self.emit_struct_repeats(&repeats);
-                if let Some(Argument::Constant(constant)) = &mut found[index] {
-                    constant.value = ConstantValue::Unknown;
-                }
-                reported = true;
-            } else if let (Some(fields), Some(Argument::Constant(constant))) =
-                (fields, &mut found[index])
-            {
-                constant.value = fields;
-            }
+        let repeats = self.give_struct_fields(generics, found);
+        if repeats.is_empty() {
+            return false;
         }
-        reported
+        self.emit_struct_repeats(&repeats);
+        true
     }
 
     /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose

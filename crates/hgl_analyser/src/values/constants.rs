@@ -472,38 +472,45 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-13, EXPR-9: normalize a named struct once its generic slot and field
-    /// layout are available, even if the declaration reader lacked them,
-    /// reporting any repeated set member or dictionary key that folding reveals.
+    /// GEN-13, EXPR-9: folds struct constants inside `value` for a slot of type
+    /// `expected`, returning the normalized value and any EXPR-9 repeats
+    /// revealed by folding. Diagnostic emission belongs to the caller.
+    pub(super) fn fold_struct_argument(
+        &self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> (ConstantValue, Vec<crate::constant::Repeated>) {
+        let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
+            return (value, Vec::new());
+        };
+        let folded = self.value_scope(node, |_, scope| {
+            crate::constant::fold_struct_argument(&value, expected, scope.program, scope.constants)
+        });
+        let normalized = if !folded.repeats.is_empty() {
+            ConstantValue::Unknown
+        } else {
+            folded.value.unwrap_or(value)
+        };
+        (normalized, folded.repeats)
+    }
+
+    /// [`Self::fold_struct_argument`], also emitting any EXPR-9 duplicates
+    /// revealed by folding.
     pub(super) fn normalize_struct_argument(
         &mut self,
         node: Written<'_>,
         value: ConstantValue,
         expected: Option<&Type>,
     ) -> ConstantValue {
-        let Some(expected) = expected.filter(|_| crate::constant::holds_name(&value)) else {
-            return value;
-        };
-        let mut repeats = Vec::new();
-        let folded = self.value_scope(node, |_, scope| {
-            crate::constant::struct_argument_with_repeats(
-                &value,
-                expected,
-                scope.program,
-                scope.constants,
-                Some(&mut repeats),
-            )
-        });
-        if !repeats.is_empty() {
-            self.emit_struct_repeats(&repeats);
-            return ConstantValue::Unknown;
-        }
-        folded.unwrap_or(value)
+        let (normalized, repeats) = self.fold_struct_argument(node, value, expected);
+        self.emit_struct_repeats(&repeats);
+        normalized
     }
 
     /// UNIT-13, EXPR-9: a struct constant that a parameter takes by default is
     /// the argument that the same constant written out is. Returns any repeated
-    /// member or key revealed by folding when `expected` is a collection of structs.
+    /// member or key revealed by folding for the caller to report.
     pub(super) fn normalize_default(
         &self,
         default: &SourceUse,
@@ -511,26 +518,92 @@ impl<'a> Typer<'a> {
         expected: &Type,
     ) -> Vec<crate::constant::Repeated> {
         let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
-        if !crate::constant::holds_name(&value) {
-            constant.value = value;
-            return Vec::new();
+        let (normalized, repeats) =
+            self.fold_struct_argument(default.view(), value, Some(expected));
+        constant.value = normalized;
+        repeats
+    }
+
+    /// [`Program::normalize_keys_with_repeats`], emitting any EXPR-9 duplicates
+    /// revealed when specialization resolves a dependent struct slot.
+    pub(super) fn normalize_keys_reporting(&mut self, ty: Type) -> Type {
+        let mut repeats = Vec::new();
+        let ty = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty, &mut repeats);
+        self.emit_struct_repeats(&repeats);
+        ty
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed by
+    /// folding struct constants inside `ty` once its dependent slots are known.
+    pub(super) fn report_type_struct_repeats(&mut self, ty: &Type) {
+        if self.env.program.struct_constants.is_none()
+            || !ty.any_part(&|_| false, &|constant| {
+                crate::constant::holds_name(&constant.value)
+            })
+        {
+            return;
         }
         let mut repeats = Vec::new();
-        let folded = self.value_scope(default.view(), |_, scope| {
-            crate::constant::struct_argument_with_repeats(
-                &value,
-                expected,
-                scope.program,
-                scope.constants,
-                Some(&mut repeats),
-            )
-        });
-        constant.value = if repeats.is_empty() {
-            folded.unwrap_or(value)
-        } else {
-            ConstantValue::Unknown
+        let _ = self
+            .env
+            .program
+            .normalize_keys_with_repeats(ty.clone(), &mut repeats);
+        self.emit_struct_repeats(&repeats);
+    }
+
+    /// EXPR-9: reports any duplicate set members or dictionary keys revealed
+    /// when a struct application supplies concrete types to a dependent value
+    /// slot, directly or inside the struct's own dependent fields.
+    pub(super) fn check_struct_argument_repeats(
+        &mut self,
+        struct_: (usize, usize),
+        arguments: &[Argument],
+        widths: Option<&[usize]>,
+    ) {
+        let Some(known) = &self.env.program.struct_constants else {
+            return;
         };
-        repeats
+        if arguments.is_empty() {
+            return;
+        }
+        let Some(Detail::Struct(read)) = self.env.program.modules[struct_.0].details.get(struct_.1)
+        else {
+            return;
+        };
+        let mut repeats = Vec::new();
+        for (place, slot) in crate::substitution::named_arguments(read, arguments, widths) {
+            if let Argument::Constant(constant) = &arguments[place]
+                && crate::constant::holds_name(&constant.value)
+            {
+                let folded = crate::constant::known_struct_argument(
+                    &constant.value,
+                    &slot,
+                    self.env.program,
+                    known,
+                );
+                repeats.extend(folded.repeats);
+            }
+        }
+        for member in &read.members {
+            if names_parameter(&member.ty)
+                && member.ty.any_part(&|_| false, &|constant| {
+                    crate::constant::holds_name(&constant.value)
+                })
+                && let Some(placed) = self
+                    .env
+                    .program
+                    .checked_struct_type_in(read, arguments, widths, &member.ty)
+            {
+                let _ = self
+                    .env
+                    .program
+                    .normalize_keys_with_repeats(placed, &mut repeats);
+            }
+        }
+        self.emit_struct_repeats(&repeats);
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate

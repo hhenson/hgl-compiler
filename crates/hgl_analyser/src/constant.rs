@@ -4681,8 +4681,8 @@ fn constructed<'m>(
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
 pub(crate) use parts::{
-    held_names, holds_name, holds_struct, inherits, known_struct_argument, read_struct_constants,
-    struct_argument, struct_argument_cost, struct_argument_with_repeats,
+    fold_struct_argument, held_names, holds_name, holds_struct, inherits, known_struct_argument,
+    read_struct_constants,
 };
 
 // ---- Giving parameters values ----

@@ -1221,7 +1221,19 @@ impl Room {
     }
 }
 
-/// State carried across one [`give_fields`] walk over a constant argument.
+/// The result of folding struct constants inside one constant argument: its
+/// folded value (when any name changed within the step budget), the total step
+/// cost spent, and any EXPR-9 duplicate members or keys revealed by folding.
+pub(crate) struct FoldedArgument {
+    /// Folded value, or `None` when nothing changed or the step budget ran out.
+    pub(crate) value: Option<ConstantValue>,
+    /// Total materialization step cost spent across the argument.
+    pub(crate) cost: usize,
+    /// Duplicate set members or dictionary keys revealed before folding stopped.
+    pub(crate) repeats: Vec<Repeated>,
+}
+
+/// State carried across one [`give_fields`] or [`read_struct`] walk.
 struct FieldFold {
     room: Room,
     repeats: Vec<Repeated>,
@@ -1244,96 +1256,80 @@ impl FieldFold {
 /// the place of an abstract struct is the concrete struct it holds. TYPE-14:
 /// one in the place of a nullable is its fields too, or `null`. So is each
 /// name that `value` holds in a field, a list, a tuple, a set or a dictionary.
-/// `None` where every name is kept: the fields are not known, `slot` takes
-/// no such struct (which the typing pass reports with the declared type), or
-/// expanding the whole argument exceeds the per-argument step budget.
-pub(crate) fn struct_argument(
+/// Returns the folded value (`None` where every name is kept because the fields
+/// are not known, `slot` takes no such struct, or expanding the whole argument
+/// exceeds the per-argument step budget), the total step cost spent, and any
+/// EXPR-9 duplicate members or keys revealed by folding (even when a later
+/// sibling exhausts the materialization budget).
+pub(crate) fn fold_struct_argument(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     constants: &Constants,
-) -> Option<ConstantValue> {
-    struct_argument_with_repeats(value, slot, program, constants, None)
+) -> FoldedArgument {
+    fold_with_known(value, slot, program, constants, None)
 }
 
-/// [`struct_argument`], also recording in `repeats` each set member or
-/// dictionary key that folding makes the same constant as an earlier entry
-/// (EXPR-9), preserving both entry origins.
-pub(crate) fn struct_argument_with_repeats(
+/// Core implementation of [`fold_struct_argument`] and [`known_struct_argument`]:
+/// decodes each distinct struct constant at most once (reusing `known` where
+/// given), charges every occurrence against one shared per-argument [`Room`],
+/// and retains any EXPR-9 repeats found even when a later sibling exhausts the
+/// budget.
+fn fold_with_known(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     constants: &Constants,
-    repeats: Option<&mut Vec<Repeated>>,
-) -> Option<ConstantValue> {
+    known: Option<&HashMap<(usize, usize), (ConstantValue, usize)>>,
+) -> FoldedArgument {
     let mut fold = FieldFold::new(true);
-    let mut cache: HashMap<(usize, usize), Option<(ConstantValue, usize)>> = HashMap::new();
+    let mut cache: HashMap<(usize, usize), (Option<(ConstantValue, usize)>, Vec<Repeated>)> =
+        HashMap::new();
     let given = give_fields(
         value,
         slot,
         program,
         DEPTH,
         &mut fold,
-        &mut |of, named, own, room| {
-            let entry = cache
+        &mut |of, named, own, room, repeats| {
+            if let Some((decoded, cost)) = known.and_then(|known| known.get(&of)) {
+                room.take(*cost)?;
+                return Some(decoded.clone());
+            }
+            let (entry, found) = cache
                 .entry(of)
                 .or_insert_with(|| read_named_cost((of, named, own), program, constants));
+            repeats.extend(found.iter().copied());
             let (decoded, cost) = entry.as_ref()?;
             room.take(*cost)?;
             Some(decoded.clone())
         },
     );
-    if fold.room.exhausted {
-        return None;
+    FoldedArgument {
+        value: (!fold.room.exhausted).then_some(given).flatten(),
+        cost: fold.room.spent(),
+        repeats: fold.repeats,
     }
-    if let Some(out) = repeats {
-        out.extend(fold.repeats);
-    }
-    given
-}
-
-/// [`struct_argument`] together with the total step cost charged to materialize
-/// it ([`Program::struct_constants`]).
-pub(crate) fn struct_argument_cost(
-    value: &ConstantValue,
-    slot: &Type,
-    program: &Program,
-    constants: &Constants,
-) -> Option<(ConstantValue, usize)> {
-    let mut fold = FieldFold::new(true);
-    let mut cache: HashMap<(usize, usize), Option<(ConstantValue, usize)>> = HashMap::new();
-    let decoded = give_fields(
-        value,
-        slot,
-        program,
-        DEPTH,
-        &mut fold,
-        &mut |of, named, own, room| {
-            let entry = cache
-                .entry(of)
-                .or_insert_with(|| read_named_cost((of, named, own), program, constants));
-            let (decoded, cost) = entry.as_ref()?;
-            room.take(*cost)?;
-            Some(decoded.clone())
-        },
-    )?;
-    (!fold.room.exhausted).then_some((decoded, fold.room.spent()))
 }
 
 /// The fields of the constant `named`, which is held by its name, together with
-/// the step cost spent reading it: `of` is its module and declaration, and
-/// `own` its declared type. Each declaration is decoded once against the step
-/// budget; callers charge its cost against a shared per-argument [`Room`].
+/// the step cost spent reading it and any EXPR-9 duplicates discovered inside
+/// it: `of` is its module and declaration, and `own` its declared type. Each
+/// declaration is decoded once against the step budget; callers charge its cost
+/// against a shared per-argument [`Room`].
 fn read_named_cost(
     (of, named, own): ((usize, usize), &ConstantValue, &Type),
     program: &Program,
     constants: &Constants,
-) -> Option<(ConstantValue, usize)> {
-    let (_, file) = body_of_declaration(program, of)?;
+) -> (Option<(ConstantValue, usize)>, Vec<Repeated>) {
+    let Some((_, file)) = body_of_declaration(program, of) else {
+        return (None, Vec::new());
+    };
     let scope = plain_scope(program, file, constants);
-    let mut room = Room::new();
-    let decoded = read_struct(named, own, &scope, DEPTH, &mut room)?;
-    Some((decoded, room.spent()))
+    let mut fold = FieldFold::new(true);
+    let decoded = read_struct(named, own, &scope, DEPTH, &mut fold);
+    let result = decoded.map(|value| (value, fold.room.spent()));
+    (result, fold.repeats)
 }
 
 /// The constants that are or hold a struct and whose fields can all be read,
@@ -1359,7 +1355,7 @@ pub(crate) fn read_struct_constants(program: &Program) -> HashMap<(usize, usize)
                 alias: None,
             };
             let of = (module, declaration);
-            if let Some((_, cost)) = read_named_cost((of, &named, own), program, &constants) {
+            if let (Some((_, cost)), _) = read_named_cost((of, &named, own), program, &constants) {
                 found.insert(of, cost);
             }
         }
@@ -1368,9 +1364,10 @@ pub(crate) fn read_struct_constants(program: &Program) -> HashMap<(usize, usize)
 }
 
 /// Whether `value`, given to a parameter of the type `slot`, holds by its name
-/// a constant of [`Program::read_struct_constants`] where [`struct_argument`]
-/// gives a name its fields within the per-argument step budget. It asks the
-/// finished program and reads no declaration's expression.
+/// a constant of [`Program::read_struct_constants`] where
+/// [`fold_struct_argument`] gives a name its fields within the per-argument
+/// step budget. It asks the finished program and reads no declaration's
+/// expression.
 pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Program) -> bool {
     let mut fold = FieldFold::new(false);
     give_fields(
@@ -1379,7 +1376,7 @@ pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Prog
         program,
         DEPTH,
         &mut fold,
-        &mut |of, named, _, room| {
+        &mut |of, named, _, room, _| {
             let &cost = program.read_struct_constants.get(&of)?;
             room.take(cost)?;
             Some(named.clone())
@@ -1389,47 +1386,31 @@ pub(crate) fn keeps_read_name(value: &ConstantValue, slot: &Type, program: &Prog
         && !fold.room.exhausted
 }
 
-/// [`struct_argument`] where the fields and step costs of some constants are
-/// `known`, by the module and the declaration of each. Any other is read.
+/// [`fold_struct_argument`] where the fields and step costs of some constants
+/// are `known`, by the module and the declaration of each. Any other is read.
 pub(crate) fn known_struct_argument(
     value: &ConstantValue,
     slot: &Type,
     program: &Program,
     known: &HashMap<(usize, usize), (ConstantValue, usize)>,
-) -> Option<ConstantValue> {
-    let mut fold = FieldFold::new(true);
-    let mut cache: HashMap<(usize, usize), Option<(ConstantValue, usize)>> = HashMap::new();
-    let constants = Constants::default();
-    let given = give_fields(
-        value,
-        slot,
-        program,
-        DEPTH,
-        &mut fold,
-        &mut |of, named, own, room| {
-            if let Some((decoded, cost)) = known.get(&of) {
-                room.take(*cost)?;
-                return Some(decoded.clone());
-            }
-            let entry = cache
-                .entry(of)
-                .or_insert_with(|| read_named_cost((of, named, own), program, &constants));
-            let (decoded, cost) = entry.as_ref()?;
-            room.take(*cost)?;
-            Some(decoded.clone())
-        },
-    );
-    (!fold.room.exhausted).then_some(given).flatten()
+) -> FoldedArgument {
+    fold_with_known(value, slot, program, &Constants::default(), Some(known))
 }
 
 /// What a constant held by its name comes to, for [`give_fields`]: it is given
-/// the constant's module and declaration, its value, its declared type and the
-/// shared per-argument [`Room`].
-type FieldsOf<'r> =
-    dyn FnMut((usize, usize), &ConstantValue, &Type, &mut Room) -> Option<ConstantValue> + 'r;
+/// the constant's module and declaration, its value, its declared type, the
+/// shared per-argument [`Room`], and the repeat collector.
+type FieldsOf<'r> = dyn FnMut(
+        (usize, usize),
+        &ConstantValue,
+        &Type,
+        &mut Room,
+        &mut Vec<Repeated>,
+    ) -> Option<ConstantValue>
+    + 'r;
 
-/// [`struct_argument`] with the fields that `read` has for a constant held by
-/// its name. It is asked only of one that its place takes. `fold.read_bodies`
+/// [`fold_struct_argument`] with the fields that `read` has for a constant held
+/// by its name. It is asked only of one that its place takes. `fold.read_bodies`
 /// is false when asking a finished program, which reads no declaration's body.
 fn give_fields(
     value: &ConstantValue,
@@ -1474,6 +1455,7 @@ fn give_fields(
             value,
             taken_struct(value, slot, program, fold.read_bodies)?,
             &mut fold.room,
+            &mut fold.repeats,
         ),
         // CTRL-10: an instance selects one of the two values.
         (ConstantValue::Choice(parts), _) => {
@@ -1560,7 +1542,7 @@ pub(crate) fn held_names<'v>(value: &'v ConstantValue, found: &mut Vec<&'v Const
 }
 
 /// Whether `holds` is true of a constant held by its name in `value`, at each
-/// place where [`struct_argument`] can give one its fields. It stops at the
+/// place where [`fold_struct_argument`] can give one its fields. It stops at the
 /// first.
 fn any_held_name<'v>(
     value: &'v ConstantValue,
@@ -1580,7 +1562,7 @@ fn any_held_name<'v>(
 }
 
 /// Whether a value of the type `ty` is a struct, or can hold one in a place
-/// where [`struct_argument`] gives a name its fields.
+/// where [`fold_struct_argument`] gives a name its fields.
 pub(crate) fn holds_struct(ty: &Type) -> bool {
     match ty {
         Type::Named { kind, .. } => *kind == NamedKind::Struct,
@@ -1662,12 +1644,12 @@ fn read_struct(
     ty: &Type,
     scope: &Scope,
     depth: usize,
-    room: &mut Room,
+    fold: &mut FieldFold,
 ) -> Option<ConstantValue> {
     let depth = depth.checked_sub(1)?;
-    room.take(1)?;
+    fold.room.take(1)?;
     if !crate::substitution::plain_struct(ty) && holds_struct(ty) {
-        return read_holder(value, ty, scope, depth, room);
+        return read_holder(value, ty, scope, depth, fold);
     }
     let Type::Named {
         module,
@@ -1694,7 +1676,7 @@ fn read_struct(
                 ConstantValue::Str(text) => 1 + text.len(),
                 _ => 1,
             };
-            room.take(size)?;
+            fold.room.take(size)?;
         }
         return Some(read);
     };
@@ -1709,7 +1691,7 @@ fn read_struct(
         let ConstantValue::Struct(concrete, _) = &held else {
             return None;
         };
-        return read_struct(&held, concrete, scope, depth, room);
+        return read_struct(&held, concrete, scope, depth, fold);
     }
     let fields = structure
         .members
@@ -1719,7 +1701,7 @@ fn read_struct(
             let ty = member_type(scope.program, of, arguments, &member.name)?;
             Some((
                 member.name.clone(),
-                read_struct(&field, &ty, scope, depth, room)?,
+                read_struct(&field, &ty, scope, depth, fold)?,
             ))
         })
         .collect::<Option<_>>()?;
@@ -1733,39 +1715,60 @@ fn read_holder(
     ty: &Type,
     scope: &Scope,
     depth: usize,
-    room: &mut Room,
+    fold: &mut FieldFold,
 ) -> Option<ConstantValue> {
     // TYPE-9: an atomic field holds the value itself. TYPE-25: so does a key.
     if let Type::Atomic(inner) | Type::Keyed(inner, _) = ty {
-        return read_struct(value, inner, scope, depth, room);
+        return read_struct(value, inner, scope, depth, fold);
     }
     let held = opened(value, scope.program, scope.constants)?;
-    let mut part = |value: &ConstantValue, ty: &Type| read_struct(value, ty, scope, depth, room);
     // EXPR-9: braces in which two entries are then one have no value.
     let apart =
         |braces: ConstantValue| (!matches!(braces, ConstantValue::Unevaluated)).then_some(braces);
     match (&held, ty) {
         (ConstantValue::Null, Type::Nullable(_)) => Some(ConstantValue::Null),
-        (_, Type::Nullable(inner)) => part(&held, inner),
+        (_, Type::Nullable(inner)) => read_struct(&held, inner, scope, depth, fold),
         (ConstantValue::List(values), Type::List { element, .. }) => {
-            let values = values.iter().map(|value| part(value, element));
+            let values = values
+                .iter()
+                .map(|value| read_struct(value, element, scope, depth, fold));
             values.collect::<Option<_>>().map(ConstantValue::List)
         }
         (ConstantValue::Tuple(values), Type::Tuple(types)) if values.len() == types.len() => {
-            let values = values.iter().zip(types).map(|(value, ty)| part(value, ty));
+            let values = values
+                .iter()
+                .zip(types)
+                .map(|(value, ty)| read_struct(value, ty, scope, depth, fold));
             values.collect::<Option<_>>().map(ConstantValue::Tuple)
         }
         (ConstantValue::Set(members, origins), Type::Set(element)) => {
-            let members = members.iter().map(|member| part(member, element));
-            let members = members.collect::<Option<_>>()?;
+            let members: Vec<_> = members
+                .iter()
+                .map(|member| read_struct(member, element, scope, depth, fold))
+                .collect::<Option<_>>()?;
+            let found = super::repeats_in(Keyed::Member, &members, origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return None;
+            }
             apart(super::distinct(Keyed::Member, members, origins))
         }
         (ConstantValue::Dict(_, origins), Type::Dict { key, value: of }) => {
-            let entries = held.entries().map(|(name, value)| {
-                let sides = vec![part(name, key)?, part(value, of)?];
-                Some(ConstantValue::Tuple(sides))
-            });
-            let entries = entries.collect::<Option<_>>()?;
+            let entries: Vec<_> = held
+                .entries()
+                .map(|(name, value)| {
+                    let sides = vec![
+                        read_struct(name, key, scope, depth, fold)?,
+                        read_struct(value, of, scope, depth, fold)?,
+                    ];
+                    Some(ConstantValue::Tuple(sides))
+                })
+                .collect::<Option<_>>()?;
+            let found = super::repeats_in(Keyed::Key, &entries, origins);
+            if !found.is_empty() {
+                fold.repeats.extend(found);
+                return None;
+            }
             apart(super::distinct(Keyed::Key, entries, origins))
         }
         _ => None,

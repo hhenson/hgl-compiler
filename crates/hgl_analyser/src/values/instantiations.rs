@@ -363,22 +363,22 @@ fn resolve_arguments(
                 // UNIT-13, EXPR-9: a struct constant is its fields, as at a
                 // call, so that its two spellings ask for one instance, and
                 // folding reports any duplicate member or key it reveals.
-                let mut repeats = Vec::new();
-                let fields = expected.as_ref().and_then(|expected| {
+                let folded = expected.as_ref().map(|expected| {
                     let program = typer.env.program;
-                    crate::constant::struct_argument_with_repeats(
+                    crate::constant::fold_struct_argument(
                         &value,
                         expected,
                         program,
                         &typer.constants,
-                        Some(&mut repeats),
                     )
                 });
-                let value = if !repeats.is_empty() {
-                    typer.emit_struct_repeats(&repeats);
-                    ConstantValue::Unknown
-                } else {
-                    fields.unwrap_or(value)
+                let value = match folded {
+                    Some(folded) if !folded.repeats.is_empty() => {
+                        typer.emit_struct_repeats(&folded.repeats);
+                        ConstantValue::Unknown
+                    }
+                    Some(folded) => folded.value.unwrap_or(value),
+                    None => value,
                 };
                 Argument::Constant(Constant {
                     text: text.clone(),

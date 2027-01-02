@@ -1198,14 +1198,20 @@ pub(crate) fn named_arguments(
         .collect()
 }
 
-/// UNIT-13, GEN-13: puts the fields of each struct constant in the place of
-/// its name where an application in `ty` gives it to a parameter that takes a
-/// struct, at any depth of the value. `known` is [`Program::struct_constants`].
-/// One that only an instance selects, by `XS[N]`, is not in it and is read here.
+/// UNIT-13, GEN-13, EXPR-9: puts the fields of each struct constant in the
+/// place of its name where an application in `ty` gives it to a parameter that
+/// takes a struct, at any depth of the value. `known` is
+/// [`Program::struct_constants`]. One that only an instance selects, by
+/// `XS[N]`, is not in it and is read here. When `repeats` is `Some`, any
+/// duplicate set member or dictionary key revealed by folding is recorded
+/// there and the offending constant becomes [`ConstantValue::Unknown`]. When
+/// `repeats` is `None`, a constant with repeats is left untouched so its entry
+/// origins survive until a reporting check inspects the specialized type.
 fn give_struct_fields(
     program: &Program,
     known: &HashMap<(usize, usize), (ConstantValue, usize)>,
     ty: &mut Type,
+    repeats: &mut Option<&mut Vec<crate::constant::Repeated>>,
 ) {
     if let Type::Named {
         module,
@@ -1218,19 +1224,25 @@ fn give_struct_fields(
         && let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration)
     {
         for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
-            if let Argument::Constant(constant) = &mut arguments[place]
-                && let Some(fields) =
-                    crate::constant::known_struct_argument(&constant.value, &slot, program, known)
-            {
-                constant.value = fields;
+            if let Argument::Constant(constant) = &mut arguments[place] {
+                let folded =
+                    crate::constant::known_struct_argument(&constant.value, &slot, program, known);
+                if !folded.repeats.is_empty() {
+                    if let Some(out) = repeats.as_mut() {
+                        out.extend(folded.repeats);
+                        constant.value = ConstantValue::Unknown;
+                    }
+                } else if let Some(fields) = folded.value {
+                    constant.value = fields;
+                }
             }
         }
     }
     for_each_part(ty, &mut |part| match part {
-        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, known, ty),
+        TypePart::Type(ty) | TypePart::Key(ty) => give_struct_fields(program, known, ty, repeats),
         TypePart::Constant(constant) => {
             if let ConstantValue::Type(ty) = &mut constant.value {
-                give_struct_fields(program, known, ty);
+                give_struct_fields(program, known, ty, repeats);
             }
         }
     });
@@ -1286,7 +1298,24 @@ impl Program {
             normalize_named_keys(self, &mut ty);
         }
         if let Some(known) = &self.struct_constants {
-            give_struct_fields(self, known, &mut ty);
+            give_struct_fields(self, known, &mut ty, &mut None);
+        }
+        ty
+    }
+
+    /// [`Self::normalize_keys`], also collecting in `repeats` any EXPR-9
+    /// duplicate members or keys revealed when specialization resolves a
+    /// dependent struct slot.
+    pub(crate) fn normalize_keys_with_repeats(
+        &self,
+        mut ty: Type,
+        repeats: &mut Vec<crate::constant::Repeated>,
+    ) -> Type {
+        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
+            normalize_named_keys(self, &mut ty);
+        }
+        if let Some(known) = &self.struct_constants {
+            give_struct_fields(self, known, &mut ty, &mut Some(repeats));
         }
         ty
     }
