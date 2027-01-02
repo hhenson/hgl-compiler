@@ -1,0 +1,17 @@
+module sheet.required_boxes
+
+# TYPE-8, OPS-2, GEN-8: two required boxes compare by what they hold.
+const fn computed<T>(value: T) -> T => value
+const LOT_COUNT: i64 = computed<i64>(1)
+const LOT_NAME: str = computed<str>("a")
+const COUNT_BOX: any = LOT_COUNT
+const NAME_BOX: any = LOT_NAME
+const fn flag<const enabled: bool>() -> bool => enabled
+
+# The equality declared here is for `any?`, and two `any` keep their own. Every
+# test of a module sees it (TST-1), so this module has no other.
+test a_generic_comparison_of_required_boxes {
+    impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
+    assert !flag<(COUNT_BOX == NAME_BOX)>()
+    assert flag<(COUNT_BOX == COUNT_BOX)>()
+}

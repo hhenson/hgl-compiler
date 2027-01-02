@@ -691,10 +691,9 @@ impl<'a> Places<'a> {
     /// form a longer or earlier chain.
     fn earliest_end(&self, entries: &[Timed]) -> u64 {
         let repeated = repeated_names(entries);
-        // `best[k]` holds the smallest `time` offset for a chain of `k`
-        // distinct entries, with its head link in `links`.
-        let mut best: Vec<(u64, Option<usize>)> = vec![(0, None)];
-        let mut links: Vec<Link> = Vec::new();
+        // Each slot `k` holds the smallest `time` offset for a chain of `k`
+        // distinct entries.
+        let mut frontier = Frontier::new(0);
         for (index, test) in entries.iter().enumerate() {
             let names = &self.names[test.name.as_str()];
             let results = self.results(test);
@@ -705,14 +704,14 @@ impl<'a> Places<'a> {
                 continue;
             };
             let check_dup = repeated.contains(test.name.as_str());
-            for count in (0..best.len()).rev() {
-                // `best` is non-decreasing, so no shorter chain can beat
-                // `best[count + 1]` once it already ends at or before `min_time`.
-                if count + 1 < best.len() && best[count + 1].0 <= min_time {
+            for count in (0..frontier.len()).rev() {
+                // The frontier is non-decreasing, so no shorter chain can beat
+                // slot `count + 1` once it already ends at or before `min_time`.
+                if count + 1 < frontier.len() && frontier.key(count + 1) <= min_time {
                     break;
                 }
-                let (from, head) = best[count];
-                if check_dup && chain_has(&links, head, entries, &test.name) {
+                let (from, prev) = frontier.slot(count);
+                if check_dup && frontier.has(prev, entries, &test.name) {
                     continue;
                 }
                 let Some(name) = first_from(names, from) else {
@@ -721,25 +720,15 @@ impl<'a> Places<'a> {
                 let Some(time) = first_from(results, name) else {
                     continue;
                 };
-                let better = best
-                    .get(count + 1)
-                    .is_none_or(|&(existing, _)| time < existing);
-                if better {
-                    let id = links.len();
-                    links.push(Link {
-                        entry: index,
-                        time,
-                        next: head,
-                    });
-                    if count + 1 == best.len() {
-                        best.push((time, Some(id)));
-                    } else {
-                        best[count + 1] = (time, Some(id));
-                    }
-                }
+                let link = Link {
+                    entry: index,
+                    time,
+                    next: prev,
+                };
+                frontier.update(count, time, link, |new, old| new < old);
             }
         }
-        best.last().map_or(0, |(at, _)| *at)
+        frontier.best.last().map_or(0, |&(at, _)| at)
     }
 
     /// Match the longest valid subsequence of `entries` before `limit` in
@@ -756,70 +745,44 @@ impl<'a> Places<'a> {
         limit: u64,
         cuts: &mut Vec<Range<u64>>,
     ) -> Vec<Timed> {
-        struct Best {
-            /// The `name` offset of the first matched entry in this suffix chain.
-            end: u64,
-            /// Its `time` offset, to prefer the closer match on an equal `end`.
-            time: u64,
-            node: Option<usize>,
-        }
         let repeated = repeated_names(entries);
-        // `best[k]` is the best suffix chain of `k` distinct entries, with the
-        // largest `end` so earlier entries keep the most room.
-        let mut best = vec![Best {
-            end: limit,
-            time: limit,
-            node: None,
-        }];
-        let mut links: Vec<Link> = Vec::new();
+        // Each slot `k` holds `(end, time)` for the best suffix chain of `k`
+        // distinct entries: largest `end` first so earlier entries keep the most
+        // room, then largest `time` so a test's own result beats earlier
+        // result-like child output.
+        let mut frontier = Frontier::new((limit, limit));
         for (index, test) in entries.iter().enumerate().rev() {
             let Some(max_name) = last_before(&self.names[test.name.as_str()], limit) else {
                 continue;
             };
             let check_dup = repeated.contains(test.name.as_str());
-            for count in (0..best.len()).rev() {
-                // `best` is non-increasing in `end`, so no shorter chain can
-                // beat `best[count + 1]` once its `end` exceeds `max_name`.
-                if count + 1 < best.len() && best[count + 1].end > max_name {
+            for count in (0..frontier.len()).rev() {
+                // The frontier is non-increasing in `end`, so no shorter chain
+                // can beat slot `count + 1` once its `end` exceeds `max_name`.
+                if count + 1 < frontier.len() && frontier.key(count + 1).0 > max_name {
                     break;
                 }
-                let prev_end = best[count].end;
-                let prev_node = best[count].node;
-                if check_dup && chain_has(&links, prev_node, entries, &test.name) {
+                let ((prev_end, _), prev) = frontier.slot(count);
+                if check_dup && frontier.has(prev, entries, &test.name) {
                     continue;
                 }
                 let Some((name, time)) = self.pair(test, prev_end) else {
                     continue;
                 };
-                let better = best.get(count + 1).is_none_or(|existing| {
-                    name > existing.end || (name == existing.end && time < existing.time)
-                });
-                if better {
-                    let id = links.len();
-                    links.push(Link {
-                        entry: index,
-                        time,
-                        next: prev_node,
-                    });
-                    let chain = Best {
-                        end: name,
-                        time,
-                        node: Some(id),
-                    };
-                    if count + 1 == best.len() {
-                        best.push(chain);
-                    } else {
-                        best[count + 1] = chain;
-                    }
-                }
+                let link = Link {
+                    entry: index,
+                    time,
+                    next: prev,
+                };
+                frontier.update(count, (name, time), link, |new, old| new > old);
             }
         }
         // Walking `next` goes from the earliest matched entry to the latest, so
         // `cuts` and `timed` are already in ascending order.
-        let mut timed = Vec::with_capacity(best.len().saturating_sub(1));
-        let mut cursor = best.last().and_then(|chain| chain.node);
+        let mut timed = Vec::with_capacity(frontier.len().saturating_sub(1));
+        let mut cursor = frontier.best.last().and_then(|&(_, node)| node);
         while let Some(id) = cursor {
-            let link = &links[id];
+            let link = &frontier.links[id];
             let test = &entries[link.entry];
             cuts.push(link.time..link.time + format!(" <{}s>", test.time).len() as u64);
             timed.push(test.clone());
@@ -942,12 +905,71 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
     places[..at].last().copied()
 }
 
-/// One link in a chain of matched entries built by [`Places::earliest_end`] or
-/// [`Places::match_entries`].
+/// One link in a chain of matched entries held by [`Frontier`].
 struct Link {
     entry: usize,
     time: u64,
     next: Option<usize>,
+}
+
+/// Frontier of the best distinct-name chains of each length, shared by
+/// [`Places::earliest_end`] and [`Places::match_entries`] (#5849).
+struct Frontier<K> {
+    best: Vec<(K, Option<usize>)>,
+    links: Vec<Link>,
+}
+
+impl<K: Copy> Frontier<K> {
+    fn new(initial: K) -> Self {
+        Self {
+            best: vec![(initial, None)],
+            links: Vec::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.best.len()
+    }
+
+    fn slot(&self, count: usize) -> (K, Option<usize>) {
+        self.best[count]
+    }
+
+    fn key(&self, count: usize) -> K {
+        self.best[count].0
+    }
+
+    /// Whether the chain starting at `cursor` already includes an entry for `name`.
+    fn has(&self, mut cursor: Option<usize>, entries: &[Timed], name: &str) -> bool {
+        while let Some(id) = cursor {
+            let link = &self.links[id];
+            if entries[link.entry].name == name {
+                return true;
+            }
+            cursor = link.next;
+        }
+        false
+    }
+
+    /// Allocate `link` and store it at slot `count + 1` when that slot is empty
+    /// or `beats(key, existing)` holds.
+    fn update(&mut self, count: usize, key: K, link: Link, beats: impl FnOnce(K, K) -> bool) {
+        let better = self
+            .best
+            .get(count + 1)
+            .is_none_or(|&(existing, _)| beats(key, existing));
+        if !better {
+            return;
+        }
+        let id = self.links.len();
+        self.links.push(link);
+        let slot = (key, Some(id));
+        if count + 1 == self.best.len() {
+            self.best.push(slot);
+        } else {
+            self.best[count + 1] = slot;
+        }
+    }
 }
 
 /// The test names that appear more than once in `entries`. Only those can be
@@ -961,18 +983,6 @@ fn repeated_names(entries: &[Timed]) -> HashSet<&str> {
         }
     }
     repeated
-}
-
-/// Whether the chain starting at `cursor` already includes an entry for `name`.
-fn chain_has(links: &[Link], mut cursor: Option<usize>, entries: &[Timed], name: &str) -> bool {
-    while let Some(id) = cursor {
-        let link = &links[id];
-        if entries[link.entry].name == name {
-            return true;
-        }
-        cursor = link.next;
-    }
-    false
 }
 
 /// Look in a transcript for the results of the tests in libtest's file, which
@@ -1203,6 +1213,28 @@ test d ... ok <0.003s>
                 plain,
                 b"test b ... FAILED\ntest c ... FAILED\ntest d ... ok\n"
             );
+        }
+    }
+
+    /// #5849: a quoted time for an earlier test that matches result-like child
+    /// output does not beat the test's own later result.
+    #[test]
+    fn a_quoted_time_does_not_beat_a_tests_own_later_result() {
+        for first in [
+            "failed x <0.002s>",
+            "failed: x message\nlast line x <0.002s>",
+        ] {
+            let results =
+                format!("{first}\nfailed: first line\n details x <0.001s>\nlast line b <0.003s>\n");
+            let log = |x_time: &str, b_time: &str| {
+                format!(
+                    "test x ... child FAILED <0.001s>\nFAILED{x_time}\ntest b ... FAILED{b_time}\n"
+                )
+            };
+            let timed = log(" <0.002s>", " <0.003s>");
+            let (plain, tests) = printed(timed.as_bytes(), &results);
+            assert_eq!(tests, named(&[("x", "0.002"), ("b", "0.003")]), "{results}");
+            assert_eq!(str::from_utf8(&plain).unwrap(), log("", ""));
         }
     }
 
