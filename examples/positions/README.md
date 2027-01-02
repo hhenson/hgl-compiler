@@ -29,9 +29,7 @@ and not the whole book each time.
 - Two dictionaries joined by key with `map` over a value function: a key
   is in the result only while both have it ([FN-6][functions],
   [FN-17][functions], [MAP-5][core-mapping], [MAP-10][core-mapping]).
-- The set of a dictionary's keys with `keys` ([SET-1][core-mapping]), and the
-  members one live set has and another has not with `difference`
-  ([SET-3][core-mapping]).
+- The set of a dictionary's keys with `keys` ([SET-1][core-mapping]).
 - A set that holds at most so many members: its node writes it, reads it
   whole and takes the write back ([TIME-7][temporal],
   [END-5][core-endpoints]).
@@ -232,38 +230,6 @@ test the_instruments_change_only_when_one_arrives {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "MSFT", quantity: -50),
     ]) == [{"AAPL",}, {"AAPL", "MSFT"}, _]
-}
-```
-
-`difference` gives the members the first set has and the second has not
-([SET-3][core-mapping]). Here it is the instruments filled that have no
-price, which have no exposure yet:
-
-```hgl
-export fn unpriced(fill: atomic<Fill>, prices: dict<str, f64>) -> set<str> =>
-    difference(instruments(fill), keys(prices))
-```
-
-The first result is published even though it is empty. An instrument then
-enters as it is filled, leaves as its price arrives, and comes back when
-the price is withdrawn:
-
-```hgl
-test an_instrument_filled_before_its_price_is_unpriced {
-    assert eval unpriced(
-        fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _, _],
-        prices: [
-            {"AAPL": 10.0},
-            _,
-            delta<dict<str, f64>>(updated: {"MSFT": 20.0}),
-            delta<dict<str, f64>>(removed: {"AAPL",}),
-        ],
-    ) == [
-        delta<set<str>>(),
-        delta<set<str>>(added: {"MSFT",}),
-        delta<set<str>>(removed: {"MSFT",}),
-        delta<set<str>>(added: {"AAPL",}),
-    ]
 }
 ```
 

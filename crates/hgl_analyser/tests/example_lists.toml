@@ -35,7 +35,7 @@ stated_in_prose = [
 # Named specification examples that still need pending syntax or analysis.
 # Each entry is `document | module | reason`. A reason may hold a `|`.
 pending_modules = [
-    "hgl_core/spec/collection-operations.md | examples.collections | EXPR-21: `x in c` (#1339)",
+    "hgl_core/spec/collection-operations.md | examples.collections | EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
     "hgl_core/spec/diagnostics.md | examples.diagnostics | DBG-1 to DBG-6 (#434, #435)",
     "hgl_core/spec/mapping.md | examples.keys_from_two_inputs | SET-2: `union`, which Core does not declare yet (hgl_core#238)",
     "hgl_core/spec/tenor-operations.md | examples.fiscal | TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",

@@ -377,12 +377,6 @@ fn saved_book_live(poke: i64, books: list<dict<str, i64>>) -> bool => book_live(
 fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(keys(hold_book(poke, books[0])))
 fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
 
-fn open_days(days: set<str>, closed: set<str>) -> set<str> => difference(days, closed)
-test the_open_days {
-    assert eval open_days(days: [{"mon", "sat"}, _], closed: [_, {"sat",}]) ==
-        [{"mon", "sat"}, delta<set<str>>(removed: {"sat",})]
-}
-
 test the_keys {
     assert eval names(book: [{"a": 1}, {"a": 2}]) == [{"a",}, _]
     assert eval saved_book_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]

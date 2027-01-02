@@ -1,6 +1,6 @@
 === fixture children/m.hgl
 === instances 7
---- core instance 0 `join` @s3:177208..177212 line 4598
+--- core instance 0 `join` @s3:177202..177206 line 4598
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:177213..177222,
+          at: @s3:177207..177216,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:177235..177241,
+          at: @s3:177229..177235,
           configuration: false,
           constant: false,
           var: false,

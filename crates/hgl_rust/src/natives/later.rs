@@ -104,8 +104,6 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
 }(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, LIVE_FORMAT),
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
-    ("native impl const fn difference<T>(a: set<T>, b: set<T>) -> set<T>", COLLECTIONS),
-    ("native impl fn difference<T>(a: set<T>, b: set<T>) -> set<T>", COLLECTIONS),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native const fn slice_str(text: str, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> str", SLICES),
     ("native const fn slice_bytes(data: bytes, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> bytes", SLICES),

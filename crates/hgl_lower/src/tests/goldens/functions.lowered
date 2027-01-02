@@ -1,6 +1,6 @@
 === fixture functions/m.hgl
 === instances 13
---- core instance 0 `lt_` @s3:160818..160821 line 4232
+--- core instance 0 `lt_` @s3:160812..160815 line 4232
   suffix:
     "i64"
   key:
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160825..160828,
+          at: @s3:160819..160822,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160833..160836,
+          at: @s3:160827..160830,
           configuration: false,
           constant: false,
           var: false,
@@ -56,7 +56,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `gt_` @s3:161718..161721 line 4250
+--- core instance 1 `gt_` @s3:161712..161715 line 4250
   suffix:
     "f64"
   key:
@@ -84,7 +84,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:161725..161728,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -96,7 +96,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:161733..161736,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -112,7 +112,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `gt_` @s3:161718..161721 line 4250
+--- core instance 2 `gt_` @s3:161712..161715 line 4250
   suffix:
     "i64"
   key:
@@ -140,7 +140,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:161725..161728,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -152,7 +152,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:161733..161736,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -168,7 +168,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `ge_` @s3:162077..162080 line 4256
+--- core instance 3 `ge_` @s3:162071..162074 line 4256
   suffix:
     "i64"
   key:
@@ -196,7 +196,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:162084..162087,
+          at: @s3:162078..162081,
           configuration: false,
           constant: false,
           var: false,
@@ -208,7 +208,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:162092..162095,
+          at: @s3:162086..162089,
           configuration: false,
           constant: false,
           var: false,
@@ -224,7 +224,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 4 `join` @s3:177208..177212 line 4598
+--- core instance 4 `join` @s3:177202..177206 line 4598
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -245,7 +245,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:177213..177222,
+          at: @s3:177207..177216,
           configuration: true,
           constant: false,
           var: false,
@@ -257,7 +257,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:177235..177241,
+          at: @s3:177229..177235,
           configuration: false,
           constant: false,
           var: false,

@@ -1,6 +1,6 @@
 === fixture nodes/code/m.hgl
 === instances 8
---- core instance 0 `gt_` @s3:161718..161721 line 4250
+--- core instance 0 `gt_` @s3:161712..161715 line 4250
   suffix:
     "i64"
   key:
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:161725..161728,
+          at: @s3:161719..161722,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:161733..161736,
+          at: @s3:161727..161730,
           configuration: false,
           constant: false,
           var: false,
@@ -56,7 +56,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `join` @s3:177208..177212 line 4598
+--- core instance 1 `join` @s3:177202..177206 line 4598
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -77,7 +77,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:177213..177222,
+          at: @s3:177207..177216,
           configuration: true,
           constant: false,
           var: false,
@@ -89,7 +89,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:177235..177241,
+          at: @s3:177229..177235,
           configuration: false,
           constant: false,
           var: false,
