@@ -158,7 +158,10 @@ impl Emitter<'_> {
         let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
-        let written = self.value_call(scope, call, &called, at);
+        let Some(described) = self.given_descriptions(call, at) else {
+            return "0".to_string();
+        };
+        let written = self.value_call(scope, call, (&called, described), at);
         self.lent(call, written)
     }
 
@@ -403,9 +406,16 @@ impl Emitter<'_> {
     }
 
     /// The call of `called` with the arguments of `call`, in the order that
-    /// lowering gives (EXPR-2). FN-15: the lambda completes any
-    /// writebacks before the surrounding expression receives the result.
-    fn value_call(&mut self, scope: &mut Scope, call: &Call, called: &str, at: Location) -> String {
+    /// lowering gives (EXPR-2), after the descriptions of types that a
+    /// generic native function takes (`described`). FN-15: the lambda completes
+    /// any writebacks before the surrounding expression receives the result.
+    fn value_call(
+        &mut self,
+        scope: &mut Scope,
+        call: &Call,
+        (called, described): (&str, Vec<String>),
+        at: Location,
+    ) -> String {
         let mut borrowed = self.borrowed_arguments(scope, call);
         let called = if let Some(view) = self.structural_book(scope, call) {
             borrowed.insert(0, view);
@@ -471,7 +481,9 @@ impl Emitter<'_> {
                     given[index].clone()
                 }
             });
-            given.collect::<Vec<_>>().join(", ")
+            (described.iter().cloned().chain(given))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();
@@ -488,6 +500,12 @@ impl Emitter<'_> {
         // held as its own type, never as `auto` of what was read: an
         // element of a `list<bool>` is read as the vector's reference to
         // its bit, which a later argument could change.
+        //
+        // FN-15: an endpoint that a native writes is held by `auto&&`, which is
+        // not `const`: it refers to the result, or to the evaluation that holds
+        // its writes, and keeps the view of a part, a temporary. One that the
+        // native only reads has a `const` reference (TIME-9). Both stand in the
+        // order written (EXPR-2).
         //
         // FN-15: every place is looked up after the last argument. A copied
         // one is a mutable local of its own, passed to the callee, and
@@ -506,6 +524,8 @@ impl Emitter<'_> {
                 if copied {
                     writebacks.push((argument.parameter, text, name.clone()));
                 }
+            } else if matches!(argument.pass, Pass::Endpoint(lent) if lent.native && lent.writes) {
+                steps.push_str(&format!("{ty}&& {name} = {text}; "));
             } else if argument.last {
                 places.push_str(&format!("const {ty}& {name} = {text}; "));
             } else if hold == Hold::AsValue

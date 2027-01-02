@@ -129,6 +129,42 @@ fn each_side_bounds_a_pack_member_and_a_value_together() {
     );
 }
 
+/// GEN-3b.5, GEN-7c, GEN-13b: a side that leaves a value no type need prove
+/// nothing (#5930). One that leaves it a type still does.
+#[test]
+fn a_side_that_no_type_of_a_value_meets_need_prove_nothing() {
+    judge(
+        "const fn need<M>() -> bool requires type(M) == str => true\n",
+        &[
+            (
+                "const fn use_it<N>() -> bool\n    \
+                 requires type(N) == str || (type(N) == i64 && type(N) == bool)\n    \
+                 => need<N>()\n\
+                 test t { assert use_it<\"a\">() }",
+                None,
+            ),
+            (
+                "const fn listed<N>() -> bool\n    \
+                 requires (type(N) in {i64, f64} && type(N) in {bool, date}) || type(N) == str\n    \
+                 => need<N>()",
+                None,
+            ),
+            (
+                "const fn linked<N, K>() -> bool\n    \
+                 requires type(N) == str || (type(N) == type(K) && type(N) == i64 && type(K) == bool)\n    \
+                 => need<N>()",
+                None,
+            ),
+            (
+                "const fn possible<N>() -> bool\n    \
+                 requires type(N) == str || (type(N) in {i64, bool} && type(N) == bool)\n    \
+                 => need<N>()",
+                Some(UNMET),
+            ),
+        ],
+    );
+}
+
 /// GEN-7b, condition 2: a use of an operator is known where each side makes a
 /// candidate known to take it, each in its own way (#2988).
 #[test]

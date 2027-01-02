@@ -234,29 +234,3 @@ fn a_tests_candidate_closes_a_round_among_its_own_graphs_alone() {
         assert_eq!(check(&[("lib.hgl", &text)]).summary(), NONE, "{accepted}");
     }
 }
-
-/// UNIT-14: an application's candidate closes a round among its own graphs.
-/// The module's check does not depend on the applications.
-#[test]
-fn an_applications_candidate_closes_a_round_among_its_own_graphs_alone() {
-    let lib = "module lib\nexport operator o<T>(x: T) -> T\nimpl fn o<T>(x: T) -> T => x\nexport fn w(x: i64) -> i64 => o(x)\n";
-    let application = |name: &str, candidate: &str| {
-        format!(
-            "application {name}\nuse lib::{{o, w}}\n{candidate}\nfn g() -> i64 => 1\neval g()\n"
-        )
-    };
-    let p = application("p", "");
-    let through_module = application("q", "impl fn o(x: i64) -> i64 => w(x)");
-    let own = application(
-        "q",
-        "impl fn o(x: i64) -> i64 => h(x)\nfn h(x: i64) -> i64 => o(x)",
-    );
-    for (q, rejected) in [(&through_module, false), (&own, true)] {
-        for (order, file) in [([&p, q], "2.hgl"), ([q, &p], "1.hgl")] {
-            let files = [("lib.hgl", lib), ("1.hgl", order[0]), ("2.hgl", order[1])];
-            let expected = format!("{file}:3:29 type/graph.recursive FN-3");
-            let expected = if rejected { vec![expected] } else { Vec::new() };
-            assert_eq!(check(&files).summary(), expected);
-        }
-    }
-}

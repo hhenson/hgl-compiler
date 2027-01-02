@@ -1704,6 +1704,9 @@ fn a_rejected_call_leaves_an_unknown_and_no_hole() {
 
 /// ERR-9: an operand can report only where it is read again, as a call that
 /// waits is left unselected. The call is then reported, and waits no more.
+/// GEN-2, GEN-7: every listed type has a candidate and each gives another
+/// result, so the instance says what `seen` is. A call that takes it waits with
+/// it, and nothing is reported of either.
 #[test]
 fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
     let checked = module(concat!(
@@ -1715,6 +1718,7 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
         "const fn same<T>(value: T) -> T => value\n",
         "const fn outer<T>(value: T) -> i64 requires T in {bool, str} {\n",
         "    let seen = inspect(value)\n",
+        "    let direct = pick<i64>([1], seen)\n",
         "    let later = same(seen)\n",
         "    let waits = pick<i64>([1], later)\n",
         "    let wrong = pick<i64>([\"s\"], later)\n",
@@ -1723,7 +1727,7 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:12:28 type/type.mismatch EXPR-5"],
+        ["m.hgl:13:28 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
     );
@@ -1735,10 +1739,12 @@ fn a_waiting_call_rejected_on_its_last_reading_leaves_no_hole() {
             _ => None,
         })
         .collect();
-    let [_, _, waits, wrong] = types[..] else {
-        panic!("`outer` has four `let`s, got {types:?}");
+    let [seen, direct, _, waits, wrong] = types[..] else {
+        panic!("`outer` has five `let`s, got {types:?}");
     };
-    assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    for waits in [seen, direct, waits] {
+        assert_eq!(*waits, hgl_analyser::Type::Hole, "nothing is reported");
+    }
     assert_eq!(*wrong, hgl_analyser::Type::Unknown);
 }
 
@@ -1771,6 +1777,69 @@ fn a_rejected_call_with_a_pack_leaves_no_hole() {
         panic!("the result keeps its list, got {:?}", wrong.ty);
     };
     assert_eq!(**element, hgl_analyser::Type::Unknown);
+}
+
+/// GEN-2, ERR-9: a call reported for a parameter that nothing says leaves no
+/// hole, neither in its result nor in what it gives its callee.
+#[test]
+fn a_call_reported_as_unresolved_gives_its_callee_no_hole() {
+    let checked = module(concat!(
+        "const fn empty<T>() -> list<T> => []\n",
+        "const fn rejected() -> i64 {\n",
+        "    let x = empty()\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/generic.unresolved");
+    let Some(Stmt::Declare { value: Some(x), .. }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let ExprKind::Call {
+        callee: Callee::Function { generics, .. },
+        ..
+    } = &x.kind
+    else {
+        panic!("the `let` holds a call, got {:?}", x.kind);
+    };
+    let unknown = hgl_analyser::Argument::Type(hgl_analyser::Type::Unknown);
+    assert_eq!(*generics, [unknown]);
+    assert!(
+        !format!("{:?}", x.ty).contains("Hole"),
+        "nothing waits: {:?}",
+        x.ty
+    );
+}
+
+/// GEN-2, ERR-9: an error in a field is the one report of a construction that
+/// leaves a parameter open too, and the value then has no hole.
+#[test]
+fn a_construction_with_a_rejected_field_leaves_no_hole() {
+    let checked = module(concat!(
+        "struct Tag<T> requires T in {i64, str} { n: i64 }\n",
+        "const fn rejected() -> i64 {\n",
+        "    let wrong = Tag(n: \"s\")\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:24 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    let Some(Stmt::Declare {
+        value: Some(wrong), ..
+    }) = body(&checked, "rejected").statements.first()
+    else {
+        panic!("`rejected` begins with a `let`");
+    };
+    let hgl_analyser::Type::Named { arguments, .. } = &wrong.ty else {
+        panic!("the value keeps its struct, got {:?}", wrong.ty);
+    };
+    let unknown = hgl_analyser::Argument::Type(hgl_analyser::Type::Unknown);
+    assert_eq!(*arguments, [unknown]);
 }
 
 /// ERR-7 and GEN-1: the instantiated result determines the capture's fields.

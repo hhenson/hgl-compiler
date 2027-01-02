@@ -333,6 +333,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "tests::the_manifests_name_every_package_and_its_place",
             "tests::packs::the_passing_cases_list_has_unique_names",
+            "tests::shared_runtime::the_engine_pack_is_made_as_the_rust_driver_step_needs_it",
             "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
     },
