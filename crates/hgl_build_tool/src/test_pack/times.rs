@@ -48,65 +48,6 @@ const SLOWEST: usize = 30;
 static ENTRY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\S+) <([0-9]+\.[0-9]+)s>$").unwrap());
 
-/// How a line can begin an entry in libtest's file: a passed, failed or ignored
-/// test, with its name where it is a single line.
-#[derive(Clone, Copy)]
-enum EntryStart<'a> {
-    Passed(&'a str),
-    Failed(&'a str),
-    FailedMessage,
-    Ignored(&'a str),
-    IgnoredMessage,
-}
-
-impl<'a> EntryStart<'a> {
-    /// Whether `line` has the shape of an entry start in libtest's file.
-    fn of(line: &'a str) -> Option<Self> {
-        if line.starts_with("failed: ") {
-            return Some(Self::FailedMessage);
-        }
-        if line.starts_with("ignored: ") {
-            return Some(Self::IgnoredMessage);
-        }
-        if let Some(rest) = line.strip_prefix("ok ")
-            && let Some(entry) = ENTRY.captures(rest)
-            && entry.get(0).unwrap().start() == 0
-        {
-            return Some(Self::Passed(entry.get(1).unwrap().as_str()));
-        }
-        if let Some(rest) = line.strip_prefix("failed ")
-            && let Some(entry) = ENTRY.captures(rest)
-            && entry.get(0).unwrap().start() == 0
-        {
-            return Some(Self::Failed(entry.get(1).unwrap().as_str()));
-        }
-        if let Some(rest) = line.strip_prefix("ignored ")
-            && !rest.is_empty()
-            && !rest.chars().any(char::is_whitespace)
-        {
-            return Some(Self::Ignored(rest));
-        }
-        None
-    }
-
-    /// Which slot of [`Written::counts`] this entry adds to.
-    fn count(self) -> usize {
-        match self {
-            Self::Passed(_) => 0,
-            Self::Failed(_) | Self::FailedMessage => 1,
-            Self::Ignored(_) | Self::IgnoredMessage => 2,
-        }
-    }
-
-    /// The test's name where the entry is a single line.
-    fn name(self) -> Option<&'a str> {
-        match self {
-            Self::Passed(name) | Self::Failed(name) | Self::Ignored(name) => Some(name),
-            Self::FailedMessage | Self::IgnoredMessage => None,
-        }
-    }
-}
-
 /// The end of a transcript's line that has a time.
 static TIMED: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new(r"(ok|FAILED)( <([0-9]+\.[0-9]+)s>)$").unwrap());
@@ -251,6 +192,9 @@ struct Written {
     /// The most tests that can have passed, failed and been ignored. A line of a
     /// message can look like an entry, so there can have been fewer.
     counts: [usize; 3],
+    /// Whether libtest wrote any failure message whose lines can look like
+    /// entries of their own.
+    any_message: bool,
 }
 
 /// A test that ran, from libtest's file.
@@ -429,71 +373,35 @@ fn banner(line: &[u8]) -> Option<usize> {
 }
 
 /// Read libtest's file. An ignored test has no time.
-///
-/// The message of a failure can have lines that look like the end of its entry.
-/// The end has the next entry right after it, or is the last line. And a test
-/// ends once, so the name of one that has ended is a part of the message.
 fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Written> {
     let mut written = Written::default();
-    // Whether the lines are of a failure's message.
+    // Whether the lines are of a failure's message, which goes on at least to a
+    // line that can end the entry.
     let mut message = false;
-    // Whether there has been such a message.
-    let mut any_message = false;
-    // The names of the entries so far.
-    let mut ended = HashSet::new();
-    // What the last line with text says, where it can be the end of a message.
-    let mut held: Option<Timed> = None;
-    // Whether an empty line follows it. `Results::end` writes one at the end.
-    let mut gap = false;
     for line in lines {
         let line = line?;
-        if held.is_some() && line.is_empty() {
-            gap = true;
-            continue;
-        }
-        let text = String::from_utf8_lossy(&line);
-        let start = EntryStart::of(&text);
-        if let Some(test) = held.take()
-            && !gap
-            && let Some(next) = start
-            && next
-                .name()
-                .is_none_or(|name| name != test.name && !ended.contains(name))
-        {
-            ended.insert(test.name.clone());
-            written.tests.push(test);
-            message = false;
-        }
-        gap = false;
-        if !message && let Some(start) = start {
-            written.counts[start.count()] += 1;
-            if let EntryStart::Ignored(name) = start {
-                ended.insert(name.to_owned());
+        if !message {
+            for (count, begin) in written.counts.iter_mut().zip(["ok ", "failed", "ignored"]) {
+                *count += usize::from(line.starts_with(begin.as_bytes()));
             }
-            message = matches!(start, EntryStart::FailedMessage);
-            any_message |= message;
+            message = line.starts_with(b"failed: ");
+            written.any_message |= message;
         }
-        if let Some(entry) = ENTRY.captures(&text) {
+        if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
             let outcome = match line.starts_with(b"ok ") {
                 true if message => Outcome::Failed,
-                true if any_message => Outcome::Unknown,
+                true if written.any_message => Outcome::Unknown,
                 true => Outcome::Passed,
                 false => Outcome::Failed,
             };
-            let test = Timed {
+            written.tests.push(Timed {
                 name: entry[1].to_owned(),
                 time: entry[2].to_owned(),
                 outcome,
-            };
-            if !message {
-                ended.insert(test.name.clone());
-                written.tests.push(test);
-            } else if !ended.contains(&test.name) {
-                held = Some(test);
-            }
+            });
+            message = false;
         }
     }
-    written.tests.extend(held);
     Ok(written)
 }
 
@@ -666,11 +574,14 @@ impl<'a> Places<'a> {
             }
             places.running = places.running.or_else(|| banner(text));
             for name in NAME.captures_iter(text) {
+                let rest = &text[name.get(0).unwrap().end()..];
                 let at = begin + name.get(0).unwrap().start() as u64;
-                if let Some(names) = known(&mut places.names, &name[1]) {
+                if !(rest == b"ignored" || rest.starts_with(b"ignored, "))
+                    && let Some(names) = known(&mut places.names, &name[1])
+                {
                     names.push(at);
                 }
-                own.name(&name[1], at, &text[name.get(0).unwrap().end()..]);
+                own.name(&name[1], at, rest);
             }
             if let Some(result) = TIMED.captures(text) {
                 let at = begin + result.get(2).unwrap().start() as u64;
@@ -750,15 +661,20 @@ impl<'a> Places<'a> {
     /// summary too, the heading is known as an inner one. Where it died and the
     /// failed tests are known, the heading has the output of one of them, or else
     /// is the last one, with their list.
-    fn output(&self, entries: &[Timed]) -> Option<u64> {
-        let mut at = 0;
-        for test in entries {
-            if let Some(name) = first_from(&self.names[test.name.as_str()], at)
-                && let Some(time) = first_from(self.results(test), name)
-            {
-                at = time;
+    fn output(&self, entries: &[Timed], any_message: bool) -> Option<u64> {
+        let at = if any_message {
+            self.earliest_end(entries)
+        } else {
+            let mut at = 0;
+            for test in entries {
+                if let Some(name) = first_from(&self.names[test.name.as_str()], at)
+                    && let Some(time) = first_from(self.results(test), name)
+                {
+                    at = time;
+                }
             }
-        }
+            at
+        };
         let outer = self.outputs.iter().filter(|heading| !heading.inner);
         let mut later = outer.filter(|heading| heading.at >= at);
         let Some(failed) = &self.failed else {
@@ -767,6 +683,149 @@ impl<'a> Places<'a> {
         let own = |heading: &&Heading| heading.first.is_some_and(|test| failed.contains(&test));
         let last = self.outputs.last();
         later.find(own).or(last).map(|heading| heading.at)
+    }
+
+    /// The earliest end of the longest forward chain of distinct tests in
+    /// `entries` (#5849). A quoted line in a failure message cannot jump `at`
+    /// past the real results into the `failures:` section when the real entries
+    /// form a longer or earlier chain.
+    fn earliest_end(&self, entries: &[Timed]) -> u64 {
+        let repeated = repeated_names(entries);
+        // `best[k]` holds the smallest `time` offset for a chain of `k`
+        // distinct entries, with its head link in `links`.
+        let mut best: Vec<(u64, Option<usize>)> = vec![(0, None)];
+        let mut links: Vec<Link> = Vec::new();
+        for (index, test) in entries.iter().enumerate() {
+            let names = &self.names[test.name.as_str()];
+            let results = self.results(test);
+            let Some(&first_name) = names.first() else {
+                continue;
+            };
+            let Some(min_time) = first_from(results, first_name) else {
+                continue;
+            };
+            let check_dup = repeated.contains(test.name.as_str());
+            for count in (0..best.len()).rev() {
+                // `best` is non-decreasing, so no shorter chain can beat
+                // `best[count + 1]` once it already ends at or before `min_time`.
+                if count + 1 < best.len() && best[count + 1].0 <= min_time {
+                    break;
+                }
+                let (from, head) = best[count];
+                if check_dup && chain_has(&links, head, entries, &test.name) {
+                    continue;
+                }
+                let Some(name) = first_from(names, from) else {
+                    continue;
+                };
+                let Some(time) = first_from(results, name) else {
+                    continue;
+                };
+                let better = best
+                    .get(count + 1)
+                    .is_none_or(|&(existing, _)| time < existing);
+                if better {
+                    let id = links.len();
+                    links.push(Link {
+                        entry: index,
+                        time,
+                        next: head,
+                    });
+                    if count + 1 == best.len() {
+                        best.push((time, Some(id)));
+                    } else {
+                        best[count + 1] = (time, Some(id));
+                    }
+                }
+            }
+        }
+        best.last().map_or(0, |(at, _)| *at)
+    }
+
+    /// Match the longest valid subsequence of `entries` before `limit` in
+    /// reverse order, using each test name at most once (#5849).
+    ///
+    /// A failure message in libtest's file can quote any earlier or later test's
+    /// name and time, and even an entry header right after it. Keeping the
+    /// largest starting offset for each matched count lets the real entries
+    /// displace a quoted one whose match spans over them, while still pairing
+    /// each chosen entry at its latest valid position before the next one.
+    fn match_entries(
+        &self,
+        entries: &[Timed],
+        limit: u64,
+        cuts: &mut Vec<Range<u64>>,
+    ) -> Vec<Timed> {
+        struct Best {
+            /// The `name` offset of the first matched entry in this suffix chain.
+            end: u64,
+            /// Its `time` offset, to prefer the closer match on an equal `end`.
+            time: u64,
+            node: Option<usize>,
+        }
+        let repeated = repeated_names(entries);
+        // `best[k]` is the best suffix chain of `k` distinct entries, with the
+        // largest `end` so earlier entries keep the most room.
+        let mut best = vec![Best {
+            end: limit,
+            time: limit,
+            node: None,
+        }];
+        let mut links: Vec<Link> = Vec::new();
+        for (index, test) in entries.iter().enumerate().rev() {
+            let Some(max_name) = last_before(&self.names[test.name.as_str()], limit) else {
+                continue;
+            };
+            let check_dup = repeated.contains(test.name.as_str());
+            for count in (0..best.len()).rev() {
+                // `best` is non-increasing in `end`, so no shorter chain can
+                // beat `best[count + 1]` once its `end` exceeds `max_name`.
+                if count + 1 < best.len() && best[count + 1].end > max_name {
+                    break;
+                }
+                let prev_end = best[count].end;
+                let prev_node = best[count].node;
+                if check_dup && chain_has(&links, prev_node, entries, &test.name) {
+                    continue;
+                }
+                let Some((name, time)) = self.pair(test, prev_end) else {
+                    continue;
+                };
+                let better = best.get(count + 1).is_none_or(|existing| {
+                    name > existing.end || (name == existing.end && time < existing.time)
+                });
+                if better {
+                    let id = links.len();
+                    links.push(Link {
+                        entry: index,
+                        time,
+                        next: prev_node,
+                    });
+                    let chain = Best {
+                        end: name,
+                        time,
+                        node: Some(id),
+                    };
+                    if count + 1 == best.len() {
+                        best.push(chain);
+                    } else {
+                        best[count + 1] = chain;
+                    }
+                }
+            }
+        }
+        // Walking `next` goes from the earliest matched entry to the latest, so
+        // `cuts` and `timed` are already in ascending order.
+        let mut timed = Vec::with_capacity(best.len().saturating_sub(1));
+        let mut cursor = best.last().and_then(|chain| chain.node);
+        while let Some(id) = cursor {
+            let link = &links[id];
+            let test = &entries[link.entry];
+            cuts.push(link.time..link.time + format!(" <{}s>", test.time).len() as u64);
+            timed.push(test.clone());
+            cursor = link.next;
+        }
+        timed
     }
 
     /// Whether `at` lies inside a harness that a test ran to its summary.
@@ -883,6 +942,39 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
     places[..at].last().copied()
 }
 
+/// One link in a chain of matched entries built by [`Places::earliest_end`] or
+/// [`Places::match_entries`].
+struct Link {
+    entry: usize,
+    time: u64,
+    next: Option<usize>,
+}
+
+/// The test names that appear more than once in `entries`. Only those can be
+/// matched twice when a failure message quotes a real test's name.
+fn repeated_names(entries: &[Timed]) -> HashSet<&str> {
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    for test in entries {
+        if !seen.insert(test.name.as_str()) {
+            repeated.insert(test.name.as_str());
+        }
+    }
+    repeated
+}
+
+/// Whether the chain starting at `cursor` already includes an entry for `name`.
+fn chain_has(links: &[Link], mut cursor: Option<usize>, entries: &[Timed], name: &str) -> bool {
+    while let Some(id) = cursor {
+        let link = &links[id];
+        if entries[link.entry].name == name {
+            return true;
+        }
+        cursor = link.next;
+    }
+    false
+}
+
 /// Look in a transcript for the results of the tests in libtest's file, which
 /// are in its order.
 ///
@@ -906,27 +998,36 @@ fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found>
     }
     let output = match summary {
         Some([_, 0, _]) => None,
-        _ => places.output(entries),
+        _ => places.output(entries, written.any_message),
     };
     let unfinished = places.unfinished.filter(|_| !whole);
     let ends = [output, unfinished];
     let mut end = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
-    let mut cuts = Vec::new();
-    let mut timed = Vec::new();
-    for test in entries.iter().rev() {
-        // Other output can have split a result, and an entry can be a line of a
-        // failure message: then there is none, and `end` stays.
-        if let Some((name, time)) = places.pair(test, end) {
-            cuts.push(time..time + format!(" <{}s>", test.time).len() as u64);
-            timed.push(test.clone());
-            end = name;
+    let (cuts, timed) = if written.any_message {
+        let mut cuts = Vec::new();
+        if places.warned {
+            cuts.push(0..DEPRECATED.len() as u64);
         }
-    }
-    if places.warned {
-        cuts.push(0..DEPRECATED.len() as u64);
-    }
-    cuts.reverse();
-    timed.reverse();
+        let timed = places.match_entries(entries, end, &mut cuts);
+        (cuts, timed)
+    } else {
+        let mut cuts = Vec::new();
+        let mut timed = Vec::new();
+        for test in entries.iter().rev() {
+            // Other output can have split a result: then there is none, and `end` stays.
+            if let Some((name, time)) = places.pair(test, end) {
+                cuts.push(time..time + format!(" <{}s>", test.time).len() as u64);
+                timed.push(test.clone());
+                end = name;
+            }
+        }
+        if places.warned {
+            cuts.push(0..DEPRECATED.len() as u64);
+        }
+        cuts.reverse();
+        timed.reverse();
+        (cuts, timed)
+    };
     let ran = summary.map_or(timed.len(), |[passed, failed, _]| passed + failed);
     Ok(Found { cuts, timed, ran })
 }
@@ -1026,6 +1127,7 @@ ok
             format!(" details {quoted} <0.000s>\n\nlast line"),
             format!(" details {quoted} <0.000s>\nok then"),
             format!(" details {quoted} <0.000s>\nok"),
+            format!(" details {quoted} <0.000s>\nfailed: quoted header\nlast line"),
             format!(" details phantom <900.000s>\n{begin} {quoted} <0.000s>\nlast line"),
         ];
         for message in messages {
@@ -1073,13 +1175,21 @@ ok
         check_a_quoted_time("x", "FAILED");
     }
 
-    /// The quoted test ends later, with a message of its own. To quote it is not
-    /// to end it.
+    /// The quoted test ends later, with a message of its own. To quote it, even
+    /// with a quoted entry header right after it, does not end it or drop its
+    /// real result.
     #[test]
     fn a_later_test_in_a_failure_message_keeps_its_time() {
-        for last in ["last line", "ok then"] {
+        for tail in [
+            "last line",
+            "ok then",
+            "ok",
+            "failed: quoted header\nlast line",
+            "ok phantom <900.000s>\nlast line",
+            "ignored: quoted\nlast line",
+        ] {
             let results = format!(
-                "failed: first line\n details c <0.000s>\n{last} b <0.001s>\n\
+                "failed: first line\n details c <0.000s>\n{tail} b <0.001s>\n\
                  failed: first line\nlast line c <0.002s>\nok d <0.003s>\n"
             );
             let log = b"test b ... FAILED <0.001s>
