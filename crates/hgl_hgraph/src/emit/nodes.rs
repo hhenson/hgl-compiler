@@ -55,6 +55,16 @@ use hgl_lower::wire::{Reading, watches_failure};
 /// function is called.
 pub(super) const IMPLEMENTATION: &str = "impl_";
 
+#[cfg(feature = "test_hooks")]
+thread_local! {
+    /// Emission walks of [`hgl_lower::nodes::observed_inputs`] on this test thread.
+    pub static OBSERVED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Count only nodes whose description starts with this, or all nodes where `None`.
+    pub static OBSERVED_WALK_NODE: std::cell::Cell<Option<&'static str>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
 /// The name of the view of a node's result, `out` (TIME-7).
 pub(super) const OUT: &str = "out_";
 /// The mark of an evaluation that has invalidated `out` (TIME-7, END-4), in a
@@ -779,6 +789,13 @@ impl Emitter<'_> {
         // TIME-3, TIME-10, TYPE-16e.1: an observed fixed list can wake its
         // readers on a whole switch and report the delta of that sample.
         // A reader variant keeps its own physical form.
+        #[cfg(feature = "test_hooks")]
+        if OBSERVED_WALK_NODE
+            .get()
+            .is_none_or(|node| shown.starts_with(node))
+        {
+            OBSERVED_WALKS.set(OBSERVED_WALKS.get() + 1);
+        }
         let declared_observed = hgl_lower::nodes::observed_inputs(signature, body);
         let observed: Vec<usize> = declared_observed
             .iter()

@@ -127,12 +127,6 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
 
-#[cfg(feature = "test_hooks")]
-thread_local! {
-    /// Calls of [`observed_inputs`] on this test thread.
-    pub static OBSERVED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
 /// modification or delta, including an input, or a child of one, passed on to
@@ -147,8 +141,6 @@ thread_local! {
 /// parameter counts as given to a reference input where a call's argument is
 /// routed (`references`). Parameter positions, in order.
 pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
-    #[cfg(feature = "test_hooks")]
-    OBSERVED_WALKS.set(OBSERVED_WALKS.get() + 1);
     let mut read: Vec<usize> = Vec::new();
     for statement in &body.statements {
         if let Stmt::Hook {

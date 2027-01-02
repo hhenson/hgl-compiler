@@ -8,8 +8,8 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
-# Let emitter tests count follower and observed-input walks across the lowering boundary,
-# and a target's tests work on the stack that `hgl` has (`sized_stack`).
+# Let emitter tests count follower walks across the lowering boundary, and a target's tests
+# work on the stack that `hgl` has (`sized_stack`).
 test_hooks = []
 
 [dependencies]

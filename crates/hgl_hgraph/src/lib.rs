@@ -37,6 +37,8 @@
 
 mod assemble;
 mod emit;
+#[cfg(feature = "test_hooks")]
+pub use emit::nodes::{OBSERVED_WALK_NODE, OBSERVED_WALKS};
 pub mod runtime;
 
 /// The header and the first source of a module's provider (NATIVE-7).
