@@ -53,7 +53,7 @@ mod comparison_order;
 mod core_comparison;
 mod listed;
 pub(super) use listed::{
-    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name_with, written_bindings,
 };
 mod literals;
 mod pack_literals;
@@ -1825,7 +1825,7 @@ impl<'a> Typer<'a> {
                         template.result.clone_from(&reading.template.result);
                     }
                     let mut law_inputs = Vec::new();
-                    if source.ungrouped().reference() {
+                    if anonymous || source.ungrouped().reference() {
                         if let Some(public_slot) = given.key.public_parameter(public) {
                             law_inputs.extend(typer.callback_law_inputs(
                                 (operator.module, operator.declaration, public),
@@ -1871,7 +1871,7 @@ impl<'a> Typer<'a> {
                         // is not read: a dictionary form would type `x` as the
                         // whole list, and the calls inside would be read again for
                         // that type.
-                        let Some((completed, false)) =
+                        let Ok((completed, false)) =
                             typer.reflected_template(&source.ungrouped(), &template, &inputs)
                         else {
                             return None;
