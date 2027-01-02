@@ -143,7 +143,7 @@ mod tests {
                     },
                     Dependency {
                         path: Some(root.join("crates/two")),
-                        kind: None,
+                        kind: Some("dev".into()),
                     },
                 ],
                 targets: vec![Target {
@@ -161,8 +161,10 @@ mod tests {
             return Err("one package".into());
         };
         assert_eq!(package.folder()?, tree.path().join("crates/one"));
+        assert_eq!(package.dependencies[0].kind, None);
         let path = package.dependencies[1].path.as_deref();
         assert_eq!(path, Some(tree.path().join("crates/two").as_path()));
+        assert_eq!(package.dependencies[1].kind.as_deref(), Some("dev"));
         let target = &package.targets[0];
         assert_eq!(target.src_path, tree.path().join("crates/one/src/lib.rs"));
         assert_eq!(package.program(target)?, "one-lib-hgl_one");

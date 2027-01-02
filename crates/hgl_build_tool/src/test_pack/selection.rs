@@ -251,8 +251,9 @@ impl Workspace {
 
     /// The test programs that Cargo builds by the changed file `name`, where
     /// that is the manifest or the build script of a runtime package: those of
-    /// the package and of each one that depends on it. Direct development
-    /// consumers need their own tests, but do not put their consumers in the pack.
+    /// the package and of each one that depends on it through normal or build
+    /// dependencies, together with the tests of any package that lists one of
+    /// those under `[dev-dependencies]` without propagating further.
     fn rebuilt(&self, source: &Path, name: &str) -> Result<BTreeSet<String>> {
         let mut folders = BTreeSet::new();
         if name.starts_with("runtime/") {
@@ -262,17 +263,6 @@ impl Workspace {
                 if file == package.manifest_path || file == folder.join("build.rs") {
                     folders.insert(folder);
                 }
-            }
-        }
-        let roots = folders.clone();
-        let mut development = BTreeSet::new();
-        for package in &self.packages {
-            let folder = package.folder()?;
-            if package.dependencies.iter().any(|used| {
-                used.kind.as_deref() == Some("dev")
-                    && used.path.as_deref().is_some_and(|dir| roots.contains(dir))
-            }) {
-                development.insert(folder);
             }
         }
         let mut known = 0;
@@ -290,6 +280,19 @@ impl Workspace {
                 }) {
                     folders.insert(package.folder()?);
                 }
+            }
+        }
+        let mut development = BTreeSet::new();
+        for package in &self.packages {
+            let folder = package.folder()?;
+            if package.dependencies.iter().any(|used| {
+                used.kind.as_deref() == Some("dev")
+                    && used
+                        .path
+                        .as_deref()
+                        .is_some_and(|dir| folders.contains(dir))
+            }) {
+                development.insert(folder);
             }
         }
         let mut programs = BTreeSet::new();
@@ -760,7 +763,7 @@ fn child(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::Package;
+    use crate::workspace::{Dependency, Package};
 
     /// A path in a temporary test directory, which is no repository input.
     fn temporary_path(directory: &Path, relative: &str) -> PathBuf {
@@ -947,6 +950,55 @@ mod tests {
             let error = error.ok_or("a plan")?.to_string();
             assert!(error.contains(path), "{error}");
         }
+        Ok(())
+    }
+
+    /// #6122: a `[dev-dependencies]` edge selects that package's own tests
+    /// (including when it depends on a transitive normal dependent of the
+    /// changed runtime package), and does not propagate to its consumers.
+    #[test]
+    fn dev_dependencies_of_runtime_packages_do_not_propagate() -> Result<()> {
+        let source = Path::new("/workspace");
+        let package = |folder: &str, name: &str, dependencies: Vec<Dependency>| Package {
+            name: name.into(),
+            manifest_path: source.join(folder).join("Cargo.toml"),
+            dependencies,
+            targets: vec![Target {
+                name: name.into(),
+                kind: vec!["lib".into()],
+                test: true,
+                doctest: false,
+                src_path: source.join(folder).join("src/lib.rs"),
+            }],
+        };
+        let dep = |folder: &str, kind: Option<&str>| Dependency {
+            path: Some(source.join(folder)),
+            kind: kind.map(str::to_owned),
+        };
+        let workspace = Workspace {
+            packages: vec![
+                package("runtime/engine", "engine", Vec::new()),
+                package("runtime/host", "host", vec![dep("runtime/engine", None)]),
+                package(
+                    "crates/driver",
+                    "driver",
+                    vec![dep("runtime/host", Some("dev"))],
+                ),
+                package("crates/cli", "cli", vec![dep("crates/driver", None)]),
+                package(
+                    "crates/other",
+                    "other",
+                    vec![dep("crates/driver", Some("dev"))],
+                ),
+            ],
+        };
+        let programs = workspace.rebuilt(source, "runtime/engine/Cargo.toml")?;
+        let expected = BTreeSet::from([
+            "engine-lib-engine".into(),
+            "host-lib-host".into(),
+            "driver-lib-driver".into(),
+        ]);
+        assert_eq!(programs, expected);
         Ok(())
     }
 
