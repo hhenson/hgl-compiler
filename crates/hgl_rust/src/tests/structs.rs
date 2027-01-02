@@ -122,8 +122,9 @@ fn a_struct_held_many_times_over_is_written_once() {
     }
 }
 
-/// TYPE-3, FN-16: counting structural slots for designation analysis memoizes shared struct
-/// declarations so a wide shared DAG with a `ref` node does not blow up (#6050).
+/// TYPE-3, FN-16: counting structural slots and constructing shared struct DAGs for
+/// designation analysis stay bounded (memoized `type_slots` and `MAX_NODES` tree cap) so an
+/// 8-level 16-wide shared construction with a `ref` node does not blow up memory or time (#6050).
 #[test]
 fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
     let mut source = "struct S0 { x: i64 }\n".to_string();
@@ -137,8 +138,15 @@ fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
     }
     source.push_str(
         "fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }\n\
-         fn read(s: S8) -> bool => noticed(s.f0.f0.f0.f0.f0.f0.f0.f0.x)\n",
+         fn read(s: S8) -> bool => noticed(s.f0.f0.f0.f0.f0.f0.f0.f0.x)\n\
+         fn built(x: i64) -> bool {\n    let s0 = S0(x: x)\n",
     );
+    for level in 1..=8 {
+        let below = level - 1;
+        let fields: Vec<String> = (0..16).map(|f| format!("f{f}: s{below}")).collect();
+        let _ = writeln!(source, "    let s{level} = S{level}({})", fields.join(", "));
+    }
+    source.push_str("    return noticed(s8.f0.f0.f0.f0.f0.f0.f0.f0.x)\n}\n");
     let (_, said) = written(&source);
     assert_eq!(said, [""; 0]);
 }

@@ -44,7 +44,7 @@ use hgl_lower::selection::{Graph, Output, Step};
 use hgl_lower::services::BodyId;
 use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Inside, Statement};
-use hgl_lower::types::{fields_of, fixed_list_size};
+use hgl_lower::types::{field_of, fields_of, fixed_list_size};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{
     Call, FixedFold, FixedMap, FixedSource, Follow, Join, KeyedMap, MapSource, Membership, Operand,
@@ -57,11 +57,23 @@ use crate::composites::Shape;
 /// How deep per-field tracking descends before folding deeper parts into their parent.
 const MAX_DEPTH: usize = 8;
 
+/// Maximum materialized nodes in a single [`Carried`] tree before collapsing conservatively via
+/// [`Carried::flatten_whole`], preventing exponential blowup on shared DAG constructions.
+const MAX_NODES: usize = 1024;
+
+/// Identifies one field of a struct (by name, so multiple inheritance aligns parent and child
+/// fields, TYPE-3) or one position of a tuple or fixed list (by index).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PartKey {
+    Field(String),
+    Index(usize),
+}
+
 /// One step in a path from a composite parameter or connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PathStep {
-    /// A specific struct field, tuple position or fixed-list slot.
-    At(usize),
+    /// A specific struct field (by name) or tuple/fixed-list slot (by index).
+    Part(PartKey),
     /// Any element of a list, preserving the element's own field level (MAP-7, CTRL-15).
     Any,
     /// Whole subtree from this point down: once flattened at [`MAX_DEPTH`] or across an
@@ -136,13 +148,13 @@ type Refused = (Location, &'static str);
 
 /// Extends `path` by one step, capping at [`MAX_DEPTH`] with [`PathStep::All`] so no later
 /// projection can narrow a truncated path.
-fn extend_path(path: &[PathStep], step: PathStep) -> FieldPath {
+fn extend_path(path: &[PathStep], step: &PathStep) -> FieldPath {
     if path.last() == Some(&PathStep::All) {
         return path.to_vec();
     }
     let mut extended = path.to_vec();
     if extended.len() < MAX_DEPTH {
-        extended.push(step);
+        extended.push(step.clone());
     } else {
         extended.push(PathStep::All);
     }
@@ -197,7 +209,7 @@ impl Info {
     }
 
     /// Projects this information onto field or list step `step`.
-    fn project(&self, step: PathStep) -> Self {
+    fn project(&self, step: &PathStep) -> Self {
         let parameters = self
             .parameters
             .iter()
@@ -254,14 +266,25 @@ impl Info {
 
 /// What is known of a connection, keeping separate fields and fixed positions apart where the
 /// writer keeps their wires separate (TYPE-5, #6048).
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Carried {
     /// What is known of the whole connection, and of any part not tracked in `any` or `parts`.
     whole: Info,
     /// What is known of every element of a list, independent of index (MAP-7, CTRL-15).
     any: Option<Box<Carried>>,
-    /// What is known of specific fields or fixed-list positions, by index.
-    parts: BTreeMap<usize, Carried>,
+    /// What is known of specific struct fields (by name) or tuple/list positions (by index).
+    parts: BTreeMap<PartKey, Carried>,
+    /// Cached count of materialized [`Carried`] nodes in this subtree (at most [`MAX_NODES`]).
+    nodes: usize,
+    /// Whether this subtree has collapsed to a whole-subtree summary (`any` and `parts` empty).
+    /// Sticky under [`Carried::join`] so loop and interprocedural fixed points stay monotone.
+    collapsed: bool,
+}
+
+impl Default for Carried {
+    fn default() -> Self {
+        Self::from_info(Info::default())
+    }
 }
 
 impl Carried {
@@ -270,6 +293,18 @@ impl Carried {
             whole,
             any: None,
             parts: BTreeMap::new(),
+            nodes: 1,
+            collapsed: false,
+        }
+    }
+
+    fn collapsed(whole: Info) -> Self {
+        Self {
+            whole,
+            any: None,
+            parts: BTreeMap::new(),
+            nodes: 1,
+            collapsed: true,
         }
     }
 
@@ -280,30 +315,68 @@ impl Carried {
         })
     }
 
+    /// Recomputes `self.nodes` from its direct children.
+    fn recount(&mut self) {
+        let mut nodes = 1_usize;
+        if let Some(any) = &self.any {
+            nodes = nodes.saturating_add(any.nodes);
+        }
+        for part in self.parts.values() {
+            nodes = nodes.saturating_add(part.nodes);
+        }
+        self.nodes = nodes;
+    }
+
+    /// Enforces [`MAX_NODES`], collapsing into a conservative whole-subtree check if exceeded.
+    fn enforce_cap(&mut self) {
+        if self.collapsed {
+            self.any = None;
+            self.parts.clear();
+            self.nodes = 1;
+            return;
+        }
+        self.recount();
+        if self.nodes > MAX_NODES {
+            *self = self.flatten_whole();
+        }
+    }
+
     /// Wraps an element tree as a list whose positions all carry `elem` (MAP-7, CTRL-15).
     fn of_elements(elem: Self) -> Self {
         if elem == Self::default() {
             Self::default()
         } else {
-            Self {
+            let mut made = Self {
                 whole: Info::default(),
                 any: Some(Box::new(elem.capped(1))),
                 parts: BTreeMap::new(),
-            }
+                nodes: 1,
+                collapsed: false,
+            };
+            made.enforce_cap();
+            made
         }
     }
 
     /// What `self.whole` alone says for step `step`.
-    fn project_whole(&self, step: PathStep) -> Self {
-        Self::from_info(self.whole.project(step))
+    fn project_whole(&self, step: &PathStep) -> Self {
+        let info = self.whole.project(step);
+        if self.collapsed {
+            Self::collapsed(info)
+        } else {
+            Self::from_info(info)
+        }
     }
 
-    /// What is known of field or position `index`.
-    fn project(&self, index: usize) -> Self {
-        let mut out = if let Some(part) = self.parts.get(&index) {
+    /// What is known of field or position `key`.
+    fn project(&self, key: PartKey) -> Self {
+        if self.collapsed {
+            return self.project_whole(&PathStep::Part(key));
+        }
+        let mut out = if let Some(part) = self.parts.get(&key) {
             part.clone()
         } else {
-            self.project_whole(PathStep::At(index))
+            self.project_whole(&PathStep::Part(key))
         };
         if let Some(any) = &self.any {
             out.join(any);
@@ -314,7 +387,10 @@ impl Carried {
     /// Joins every element of a list while keeping each element's own field/position tree
     /// intact (TYPE-5, MAP-7, CTRL-15).
     fn any_element(&self) -> Self {
-        let mut out = self.project_whole(PathStep::Any);
+        if self.collapsed {
+            return self.project_whole(&PathStep::Any);
+        }
+        let mut out = self.project_whole(&PathStep::Any);
         if let Some(any) = &self.any {
             out.join(any);
         }
@@ -327,9 +403,9 @@ impl Carried {
     /// What is known of the nested path `path`.
     fn project_path(&self, path: &[PathStep]) -> Self {
         let mut current = self.clone();
-        for &step in path {
+        for step in path {
             current = match step {
-                PathStep::At(index) => current.project(index),
+                PathStep::Part(key) => current.project(key.clone()),
                 PathStep::Any => current.any_element(),
                 PathStep::All => current.flatten_whole(),
             };
@@ -337,11 +413,11 @@ impl Carried {
         current
     }
 
-    /// What is known of the nested struct/tuple field path `members`.
-    fn project_fields(&self, members: &[usize]) -> Self {
+    /// What is known of the nested struct/tuple path `keys`.
+    fn project_keys(&self, keys: &[PartKey]) -> Self {
         let mut current = self.clone();
-        for &index in members {
-            current = current.project(index);
+        for key in keys {
+            current = current.project(key.clone());
         }
         current
     }
@@ -361,11 +437,14 @@ impl Carried {
     /// Collapses `self` into a whole-subtree [`Carried`] whose parameter paths cannot be
     /// narrowed by later projections (FN-16c, CTRL-13).
     fn flatten_whole(&self) -> Self {
-        Self::from_info(self.flatten().mark_all())
+        Self::collapsed(self.flatten().mark_all())
     }
 
     /// Caps tree depth so that `self` sits at `depth` within [`MAX_DEPTH`].
     fn capped(self, depth: usize) -> Self {
+        if self.collapsed {
+            return self;
+        }
         if depth >= MAX_DEPTH {
             return self.flatten_whole();
         }
@@ -373,51 +452,66 @@ impl Carried {
         let parts = self
             .parts
             .into_iter()
-            .map(|(index, part)| (index, part.capped(depth + 1)))
+            .map(|(key, part)| (key, part.capped(depth + 1)))
             .collect();
-        Self {
+        let mut out = Self {
             whole: self.whole,
             any,
             parts,
-        }
+            nodes: 1,
+            collapsed: false,
+        };
+        out.enforce_cap();
+        out
     }
 
     fn join(&mut self, other: &Self) {
+        if self == other {
+            return;
+        }
+        if self.collapsed || other.collapsed {
+            let mut flat = self.flatten();
+            flat.join(&other.flatten());
+            *self = Self::collapsed(flat.mark_all());
+            return;
+        }
         match (&mut self.any, &other.any) {
             (Some(a), Some(b)) => a.join(b),
             (None, Some(b)) => self.any = Some(b.clone()),
             _ => {}
         }
-        for (&index, part) in &mut self.parts {
-            if let Some(other_part) = other.parts.get(&index) {
+        for (key, part) in &mut self.parts {
+            if let Some(other_part) = other.parts.get(key) {
                 part.join(other_part);
             } else {
-                part.join(&other.project_whole(PathStep::At(index)));
+                part.join(&other.project_whole(&PathStep::Part(key.clone())));
             }
         }
-        for (&index, other_part) in &other.parts {
-            if !self.parts.contains_key(&index) {
-                let mut combined = self.project_whole(PathStep::At(index));
+        for (key, other_part) in &other.parts {
+            if !self.parts.contains_key(key) {
+                let mut combined = self.project_whole(&PathStep::Part(key.clone()));
                 combined.join(other_part);
-                self.parts.insert(index, combined);
+                self.parts.insert(key.clone(), combined);
             }
         }
         self.whole.join(&other.whole);
+        self.enforce_cap();
     }
 
     /// Replaces the subtree at `path` with `value`, leaving sibling parts intact.
-    fn replace(&self, path: &[usize], value: Self, depth: usize) -> Self {
-        let Some((&first, rest)) = path.split_first() else {
+    fn replace(&self, path: &[PartKey], value: Self, depth: usize) -> Self {
+        let Some((first, rest)) = path.split_first() else {
             return value.capped(depth);
         };
-        if depth >= MAX_DEPTH {
+        if self.collapsed || depth >= MAX_DEPTH {
             let mut out = self.flatten_whole();
             out.join(&value.flatten_whole());
             return out;
         }
         let mut out = self.clone();
-        let updated = self.project(first).replace(rest, value, depth + 1);
-        out.parts.insert(first, updated);
+        let updated = self.project(first.clone()).replace(rest, value, depth + 1);
+        out.parts.insert(first.clone(), updated);
+        out.enforce_cap();
         out
     }
 
@@ -428,8 +522,10 @@ impl Carried {
             parts: self
                 .parts
                 .into_iter()
-                .map(|(index, part)| (index, part.map_info(f)))
+                .map(|(key, part)| (key, part.map_info(f)))
                 .collect(),
+            nodes: self.nodes,
+            collapsed: self.collapsed,
         }
     }
 
@@ -479,6 +575,8 @@ impl Carried {
             },
             any: None,
             parts: BTreeMap::new(),
+            nodes: 1,
+            collapsed: self.collapsed,
         };
         for (param, path) in &self.whole.parameters {
             if let Some(arg) = given.get(*param) {
@@ -495,26 +593,35 @@ impl Carried {
         }
         if let Some(any) = &self.any {
             let substituted = any.substitute(given, depth + 1);
-            if depth < MAX_DEPTH {
+            if base.collapsed || depth >= MAX_DEPTH {
+                base.join(&substituted.flatten_whole());
+            } else {
                 match &mut base.any {
                     Some(existing) => existing.join(&substituted.capped(depth + 1)),
                     None => base.any = Some(Box::new(substituted.capped(depth + 1))),
                 }
-            } else {
-                base.whole.join(&substituted.flatten().mark_all());
+                base.enforce_cap();
             }
         }
-        for (&index, part) in &self.parts {
+        for (key, part) in &self.parts {
             let substituted = part.substitute(given, depth + 1);
-            if depth < MAX_DEPTH {
-                base.parts
-                    .entry(index)
-                    .or_default()
-                    .join(&substituted.capped(depth + 1));
+            if base.collapsed || depth >= MAX_DEPTH {
+                base.join(&substituted.flatten_whole());
             } else {
-                base.whole.join(&substituted.flatten().mark_all());
+                let capped = substituted.capped(depth + 1);
+                let before = base.parts.get(key).map_or(0, |existing| existing.nodes);
+                let entry = base.parts.entry(key.clone()).or_default();
+                entry.join(&capped);
+                base.nodes = base
+                    .nodes
+                    .saturating_sub(before)
+                    .saturating_add(entry.nodes);
+                if base.nodes > MAX_NODES {
+                    base = base.flatten_whole();
+                }
             }
         }
+        base.enforce_cap();
         base
     }
 }
@@ -536,26 +643,43 @@ struct Summary {
 }
 
 impl Summary {
-    /// Whether this says anything that `had`, of the round before, did not. Of a refusal it
-    /// counts that there is one, and not which use it is of: only the first does so grow.
-    fn differs(&self, had: &Self) -> bool {
-        self.named != had.named
-            || self.referred != had.referred
-            || self.sampled != had.sampled
-            || self.kept != had.kept
-            || self.result != had.result
-            || self.refused.is_some() != had.refused.is_some()
+    /// Joins `found` into `self`, returning whether anything grew. Keeping the join monotone
+    /// guarantees convergence even when a [`Carried`] result collapses at [`MAX_NODES`]. Of a
+    /// refusal it counts that there is one, and not which use it is of.
+    fn join(&mut self, found: Self) -> bool {
+        let before_named = self.named.len();
+        let before_referred = self.referred.len();
+        let before_sampled = self.sampled.len();
+        let before_kept = self.kept.len();
+        let before_refused = self.refused.is_some();
+        let before_result = self.result.clone();
+
+        self.named.extend(found.named);
+        self.referred.extend(found.referred);
+        self.sampled.extend(found.sampled);
+        self.kept.extend(found.kept);
+        self.result.join(&found.result);
+        if found.refused.is_some() {
+            self.refused = found.refused;
+        }
+
+        self.named.len() != before_named
+            || self.referred.len() != before_referred
+            || self.sampled.len() != before_sampled
+            || self.kept.len() != before_kept
+            || self.refused.is_some() != before_refused
+            || self.result != before_result
     }
 
     /// How often the summary of a graph with so many input and output slots can grow: by each
     /// input path (exact or whole-subtree [`PathStep::All`]) in each of the four sets, by each
-    /// node of the result (its input paths, followed missing paths, marks and lost reasons),
-    /// and by a refusal.
+    /// node of the result (plus one collapse transition), and by a refusal.
     fn growths(input_slots: usize, output_slots: usize) -> usize {
         const SETS: usize = 4;
         const MARKS: usize = 5;
         let paths = input_slots.saturating_mul(2);
         let result = output_slots
+            .saturating_add(1)
             .saturating_mul(paths.saturating_mul(2).saturating_add(MARKS + Lost::COUNT));
         SETS.saturating_mul(paths)
             .saturating_add(result)
@@ -606,8 +730,7 @@ impl Designations {
                 let Ok(graph) = graph else { continue };
                 let found = summary(lowered, &summaries, &graph.graph);
                 let had = summaries.entry(id).or_default();
-                changed |= found.differs(had);
-                *had = found;
+                changed |= had.join(found);
             }
             if !changed {
                 break;
@@ -1035,10 +1158,37 @@ impl Pass<'_> {
         self.folded(&fold.child, items, captures)
     }
 
+    /// Applies a graph or fixed-map child summary's four reference checks to `given` at `at`.
+    fn check_summary(&mut self, summary: &Summary, given: &[Carried], at: Location) {
+        for (parameter, path) in &summary.named {
+            if let Some(arg) = given.get(*parameter) {
+                self.name(&arg.project_path(path), at);
+            }
+        }
+        for (parameter, path) in &summary.referred {
+            if let Some(arg) = given.get(*parameter) {
+                self.refer(&arg.project_path(path), at);
+            }
+        }
+        for (parameter, path) in &summary.sampled {
+            if let Some(arg) = given.get(*parameter) {
+                self.sample(&arg.project_path(path), at);
+            }
+        }
+        for (parameter, path) in &summary.kept {
+            if let Some(arg) = given.get(*parameter) {
+                self.keep(&arg.project_path(path), at);
+            }
+        }
+    }
+
     /// MAP-7. What core's own map over lists of a fixed size gives, which `call` is of. Its
     /// positions are wired in the graph around, so this is no boundary. The child is
     /// summarized once over symbolic slot parameters, then checked against every split element
-    /// and substituted per position where split inputs carry exact known positions.
+    /// and substituted per position where split inputs carry exact known positions up to
+    /// `EXACT_LIMIT` (128). Above that limit or for a symbolic list parameter, positions are
+    /// conservatively merged through [`Carried::of_elements`], which can refuse a clean
+    /// position beside a dirty sibling but never misses a refusal and stays O(1) in list size.
     fn fixed_map(
         &mut self,
         (map, call): (&FixedMap, &Call),
@@ -1083,26 +1233,7 @@ impl Pass<'_> {
                 }
             })
             .collect();
-        for (slot, path) in &child.named {
-            if let Some(given) = given_any.get(*slot) {
-                self.name(&given.project_path(path), at);
-            }
-        }
-        for (slot, path) in &child.referred {
-            if let Some(given) = given_any.get(*slot) {
-                self.refer(&given.project_path(path), at);
-            }
-        }
-        for (slot, path) in &child.sampled {
-            if let Some(given) = given_any.get(*slot) {
-                self.sample(&given.project_path(path), at);
-            }
-        }
-        for (slot, path) in &child.kept {
-            if let Some(given) = given_any.get(*slot) {
-                self.keep(&given.project_path(path), at);
-            }
-        }
+        self.check_summary(&child, &given_any, at);
         if let Some(refused) = child.refused {
             self.refuse(refused);
         }
@@ -1117,20 +1248,26 @@ impl Pass<'_> {
             });
         if all_splits_exact {
             let mut made = Carried::default();
+            let mut total = 1_usize;
             for pos in 0..map.count {
                 let given_pos: Vec<Carried> = sources
                     .iter()
                     .map(|(split, arg)| {
                         if *split {
-                            arg.project(pos)
+                            arg.project(PartKey::Index(pos))
                         } else {
                             arg.clone()
                         }
                     })
                     .collect();
-                made.parts
-                    .insert(pos, child.result.substitute(&given_pos, 1).capped(1));
+                let elem = child.result.substitute(&given_pos, 1);
+                total = total.saturating_add(elem.nodes);
+                if total > MAX_NODES {
+                    return Carried::of_elements(child.result.substitute(&given_any, 1));
+                }
+                made.parts.insert(PartKey::Index(pos), elem);
             }
+            made.recount();
             made
         } else {
             Carried::of_elements(child.result.substitute(&given_any, 1))
@@ -1214,7 +1351,9 @@ impl Pass<'_> {
                 }
                 match &**by {
                     Selector::Payload { .. } => of,
-                    Selector::Member { index, .. } => of.project(*index),
+                    Selector::Member { index, .. } => {
+                        of.project(member_key(self.lowered.program, parent, *index))
+                    }
                     Selector::At { index, .. } => {
                         if let Type::List { size, .. } = parent
                             && let Some(ConstantValue::Int(len)) =
@@ -1224,7 +1363,7 @@ impl Pass<'_> {
                             if let Some(Simple::Int(pos)) = index.simple()
                                 && let Some(slot) = resolve_index(len, pos)
                             {
-                                of.project(slot)
+                                of.project(PartKey::Index(slot))
                             } else {
                                 of.any_element()
                             }
@@ -1258,24 +1397,72 @@ impl Pass<'_> {
                 if separate {
                     match &**parts {
                         Parts::Entries(entries) => {
-                            for (index, entry) in entries.iter().enumerate() {
-                                made.parts
-                                    .insert(index, taken(entry, inputs, temps, frame).capped(1));
+                            let mut total = 1_usize;
+                            for entry in entries {
+                                total = total.saturating_add(
+                                    taken_ref(entry, inputs, temps, frame)
+                                        .map_or(1, |part| part.nodes),
+                                );
+                                if total > MAX_NODES {
+                                    break;
+                                }
+                            }
+                            if total > MAX_NODES {
+                                let mut flat = Info::default();
+                                for entry in entries {
+                                    if let Some(part) = taken_ref(entry, inputs, temps, frame) {
+                                        flat.join(&part.flatten());
+                                    }
+                                }
+                                made = Carried::collapsed(flat.mark_all());
+                            } else {
+                                for (index, entry) in entries.iter().enumerate() {
+                                    made.parts.insert(
+                                        PartKey::Index(index),
+                                        taken(entry, inputs, temps, frame).capped(1),
+                                    );
+                                }
+                                made.enforce_cap();
                             }
                         }
                         Parts::Members(members) => {
+                            let mut total = 1_usize;
                             for member in members {
-                                made.parts.insert(
-                                    member.index,
-                                    taken(&member.from, inputs, temps, frame).capped(1),
+                                total = total.saturating_add(
+                                    taken_ref(&member.from, inputs, temps, frame)
+                                        .map_or(1, |part| part.nodes),
                                 );
+                                if total > MAX_NODES {
+                                    break;
+                                }
+                            }
+                            if total > MAX_NODES {
+                                let mut flat = Info::default();
+                                for member in members {
+                                    if let Some(part) =
+                                        taken_ref(&member.from, inputs, temps, frame)
+                                    {
+                                        flat.join(&part.flatten());
+                                    }
+                                }
+                                made = Carried::collapsed(flat.mark_all());
+                            } else {
+                                for member in members {
+                                    made.parts.insert(
+                                        member_key(self.lowered.program, ty, member.index),
+                                        taken(&member.from, inputs, temps, frame).capped(1),
+                                    );
+                                }
+                                made.enforce_cap();
                             }
                         }
                         Parts::Replaced { place, part: from } => {
                             let value = taken(from, inputs, temps, frame);
                             if let Ok(place) = place {
                                 let root = operand(&place.root, inputs, temps, frame);
-                                if let Some(path) = replacement_path(place, ty) {
+                                if let Some(path) =
+                                    replacement_path(self.lowered.program, place, ty)
+                                {
                                     made = root.replace(&path, value, 0);
                                 } else {
                                     made = root.flatten_whole();
@@ -1357,7 +1544,14 @@ impl Pass<'_> {
                             self.sample(given, at);
                             given.clone()
                         }
-                        FollowPath::Field(members) => given.project_fields(members),
+                        FollowPath::Field(members) => {
+                            if let Some(keys) = field_keys(self.lowered.program, &input.ty, members)
+                            {
+                                given.project_keys(&keys)
+                            } else {
+                                given.flatten_whole()
+                            }
+                        }
                         _ => given.clone(),
                     };
                     if !matches!(made.path, FollowPath::Sample) {
@@ -1384,26 +1578,7 @@ impl Pass<'_> {
         let Some(graph) = self.known.get(&id) else {
             return Carried::default();
         };
-        for (parameter, path) in &graph.named {
-            if let Some(given) = given.get(*parameter) {
-                self.name(&given.project_path(path), at);
-            }
-        }
-        for (parameter, path) in &graph.referred {
-            if let Some(given) = given.get(*parameter) {
-                self.refer(&given.project_path(path), at);
-            }
-        }
-        for (parameter, path) in &graph.sampled {
-            if let Some(given) = given.get(*parameter) {
-                self.sample(&given.project_path(path), at);
-            }
-        }
-        for (parameter, path) in &graph.kept {
-            if let Some(given) = given.get(*parameter) {
-                self.keep(&given.project_path(path), at);
-            }
-        }
+        self.check_summary(graph, given, at);
         // MAP-7, RED-9. The caller writes what core's own graphs do.
         if self.lowered.program.core() == Some(module)
             && let Some((_, what)) = graph.refused
@@ -1412,6 +1587,46 @@ impl Pass<'_> {
         }
         graph.result.substitute(given, 0)
     }
+}
+
+/// Resolves a member `index` on `parent`: struct fields are keyed by name (TYPE-3, so a
+/// subtype inheriting from multiple abstract parents aligns with each parent's field name),
+/// and tuple or fixed-list positions by index.
+fn member_key(program: &Program, parent: &Type, index: usize) -> PartKey {
+    let base = match parent {
+        Type::Nullable(inner) => inner.as_ref(),
+        other => other,
+    };
+    if let Some(field) = field_of(program, base, index) {
+        PartKey::Field(field.name.clone())
+    } else {
+        PartKey::Index(index)
+    }
+}
+
+/// Resolves a node's `FollowPath::Field(members)` against `root_ty`, keying struct fields by
+/// name (TYPE-3) and tuple positions by index.
+fn field_keys(program: &Program, root_ty: &Type, members: &[usize]) -> Option<Vec<PartKey>> {
+    let mut keys = Vec::with_capacity(members.len());
+    let mut current = root_ty.clone();
+    for &index in members {
+        let base = match &current {
+            Type::Nullable(inner) => inner.as_ref(),
+            other => other,
+        };
+        if let Some(fields) = fields_of(program, base) {
+            let (field, next_ty) = fields.get(index)?;
+            keys.push(PartKey::Field(field.name.clone()));
+            current = next_ty.clone();
+        } else if let Type::Tuple(positions) = base {
+            let next_ty = positions.get(index)?;
+            keys.push(PartKey::Index(index));
+            current = next_ty.clone();
+        } else {
+            return None;
+        }
+    }
+    Some(keys)
 }
 
 /// EXPR-7. Resolves a constant index (possibly negative) within a fixed list of `len` elements.
@@ -1424,16 +1639,20 @@ fn resolve_index(len: usize, index: i64) -> Option<usize> {
     usize::try_from(slot).ok().filter(|&slot| slot < len)
 }
 
-/// Extracts a static path of field/position indices from a [`Replacement`], if every step is
-/// statically known (struct field, tuple position, or constant fixed-list index).
-fn replacement_path(place: &Replacement, root_ty: &Type) -> Option<Vec<usize>> {
+/// Extracts a static path of field/position keys from a [`Replacement`], if every step is
+/// statically known (struct field by name, tuple position, or constant fixed-list index).
+fn replacement_path(
+    program: &Program,
+    place: &Replacement,
+    root_ty: &Type,
+) -> Option<Vec<PartKey>> {
     let mut path = Vec::new();
     let mut parent = root_ty;
     let mut levels = place.path.iter().map(|(_, ty)| ty);
     for position in place.positions() {
         match position {
             Position::Payload => {}
-            Position::Member(index) => path.push(*index),
+            Position::Member(index) => path.push(member_key(program, parent, *index)),
             Position::At(index) => {
                 let Simple::Int(pos) = index.simple()? else {
                     return None;
@@ -1445,7 +1664,7 @@ fn replacement_path(place: &Replacement, root_ty: &Type) -> Option<Vec<usize>> {
                     return None;
                 };
                 let len = usize::try_from(*len).ok()?;
-                path.push(resolve_index(len, pos)?);
+                path.push(PartKey::Index(resolve_index(len, pos)?));
             }
             Position::Indexed { .. } => return None,
         }
@@ -1456,15 +1675,38 @@ fn replacement_path(place: &Replacement, root_ty: &Type) -> Option<Vec<usize>> {
     Some(path)
 }
 
-/// What is known of `from`, in a run of steps with `temps` of a graph that has `inputs`.
-fn operand(from: &Operand, inputs: &[Carried], temps: &Temps, frame: &Frame) -> Carried {
-    let found = match from {
+/// Borrows what is known of `from`, if present.
+fn operand_ref<'a>(
+    from: &Operand,
+    inputs: &'a [Carried],
+    temps: &'a Temps,
+    frame: &'a Frame,
+) -> Option<&'a Carried> {
+    match from {
         Operand::Local { local, .. } => frame.locals.get(local),
         Operand::Temp { name, .. } => temps.get(&name.0),
         Operand::Input { index, .. } => inputs.get(*index),
         _ => None,
-    };
-    found.cloned().unwrap_or_default()
+    }
+}
+
+/// Borrows what is known of `from`, where lowering accepted it.
+fn taken_ref<'a>(
+    from: &Result<Operand, Unwritten>,
+    inputs: &'a [Carried],
+    temps: &'a Temps,
+    frame: &'a Frame,
+) -> Option<&'a Carried> {
+    from.as_ref()
+        .ok()
+        .and_then(|op| operand_ref(op, inputs, temps, frame))
+}
+
+/// What is known of `from`, in a run of steps with `temps` of a graph that has `inputs`.
+fn operand(from: &Operand, inputs: &[Carried], temps: &Temps, frame: &Frame) -> Carried {
+    operand_ref(from, inputs, temps, frame)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The same for one that lowering can have refused.

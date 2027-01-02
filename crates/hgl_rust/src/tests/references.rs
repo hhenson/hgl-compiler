@@ -617,3 +617,31 @@ fn caller_bad_ask(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
     let selected = "a `ref` input that is given what an `if` or a `switch` gives";
     assert_eq!(said, [format!("22: {selected}")]);
 }
+
+/// TYPE-3, FN-16c, CTRL-13 (#6050): struct fields are keyed by name so multiple inheritance
+/// aligns the second parent's field (`Ask.ask`) with the subtype's field (`Quote.ask`) rather
+/// than colliding with `Quote`'s slot 0 (`bid`), both in graph helpers and in node designations.
+#[test]
+fn multiple_inheritance_keys_struct_fields_by_name() {
+    let (_, said) = module(
+        "module m
+abstract struct Bid { bid: i64 }
+abstract struct Ask { ask: i64 }
+struct Quote : Bid, Ask {}
+fn follow(x: i64) -> i64 { when { return x } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn ask_of(take: bool, q: Ask) -> i64 => follow(saved(take, q.ask))
+fn ask_offer(take: bool, q: Quote) -> ref i64 { when modified(take) { return q.ask } }
+fn bad_second_parent(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    ask_of(take, Quote(bid: price, ask: if on { a } else { b }))
+fn ok_first_parent_branched(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    ask_of(take, Quote(bid: if on { a } else { b }, ask: price))
+fn bad_node_second_parent(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    follow(ask_offer(take, Quote(bid: price, ask: if on { a } else { b })))
+fn ok_node_first_parent_branched(take: bool, on: bool, price: i64, a: i64, b: i64) -> i64 =>
+    follow(ask_offer(take, Quote(bid: if on { a } else { b }, ask: price)))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [10, 14].map(|line| format!("{line}: {selected}")));
+}

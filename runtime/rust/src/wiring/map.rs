@@ -40,6 +40,8 @@ pub(crate) struct Outer {
     around: LayoutId,
     /// What the references of that wiring may name, while this one is wired.
     pub(super) leads: Leads,
+    /// `Graph::by_reference` of that wiring, for as long.
+    by_reference: Vec<u32>,
     /// Where that wiring is itself inside another, its ports for designations.
     pub(super) names: Names,
     /// Where that wiring is inside a `map`, its ports that stand for split entries.
@@ -528,6 +530,7 @@ impl Wiring {
                 keys,
                 around: self.layout.id(),
                 leads: std::mem::take(&mut self.graph.refs.leads),
+                by_reference: std::mem::take(&mut self.graph.by_reference),
                 names: std::mem::take(&mut self.graph.refs.names),
                 splits: std::mem::take(&mut self.graph.refs.splits),
                 ports: Vec::new(),
@@ -543,6 +546,7 @@ impl Wiring {
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
+        self.graph.by_reference = std::mem::take(&mut outer.by_reference);
         self.graph.refs.names = std::mem::take(&mut outer.names);
         self.graph.refs.splits = std::mem::take(&mut outer.splits);
         self.globals = std::mem::take(&mut child.globals);
@@ -596,6 +600,13 @@ impl Wiring {
             let (source, inside) = led.seen;
             (source, inside, explicit.then_some(outside))
         })
+    }
+
+    /// ERR-8.5. Where those of these `ports` lead that give no reference on.
+    pub(super) fn plain_ports(&self, ports: &[(Source, Tell, Option<Tell>)]) -> Box<[Source]> {
+        let ports = self.ports().iter().zip(ports);
+        let plain = ports.filter(|(port, _)| !self.graph.is_reference(port.node));
+        plain.map(|(_, (source, ..))| *source).collect()
     }
 
     pub(super) fn branch_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Source, Tell)]> {
@@ -850,6 +861,10 @@ impl Wiring {
         ports.push(None);
         let wire = self.add(kind, of_kind, [0; 2], |_| {});
         if let Some(outer) = &mut self.outer {
+            // An entry that a `map` splits is an ordinary argument of the member.
+            if how != Through::Split && outer.by_reference.binary_search(&around).is_ok() {
+                self.graph.mark_reference(wire.node.index);
+            }
             outer.ports.push(Port {
                 node: wire.node.index,
                 around,

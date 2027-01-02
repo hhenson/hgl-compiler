@@ -1436,7 +1436,7 @@ fn a_return_in_a_documentation_example_is_warned_of() {
     };
     let warned = |text: &str, omit: &[hgl_source::Span]| {
         // Core as every program has it: its files have IDs of their own.
-        let core = hgl_driver::source::CoreBase::shared().expect("core parses");
+        let core = hgl_inputs::source::CoreBase::shared().expect("core parses");
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
         let mut file = common::clean_file("m.hgl", text).expect("the file parses");
         file.omit = omit.to_vec();

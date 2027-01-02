@@ -1,6 +1,6 @@
 //! Core's executable cases through the Rust driver. The builder runs this
-//! with the other tests that need Cargo, in hgl-rust-cargo. One test here needs none: it
-//! holds the list of the cases that pass to what the target writes.
+//! with the other tests that need Cargo, in hgl-rust-cargo and pr-rust-cases. One test here
+//! needs none: it holds the list of the cases that pass to what the target writes.
 
 use hgl_diagnostics::Diagnostic;
 use hgl_driver::launch::select_tests;
@@ -420,17 +420,21 @@ type Ran<'a> = Vec<(&'a str, Vec<(String, CaseOutcome)>)>;
 
 /// Holds the outcomes of each pack to the list of the cases that pass.
 fn check_packs(packs: Ran<'_>) {
-    let (table, problems) = judged(packs, &listed_cases(LIST));
+    let (table, problems, unlisted) = judged(packs, &listed_cases(LIST));
     // The builder captures println! for passing tests. Write directly to stdout.
     write!(std::io::stdout().lock(), "\n{table}").unwrap();
     if let Some(path) = std::env::var_os("HGL_COUNT_FILE") {
         fs::write(path, &table).unwrap();
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    let unlisted: Vec<_> = unlisted.iter().map(String::as_str).collect();
+    if let Some(text) = failure(&problems, &unlisted) {
+        panic!("{text}");
+    }
 }
 
-/// The counts of the packs, and where their outcomes are not what the list has.
-fn judged(packs: Ran<'_>, listed: &Listed) -> (String, Vec<String>) {
+/// The counts of the packs, and where their outcomes are not what the list has:
+/// problems, then passes that neither part of the list names.
+fn judged(packs: Ran<'_>, listed: &Listed) -> (String, Vec<String>, Vec<String>) {
     let mut passed = BTreeSet::new();
     // The listed differences that failed, as listed or in another way.
     let mut failures = BTreeSet::new();
@@ -507,10 +511,70 @@ fn judged(packs: Ran<'_>, listed: &Listed) -> (String, Vec<String>) {
             .map_or("no such case, or it failed", String::as_str);
         problems.push(format!("no longer passes: {name}: {why}"));
     }
-    for name in passed.difference(&listed.passing) {
-        if !listed.different.contains_key(name) {
-            problems.push(format!("new pass, add to passing_cases.toml: {name}"));
+    let unlisted = passed
+        .difference(&listed.passing)
+        .filter(|name| !listed.different.contains_key(*name))
+        .cloned()
+        .collect();
+    (table, problems, unlisted)
+}
+
+/// What the check says where there is a problem, or a pass that the list
+/// lacks. Each such pass is a line of the list, for the author to paste (#5510).
+fn failure(problems: &[String], unlisted: &[&str]) -> Option<String> {
+    let mut text = problems.join("\n");
+    if !unlisted.is_empty() {
+        text.push_str(if problems.is_empty() {
+            "Only the list is missing: each listed pass still passes, and these new passes are all \
+             that it lacks."
+        } else {
+            "\n\nThere are new passes too."
+        });
+        text.push_str(
+            " Add these lines to `passing` in runtime/rust/ci/passing_cases.toml, \
+             each at its alphabetical place:\n",
+        );
+        for &name in unlisted {
+            writeln!(text, "    {},", toml::Value::from(name)).unwrap();
         }
     }
-    (table, problems)
+    (!text.is_empty()).then_some(text)
+}
+
+#[test]
+fn a_new_pass_is_given_as_a_line_of_the_list() {
+    assert_eq!(failure(&[], &[]), None);
+    let text = failure(&[], &["a.b::one", "a.b::two#example-1"]).unwrap();
+    let (said, lines) = text.split_once('\n').unwrap();
+    assert!(said.starts_with("Only the list is missing"), "{said}");
+    assert_eq!(lines, "    \"a.b::one\",\n    \"a.b::two#example-1\",\n");
+    // Pasted into the file, they are its entries.
+    let list: toml::Table = format!("passing = [\n{lines}]").parse().unwrap();
+    assert_eq!(list["passing"].as_array().unwrap().len(), 2);
+
+    let problems = ["failed a.b::three: why".to_owned()];
+    assert_eq!(failure(&problems, &[]).unwrap(), problems[0]);
+    let both = failure(&problems, &["a.b::one"]).unwrap();
+    assert!(both.starts_with(&problems[0]), "{both}");
+    assert!(both.ends_with("\n    \"a.b::one\",\n"), "{both}");
+    assert!(!both.contains("Only the list"), "{both}");
+
+    let listed = listed_cases(
+        r#"
+passing = ["m::kept"]
+[differences."core#1"]
+"m::whole" = { at = "1us", actual = "nothing", expected = '{"a": 1}' }
+"#,
+    );
+    let cases = vec![
+        ("m::kept".to_owned(), CaseOutcome::Passed),
+        ("m::whole".to_owned(), CaseOutcome::Passed),
+        ("m::fresh".to_owned(), CaseOutcome::Passed),
+    ];
+    let (_, problems, unlisted) = judged(vec![("pack", cases)], &listed);
+    assert_eq!(
+        problems,
+        ["its trace no longer differs, list it under `passing` in passing_cases.toml: m::whole"]
+    );
+    assert_eq!(unlisted, ["m::fresh"]);
 }

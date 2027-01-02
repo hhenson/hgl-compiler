@@ -462,7 +462,7 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
     }
 
     fn endpoint(&self, entry: EntryId) -> Beyond<T> {
-        Some(Box::new(beyond::Entry { dict: *self, entry }))
+        Some(Box::new(beyond::Entry::new(*self, entry)))
     }
 
     fn want(
