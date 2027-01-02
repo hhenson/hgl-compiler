@@ -271,6 +271,16 @@ impl Typer<'_> {
                 ..TrialFacts::default()
             },
         )?;
+        if held.is_none() {
+            let unit = &self.env.program.modules[callee.0];
+            let name = unit.declarations[callee.1].name.as_str();
+            if matches!(name, "added" | "first_data_key" | "reduce") {
+                eprintln!(
+                    "REQUIREMENT_DEBUG {name} in {} at {at:?}: generics={generics:#?}, packs={type_packs:#?}",
+                    self.env.declaration.name,
+                );
+            }
+        }
         Some(ToldOfCallee {
             condition,
             held,
