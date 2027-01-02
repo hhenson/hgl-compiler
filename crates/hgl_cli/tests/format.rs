@@ -820,7 +820,12 @@ fn an_example_checks_the_same_in_another_layout() {
         let threads: Vec<_> = (0..4)
             .map(|first| {
                 let examples = examples.iter().skip(first).step_by(4);
-                scope.spawn(move || examples.filter_map(changed).collect::<Vec<_>>())
+                std::thread::Builder::new()
+                    .name(format!("example-layout-{first}"))
+                    .spawn_scoped(scope, move || {
+                        examples.filter_map(changed).collect::<Vec<_>>()
+                    })
+                    .unwrap()
             })
             .collect();
         threads

@@ -35,6 +35,7 @@ use crate::memory::{
     Called, FrameMut, Layout, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
 use crate::mesh::Blocks;
+use crate::numbers::ByNumber;
 use crate::outer::{
     ABSENT, GONE, LEFT, MOST_SPLITS, Parent, Source, Split, Splits, Tell, Up, is_slot,
 };
@@ -70,8 +71,6 @@ struct Member {
     /// cycle entry (CTRL-13). The next bits mark a live member and a
     /// slot in [`State::look`]. The top ones count dictionaries with the key.
     flags: u16,
-    /// One bit per split whose entry arrived or was replaced in this cycle (MAP-8, TIME-10).
-    arrived: u8,
 }
 
 impl Member {
@@ -154,9 +153,32 @@ fn unseen<K>(warm: &Option<Box<InBranch<K>>>) -> &[Option<Source>] {
 struct Apart {
     /// Scratch shared by the members on repeated walks only.
     publications: Publications,
+    /// One bit per split whose entry arrived or was replaced in this cycle, only for hosts whose
+    /// members have a reference reader (MAP-8, TIME-10).
+    arrivals: ByNumber<u32, u8>,
     /// To find the members through which a mesh wakes a selection (MESH-5). It lives and
     /// dies with the slab of the host.
     blocks: Blocks,
+}
+
+impl Apart {
+    fn arrived(&self, slot: u32) -> u8 {
+        self.arrivals.get(&slot).copied().unwrap_or(0)
+    }
+
+    fn arrive(&mut self, slot: u32, split: usize) {
+        *self.arrivals.entry(slot).or_insert(0) |= 1 << split;
+    }
+
+    fn leave(&mut self, slot: u32, split: usize) {
+        if let Some(arrived) = self.arrivals.get_mut(&slot) {
+            *arrived &= !(1 << split);
+        }
+    }
+
+    fn clear_arrived(&mut self, slot: u32) {
+        self.arrivals.remove(&slot);
+    }
 }
 
 /// What a host keeps from one entry to the next, also inside one turn. Its
@@ -259,7 +281,9 @@ impl<K: Key> State<K> {
             );
             let member = &mut self.members[slot as usize];
             member.remember();
-            member.arrived = 0;
+            if let Some(apart) = &mut self.apart {
+                apart.clear_arrived(slot);
+            }
             // At most MOST_SPLITS positions. A lost key may have come back.
             let first = slot as usize * splits;
             for at in &mut self.slots[first..first + splits] {
@@ -687,7 +711,11 @@ impl<K: Key> Template<K> {
             member.flags += Member::ONE_SOURCE;
             look_at(&mut own.look, member, slot);
             if member.live() {
-                member.arrived |= 1 << split;
+                if !self.plan.ports[split].named().is_empty() {
+                    own.apart
+                        .get_or_insert_with(Box::default)
+                        .arrive(slot, split);
+                }
                 own.due.mark_changed(slot);
             }
         }
@@ -727,7 +755,9 @@ impl<K: Key> Template<K> {
         own.due.mark_changed(slot);
         member.flags &= !(1 << split);
         member.flags -= Member::ONE_SOURCE;
-        member.arrived &= !(1 << split);
+        if let Some(apart) = &mut own.apart {
+            apart.leave(slot, split);
+        }
         look_at(&mut own.look, member, slot);
         if member.live() {
             if turn.walk != 0
@@ -897,7 +927,10 @@ impl<K: Key> Template<K> {
         let flags = was.flags & follows;
         was.flags &= !follows;
         own.members[new as usize].flags = flags;
-        own.members[new as usize].arrived = 0;
+        if let Some(apart) = &mut own.apart {
+            apart.clear_arrived(old);
+            apart.clear_arrived(new);
+        }
         let splits = self.splits.len();
         for split in 0..splits {
             let was = &mut own.slots[old as usize * splits + split];
@@ -955,7 +988,9 @@ impl<K: Key> Template<K> {
         }
         let member = &mut own.members[slot as usize];
         member.remember();
-        member.arrived = 0;
+        if let Some(apart) = &mut own.apart {
+            apart.clear_arrived(slot);
+        }
         let up = Up {
             host: turn.host,
             parent: None,
@@ -1044,7 +1079,7 @@ impl<K: Key> Template<K> {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].validity(),
-            arrived: own.members[slot as usize].arrived,
+            arrived: own.apart.as_ref().map_or(0, |apart| apart.arrived(slot)),
             started,
             stops: true,
         };
@@ -1091,7 +1126,7 @@ impl<K: Key> Template<K> {
             splits: &turn.splits,
             slots: slots_of(&own.slots, slot, self.splits.len()),
             valid: own.members[slot as usize].validity(),
-            arrived: own.members[slot as usize].arrived,
+            arrived: own.apart.as_ref().map_or(0, |apart| apart.arrived(slot)),
             started,
             stops: false,
         };
@@ -1361,6 +1396,7 @@ impl<K: Key, V: Stored> Host<K, V> {
             keys.reset();
             if let Some(apart) = &mut own.apart {
                 apart.publications.clear();
+                apart.arrivals.clear();
             }
             // Enclosing members have released their upward handles before
             // exchanging this map. Only the empty storage crosses a flip.
