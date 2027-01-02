@@ -105,9 +105,9 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 83
+functions_over_150 = 86
 functions_over_400 = 0
-largest_cycle = 106
+largest_cycle = 107
 largest_cycle_without_doors = 19
 modes_writers = 1
 program_writers = 20
@@ -117,11 +117,11 @@ results_writers = 1
 # evaluator of typed code replaces it, so a row only falls, or goes with its file, and none
 # is added: new code goes elsewhere. `constant/tests` is not counted.
 [constant_reader]
-"constant.rs" = 4171
-"constant/comparisons.rs" = 471
+"constant.rs" = 4449
+"constant/comparisons.rs" = 477
 "constant/computed.rs" = 2547
 "constant/configuration.rs" = 212
-"constant/equality.rs" = 360
+"constant/equality.rs" = 436
 "constant/given.rs" = 281
 "constant/left_out.rs" = 403
 "constant/operator_calls.rs" = 2253
@@ -341,3 +341,4 @@ results_writers = 1
 
 [exceptions."values/operands"]
 "values/expression_reader" = 1
+

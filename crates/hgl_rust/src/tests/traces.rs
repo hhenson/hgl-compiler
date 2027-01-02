@@ -721,24 +721,24 @@ fn a_nullable_collection_comparison_keeps_only_whole_cells() {
         "fn grown(xs: list<i64>?) -> list<i64>? { when { return xs } }
 fn booked(book: dict<i64, f64>?) -> dict<i64, f64>? { when { return book } }
 test deltas {
-    let ok = eval grown(xs: [[1]]) == [delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}, size_modified: 1))]
-    assert ok
+    let compared = eval grown(xs: [[1]]) == [delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}, size_modified: 1))]
+    assert compared
 }
 test null_and_delta {
-    let ok = eval grown(xs: [null, [1]]) == [null, delta<list<i64>>(updated: {0: 1}, size_modified: 1)]
-    assert ok
+    let compared = eval grown(xs: [null, [1]]) == [null, delta<list<i64>>(updated: {0: 1}, size_modified: 1)]
+    assert compared
 }
 test whole {
-    let ok = eval grown(xs: [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]) == [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]
-    assert ok
+    let compared = eval grown(xs: [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]) == [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]
+    assert compared
 }
 test tolerance {
     assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [delta<dict<i64, f64>>(updated: {1: 1.5})]
 }
 test late {
     let t = 1us
-    let ok = eval grown(xs: [0us: [1]]) == [t: [1]]
-    assert ok
+    let compared = eval grown(xs: [0us: [1]]) == [t: [1]]
+    assert compared
 }
 ",
     );

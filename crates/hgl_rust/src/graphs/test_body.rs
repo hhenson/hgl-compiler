@@ -3,14 +3,14 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::hir::{Cell, Expr, ExprKind, Local, Node, Stmt, walk_statements};
+use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
 use hgl_analyser::{Program, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
 use hgl_lower::nodes;
 use hgl_lower::runs::{
     Compared, Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement,
-    Tolerance, Trace, TraceKind,
+    Tolerance, Trace, TraceKind, compares_traces,
 };
 use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
@@ -492,11 +492,7 @@ impl Writer<'_> {
         depth: usize,
     ) -> Option<(String, &'static str)> {
         let standing = self.standing?;
-        let mut compares = false;
-        walk_statements(&[Stmt::Expr(source.clone())], &mut |part| {
-            compares |= matches!(part.kind, ExprKind::TraceCompare { .. });
-        });
-        if !compares {
+        if !compares_traces(source) {
             return None;
         }
         let (lowered, names, module) = (self.lowered, self.names, self.module);
