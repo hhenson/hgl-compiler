@@ -3,7 +3,6 @@
 //! lock holds that is not in the cache is fetched at its commit (LIB-11).
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -15,7 +14,9 @@ use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
 use hgl_fetch::{Cache, Event, Missing};
-use hgl_manifest::{MANIFEST_FILE, Manifest, Requirement, Source, compiler_release, find_manifest};
+use hgl_manifest::{
+    MANIFEST_FILE, Manifest, Requirement, Source, compiler_release, find_manifest, manifest_in,
+};
 
 use crate::{Cli, Command};
 
@@ -147,18 +148,36 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
 /// Whether `path` is in the cache, where each library's tree is as it was
 /// fetched (LIB-11). Links are followed.
 pub(super) fn in_cache(path: &Path) -> bool {
-    let canonical = |path: &Path| path.canonicalize().ok();
-    let cache = Cache::from_environment().ok();
-    cache
-        .and_then(|cache| canonical(cache.root()))
-        .zip(canonical(path))
+    cache_directory()
+        .zip(path.canonicalize().ok())
         .is_some_and(|(cache, path)| path.starts_with(cache))
+}
+
+/// The directory that holds the trees of all fetched libraries (LIB-11), with
+/// its links resolved. `None` where nothing has made it yet.
+pub(super) fn cache_directory() -> Option<PathBuf> {
+    let cache = Cache::from_environment().ok()?;
+    cache.root().canonicalize().ok()
+}
+
+/// The fetched tree (LIB-11) that `directory` is in, which has its links
+/// resolved. The cache holds it as `NAME/COMMIT` and has an inventory for it,
+/// which a damaged one no longer matches. Any other directory below the cache
+/// is an ordinary one.
+fn fetched_tree(directory: &Path) -> Option<PathBuf> {
+    let root = cache_directory()?;
+    let mut below = directory.strip_prefix(&root).ok()?.iter();
+    let (name, commit) = (below.next()?.to_str()?, below.next()?.to_str()?);
+    Cache::check_name(name).ok()?;
+    let cache = Cache::new(root);
+    cache.placed(name, commit).then(|| cache.tree(name, commit))
 }
 
 /// The directories of the project's `path` libraries, those for its tests and
 /// those that only a library names included (LIB-7, LIB-10). Links are
-/// resolved. No lock is asked for. A directory that is not there is left out,
-/// and one with no manifest names no other. Any other fault of either is
+/// resolved. No lock is asked for. A directory that is not there is left out.
+/// One with no manifest names no other, and nor does one in a fetched tree,
+/// unless the project is in that tree too. Any other fault of either is
 /// refused, as the libraries it may name are not known.
 pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
     // `chain` goes over both tables. A library's own test table is not read:
@@ -175,6 +194,8 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
             .requirement(name)
             .is_some_and(|own| !matches!(own, Requirement::Release { .. }))
     };
+    let own = project.directory().canonicalize();
+    let own = own.map_err(|error| format!("{}: {error}", project.directory().display()))?;
     let mut found = BTreeSet::new();
     while let Some(written) = next.pop() {
         let directory = match written.canonicalize() {
@@ -186,11 +207,14 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
         if !found.insert(directory.clone()) {
             continue;
         }
-        let file = directory.join(MANIFEST_FILE);
-        // Of the entry itself: a link that leads nowhere is no missing file.
-        if fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        // A fetched library names no directory (LIB-7), so its manifest leads
+        // to no other library. The tests of a project may name one in its tree.
+        if fetched_tree(&directory).is_some_and(|tree| !own.starts_with(tree)) {
             continue;
         }
+        let Some(file) = manifest_in(&directory).map_err(|error| error.to_string())? else {
+            continue;
+        };
         let library = Manifest::read(&file)
             .map_err(|error| error.to_string())?
             .manifest;
@@ -352,6 +376,8 @@ fn missing_std(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use hgl_driver::source::discover_sources;
     use tempfile::tempdir;
 
