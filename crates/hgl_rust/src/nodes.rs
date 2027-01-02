@@ -46,8 +46,8 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
-    test_code,
+    Code, boolean_equality, comparing, constant, expression, fitted, function, in_graph,
+    statements_in_graph, test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
 use references::FOLLOWS;

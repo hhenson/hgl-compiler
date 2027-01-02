@@ -452,6 +452,88 @@ test values {
     );
 }
 
+/// TST-4, TST-5. A comparison in a cell of an expectation is worked out after the run, as a
+/// statement of the test, and can make a run of its own. The cells of the trace around it
+/// keep their names and their order.
+#[test]
+fn a_comparison_is_a_cell_of_an_expectation() {
+    let text = written(
+        "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn flags(on: list<bool>) -> list<bool> => on
+test values {
+    let seen = eval price(x: [1.0])
+    assert eval echo([true]) == [(seen =={abs: 0.5} [1.5])]
+    assert eval echo([true, false]) == [twice(1) == 2, seen == eval price(x: [2.0])]
+    assert eval flags([[true]]) == [[seen == [1.0]]]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let _seen = test.keep::<bool>(2,",
+            "let cell0: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "test.reach(2);",
+            "let temp1: f64 = 0.5_f64;",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)],",
+            "})()?;",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)],",
+            "let _seen = test.keep::<bool>(3,",
+            "let cell1: bool = (|| -> ::std::result::Result<bool, ::hgl_engine::Fault> {",
+            "let cell2: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "let _right = test.keep::<f64>(3,",
+            "::hgl_test_host::holds(seen.compare(&_right, false, None))?",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell1), (1, cell2)],",
+            "let cell3: bool = (|| -> ::std::result::Result<bool, ::hgl_test_host::TestFailure> { Ok({",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)],",
+        ],
+    );
+}
+
+/// TST-4, CEVAL-2, RUN-4, RUN-6. What a run is given can be a comparison of recordings: a
+/// cell, an ordinary argument and a bound. The run has the test then, so nothing in it
+/// names `test`, and a run inside it is refused.
+#[test]
+fn a_comparison_is_given_to_a_run() {
+    let given = "fn price(x: f64) -> f64 => x
+fn echo(on: bool) -> bool => on
+fn gated(x: i64, const on: bool) -> i64 { when { if on { return x } } }
+";
+    let text = written(&format!(
+        "{given}test values {{
+    let seen = eval price(x: [1.0])
+    eval echo([seen =={{abs: 0.5}} [1.5]])
+    eval gated([1], on: seen != [2.0])
+    eval{{length: if seen == [1.0] {{ 1us }} else {{ 2us }}}} passed(x: [1])
+}}
+"
+    ));
+    let held = "::hgl_test_host::holds_in_run(seen.expect(";
+    let parts = text.split_once("test.eval::<bool>(2,").unwrap().1;
+    let (cell, rest) = parts.split_once("test.eval::<i64>(3,").unwrap();
+    let (argument, bound) = rest.split_once("test.reach(4);").unwrap();
+    for part in [cell, argument, bound] {
+        assert!(part.contains(held), "{part}");
+        assert!(!part.contains("test.reach("), "{part}");
+    }
+    assert!(
+        cell.contains("Err(fault) => { wiring.fail(fault); return; }"),
+        "{cell}"
+    );
+
+    let said = refusals(&format!(
+        "{FUNCTIONS}{given}test nested {{ eval echo([eval price(x: [1.0]) == [1.0]]) }}\n"
+    ));
+    assert_eq!(
+        said,
+        [(
+            Some("RUN_GIVEN"),
+            "10: an `eval` in what another run is given".to_owned()
+        )]
+    );
+}
+
 /// TST-5, TST-7. With a tolerance what a dictionary holds is kept at the times of the whole
 /// cells alone, or nowhere. Where only the test knows a time it is kept at each.
 #[test]

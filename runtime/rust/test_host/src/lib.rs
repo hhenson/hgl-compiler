@@ -42,7 +42,7 @@
 mod assertions;
 mod recordings;
 
-pub use assertions::{Expected, TestFailure, TestResult, Within, holds};
+pub use assertions::{Expected, TestFailure, TestResult, Within, holds, holds_in_run};
 pub use recordings::{Publication, Recording, input_times};
 
 use std::any::Any;

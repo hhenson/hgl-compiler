@@ -100,7 +100,8 @@ fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
     let callers = callers(stands, &groups);
     for (stand, callers) in stands.iter().zip(&callers) {
         for &from in callers.iter().filter(|_| !stand.moves) {
-            // Where this closes a circle no plan holds them all, and `admit` finds whom.
+            // Where this closes a circle no plan holds them all, and a call on the way is
+            // refused below.
             if from != stand.module && !leads(&uses, stand.module, from) {
                 uses[from].insert(stand.module);
             }
@@ -109,12 +110,28 @@ fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
     let mut of: Vec<usize> = stands.iter().map(|stand| stand.module).collect();
     let mut refused = Vec::new();
     for group in &groups {
-        let Err(closing) = admit(&mut uses, stands, &callers, &of, group) else {
-            continue;
+        let calls: Vec<(usize, usize)> = group
+            .iter()
+            .flat_map(|&place| stands[place].uses.iter().map(move |&used| (place, used)))
+            .collect();
+        // What the crates use of each other where the group stands at its homes in `of`: for
+        // what it calls, and for those that call it.
+        let called = |of: &[usize]| -> Vec<(usize, usize)> {
+            let calls = calls.iter();
+            calls.map(|&(place, used)| (of[place], of[used])).collect()
         };
+        let needed = |of: &[usize]| {
+            let mut needed = called(of);
+            for &place in group {
+                needed.extend(callers[place].iter().map(|&from| (from, of[place])));
+            }
+            needed
+        };
+        if admit(&mut uses, &needed(&of)).is_ok() {
+            continue;
+        }
         // No instance of the group has left its module yet, so these are also theirs.
-        let called = group.iter().flat_map(|&place| &stands[place].uses);
-        let mut homes: Vec<usize> = called.map(|&used| of[used]).collect();
+        let mut homes: Vec<usize> = calls.iter().map(|&(_, used)| of[used]).collect();
         // One that calls nothing can still have to leave, and goes to a caller.
         homes.extend(group.iter().flat_map(|&place| &callers[place]));
         let mut tried = BTreeSet::new();
@@ -123,14 +140,18 @@ fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
                 for &place in group.iter().filter(|&&place| stands[place].moves) {
                     of[place] = home;
                 }
-                admit(&mut uses, stands, &callers, &of, group).is_ok()
+                admit(&mut uses, &needed(&of)).is_ok()
             }
         });
         if !found {
             for &place in group {
                 of[place] = stands[place].module;
             }
-            refused.push(closing);
+            // Where only its callers cannot use it, the circle is closed by one of their own
+            // calls, which comes later. So each that is refused makes the call it is named by.
+            if let Err(closing) = admit(&mut uses, &called(&of)) {
+                refused.push(calls[closing]);
+            }
         }
     }
     Homes { of, refused }
@@ -162,28 +183,11 @@ fn callers(stands: &[Stand], groups: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
     callers
 }
 
-/// Adds to `uses` what the crates use of each other where those of `group` stand at their
-/// homes in `of`, and what those in `callers` then use. Where that closes a circle it adds
-/// nothing, and gives a call that does: who calls, and who is called.
-fn admit(
-    uses: &mut [BTreeSet<usize>],
-    stands: &[Stand],
-    callers: &[BTreeSet<usize>],
-    of: &[usize],
-    group: &[usize],
-) -> Result<(), (usize, usize)> {
-    let calls = group.iter().flat_map(|&place| {
-        let used = stands[place].uses.iter();
-        used.map(move |&used| (of[place], of[used], (place, used)))
-    });
-    let called = group.iter().flat_map(|&place| {
-        // A caller's circle is closed by what the group calls, if it calls anything.
-        let closing = stands[place].uses.first().copied().unwrap_or(place);
-        let from = callers[place].iter();
-        from.map(move |&from| (from, of[place], (place, closing)))
-    });
+/// Adds to `uses` each of `needed`, a crate and one that it uses. Where one closes a circle
+/// it adds nothing, and gives the place of that one.
+fn admit(uses: &mut [BTreeSet<usize>], needed: &[(usize, usize)]) -> Result<(), usize> {
     let mut added: Vec<(usize, usize)> = Vec::new();
-    for (from, to, closing) in calls.chain(called) {
+    for (place, &(from, to)) in needed.iter().enumerate() {
         if from == to || uses[from].contains(&to) {
             continue;
         }
@@ -191,7 +195,7 @@ fn admit(
             for (from, to) in added {
                 uses[from].remove(&to);
             }
-            return Err(closing);
+            return Err(place);
         }
         uses[from].insert(to);
         added.push((from, to));
@@ -376,5 +380,69 @@ mod tests {
         let made = found(&[&[], &[0], &[0, 1]], &stands);
         assert_eq!(made.of, [0, 1, 2, 1, 1]);
         assert_eq!(made.refused, [(0, 1)]);
+    }
+
+    /// Functions of 1 and of 2 that cannot move each reach the other module through an
+    /// instance. What closes the circle is a call of theirs, and not one of the function that
+    /// they reach, which calls nothing and can stand where it is.
+    #[test]
+    fn a_refusal_names_a_call_that_is_made() {
+        let stands = [
+            stand(1, false, &[]),
+            stand(2, false, &[]),
+            stand(0, true, &[0]),
+            stand(0, true, &[1]),
+            stand(1, false, &[3]),
+            stand(2, false, &[2]),
+        ];
+        let imports = vec![BTreeSet::new(), BTreeSet::from([0]), BTreeSet::from([0])];
+        for core in [None, Some(0)] {
+            let made = homes(imports.clone(), core, &stands);
+            assert!(!made.refused.is_empty(), "{made:?}");
+            for (place, used) in &made.refused {
+                assert!(stands[*place].uses.contains(used), "{made:?}");
+            }
+        }
+    }
+
+    /// Programs of four functions in three modules that call at most one each, a part of all
+    /// that there are: a refusal names a call that is made, and the crates of all that is left
+    /// make no circle.
+    #[test]
+    fn what_is_not_refused_makes_no_circle() {
+        // Of each function: its module, whether it moves, and the one it calls, or none.
+        const KINDS: usize = 3 * 2 * 5;
+        for program in (0..KINDS.pow(4)).step_by(13) {
+            let stands: Vec<Stand> = (0..4)
+                .map(|place| {
+                    let kind = program / KINDS.pow(place) % KINDS;
+                    let used = kind / 6;
+                    let uses = if used < 4 { vec![used] } else { Vec::new() };
+                    stand(kind % 3, kind / 3 % 2 == 1, &uses)
+                })
+                .collect();
+            let made = found(&[&[], &[0], &[0, 1]], &stands);
+            let mut left_out = [false; 4];
+            for &(place, used) in &made.refused {
+                assert!(stands[place].uses.contains(&used), "{stands:?} {made:?}");
+                left_out[place] = true;
+            }
+            // What reaches one that is refused is left out with it.
+            for _ in 0..4 {
+                for (place, stand) in stands.iter().enumerate() {
+                    left_out[place] |= stand.uses.iter().any(|&used| left_out[used]);
+                }
+            }
+            let mut uses = vec![BTreeSet::new(), BTreeSet::from([0]), BTreeSet::from([0])];
+            let calls = stands
+                .iter()
+                .enumerate()
+                .filter(|(place, _)| !left_out[*place]);
+            let calls: Vec<_> = calls
+                .flat_map(|(place, stand)| stand.uses.iter().map(move |&used| (place, used)))
+                .map(|(place, used)| (made.of[place], made.of[used]))
+                .collect();
+            assert_eq!(admit(&mut uses, &calls), Ok(()), "{stands:?} {made:?}");
+        }
     }
 }

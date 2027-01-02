@@ -187,6 +187,15 @@ pub fn holds(compared: TestResult) -> Result<bool, TestFailure> {
     }
 }
 
+/// The same in what a run is given, where a bad option is a failure of that run (RUN-4). It
+/// compares what other runs recorded, so nothing but a value operation fails in it.
+pub fn holds_in_run(compared: TestResult) -> Result<bool, Fault> {
+    holds(compared).map_err(|failure| match failure {
+        TestFailure::Value(fault) => fault,
+        failure => unreachable!("a comparison of recordings makes no run: {failure}"),
+    })
+}
+
 impl<C: Cell> Expected<'_, C> {
     /// What each number is compared with.
     pub(super) fn tolerance(&self) -> Tolerance {

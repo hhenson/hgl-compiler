@@ -3,10 +3,8 @@
 //! structs that cross, equality the author defines, and a dictionary, a
 //! `state`, a `subscribe`, a `publish`, a `response` and a struct of one.
 
-use std::path::Path;
-use std::process::Command;
-
-use super::{scratch, sdk_named, text, write};
+use super::common::hgl_at as hgl;
+use super::{scratch, sdk_named, write};
 
 const WIRES: &str =
     hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.hgl");
@@ -53,20 +51,6 @@ const ALONE: [(&str, &str, &str); 4] = [
     ),
 ];
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
-
-/// Runs `hgl` in `project`: its status, and all it says.
-fn hgl(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-        .current_dir(project)
-        .env(super::common::PROGRESS, "off")
-        .args(arguments)
-        .output()
-        .unwrap();
-    (
-        output.status.code(),
-        text(&output.stdout) + &text(&output.stderr),
-    )
-}
 
 /// A project of the fixture's provider and `sources`.
 fn project(name: &str, sources: &[(&str, &str)]) -> std::path::PathBuf {

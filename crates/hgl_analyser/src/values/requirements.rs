@@ -42,6 +42,7 @@ mod pack_keys;
 mod pack_predicates;
 mod part_reads;
 mod reflected_types;
+mod refused_field;
 mod rejections;
 mod sides;
 mod solving;
@@ -187,6 +188,17 @@ fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool>
     let answers = stated.iter().filter(|(at, _)| *at == site);
     // `true` is the greater of the two.
     answers.map(|(_, held)| *held).max()
+}
+
+/// The conditions that `condition` joins by `&&`, or itself alone.
+fn conjuncts_of(condition: &SourceUse) -> Vec<SourceUse> {
+    let mut terms = Vec::new();
+    conjoined_terms(
+        condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    terms
 }
 
 /// The parts at `sites` as ones that hold.
@@ -797,7 +809,7 @@ impl<'a> Typer<'a> {
         }
         match held {
             Some(false) => {
-                let mut report = unmet(program, callee, at, &condition);
+                let mut report = self.unmet_with_field(callee, at, &condition, (generics, &[]));
                 // GEN-16: the test that began at this call's requirement
                 // left a candidate out as a repeat: the report names the
                 // candidate and the requirement that came back to it.
@@ -896,9 +908,9 @@ impl<'a> Typer<'a> {
 
     /// EXPR-7: a tuple's index selects a type, also in an operand that the
     /// evaluation of a `requires` skips, `m == 2 || (4, 5)[m] == 5`. Rejects
-    /// the call or application of `callee` at `at` whose condition is told
-    /// without such an index. True where there is one.
-    fn skipped_index_rejects(
+    /// the call, the application or the `instantiate` request (GEN-8a.3) of
+    /// `callee` at `at` that gives such an index. True where there is one.
+    pub(super) fn skipped_index_rejects(
         &mut self,
         at: Location,
         callee: (usize, usize),
@@ -933,7 +945,7 @@ impl<'a> Typer<'a> {
     /// [`Typer::outside_written_tuple`] with what a whole call or application
     /// gives. GEN-10c: a struct's application can write its pack's types among
     /// its arguments, so each is first placed at its parameter.
-    fn outside_applied_tuple(
+    pub(super) fn outside_applied_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
@@ -1229,7 +1241,10 @@ impl<'a> Typer<'a> {
                 self.leave_provisional(provisional, &condition, at);
                 return true;
             }
-            Some(false) => rejected(self, unmet(program, callee, at, &condition)),
+            Some(false) => {
+                let report = self.unmet_with_field(callee, at, &condition, given);
+                rejected(self, report)
+            }
             None if self.passes_own_on(generics, type_packs) => {
                 return self.check_stated_requirements(
                     at,
@@ -1693,7 +1708,7 @@ impl<'a> Typer<'a> {
             return;
         }
         if refused {
-            let report = unmet(program, callee, at, &condition);
+            let report = self.unmet_with_field(callee, at, &condition, given);
             self.reject(report, callee, generics, type_packs);
             return;
         }

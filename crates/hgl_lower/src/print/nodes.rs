@@ -19,9 +19,7 @@ use crate::references::follow::Path;
 /// typed statements and values in them, and of those with a plan. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
-    super::by_view(lowered, only, |view, module| {
-        node_dump(view, module, true, true)
-    })
+    node_dump(lowered, only, true, true)
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
@@ -158,10 +156,6 @@ fn value_form(value: &Value) -> String {
 /// count of the typed statements and values that remain in them, and of those with a
 /// plan (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
-    super::by_view(lowered, only, function_dump)
-}
-
-fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let functions: Vec<_> = lowered
         .functions
         .iter()

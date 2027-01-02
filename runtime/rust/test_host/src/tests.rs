@@ -419,8 +419,9 @@ fn a_comparison_is_a_value() {
         cells: vec![(0, 1.0)],
     };
     let compared = |expected: f64, negated, abs, times: &[(Time, Place)]| {
-        let trace = Expected {
-            cells: &[(0, expected)],
+        let cells = [(0, expected)];
+        let trace = || Expected {
+            cells: &cells,
             negated,
             left: false,
             within: Some(Within {
@@ -429,7 +430,12 @@ fn a_comparison_is_a_value() {
                 at: at(7),
             }),
         };
-        holds(seen.expect_timed(times, trace)).map_err(|failure| failure.to_string())
+        // What a run is given reads the same, with a `Fault` for its failure (RUN-4).
+        let in_run = holds_in_run(seen.expect_timed(times, trace()));
+        let said = holds(seen.expect_timed(times, trace())).map_err(|failure| failure.to_string());
+        let in_run = in_run.map_err(|fault| TestFailure::Value(fault).to_string());
+        assert_eq!(in_run, said);
+        said
     };
     for (expected, near) in [(1.5, true), (2.0, false)] {
         assert_eq!(compared(expected, false, 0.5, &[]), Ok(near));

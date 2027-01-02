@@ -15,8 +15,9 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant's initialiser keeps the production candidate. TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
+- Left: a size or a `switch` label that the body of a module's function writes, and that calls an operator itself, as `TOP[0]` on a struct does, is read again with the test's candidates where a test calls the function (#5758).
 
 ## TST-2
 
@@ -95,10 +96,10 @@ hgl-rust: partial
 - Compares two recordings with results of one type by their instants and changes, each an `eval` or a `let` of one (TST-16). No result is a window of `CmpResult`, which is not written (TYPE-11). Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
 - Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. The left trace, the options and the right trace are evaluated in this order (EXPR-13). The options are checked next, before the times of a written trace (TST-7). An option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_kept_trace_is_compared_after_the_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`, `the_numbers_are_named_before_a_removed_key`.
 - What a collection holds is kept for the whole cells of a written trace alone, with a tolerance too, where their times are written out. Test: `a_tolerance_keeps_no_more_than_the_cells_read`.
-- A comparison is a value under a `let`, in `&&` and `||`, in an `if` and in its branches (CTRL-10). Test: `a_comparison_of_traces_is_a_value`.
+- A comparison is a value under a `let`, in `&&` and `||`, in an `if` and in its branches (CTRL-10), and in a cell of an expectation (TST-5). One of recordings can also be a cell of an input, an ordinary argument or a bound of a run (RUN-6). Tests: `a_comparison_of_traces_is_a_value`, `a_comparison_is_a_cell_of_an_expectation`, `a_comparison_is_given_to_a_run`.
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
-- Left: a trace that is chosen by a branch (#5388), and two recordings with results of different types.
+- Left: a trace that is chosen by a branch (#5388), an `eval` in what another run is given, and two recordings with results of different types.
 
 ## TST-5
 

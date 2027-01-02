@@ -3,10 +3,11 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
+use hgl_analyser::hir::{Cell, Expr, ExprKind, Local, Node, Stmt, walk_statements};
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
+use hgl_lower::nodes;
 use hgl_lower::runs::{
     Compared, Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement,
     Tolerance, Trace, TraceKind,
@@ -63,6 +64,34 @@ pub(super) struct Computed {
     /// The wiring reads when its run starts.
     started: bool,
 }
+
+/// Where the text at hand stands in a test.
+#[derive(Clone, Copy)]
+pub(super) struct Standing {
+    /// The place of the test in the module.
+    index: usize,
+    /// The number of its statement, for a failure (ERR-1).
+    statement: usize,
+    /// It stands in what a run is given, which has the `test` of the Rust function then. So
+    /// no other run can be made, and a failure is a `Fault`.
+    in_run: bool,
+}
+
+/// Where a value of a test is worked out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stands {
+    /// Among the statements of the test.
+    Statement,
+    /// In the bounds of a run (RUN-6).
+    Bounds,
+    /// Where a run is wired (RUN-4). In the code of a `graph` the store is that of the wiring
+    /// (FN-9).
+    Wiring { graph: bool },
+}
+
+/// What fails where a value is worked out in a run, and elsewhere.
+const FAULT: &str = "::hgl_engine::Fault";
+const TEST_FAILURE: &str = "::hgl_test_host::TestFailure";
 
 /// What becomes of the recording of an `eval`.
 enum Use<'a> {
@@ -161,6 +190,11 @@ impl Writer<'_> {
             locals: &body.locals,
         };
         for (number, (_, source)) in (binds + 1..).zip(plan.body(body)) {
+            self.standing = Some(Standing {
+                index,
+                statement: number,
+                in_run: false,
+            });
             self.action(test, source, number, 2);
         }
         let start = self.piece.text.find('\n').unwrap() + 1;
@@ -396,8 +430,9 @@ impl Writer<'_> {
                     // TST-7. An instant counts from the start that the recording has.
                     self.unknown_start = true;
                     let trace = self.held_to(cells, types[1 - place].as_ref(), 1, depth + 1);
+                    let reached = self.reached(statement, depth + 1);
                     let before = &trace.before;
-                    let _ = write!(self.piece.text, "{pad}test.reach({statement});\n{before}");
+                    let _ = write!(self.piece.text, "{reached}{before}");
                     held = Some((trace, place == 0));
                 }
             }
@@ -414,15 +449,90 @@ impl Writer<'_> {
             let compared = format!("{ours}.compare(&{theirs}, {negated}, {options})");
             (String::new(), compared)
         };
-        let compared = if valued {
+        let compared = if valued && self.in_run() {
+            format!("::hgl_test_host::holds_in_run({compared})?")
+        } else if valued {
             format!("::hgl_test_host::holds({compared})?")
         } else {
             format!("{compared}?;")
         };
+        let reached = self.reached(statement, depth + 1);
         let _ = writeln!(
             self.piece.text,
-            "{pad}test.reach({statement});\n{start}{pad}{compared}\n{outer}}}"
+            "{reached}{start}{pad}{compared}\n{outer}}}"
         );
+    }
+
+    /// Whether the text at hand stands in what a run is given.
+    fn in_run(&self) -> bool {
+        self.standing.is_some_and(|standing| standing.in_run)
+    }
+
+    /// The Rust line that says which statement the test is at (ERR-1). A run that is being
+    /// made has said so.
+    fn reached(&self, statement: usize, depth: usize) -> String {
+        if self.in_run() {
+            return String::new();
+        }
+        format!("{}test.reach({statement});\n", indent(depth))
+    }
+
+    /// TST-4, TST-5. The Rust of the value `source` of the test at hand, where a comparison of
+    /// two traces is in it, and of what it fails with. `value` is its lowered form, with the
+    /// `locals` that it reads, and `ty` the type that its place has. `None` for any other
+    /// value, which the writer of value code has alone.
+    pub(super) fn comparing(
+        &mut self,
+        source: &Expr,
+        (locals, value): (&[nodes::Local], &Value),
+        ty: &Type,
+        stands: Stands,
+        depth: usize,
+    ) -> Option<(String, &'static str)> {
+        let standing = self.standing?;
+        let mut compares = false;
+        walk_statements(&[Stmt::Expr(source.clone())], &mut |part| {
+            compares |= matches!(part.kind, ExprKind::TraceCompare { .. });
+        });
+        if !compares {
+            return None;
+        }
+        let (lowered, names, module) = (self.lowered, self.names, self.module);
+        let plan = lowered.runs.test(module, standing.index)?;
+        let body = lowered.program.modules[module].test_bodies[standing.index].as_ref()?;
+        let test = Test {
+            index: standing.index,
+            plan,
+            locals: &body.locals,
+        };
+        let in_run = standing.in_run || stands != Stands::Statement;
+        // The comparison can have traces and a run of its own, beside those at hand.
+        self.standing = Some(Standing { in_run, ..standing });
+        let computed = std::mem::take(&mut self.computed);
+        self.computed.names = computed.names;
+        let inputs = std::mem::take(&mut self.inputs);
+        let unknown_start = self.unknown_start;
+        let mut nested = |inside: Inside<'_>, depth: usize| -> String {
+            self.inside(test, inside, standing.statement, depth)
+        };
+        let wiring = stands == Stands::Wiring { graph: true };
+        let made = crate::nodes::comparing(
+            lowered,
+            names,
+            (module, locals),
+            (value, ty),
+            (wiring, depth),
+            &mut nested,
+        );
+        let made = self.merged(made);
+        self.standing = Some(standing);
+        self.computed = Computed {
+            names: self.computed.names,
+            ..computed
+        };
+        self.inputs = inputs;
+        self.unknown_start = unknown_start;
+        Some((made, if in_run { FAULT } else { TEST_FAILURE }))
     }
 
     /// TST-4. The comparison `compared` that is a value, written as `source`: a Rust block
@@ -499,7 +609,8 @@ impl Writer<'_> {
         }
         // ERR-1. An option that fails is of this statement.
         let pad = indent(depth);
-        let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+        let reached = self.reached(statement, depth);
+        self.piece.text.push_str(&reached);
         let (mut abs, mut rel) = ("0.0".to_owned(), "0.0".to_owned());
         for (number, (option, value)) in (1..).zip(within) {
             let (written, _) = self.code(test, Code::Condition(value), statement, depth);
@@ -590,10 +701,18 @@ impl Writer<'_> {
     /// the traces at hand, and gives its name. `None` where value code has no form of `ty`.
     pub(super) fn worked_out(&mut self, value: &Expr, ty: &Type) -> Option<String> {
         let rust = ordinary_type(self.lowered.program, ty)?;
-        let (locals, value) = simple::worked_out(self.lowered, &self.bindings, value);
-        let scope = (self.module, locals.as_slice());
-        let made = crate::nodes::fitted(self.lowered, self.names, scope, &value, ty);
-        let made = self.piece.expression(made);
+        let (locals, lowered) = simple::worked_out(self.lowered, &self.bindings, value);
+        let stands = match self.computed.wiring {
+            true => Stands::Wiring { graph: false },
+            false => Stands::Statement,
+        };
+        let depth = self.computed.pad.len() / indent(1).len();
+        let compared = self.comparing(value, (&locals, &lowered), ty, stands, depth);
+        let (made, failure) = compared.unwrap_or_else(|| {
+            let scope = (self.module, locals.as_slice());
+            let made = crate::nodes::fitted(self.lowered, self.names, scope, &lowered, ty);
+            (self.piece.expression(made), FAULT)
+        });
         let name = self.cell_name();
         let Computed {
             before,
@@ -601,9 +720,7 @@ impl Writer<'_> {
             wiring,
             ..
         } = &mut self.computed;
-        let tried = format!(
-            "(|| -> ::std::result::Result<{rust}, ::hgl_engine::Fault> {{ Ok({made}) }})()"
-        );
+        let tried = format!("(|| -> ::std::result::Result<{rust}, {failure}> {{ Ok({made}) }})()");
         // ERR-17, RUN-4. Nothing after the first failure is worked out.
         let _ = if *wiring {
             writeln!(before, "{pad}let {name}: {rust} = {};", or_fail(&tried))
@@ -634,17 +751,35 @@ impl Writer<'_> {
         let (lowered, names, module) = (self.lowered, self.names, self.module);
         let mut nested = |inside: Inside<'_>, depth: usize| -> String {
             nests = true;
-            let around = std::mem::take(&mut self.piece.text);
-            match inside {
-                Inside::Statement(source) => self.action(test, source, statement, depth),
-                Inside::Compared(source, compared) => {
-                    self.compared_value(test, source, compared, statement, depth);
-                }
-            }
-            std::mem::replace(&mut self.piece.text, around)
+            self.inside(test, inside, statement, depth)
         };
         let locals = (module, test.plan.locals.as_slice());
         let made = crate::nodes::test_code(lowered, names, locals, code, depth, &mut nested);
+        (self.merged(made), nests)
+    }
+
+    /// The Rust of `inside`, what is the test's own in ordinary code of its statement
+    /// numbered `statement`.
+    fn inside(
+        &mut self,
+        test: Test<'_>,
+        inside: Inside<'_>,
+        statement: usize,
+        depth: usize,
+    ) -> String {
+        let around = std::mem::take(&mut self.piece.text);
+        match inside {
+            Inside::Statement(source) => self.action(test, source, statement, depth),
+            Inside::Compared(source, compared) => {
+                self.compared_value(test, source, compared, statement, depth);
+            }
+        }
+        std::mem::replace(&mut self.piece.text, around)
+    }
+
+    /// The text of `made`, ordinary code, parts of which this has written and can have
+    /// refused.
+    fn merged(&mut self, made: Piece) -> String {
         // The first refusal in the text is the one reported.
         let start = |piece: &Piece| {
             let broken = piece.reach.broken.as_ref()?;
@@ -655,7 +790,7 @@ impl Writer<'_> {
         {
             self.piece.reach.broken = None;
         }
-        (self.piece.expression(made), nests)
+        self.piece.expression(made)
     }
 
     /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.
@@ -667,6 +802,9 @@ impl Writer<'_> {
         used: Use<'_>,
         depth: usize,
     ) {
+        if self.in_run() {
+            return self.decline_for(plan.at, &reasons::RUN_GIVEN, None);
+        }
         // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
         // Lowering reports the second, and `hgl test` hears of it only here.
         let services = &self.lowered.services;
@@ -842,10 +980,12 @@ impl Writer<'_> {
     /// RUN-6, UNIT-13. A bound that the test works out, in microseconds or null.
     fn computed_bound(&mut self, operand: &Operand, at: Location) -> String {
         let bound = match operand {
-            Operand::Value { value, .. } => value.lowered(self.lowered, &self.bindings),
+            Operand::Value { value, .. } => value
+                .lowered(self.lowered, &self.bindings)
+                .map(|(locals, lowered)| (&value.value, locals, lowered)),
             _ => None,
         };
-        let Some((locals, value)) = bound else {
+        let Some((source, locals, value)) = bound else {
             self.decline_for(at, &reasons::RUN_BOUND, None);
             return String::new();
         };
@@ -853,9 +993,15 @@ impl Writer<'_> {
             ty @ Type::Nullable(_) => ty.clone(),
             ty => Type::Nullable(Box::new(ty.clone())),
         };
-        let scope = (self.module, locals.as_slice());
-        let piece = crate::nodes::fitted(self.lowered, self.names, scope, &value, &ty);
-        let value = self.piece.expression(piece);
+        let compared = self.comparing(source, (&locals, &value), &ty, Stands::Bounds, 2);
+        let value = compared.map_or_else(
+            || {
+                let scope = (self.module, locals.as_slice());
+                let piece = crate::nodes::fitted(self.lowered, self.names, scope, &value, &ty);
+                self.piece.expression(piece)
+            },
+            |(made, _)| made,
+        );
         format!("({value}).map(|time| time.micros())")
     }
 
