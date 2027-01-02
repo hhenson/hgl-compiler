@@ -120,7 +120,7 @@ pub(crate) use computed::{
     fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
-    closed_requirement, compared_as, compared_operands, equal, generic_reads,
+    closed_requirement, compared_as, compared_operands, compares, generic_reads,
     requirement_connective, value_offer_eligible,
 };
 use equality::{compares_required_boxes, differ, equated, implies, nullable};

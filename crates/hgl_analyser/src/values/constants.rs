@@ -31,7 +31,7 @@ use crate::constant::{
     ConstantLiterals, ConstantSubstitution, Constants, Fault, Refused, Scope, Typed,
 };
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
+use crate::hir::{BinaryOperator, DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -111,17 +111,19 @@ fn with_operand_scope<R>(
     })
 }
 
-/// GEN-3: whether two operands of the `requires` of a declaration with
-/// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]).
-pub(super) fn equal_operands(
+/// GEN-3: whether `operator`, `==` or `!=`, holds of two operands of the
+/// `requires` of a declaration with these generic parameters, `given` in their
+/// place ([`crate::constant::compares`]).
+pub(super) fn related_operands(
+    operator: BinaryOperator,
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
 ) -> Option<bool> {
     with_operand_scope(left.at().file, generics, given, constants, |scope| {
-        crate::constant::equal((left.owner, left.used), (right.owner, right.used), scope)
+        let (left, right) = ((left.owner, left.used), (right.owner, right.used));
+        crate::constant::compares(operator, left, right, scope)
     })
 }
 
@@ -2469,7 +2471,7 @@ impl Program {
     /// EXPR-6, GEN-8: the negation, the connective or the comparison of two
     /// boxes that `value` leaves to the run, as [`Self::constant`] gives it.
     pub(crate) fn boolean_constant(&self, value: &ConstantValue, at: Location) -> Option<ExprKind> {
-        use crate::hir::{BinaryOperator, UnaryOperator};
+        use crate::hir::UnaryOperator;
         let written = |kind: ExprKind, ty: Type| Expr {
             kind,
             ty,
