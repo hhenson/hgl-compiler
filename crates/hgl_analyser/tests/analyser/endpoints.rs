@@ -22,7 +22,7 @@ const CORE: &str = concat!(
     "export native const fn modified<T>(input: endpoint<T>) -> bool\n",
     "export native const fn delta_value<T>(input: endpoint<T>) -> T\n",
     "export native const fn last_modified<T>(input: endpoint<T>) -> datetime?\n",
-    "export native const fn invalidate<T>(input: endpoint<T>)\n",
+    "export native const fn invalidate<T>(var input: endpoint<T>)\n",
     "export native const fn activate<T>(input: endpoint<T>)\n",
     "export native const fn passivate<T>(input: endpoint<T>)\n",
     "export native const fn is_active<T>(input: endpoint<T>) -> bool\n",
