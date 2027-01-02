@@ -30,7 +30,9 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
         let name = entry.unwrap().file_name();
         if name != "crates" {
             let copied = PathBuf::from(format!("{}/{}", copy.display(), name.to_string_lossy()));
-            symlink(checkout.join(&name), copied).unwrap();
+            let source =
+                PathBuf::from(format!("{}/{}", checkout.display(), name.to_string_lossy()));
+            symlink(source, copied).unwrap();
         }
     }
     symlink(
@@ -48,7 +50,12 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     fs::create_dir_all(copied_file(copy, shared, "src")).unwrap();
     for file in files {
         fs::copy(
-            checkout.join(shared).join(file),
+            PathBuf::from(format!(
+                "{}/{}/{}",
+                checkout.display(),
+                shared.display(),
+                file
+            )),
             copied_file(copy, shared, file),
         )
         .unwrap();
