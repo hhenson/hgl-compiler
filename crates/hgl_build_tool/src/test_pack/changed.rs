@@ -319,10 +319,10 @@ impl Hunk {
         (next == line).then(|| self.removed_tokens())
     }
 
-    /// The tokens that it removed right after the line, if it did.
-    fn removed_after(&self, line: usize) -> Option<Vec<TokenTree>> {
-        let next = line + usize::from(self.count != 0);
-        (self.start == next).then(|| self.removed_tokens())
+    /// The tokens that it removed after `first` and before `last`, if it did.
+    /// Comments or empty lines can stand between `first` and the deleted lines.
+    fn removed_between(&self, first: usize, last: usize) -> Option<Vec<TokenTree>> {
+        (first < last && self.changes(first, last)).then(|| self.removed_tokens())
     }
 
     /// None for lines that are no whole tokens, as a part of a long literal.
@@ -461,23 +461,23 @@ fn end_with_attribute(tokens: &[TokenTree]) -> bool {
 impl EditedFunctions<'_> {
     /// Take the name where the change edits a line from `first` to `last`. What
     /// it deletes right before them counts if that ends with an attribute. What it
-    /// deletes right after them counts if they end with a body in braces and it
-    /// starts no other row. `body_until` is then the line of what follows the body:
-    /// the next row or the closing delimiter. Where that is on the line `last`, the
-    /// deleted lines stood behind it, and so are no argument of this row.
+    /// deletes after them counts if they end with a body in braces and it starts
+    /// no other row. `body_until` is then the line of what follows the body: the
+    /// next row or the closing delimiter. Comments or empty lines can stand
+    /// between `last` and the deleted argument. Where `body_until` is on the line
+    /// `last`, the deleted lines stood behind it, and so are no argument of this
+    /// row.
     fn take(&mut self, name: &Ident, first: usize, last: usize, body_until: Option<usize>) {
         let edited = self.hunks.iter().any(|hunk| {
             let attribute = || {
                 let removed = hunk.removed_before(first);
                 removed.is_some_and(|tokens| end_with_attribute(&tokens))
             };
-            let argument = || {
-                let removed = hunk.removed_after(last).unwrap_or_default();
+            let argument = |until| {
+                let removed = hunk.removed_between(last, until).unwrap_or_default();
                 removed.first().is_some_and(|token| !starts_row(token))
             };
-            hunk.changes(first, last)
-                || attribute()
-                || (body_until.is_some_and(|until| last < until) && argument())
+            hunk.changes(first, last) || attribute() || body_until.is_some_and(argument)
         });
         if edited {
             let edited = self.starts.entry(name.span().start().line).or_default();
@@ -1799,6 +1799,49 @@ mod tests {
             ..ChangedFile::default()
         };
         assert!(file.edits_function(&path, 4)?);
+        Ok(())
+    }
+
+    /// #6022: a comment or empty line between a body and a deleted argument does
+    /// not hide the edit, while a deletion behind the closing delimiter or a
+    /// deleted row still counts as none.
+    #[test]
+    fn a_comment_does_not_hide_a_deleted_macro_argument() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "ignored_case!(price, {\n    check(1);\n}\n    // Repeat count\n);\n\
+             rows! {\n    fn first() {\n    }\n    // A note.\n    fn second() {\n    }\n}\n",
+        )?;
+        let tests = [(1, "price"), (7, "first"), (10, "second")];
+        for (hunk, edited) in [
+            ("@@ -5 +4,0 @@\n-    , 2\n", "price"),
+            ("@@ -5 +4,0 @@\n-    // More.\n", ""),
+            ("@@ -6 +5,0 @@\n-::some_crate::register!();\n", ""),
+            ("@@ -10 +9,0 @@\n-    => 2\n", "first"),
+            ("@@ -10 +9,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -10 +9,0 @@\n-    fn gone() {}\n", ""),
+        ] {
+            let file = ChangedFile {
+                hunks: hunks(hunk.as_bytes())?,
+                ..ChangedFile::default()
+            };
+            for (line, name) in tests {
+                let found = file.edits_function(&path, line)?;
+                assert_eq!(found, name == edited, "{name}: {hunk}");
+            }
+        }
+        // The deleted argument left an empty line after the comment.
+        fs::write(
+            &path,
+            "ignored_case!(price, {\n    check(1);\n}\n    // Repeat count\n\n);\n",
+        )?;
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -5 +5 @@\n-    , 2\n+\n")?,
+            ..ChangedFile::default()
+        };
+        assert!(file.edits_function(&path, 1)?);
         Ok(())
     }
 
