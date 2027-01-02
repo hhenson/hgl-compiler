@@ -994,10 +994,12 @@ impl Workspace {
             (clock, path, before)
         });
         let finished = match &mut steps {
-            Some(steps) => interrupt
-                .output_lines(command.env(progress::STATUS, progress::FORMAT), |line| {
+            Some(steps) => {
+                let format = steps.format();
+                interrupt.output_lines(command.env(progress::STATUS, format), |line| {
                     steps.line(line)
-                }),
+                })
+            }
             None => interrupt.output(&mut command).map(|output| Streamed {
                 output,
                 unread: Vec::new(),
@@ -1030,8 +1032,8 @@ impl Workspace {
                 last_lines(&printed, 20)
             ));
         }
-        // Where Ninja ran in `progress::FORMAT`, `Steps::line` has put each
-        // status line that is in `printed` back in the default form.
+        // Where Ninja ran in `progress::Steps::format`, `Steps::line` has put
+        // each status line that is in `printed` back in the default form.
         let form = std::env::var_os(progress::STATUS).map_or_else(
             || progress::DEFAULT.to_string(),
             |form| form.to_string_lossy().into_owned(),
