@@ -524,6 +524,17 @@ void check_batch(const Change<Schema>& initial, const std::vector<Change<Schema>
     CHECK(merged.held.back() == held);
 }
 
+/// `check_batch` of `offers` as `conflate` merges them.
+template <class Schema>
+void check_merged(const Change<Schema>& initial, const std::vector<Change<Schema>>& offers, std::string_view held) {
+    Conflated<Change<Schema>, Schema> pending;
+    for (const auto& offer : offers) {
+        pending.push(Change<Schema>{offer});
+    }
+    pending.begin_cycle();
+    check_batch<Schema>(initial, offers, pending.take(), held);
+}
+
 /// Whether two deltas of the form are published as their net change. Those of a
 /// form published by its parts are not yet, a struct's, a tuple's or a list's
 /// within a dictionary among them (#2026, #2586, #2757).
