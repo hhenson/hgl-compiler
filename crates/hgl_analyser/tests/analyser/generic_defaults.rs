@@ -1509,8 +1509,7 @@ fn a_tests_compare_repeats_a_key_in_a_called_function() {
                 .map(|finding| finding.code.as_str())
                 .collect();
             assert_eq!(
-                codes,
-                &[][..],
+                codes, [""; 0],
                 "module {entry} {compare}\n{}",
                 checked.report
             );
