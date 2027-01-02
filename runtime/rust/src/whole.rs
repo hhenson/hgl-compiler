@@ -52,6 +52,7 @@ pub(crate) fn around(host: Lower<'_>) -> Up<'_> {
         splits: &[None; MOST_SPLITS],
         slots: &[],
         valid: 0,
+        arrived: 0,
         started: crate::NEVER,
         stops: false,
     }

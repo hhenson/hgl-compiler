@@ -528,11 +528,7 @@ impl<K: Key, P: EntryParts, T: Stored> Entries<T> for EntryPartDict<K, P> {
     }
 
     fn endpoint(&self, entry: EntryId) -> Beyond<T> {
-        Some(Box::new(beyond::EntryPart {
-            dict: self.dict,
-            entry,
-            nth: self.nth,
-        }))
+        Some(Box::new(beyond::EntryPart::new(self.dict, entry, self.nth)))
     }
 
     fn want(
