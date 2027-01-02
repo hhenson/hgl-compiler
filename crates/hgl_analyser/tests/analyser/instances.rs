@@ -117,7 +117,7 @@ fn a_call_refused_for_growth_reaches_the_instance_made_later() {
          const fn late(f: const fn(i64) -> i64) -> i64 => last(f)\n\
          const fn split(f: const fn(i64) -> i64) -> i64 => keep(turn(same, f, true), late(f))\n\
          const fn made() -> i64 => split(fn(n) => n)\n\
-         const fn never() -> i64 => turn(same, fn(n) => n, true)\n",
+         const fn alone() -> i64 => turn(same, fn(n) => n, true)\n",
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let limits = CallableLimits {

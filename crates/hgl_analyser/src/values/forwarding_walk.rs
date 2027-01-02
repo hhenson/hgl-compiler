@@ -706,7 +706,7 @@ pub(super) fn check_instances(
                 // making call already. Its body supplies no second pack
                 // diagnostic at the same call (ERR-9). Nor does a call that
                 // the declaration rejects for what the body states (GEN-7c).
-                if diagnostics.as_slice().contains(report)
+                if diagnostics.contains(report)
                     || (report.code == Code::Catalogued(codes::REQUIRES_UNMET)
                         && unmet_reported(diagnostics, report.primary))
                     || (report.code == Code::Catalogued(codes::PACK_NAME)

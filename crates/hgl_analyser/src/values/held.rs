@@ -8,7 +8,10 @@ use crate::hir;
 use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
-use crate::types::{Argument, Detail, NamedKind, Parameter, Scalar, Signature, StructWidths, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, NamedKind, Parameter, Scalar, Signature,
+    StructWidths, Type,
+};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -21,7 +24,7 @@ use crate::program::Program;
 use crate::signals::is_signal;
 // EXPR-34.8: only a bare struct connection carries a build-time shape.
 pub(super) use crate::substitution::plain_struct;
-use crate::substitution::{Specialization, WEIGHT, weight};
+use crate::substitution::{Specialization, TypePart, WEIGHT, for_each_part, weight};
 use crate::type_facts::{
     StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
 };
@@ -101,7 +104,12 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             Type::Atomic(payload) => stays_atomic(payload),
             _ => false,
         },
-        &|application, (id, slot)| {
+        &|application, id| {
+            // GEN-10d, GEN-17: where each key and length that a shown field
+            // needs is known, the fields themselves say what they show.
+            if let Some(shown) = shows_a_connection(program, application) {
+                return Some(shown);
+            }
             // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
             // shows, at any depth, and a pack can stand both inside and
             // outside a delta. So ask the ordinary-type walk about the whole
@@ -109,15 +117,85 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             if let Some(read) = structure(program, id)
                 && crate::declared::packs_of(&read.generics).len() <= 1
             {
-                return crate::ordinary::never(
+                return Some(crate::ordinary::never(
                     program,
                     &[(application, crate::ordinary::Ask::Ordinary)],
                     &[],
-                );
+                ));
             }
-            has_outside_a_delta(program, (id, slot))
+            None
         },
+        &|asked| has_outside_a_delta(program, asked),
     )
+}
+
+/// GEN-10d, GEN-17, TYPE-12: whether a field of the struct `application`, at
+/// any depth, shows a window or an `atomic` outside every `delta`, where that
+/// is an argument or a window that a declaration writes. An `atomic` that a
+/// declaration writes itself leaves the struct ordinary.
+///
+/// A window is put in place of each connection among the arguments, and the
+/// fields are then read for one. Substitution splits the arguments among the
+/// packs and selects by each key, so every pack of every struct on the way is
+/// followed. `None` where no connection is found and a field that is shown
+/// waits for a key or the length of a pack, and where there is too much to
+/// look at (GEN-13). A constant that selects nothing does not matter.
+fn shows_a_connection(program: &Program, application: &Type) -> Option<bool> {
+    let mut marked = application.clone();
+    mark_connections(&mut marked);
+    let open = Cell::new(false);
+    let window = window_in_fields(program, &marked, Some(&open)).ok()?;
+    (window.is_some() || !open.get()).then_some(window.is_some())
+}
+
+/// GEN-10d, GEN-17: whether what `part` shows waits for a key or for the
+/// length of a pack. An application that is given a pack does not say which
+/// parameter takes each argument. A spread of the pack alone, `...Ts`, shows
+/// only what a parameter does.
+fn waits_for_a_selection(program: &Program, part: &Type) -> bool {
+    match part {
+        Type::PackMember { .. } | Type::Unknown | Type::Hole => true,
+        Type::Expansion { pattern, .. } => !matches!(**pattern, Type::Parameter { .. }),
+        Type::Named { arguments, .. } => arguments.iter().any(|argument| match argument {
+            Argument::Type(Type::Expansion { .. }) => true,
+            Argument::Type(Type::Parameter { at, .. }) => program.is_type_pack(*at),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Puts one window in place of each connection in `ty` outside a `delta`.
+/// TYPE-9: an `atomic` that may yet normalize to its payload is none.
+fn mark_connections(ty: &mut Type) {
+    match ty {
+        Type::Delta(_) => {}
+        Type::RollingWindow { .. } => *ty = any_window(),
+        Type::Atomic(payload) if stays_atomic(payload) => *ty = any_window(),
+        _ => for_each_part(ty, &mut |part| match part {
+            TypePart::Type(part) | TypePart::Key(part) => mark_connections(part),
+            TypePart::Constant(_) => {}
+        }),
+    }
+}
+
+/// A window that stands for any connection.
+fn any_window() -> Type {
+    Type::RollingWindow {
+        value: Box::new(Type::Scalar(Scalar::I64)),
+        maximum: Constant {
+            text: "1".to_string(),
+            value: ConstantValue::Int(1),
+        },
+        minimum: None,
+    }
+}
+
+/// UNIT-8, TYPE-12: whether `ty` is an ordinary value type, so that a null
+/// written for an input of it is a value. True where there is too much to
+/// look at (GEN-13).
+pub(crate) fn is_ordinary(program: &Program, ty: &Type) -> bool {
+    !is_signal(ty) && !non_ordinary(program, ty).unwrap_or(false)
 }
 
 /// The type under a `?` that marks what may be left out, as
@@ -506,13 +584,16 @@ fn invalid_listed_part(
 
 /// True where a part of `ty` that `test` finds stands outside every
 /// `delta`. A struct's argument stands where the struct's fields have the
-/// parameter it is given for: `has` says whether one has it outside a
+/// parameter it is given for. `whole` is asked first, once for an application
+/// with such an argument, whether its fields show one. Where it does not tell,
+/// `has` says whether a field has the parameter of that argument outside a
 /// `delta`.
 fn outside_a_delta(
     program: &Program,
     ty: &Type,
     test: &dyn Fn(&Type) -> bool,
-    has: &dyn Fn(&Type, (Id, usize)) -> bool,
+    whole: &dyn Fn(&Type, Id) -> Option<bool>,
+    has: &dyn Fn((Id, usize)) -> bool,
 ) -> bool {
     let found = |part: &Type| {
         if test(part) {
@@ -527,13 +608,22 @@ fn outside_a_delta(
         else {
             return false;
         };
-        arguments.iter().enumerate().any(|(index, argument)| {
-            matches!(argument, Argument::Type(given)
-                if outside_a_delta(program, given, test, has))
-                && read
-                    .slot_in(index, arguments.len(), widths.as_deref())
-                    .is_none_or(|parameter| has(part, (id, parameter)))
-        })
+        // The parameter that takes each such argument, looked for as asked.
+        let mut slots = arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| {
+                matches!(argument, Argument::Type(given)
+                    if outside_a_delta(program, given, test, whole, has))
+            })
+            .map(|(index, _)| read.slot_in(index, arguments.len(), widths.as_deref()))
+            .peekable();
+        match slots.peek() {
+            None => false,
+            Some(None) => true,
+            Some(Some(_)) => whole(part, id)
+                .unwrap_or_else(|| slots.any(|slot| slot.is_none_or(|slot| has((id, slot))))),
+        }
     };
     ty.any_part_within(&found, &|_| false, &|part| {
         !matches!(part, Type::Delta(_)) && declared(program, part).is_none()
@@ -766,6 +856,23 @@ pub(crate) fn written_struct_with_a_window(
     program: &Program,
     ty: &Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
+    window_in_fields(program, ty, None)
+}
+
+/// [`written_struct_with_a_window`]. With `open`, a part that
+/// [`waits_for_a_selection`], or that is too much to look at (GEN-13), is not
+/// looked into, and sets it.
+fn window_in_fields(
+    program: &Program,
+    ty: &Type,
+    open: Option<&Cell<bool>>,
+) -> Result<Option<Type>, TypeStorageLimit> {
+    let waits = |part: &Type| open.is_some() && waits_for_a_selection(program, part);
+    let skipped = || {
+        if let Some(open) = open {
+            open.set(true);
+        }
+    };
     let recursive_fields = &program.rejected_recursive_fields;
     // The test of a type's parts takes a shared closure, which adds to the
     // list through this cell.
@@ -773,6 +880,10 @@ pub(crate) fn written_struct_with_a_window(
     let window_in = |ty: &Type| {
         ty.any_part_within(
             &|part| {
+                if waits(part) {
+                    skipped();
+                    return false;
+                }
                 if matches!(
                     part,
                     Type::Named {
@@ -787,7 +898,7 @@ pub(crate) fn written_struct_with_a_window(
             },
             &|_| false,
             // A struct's arguments are looked at where its fields have them.
-            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }),
+            &|part| !matches!(part, Type::Delta(_) | Type::Named { .. }) && !waits(part),
         )
     };
     window_in(ty);
@@ -801,6 +912,7 @@ pub(crate) fn written_struct_with_a_window(
         };
         next += 1;
         if weight(&application) > WEIGHT {
+            skipped();
             continue;
         }
         let Some(StructKey {
@@ -810,6 +922,7 @@ pub(crate) fn written_struct_with_a_window(
             key,
         }) = struct_key(&Limits::DEFAULT, &application)
         else {
+            skipped();
             continue;
         };
         if !seen.enter(owner, (key, widths.clone()), crate::INSTANCES)? {
@@ -902,7 +1015,7 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                 continue;
             };
             let named = names_at(read.generics[parameter].at);
-            let has = |_: &Type, inner: (Id, usize)| {
+            let has = |inner: (Id, usize)| {
                 if !met.borrow().contains(&inner) {
                     met.borrow_mut().push(inner);
                 }
@@ -911,7 +1024,7 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
             if read
                 .members
                 .iter()
-                .any(|member| outside_a_delta(program, &member.ty, &named, &has))
+                .any(|member| outside_a_delta(program, &member.ty, &named, &|_, _| None, &has))
             {
                 outside.push((id, parameter));
             }
