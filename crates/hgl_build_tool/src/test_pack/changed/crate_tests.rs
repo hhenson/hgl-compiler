@@ -10,7 +10,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{ChangedFiles, Hunk, Pack, Result};
+use super::{ChangedFiles, Hunk, Pack, Result, before};
 use crate::test_pack::selection;
 
 const DEFAULT_CASES: usize = 2_000;
@@ -61,33 +61,14 @@ pub(super) fn in_src(path: &Path) -> bool {
 /// that becomes a test, or stops being one, counts as source. Text that is no
 /// sequence of Rust tokens does too, so a doubt adds tests.
 pub(super) fn edits_source(text: &str, hunks: &[Hunk]) -> bool {
-    let Some(before) = before(text, hunks) else {
+    let before = before(text.as_bytes(), hunks);
+    let Some(before) = before.and_then(|(before, _)| String::from_utf8(before).ok()) else {
         return true;
     };
     match (source_lines(&before), source_lines(text)) {
         (Some(before), Some(after)) => before != after,
         _ => true,
     }
-}
-
-/// The file as it was: each hunk's lines replaced by those that it removed.
-fn before(text: &str, hunks: &[Hunk]) -> Option<String> {
-    let lines: Vec<_> = text.split_inclusive('\n').collect();
-    let mut before = String::new();
-    let mut next = 0;
-    for hunk in hunks {
-        // A hunk that wrote nothing names the line before it.
-        let start = hunk.start.checked_sub(usize::from(hunk.count != 0))?;
-        before.extend(lines.get(next..start)?.iter().copied());
-        // The file's last line can lack its end.
-        if !before.is_empty() && !before.ends_with('\n') {
-            before.push('\n');
-        }
-        before.push_str(&hunk.removed);
-        next = start + hunk.count;
-    }
-    before.extend(lines.get(next..)?.iter().copied());
-    Some(before)
 }
 
 /// The lines outside test items, without the blank ones between tokens. A
@@ -309,11 +290,12 @@ mod tests {
         let hunk = Hunk {
             start: if written == 0 { at - 1 } else { at },
             count: written,
-            removed: lines[at - 1..at - 1 + count].concat(),
+            removed: lines[at - 1..at - 1 + count].concat().into_bytes(),
         };
         let (head, tail) = (lines[..at - 1].concat(), lines[at - 1 + count..].concat());
         let after = format!("{head}{new}{tail}");
-        assert_eq!(before(&after, std::slice::from_ref(&hunk)).unwrap(), text);
+        let (old, _) = before(after.as_bytes(), std::slice::from_ref(&hunk)).unwrap();
+        assert_eq!(old, text.as_bytes());
         edits_source(&after, &[hunk])
     }
 
