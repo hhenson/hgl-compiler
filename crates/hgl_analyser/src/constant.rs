@@ -83,7 +83,7 @@ pub(crate) use crate::constant_values::{
     negated_or_not, non_null, position, skipping, type_has_deferred_query, worked_out,
 };
 use crate::constant_values::{
-    awaits_left, box_read, fails, held_operand, known_after_substitution, member_of,
+    awaits_left, box_read, distinct, fails, held_operand, known_after_substitution, member_of,
     needs_evaluation, one_type, ordered, ordinary_type, typed_operand, with_type,
     worked_out_or_left_out,
 };
