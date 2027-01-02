@@ -1528,24 +1528,19 @@ fn an_equality_of_nullable_boxes_leaves_required_boxes_comparable() {
 #[test]
 fn a_test_equality_reaches_boxes_compared_in_an_argument() {
     for ty in ["any", "any?"] {
-        let ordinary = format!(
-            "module m\n{ARGUMENT_BOXES}\
-             const fn same() -> bool => flag<(LEFT == RIGHT)>()\n\
-             test scoped {{\n    \
-             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
-             assert !same()\n}}\n\
-             test plain {{ assert true }}\n"
-        );
+        let source = |same: &str| {
+            format!(
+                "module m\n{ARGUMENT_BOXES}{same}\n\
+                 test scoped {{\n    \
+                 impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
+                 assert !same()\n}}\n\
+                 test plain {{ assert true }}\n"
+            )
+        };
+        let ordinary = source("const fn same() -> bool => flag<(LEFT == RIGHT)>()");
         assert_eq!(errors_of(&ordinary), Vec::<String>::new(), "module {ty}");
 
-        let helper = format!(
-            "module m\n{ARGUMENT_BOXES}\
-             test {{\n    const fn same() -> bool => flag<(LEFT == RIGHT)>()\n}}\n\
-             test scoped {{\n    \
-             impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => false\n    \
-             assert !same()\n}}\n\
-             test plain {{ assert true }}\n"
-        );
+        let helper = source("test {\n    const fn same() -> bool => flag<(LEFT == RIGHT)>()\n}");
         let expected = unvalued_at(&helper, "(LEFT == RIGHT)");
         assert_eq!(errors_of(&helper), expected, "test {ty}");
     }

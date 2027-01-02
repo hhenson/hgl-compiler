@@ -1440,7 +1440,12 @@ impl<'a> Typer<'a> {
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
-                                    self.report_failures(constant, &generic.name, *at);
+                                    self.report_failures(
+                                        constant,
+                                        &format!("`{}`", generic.name),
+                                        *at,
+                                        sources[position],
+                                    );
                                 }
                                 if unsettled {
                                     faulty = true;
@@ -1482,29 +1487,21 @@ impl<'a> Typer<'a> {
         (!rejected).then_some((found, faulty))
     }
 
-    /// GEN-8, ERR-9: reports why evaluating `constant`, which a call gives its
-    /// generic value parameter `name` at `at`, fails. Each member or key that
-    /// it repeats is reported as that (EXPR-9), and then any other failure. In
-    /// an instance, the call that makes it can find the same repeat
+    /// GEN-8, ERR-9, TST-26: reports why evaluating `constant`, which a call
+    /// gives its generic value parameter `place` at `at`, fails. Each member or
+    /// key that it repeats is reported as that (EXPR-9), and then any other
+    /// failure, both under the writer's constants scope (`node`). In an
+    /// instance, the call that makes it can find the same repeat
     /// (`argument_fails`): what puts both at that call tells it once
     /// ([`repeat_told`](crate::constant::repeat_told)).
-    fn report_failures(&mut self, constant: &Constant, name: &str, at: Location) {
-        self.report_failures_at(constant, &format!("`{name}`"), at, None);
-    }
-
-    /// [`Self::report_failures`] using `place` and the writer's constants
-    /// scope (TST-26).
-    fn report_failures_at(
+    fn report_failures(
         &mut self,
         constant: &Constant,
         place: &str,
         at: Location,
         node: Option<Written<'_>>,
     ) {
-        let constants = match node {
-            Some(node) => self.constants_at(node),
-            None => self.own_constants(),
-        };
+        let constants = node.map_or_else(|| self.own_constants(), |node| self.constants_at(node));
         let reports = self.results.diagnostics.as_slice();
         let repeats = crate::constant::unreported_repeats(
             &constant.value,
@@ -1522,7 +1519,7 @@ impl<'a> Typer<'a> {
             let report = error(Category::Type, code, at, message, "GEN-8");
             self.results.diagnostics.emit(repeats.placed_in(report));
         }
-        if self.fails_unreported(&constant.value, at) {
+        if self.fails_unreported(&constant.value, at, node) {
             self.results
                 .diagnostics
                 .emit(Refused::Fails.report(at, place));
@@ -1553,7 +1550,7 @@ impl<'a> Typer<'a> {
                 text: text.to_string(),
                 value,
             };
-            self.report_failures_at(&constant, place, at, Some(node));
+            self.report_failures(&constant, place, at, Some(node));
             return true;
         }
         false
@@ -1620,14 +1617,20 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
+    /// ERR-9, EXPR-9, TST-26: whether `value`, a constant written at `at` whose
     /// evaluation fails, has a failure with no report: any but that of a set
     /// or a dictionary whose repeated member or key is reported there.
-    fn fails_unreported(&self, value: &ConstantValue, at: Location) -> bool {
+    fn fails_unreported(
+        &self,
+        value: &ConstantValue,
+        at: Location,
+        node: Option<Written<'_>>,
+    ) -> bool {
+        let constants = node.map_or_else(|| self.own_constants(), |node| self.constants_at(node));
         let reports = self.results.diagnostics.as_slice();
         crate::constant::fails_beside_repeats(
             value,
-            (self.env.program, self.own_constants()),
+            (self.env.program, constants),
             Some(super::part_equalities::compare_constants),
             &|repeated| repeated.reported_in(reports, at),
         )

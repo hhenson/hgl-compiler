@@ -1488,6 +1488,33 @@ fn a_tests_compare_does_not_change_a_struct_default() {
 /// the repeated key once, whether or not the argument names a parameter.
 #[test]
 fn a_tests_compare_repeats_a_key_in_a_called_function() {
+    let check = |in_test: bool, entry: &str, compare: &str, expected: &[&str]| {
+        let relay = format!(
+            "const fn relay<const N: i64>() -> i64 => \
+             N + flags<{{(A == B): {entry}, true: 2}}>()"
+        );
+        let (module_relay, test_relay) = if in_test {
+            (String::new(), format!("    {relay}\n"))
+        } else {
+            (format!("{relay}\n"), String::new())
+        };
+        let checked = module(&format!(
+            "struct T {{ x: i64 }}\n\
+             const A: T = T(x: 1)\n\
+             const B: T = T(x: 2)\n\
+             const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+             {module_relay}\
+             test t {{\n    {compare}\n{test_relay}    assert relay<1>() == 3\n}}\n"
+        ));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes, expected,
+            "in_test={in_test} {entry} {compare}\n{}",
+            checked.report
+        );
+    };
     for entry in ["1", "N"] {
         for (compare, test_findings) in [
             ("", &[][..]),
@@ -1496,42 +1523,8 @@ fn a_tests_compare_repeats_a_key_in_a_called_function() {
                 &["type/dict.duplicate_key"][..],
             ),
         ] {
-            let checked = module(&format!(
-                "struct T {{ x: i64 }}\n\
-                 const A: T = T(x: 1)\n\
-                 const B: T = T(x: 2)\n\
-                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
-                 const fn relay<const N: i64>() -> i64 => \
-                 N + flags<{{(A == B): {entry}, true: 2}}>()\n\
-                 test t {{\n    {compare}\n    assert relay<1>() == 3\n}}\n"
-            ));
-            let codes: Vec<_> = (checked.findings.iter())
-                .map(|finding| finding.code.as_str())
-                .collect();
-            assert_eq!(
-                codes, [""; 0],
-                "module {entry} {compare}\n{}",
-                checked.report
-            );
-
-            let checked = module(&format!(
-                "struct T {{ x: i64 }}\n\
-                 const A: T = T(x: 1)\n\
-                 const B: T = T(x: 2)\n\
-                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
-                 test t {{\n    {compare}\n    \
-                 const fn relay<const N: i64>() -> i64 => \
-                 N + flags<{{(A == B): {entry}, true: 2}}>()\n    \
-                 assert relay<1>() == 3\n}}\n"
-            ));
-            let codes: Vec<_> = (checked.findings.iter())
-                .map(|finding| finding.code.as_str())
-                .collect();
-            assert_eq!(
-                codes, test_findings,
-                "test {entry} {compare}\n{}",
-                checked.report
-            );
+            check(false, entry, compare, &[]);
+            check(true, entry, compare, test_findings);
         }
     }
 }
@@ -1542,15 +1535,23 @@ fn a_tests_compare_repeats_a_key_in_a_called_function() {
 #[test]
 fn two_instances_of_one_call_tell_each_repeated_key_once() {
     let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
-    let told = |(ty, keys, other): (&str, &str, &str), call: &str| {
+    let told = |in_test: bool, (ty, keys, other): (&str, &str, &str), call: &str| {
+        let indent = if in_test { "    " } else { "" };
+        let helpers = format!(
+            "{indent}const fn relay<const N: {ty}>() -> i64 => flags<{{{keys}}}>()\n\
+             {indent}const fn both<const X: {ty}>() -> i64 => relay<X>() + relay<({other})>()\n"
+        );
+        let tail = if in_test {
+            format!("test t {{\n    {call}\n{helpers}    assert both<1>() > 0\n}}\n")
+        } else {
+            format!("{helpers}{call}\n")
+        };
         let checked = module(&format!(
             "struct T {{ x: i64 }}\n\
              const A: T = T(x: 1)\n\
              const B: T = T(x: 2)\n\
              const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
-             const fn relay<const N: {ty}>() -> i64 => flags<{{{keys}}}>()\n\
-             const fn both<const X: {ty}>() -> i64 => relay<X>() + relay<({other})>()\n\
-             {call}\n"
+             {tail}"
         ));
         for finding in &checked.findings {
             assert_eq!(
@@ -1574,46 +1575,27 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
     let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X");
     let outside = "const fn trigger() -> i64 => both<true>()".to_string();
     for call in [tested("", "true"), tested(compare, "true"), outside] {
-        let (count, report) = told(apart, &call);
+        let (count, report) = told(false, apart, &call);
         assert_eq!(count, 2, "{call}\n{report}");
         names(&report, ["relay<true>", "relay<false>"]);
     }
     // TST-26: a module function keeps its ordinary candidates when called from
     // a test; a test's own declarations see the test's candidate (TST-1).
     let same = ("i64", "(A == B): N, true: 2", "X + 1");
-    let (count, report) = told(same, &tested(compare, "1"));
+    let (count, report) = told(false, same, &tested(compare, "1"));
     assert_eq!(count, 0, "{report}");
-    let (count, report) = told(same, &tested("", "1"));
+    let (count, report) = told(false, same, &tested("", "1"));
     assert_eq!(count, 0, "{report}");
-    let told_in_test = |compare: &str| {
-        let checked = module(&format!(
-            "struct T {{ x: i64 }}\n\
-             const A: T = T(x: 1)\n\
-             const B: T = T(x: 2)\n\
-             const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
-             test t {{\n    {compare}\n    \
-             const fn relay<const N: i64>() -> i64 => flags<{{(A == B): 1, (N > 0): 2}}>()\n    \
-             const fn both<const X: i64>() -> i64 => relay<X>() + relay<(X + 1)>()\n    \
-             assert both<1>() > 0\n}}\n"
-        ));
-        for finding in &checked.findings {
-            assert_eq!(
-                finding.code, "type/dict.duplicate_key",
-                "{}",
-                checked.report
-            );
-        }
-        (checked.findings.len(), checked.report)
-    };
-    let (count, report) = told_in_test(compare);
+    let same_in_test = ("i64", "(A == B): 1, (N > 0): 2", "X + 1");
+    let (count, report) = told(true, same_in_test, compare);
     assert_eq!(count, 1, "{report}");
     names(&report, ["relay<1>", "relay<2>"]);
-    let (count, report) = told_in_test("");
+    let (count, report) = told(true, same_in_test, "");
     assert_eq!(count, 0, "{report}");
     // No test reads the body again here: the call with the instance's
     // arguments finds the repeat.
     let forwarded = ("i64", "(A == B): 1, (N < 0): 2", "X + 1");
-    let (count, report) = told(forwarded, "const fn trigger() -> i64 => both<1>()");
+    let (count, report) = told(false, forwarded, "const fn trigger() -> i64 => both<1>()");
     assert_eq!(count, 1, "{report}");
     names(&report, ["relay<1>", "relay<2>"]);
 }
