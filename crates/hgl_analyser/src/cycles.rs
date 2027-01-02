@@ -371,23 +371,32 @@ fn reads_of(
                 &supplied,
                 &mut callback_reads,
             );
-            for (target, supplied) in callbacks.of_call(called, arguments) {
-                if let Some(declared) = target.declaration() {
-                    callback_reads.push(Part::Body(declared));
-                    let slots = callback_slots(program, declared, supplied);
-                    read_call_defaults(
-                        packs,
-                        program,
-                        callbacks,
-                        declared,
-                        target,
-                        &slots,
-                        &mut callback_reads,
-                    );
-                } else if let Callee::Anonymous(function) = target {
-                    walk_statements(&function.body.statements, &mut |value| {
-                        reads_of(program, value, callbacks, packs, &mut callback_reads);
-                    });
+            // TST-1: a module function called in a test's view selects among
+            // the tests' candidates, so whether it invokes a function given is
+            // read from its instance in `tests_view`, not its written body.
+            if callee.test_candidates().is_none()
+                || program.modules[called.0].declarations[called.1]
+                    .test_owner
+                    .is_some()
+            {
+                for (target, supplied) in callbacks.of_call(called, arguments) {
+                    if let Some(declared) = target.declaration() {
+                        callback_reads.push(Part::Body(declared));
+                        let slots = callback_slots(program, declared, supplied);
+                        read_call_defaults(
+                            packs,
+                            program,
+                            callbacks,
+                            declared,
+                            target,
+                            &slots,
+                            &mut callback_reads,
+                        );
+                    } else if let Callee::Anonymous(function) = target {
+                        walk_statements(&function.body.statements, &mut |value| {
+                            reads_of(program, value, callbacks, packs, &mut callback_reads);
+                        });
+                    }
                 }
             }
             reads.push(packs.bound_body(called, body, callback_reads));

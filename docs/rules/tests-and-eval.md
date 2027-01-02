@@ -17,7 +17,7 @@ analyser: partial
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
 - A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant, an entry of it and a field of it keep the value of the production candidates in every test (#5575, `application_candidates`). So does a `switch` label that a module's function writes (#5758, `scalar_comparisons`). TST-26 has the defaults and the const expressions. What a test declares, a type of its own function among it, is worked out with the candidates of tests (#5825, `scalar_comparisons`). An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
-- Left: a size that a program's `getitem_` gives, `TOP[0]` on a struct, is not worked out in any view, so a type with it fits no known size (#5758).
+- Left: a size or a `switch` label that a program's `getitem_` gives, `TOP[0]` on a struct, is not worked out in any view, so a type with it fits no known size and a `case` with it reports `switch.label_constant` (#5758).
 - Left: `<=>` of two scalars in the type of a test's own generic declaration, `Truth<((N <=> 3) == .less)>`, is settled without the candidates of tests.
 
 ## TST-2

@@ -34,7 +34,7 @@ use crate::codes;
 use crate::expected_calls::instance_of;
 use crate::hir::{Callee, Expr, ExprKind, Stmt, walk_statements};
 use crate::instance_set::{Instance, InstanceKey};
-use crate::program::{Module, Program};
+use crate::program::Program;
 use crate::test_candidates::declares_test_candidates;
 use crate::types::Detail;
 use crate::values::{OperatorDefaultReads, reread_generic_default};
@@ -42,7 +42,7 @@ use crate::values::{OperatorDefaultReads, reread_generic_default};
 /// Reports each default that needs itself in a test's view, at its
 /// expression, unless the ordinary reading has reported it.
 pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
+    for (index, module) in program.modules.iter().enumerate() {
         if !declares_test_candidates(module) {
             continue;
         }
@@ -50,7 +50,7 @@ pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &m
         // Where one does, only those that a body invokes count (FN-17), and
         // the bodies are the ones that the tests reach.
         let every = Reached::of(
-            module,
+            index,
             Walk {
                 program,
                 invoked: None,
@@ -64,7 +64,7 @@ pub(super) fn check(program: &Program, callbacks: &CallbackUses, diagnostics: &m
             program,
             invoked: Some(&invoked),
         };
-        Reached::of(module, walk).report(&module.path, diagnostics);
+        Reached::of(index, walk).report(&module.path, diagnostics);
     }
 }
 
@@ -178,8 +178,9 @@ struct Reached<'a> {
 }
 
 impl<'a> Reached<'a> {
-    /// What the tests of `module` reach.
-    fn of(module: &Module, walk: Walk<'a>) -> Self {
+    /// What the tests of `module_index` reach.
+    fn of(module_index: usize, walk: Walk<'a>) -> Self {
+        let module = &walk.program.modules[module_index];
         let mut reached = Self {
             walk,
             graph: DiGraph::new(),
@@ -192,6 +193,37 @@ impl<'a> Reached<'a> {
         for body in module.test_bodies.iter().flatten() {
             for call in walk.calls_of(&body.statements) {
                 reached.call(None, &call);
+            }
+        }
+        // UNIT-8, TST-1: a default that a test declares is read in the tests'
+        // view even where no statement of the test calls its owner.
+        for (position, defaults) in module.defaults.iter().enumerate() {
+            if module.declarations[position].test_owner.is_none() {
+                continue;
+            }
+            let Some(Detail::Callable(signature)) = module.details.get(position) else {
+                continue;
+            };
+            let declaration = (module_index, position);
+            for (slot, default) in defaults.iter().enumerate() {
+                let Some(default) = default else { continue };
+                if !module.declarations[position].declares_default(default) {
+                    continue;
+                }
+                let Some(parameter) = signature.parameters.get(slot) else {
+                    continue;
+                };
+                let calls = walk.calls_of(&default.clone().into_body().statements);
+                if calls.is_empty() {
+                    continue;
+                }
+                let key = (default.value.at, format!("{:?}", default.value.kind));
+                if reached.defaults.contains_key(&key) {
+                    continue;
+                }
+                let of = Some((default.value.at, parameter.name.clone()));
+                let node = reached.add(declaration, of, calls);
+                reached.defaults.insert(key, node);
             }
         }
         while let Some((from, calls)) = reached.pending.pop() {
@@ -401,7 +433,7 @@ fn a_chain_of_relays_in_a_test_is_walked_a_fixed_number_of_times() {
             program: &program,
             invoked: None,
         };
-        let reached = Reached::of(&program.modules[module], every);
+        let reached = Reached::of(module, every);
         assert!(reached.made.len() > relays, "{}", reached.made.len());
         let invoked = CallbackUses::of(&program).in_instances(&program, &reached.made);
         invoked.walks

@@ -591,6 +591,17 @@ impl CallbackUses {
                         gathered,
                     );
                 }
+                // TST-1: in the ordinary pass, a module function called in a
+                // test's view selects among the tests' candidates; `in_instances`
+                // reads its instance instead of its production body.
+                if !self.instances
+                    && callee.test_candidates().is_some()
+                    && program.modules[called.0].declarations[called.1]
+                        .test_owner
+                        .is_none()
+                {
+                    return;
+                }
                 let body = self.body_of(program, expression, called, arguments);
                 gathered.consulted.insert(body.clone());
                 for (target, _, supplied) in self.of_body(&body, arguments) {
