@@ -529,12 +529,16 @@ fn check_ordinary_inputs(
     }
 }
 
-/// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
+/// Read declarations up to the point where GEN-6 can judge a call. Gives the
+/// refused blocks whose hint waits for the typed bodies (EXPR-9).
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<read::SetBlock> {
     let selected = program.body_tree.clone();
     let store = &selected;
     let indexed = read::index(program, diagnostics);
-    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
+    let read::Left {
+        ordinary_inputs,
+        set_blocks,
+    } = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -566,6 +570,7 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     // GEN-3: once the types and constants in the clauses are settled.
     let requires = signatures::read_requires(program);
     program.keep_requires(requires);
+    set_blocks
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -585,7 +590,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics);
+    let mut set_blocks = prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }
@@ -601,8 +606,15 @@ fn analyse_store(
     }
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
+    values::defer_pack_branch_reports(&mut program, &mut set_blocks, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
+    // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
+    for (site, told, message) in values::hint_set_blocks(&program, &set_blocks, diagnostics) {
+        program.amend_pack_branch_report(site, &told, |mut report| {
+            report.message = message;
+            report
+        });
+    }
     let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
@@ -931,7 +943,7 @@ fn paired_instantiate_queues_ordinary_input_once() {
     let (mut program, _) =
         resolve_store(&store, &[&[], &[]], &[false, false], None, &mut diagnostics);
     let indexed = read::index(&mut program, &mut diagnostics);
-    let ordinary_inputs = read::complete(&mut program, &indexed, &mut diagnostics);
+    let left = read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
-    assert_eq!(ordinary_inputs.len(), 1);
+    assert_eq!(left.ordinary_inputs.len(), 1);
 }
