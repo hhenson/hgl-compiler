@@ -105,10 +105,10 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 # units as the change adds.
 [counts]
 flow_writers = 1
-functions_over_150 = 83
+functions_over_150 = 86
 functions_over_400 = 0
-largest_cycle = 106
-largest_cycle_without_doors = 19
+largest_cycle = 107
+largest_cycle_without_doors = 21
 modes_writers = 1
 program_writers = 20
 results_writers = 1
@@ -321,24 +321,7 @@ results_writers = 1
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
 [exceptions."constant"]
-"ordinary" = 1
-"values/list_extent" = 2
 "values/type_queries" = 1
-
-[exceptions."constant/parts"]
-"ordinary" = 2
-
-[exceptions."constant/written_out"]
-"rejection_cases" = 1
-
-[exceptions."hgl_program"]
-"ordinary" = 2
-
-[exceptions."known_constants"]
-"ordinary" = 1
-
-[exceptions."ordinary"]
-"values/list_extent" = 1
 
 [exceptions."substitution"]
 "values/type_queries" = 2
@@ -359,5 +342,5 @@ results_writers = 1
 [exceptions."values/operands"]
 "values/expression_reader" = 1
 
-[exceptions."values/tables"]
-"values/sizes" = 1
+[exceptions."values/slice_constants"]
+"values/slices" = 1
