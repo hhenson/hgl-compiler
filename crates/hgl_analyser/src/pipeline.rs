@@ -898,3 +898,40 @@ fn core_ties_follow_witnesses_and_requirements() {
     assert!(searched.iter().any(|name| name == "pick"));
     assert!(searched.iter().any(|name| name == "narrow"));
 }
+
+/// FN-4, GEN-8, TYPE-9: probing a paired `instantiate` request restores
+/// `ordinary_inputs`, so committing the chosen role queues `Quote` once.
+#[test]
+fn paired_instantiate_queues_ordinary_input_once() {
+    use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
+
+    let inputs = ProgramSources {
+        files: vec![
+            ("core.hgl".into(), b"module core\n".to_vec()),
+            (
+                "m.hgl".into(),
+                concat!(
+                    "module m\n",
+                    "struct Quote { price: i64 }\n",
+                    "const fn both_types<T>(x: T) -> T => x\n",
+                    "fn both_types<T>(x: T) -> T => x\n",
+                    "instantiate both_types<atomic<Quote>>\n",
+                )
+                .as_bytes()
+                .to_vec(),
+            ),
+        ],
+        trees: Default::default(),
+    };
+    let files = parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared)
+        .unwrap()
+        .files;
+    let store = body::build(&files);
+    let mut diagnostics = Diagnostics::new();
+    let (mut program, _) =
+        resolve_store(&store, &[&[], &[]], &[false, false], None, &mut diagnostics);
+    let indexed = read::index(&mut program, &mut diagnostics);
+    let ordinary_inputs = read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
+    assert_eq!(ordinary_inputs.len(), 1);
+}

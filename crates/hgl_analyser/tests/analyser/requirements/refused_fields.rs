@@ -50,6 +50,12 @@ fn a_false_each_names_the_first_field_it_is_false_of() {
         let wanted = format!("the `requires` of `from_csv` does not hold for this call: {field}");
         assert_eq!(message, wanted);
     }
+    // GEN-10f (#6023): nullable `f64?` takes "an", matching `f64` and `i64?`.
+    refused_for(
+        "struct Root { x: f64? }\n",
+        "R in struct && each T in field_types(R) { T == i64 }",
+        "`Root.x` is an `f64?`",
+    );
 }
 
 /// GEN-10f: a type that is no struct has no field, so the function alone is
@@ -250,4 +256,23 @@ fn a_long_path_is_named_to_its_end() {
     declared.push_str(&format!("struct Link{LINKS} {{ zone: timezone }}\n"));
     let field = format!("`Root{}.zone` is a `timezone`", ".next".repeat(LINKS));
     refused_for(&declared, "even(R) -> bool", &field);
+}
+
+/// GEN-10f (#6023): when an existential leaves a result generic parameter
+/// unresolved, `pack_requires_rejects` still names the refused struct field.
+#[test]
+fn an_unresolved_existential_result_still_names_the_refused_field() {
+    let header = "struct Fill {\n    id: i64\n    zone: timezone\n}\n\
+        native const fn first_string<R, U>(row: R) -> U\n\
+        \x20   requires R in struct\n\
+        \x20       && each T in field_types(R) { T in {i64, str} }\n\
+        \x20       && any F in field_types(R) { F == str && U == F }\n";
+    let wanted =
+        "the `requires` of `first_string` does not hold for this call: `Fill.zone` is a `timezone`";
+    for body in [
+        "const fn placed(row: Fill) -> i64 {\n    let x: str = first_string(row)\n    return 0\n}\n",
+        "const fn unplaced(row: Fill) -> i64 {\n    let x = first_string(row)\n    return 0\n}\n",
+    ] {
+        assert_eq!(unmet(&format!("{header}{body}")), wanted);
+    }
 }

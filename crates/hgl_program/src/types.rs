@@ -1263,7 +1263,9 @@ pub enum ConstantValue {
     /// [`ConstantValue::Binary`] and nowhere else. The comparison then waits
     /// for the selection in the scope that reads it, where core's order
     /// would be a guess. `ConstantValue::compared_operand` makes one.
-    Compared(Box<ConstantValue>),
+    /// TST-1: with the position of the module whose test wrote it, if one did.
+    /// In a type an instance settles it far from that test.
+    Compared(Box<ConstantValue>, Option<usize>),
     /// An `if` whose guard names a generic value parameter: the guard, the
     /// value where it holds and the value where it does not. An instance
     /// gives the guard its value and takes the one that selects (GEN-7,
@@ -1435,8 +1437,9 @@ impl Type {
     /// The type as a sentence names one: "a `str`", "an `i64`".
     pub fn with_article(&self) -> String {
         let text = self.to_string();
-        // `f64` is said with its letter's name, and `_` is no word.
-        let vowel = text == "f64" || text.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
+        // `f64` (including `f64?`) is said with its letter's name, and `_` is no word.
+        let vowel = text.trim_end_matches('?') == "f64"
+            || text.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']);
         format!("{} `{text}`", if vowel { "an" } else { "a" })
     }
 }
@@ -2463,5 +2466,24 @@ impl fmt::Display for GenericParameter {
             GenericKind::Value(Type::Unknown | Type::Hole) => write!(f, "const {}", self.name),
             GenericKind::Value(ty) => write!(f, "const {}: {ty}", self.name),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_article_uses_an_for_f64_and_nullable_f64() {
+        let f64_ty = Type::Scalar(Scalar::F64);
+        let i64_ty = Type::Scalar(Scalar::I64);
+        let str_ty = Type::Scalar(Scalar::Str);
+        assert_eq!(f64_ty.with_article(), "an `f64`");
+        assert_eq!(Type::Nullable(Box::new(f64_ty)).with_article(), "an `f64?`");
+        assert_eq!(i64_ty.with_article(), "an `i64`");
+        assert_eq!(Type::Nullable(Box::new(i64_ty)).with_article(), "an `i64?`");
+        assert_eq!(str_ty.with_article(), "a `str`");
+        assert_eq!(Type::Nullable(Box::new(str_ty)).with_article(), "a `str?`");
+        assert_eq!(Type::Unknown.with_article(), "a `_`");
     }
 }

@@ -10,8 +10,9 @@ analyser: partial
 - A later argument widens a parameter to an abstract struct the type decided inherits from. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - A struct's default that compares two struct constants, `const b: bool = (A == B)`, itself or beside others in a list, has the value that the candidates its declaration sees give it, also where a test declares a `compare_` of its own (GEN-2d, TST-1, #5543, `generic_defaults`).
 - A struct named bare works out a default or an equality of its `requires` that compares by a `compare_` of the program, or holds a `type(e)`, after the parameters it names, in whatever order they stand (GEN-2d, OPS-12). A default that names a parameter and fails, or gives no constant, is reported at the struct's name (GEN-2d, item 7). Tests: `scalar_comparisons` (#5734).
+- A bare generic struct type is accepted (and suggested by near-name resolution) only when all parameters have defaults or its sole parameter is a pack that admits none (GEN-2a, GEN-10c.4). Flat written applications of a struct with several packs check every pack against the flat split (first pack absorbs the remainder, each later pack takes 1), including ranged pack forwarding at declaration (GEN-10d, #6021). Tests: `near_names::a_bare_type_can_take_its_defaults`, `types::a_struct_with_several_packs_is_counted_across_all_of_them`.
 - Left: a struct's default that gives another generic parameter to a value function, `const m: i64 = twice(n)`, has no value where the struct is named bare.
-- Left: packs; temporal bodies
+- Left: inferred pack splits for other generic call forms; temporal bodies
 
 lowering: partial
 
