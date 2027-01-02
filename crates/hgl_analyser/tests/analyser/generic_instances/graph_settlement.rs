@@ -331,6 +331,7 @@ fn graph_instances_reject_members_of_settled_result_connections() {
         r#"getattr_(name: "text", value: (outcome))"#,
     ] {
         let source = concat!(
+            "module m\n",
             "operator predicate<T>(input: T) -> bool\n",
             "impl const fn predicate<T>(input: T) -> bool => true\n",
             "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
