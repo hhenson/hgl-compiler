@@ -534,6 +534,7 @@ struct Cover<'a> {
     pending_instances: Vec<ForwardingInstance>,
     seen_instances: HashMap<Id, HashSet<InstanceKey>>,
     omitted: super::omitted_defaults::Defaults<'a>,
+    expanding: bool,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -977,6 +978,7 @@ impl<'a> Cover<'a> {
             pending_instances: Vec::new(),
             seen_instances: HashMap::new(),
             omitted: super::omitted_defaults::Defaults::for_coverage(scope),
+            expanding: false,
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -1116,6 +1118,9 @@ impl<'a> Cover<'a> {
         // UNIT-8: two calls of the same instance may omit different slots.
         // Collect omissions before deduplicating the body by its key.
         if self.type_limit.is_none() {
+            if !self.expanding {
+                self.omitted.reset_budget();
+            }
             self.type_limit = self.omitted.collect(self.program, expr);
         }
         if let Some(callee) = called_or_referenced(expr) {
@@ -1149,37 +1154,78 @@ impl<'a> Cover<'a> {
     // Two named tests can share an instance cache and candidate scope.
     // Start only from the expressions and requests visible in this view.
     fn specialized_types(&mut self) {
+        let defaults = self.omitted.take_initializers();
+        let instances = std::mem::take(&mut self.pending_instances);
+        for default in defaults {
+            if self.type_limit.is_some() {
+                return;
+            }
+            self.expand_type_root(Some(default), None);
+        }
+        for call in instances {
+            if self.type_limit.is_some() {
+                return;
+            }
+            self.expand_type_root(None, Some(call));
+        }
+    }
+
+    // GEN-13d: each root expression or request has the program's own instance
+    // limit to itself, while `seen_instances` avoids re-walking a body already
+    // explored in this view.
+    fn expand_type_root(
+        &mut self,
+        default: Option<super::omitted_defaults::CoverageInitializer>,
+        call: Option<ForwardingInstance>,
+    ) {
+        if let Some(default) = &default {
+            self.omitted.seed_budget(default);
+        } else {
+            self.omitted.reset_budget();
+        }
+        self.expanding = true;
+        let mut expanded = HashMap::<Id, usize>::new();
+        let mut pending = Vec::new();
+        if let Some(default) = default {
+            self.initializer_types(&default.default);
+            pending.append(&mut self.pending_instances);
+        }
+        if let Some(call) = call {
+            pending.push(call);
+        }
         while self.type_limit.is_none() {
             if let Some(default) = self.omitted.next_initializer() {
                 self.initializer_types(&default);
+                pending.append(&mut self.pending_instances);
                 continue;
             }
-            let Some(mut call) = self.pending_instances.pop() else {
+            let Some(mut call) = pending.pop() else {
                 break;
             };
             let id = call.declaration;
             let Some(key) = call.coverage_key(self.program, self.scope) else {
                 self.type_limit = Some(id);
-                return;
+                break;
             };
             let keys = self.seen_instances.entry(id).or_default();
             if !key.is_whole() || !keys.insert(key) {
                 continue;
             }
-            // GEN-13d: stop a recursive call that changes its arguments. The
-            // roots of the view share this search, so it has the fixed bound:
-            // `walk` holds each root to the program's own.
-            if keys.len() > crate::INSTANCES {
+            let count = expanded.entry(id).or_insert(0usize);
+            *count += 1;
+            if *count > self.program.most_instances() {
                 self.type_limit = Some(id);
-                return;
+                break;
             }
             if let Some(made) =
                 self.program
                     .make_instance(id, &call.generics, &call.requirements, call.inputs())
             {
                 self.instance_types(&self.program.instance(made));
+                pending.append(&mut self.pending_instances);
             }
         }
+        self.expanding = false;
     }
 
     fn instance_types(&mut self, instance: &crate::instance_set::Instance) {
@@ -1855,4 +1901,102 @@ test views {{
     let both = "    assert eval both(x: [One(id: \"a\")]) == [\"a\"]\n";
     let past = hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT);
     assert_eq!(limited(both), [past]);
+}
+
+/// GEN-13, GEN-39d.1: independent calls in one view are not counted against a
+/// single shared type-search bound, and each root respects the program's own
+/// instance limit, including through omitted defaults.
+#[test]
+fn independent_calls_in_a_view_are_not_counted_together() {
+    let source = "abstract struct Item { id: str }
+struct One : Item {}
+dispatch describe(x: atomic<Item>) -> str
+impl fn describe(x: atomic<One>) -> str => x.id
+native fn tag<const n: i64>() -> i64
+fn show<const n: i64>(x: atomic<Item>, const opt: i64 = n) -> str => describe(x)
+const fn ring<const n: i64>(k: i64) -> i64 => if k <= 0 { n } else { ring<((n + 1) % 3)>(k - 1) }
+test views {
+    assert eval show<0>(x: [One(id: \"a\")]) == [\"a\"]
+    assert eval show<1>(x: [One(id: \"a\")]) == [\"a\"]
+}
+test ringed {
+    assert ring<0>(1) == 1
+    assert eval show<0>(x: [One(id: \"a\")]) == [\"a\"]
+}
+";
+    crate::tests::read_with_core(
+        source,
+        || (),
+        |program, found| {
+            assert!(!found.has_errors(), "{found:?}");
+            let (module, _) = program
+                .modules
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.declarations.iter().any(|d| d.name == "tag"))
+                .expect("test module");
+            let tag = program.modules[module]
+                .declarations
+                .iter()
+                .position(|d| d.name == "tag")
+                .expect("tag declaration");
+            let ring = program.modules[module]
+                .declarations
+                .iter()
+                .position(|d| d.name == "ring")
+                .expect("ring declaration");
+            // More than INSTANCES distinct independent roots in one view must
+            // not exhaust the type search, even when the program limit is 1.
+            let mut tight = program.clone();
+            tight.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 1);
+            let mut cover = Cover::new(&tight, (module, Some(0)));
+            for n in 0..=crate::INSTANCES {
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: (module, tag),
+                        generics: vec![Argument::Constant(crate::Constant {
+                            text: n.to_string(),
+                            value: crate::ConstantValue::Int(n as i64),
+                        })],
+                        type_packs: Vec::new(),
+                        requirements: Vec::new(),
+                    })
+                    .instance,
+                );
+            }
+            cover.specialized_types();
+            assert_eq!(cover.type_limit, None);
+            assert_eq!(
+                cover.seen_instances[&(module, tag)].len(),
+                crate::INSTANCES + 1
+            );
+
+            // Two independent `eval` roots omitting a default of `show<0>` and
+            // `show<1>` pass even when the program limit is 1.
+            let mut diagnostics = Diagnostics::new();
+            check_view(
+                &tight,
+                (module, Some(0)),
+                tight.modules[module].test_bodies[0].as_ref(),
+                &mut HashSet::new(),
+                &mut diagnostics,
+            );
+            assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+
+            // One root expanding 3 instances of `ring` rejects at limit 2 and
+            // passes at limit 3.
+            let mut two = program.clone();
+            two.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 2);
+            let mut cover = Cover::new(&two, (module, Some(1)));
+            cover.applications(two.modules[module].test_bodies[1].as_ref().unwrap());
+            cover.specialized_types();
+            assert_eq!(cover.type_limit, Some((module, ring)));
+
+            let mut three = program.clone();
+            three.limits = crate::limits::Limits::DEFAULT.with(crate::limits::Limit::Instances, 3);
+            let mut diagnostics = Diagnostics::new();
+            check(&three, &mut diagnostics);
+            assert!(diagnostics.as_slice().is_empty(), "{diagnostics:?}");
+        },
+    );
 }

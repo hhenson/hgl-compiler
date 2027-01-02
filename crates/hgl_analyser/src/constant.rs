@@ -107,8 +107,8 @@ pub(crate) use comparisons::{
 };
 use comparisons::{has_comparison_operand, selected_in, settle_in_scope, told_in};
 pub(crate) use computed::{
-    computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument, waits_for_declarations,
+    checked, computed, computed_default, computed_dictionary, constant_member, contains_braces,
+    fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
     closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
@@ -121,9 +121,11 @@ pub(crate) use given::{
 };
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
+pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
-    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
+    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
+    position,
 };
 pub(crate) use refusals::{
     FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,

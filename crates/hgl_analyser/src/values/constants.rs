@@ -125,17 +125,32 @@ pub(super) fn equal_operands(
     })
 }
 
-/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// Which literal tuple check [`requirement_tuple_index`] runs on a `requires`
+/// expression (EXPR-7).
+pub(super) enum TupleCheck<'k> {
+    /// Check every literal tuple read written inside the condition.
+    Condition,
+    /// Check a single literal tuple read, binding quantifier keys from the
+    /// lookup as each selected element is followed.
+    Read(&'k dyn Fn(Location) -> Option<&'k [Argument]>),
+}
+
+/// EXPR-7: a known index in a `requires` expression `at` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters and of the keys that quantifiers bind.
+/// parameters and of any keys that `check` supplies.
 pub(super) fn requirement_tuple_index(
-    condition: &SourceUse,
+    at: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
+    check: TupleCheck<'_>,
 ) -> Option<crate::constant::OutsideTuple> {
-    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
-        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    with_operand_scope(at.at().file, generics, given, constants, |scope| {
+        let used = (at.owner, at.used);
+        match check {
+            TupleCheck::Condition => crate::constant::outside_literal_tuple(used, scope),
+            TupleCheck::Read(keys) => crate::constant::outside_literal_read(used, scope, keys),
+        }
     })
 }
 
@@ -558,29 +573,10 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, expected) {
-            Err(Fault::NotConstant) => {}
-            read => return read,
-        }
         let expected = expected.filter(|expected| whole(expected));
-        let read = self.computed_value(node, expected)?;
-        // LEX-12: even an argument discarded by the function may contain
-        // a zone lookup. Its evaluation must survive until runtime.
-        if self
-            .constants_at(node)
-            .reads_left_out(self.env.program, (node.owner, node.used))
-        {
-            return Err(Fault::NotConstant);
-        }
-        // ERR-9: required positions report a failed computation. Optional
-        // checks leave it for runtime, as for ordinary failed expressions.
-        if read.evaluation_failed() {
-            return Ok(ConstantValue::Unevaluated);
-        }
-        if matches!(read.value, ConstantValue::Unevaluated) {
-            return Err(Fault::NotConstant);
-        }
-        crate::constant::fit(read, expected, self.env.program)
+        self.value_scope(node, |used, scope| {
+            crate::constant::checked(used, expected, scope)
+        })
     }
 
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
@@ -1204,16 +1200,13 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: whether `sole`, the expression alone in a block
-    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
-    /// A block's last expression is written as a statement: the constant
-    /// reader goes by the expression's own place.
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`
+    /// ([`crate::constant::constant_member`]).
     pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
-        let sole = sole.to(Use {
-            at: sole.body().term_site(sole.used.term),
-            ..sole.used
-        });
-        self.checked_value(sole, Some(member))
-            .is_ok_and(|value| crate::constant::worked_out(&value))
+        let member = Some(member).filter(|member| whole(member));
+        self.value_scope(sole, |_, scope| {
+            crate::constant::constant_member(sole, member, scope)
+        })
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this
@@ -1266,6 +1259,75 @@ impl<'a> Typer<'a> {
             _ => None,
         }
     }
+}
+
+/// EXPR-9, CTRL-10: gives the report of each of `blocks` the reason that names the
+/// comma, where that makes the block a constant set. Asked with the candidates
+/// that the block's owner sees (TST-1), once they are typed (GEN-5). A block whose
+/// report the reader took back has none to change. Gives the amendments due to
+/// reports still deferred to a CTRL-16 branch, which its caller applies to the
+/// program.
+pub(crate) fn hint_set_blocks(
+    program: &Program,
+    blocks: &[crate::read::SetBlock],
+    diagnostics: &mut Diagnostics,
+) -> Vec<(crate::body::Site, Diagnostic, String)> {
+    let mut deferred = Vec::new();
+    for block in blocks {
+        let in_sink =
+            (diagnostics.index_of(block.report)).or_else(|| diagnostics.position(&block.told));
+        let in_branch = block
+            .branch
+            .filter(|&site| program.has_pack_branch_report(site, &block.told));
+        if in_sink.is_none() && in_branch.is_none() {
+            continue;
+        }
+        let at = block.told.primary;
+        if !whole(&block.member) || names_parameter(&block.member) {
+            continue;
+        }
+        let set = Type::Set(Box::new(block.member.clone()));
+        let node = program.operand_use(block.owner, block.used);
+        let (Some((sole, member)), Some(module)) = (
+            crate::brackets::one_member(node, &set),
+            program.module_of(block.owner),
+        ) else {
+            continue;
+        };
+        let constants = Constants::default();
+        constants.see(super::type_queries::owner_view(
+            program,
+            module,
+            block.owner,
+        ));
+        let parameter = |at: Location| {
+            let found = (block.parameters.iter()).find(|(declared, _)| *declared == at);
+            found.map(|(_, ty)| ty.clone())
+        };
+        let scope = Scope {
+            program,
+            file: at.file,
+            parameter: &parameter,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        if crate::constant::constant_member(sole, Some(member), &scope) {
+            let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
+            let message = hint.report(at, &block.place).message;
+            if let Some(site) = in_branch {
+                deferred.push((site, block.told.clone(), message.clone()));
+            }
+            if let Some(index) = in_sink {
+                diagnostics.amend(index, |mut report| {
+                    report.message = message;
+                    report
+                });
+            }
+        }
+    }
+    deferred
 }
 
 /// The default of a struct's field, in the scope that [`with_field_default`]

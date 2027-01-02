@@ -502,6 +502,98 @@ fn a_tuple_read_is_tried_with_the_keys_it_names_alone() {
     }
 }
 
+/// EXPR-7, GEN-10a: a key that only an element of the tuple names changes no
+/// index, and independent reads inside elements are judged separately, so eight
+/// of them over 20 keys are not tried in each of their 25 billion choices,
+/// including two-step reads whose elements each index a tuple of pairs. The
+/// keys in an index still are (#5981).
+#[test]
+fn a_tuple_read_is_not_tried_with_each_key_of_its_elements() {
+    let elements = "(p0, p1, p2, p3, p4, p5, p6, p7)";
+    let element_reads = "((0, 1)[p0 - p0], (0, 1)[p1 - p1], (0, 1)[p2 - p2], (0, 1)[p3 - p3], \
+                         (0, 1)[p4 - p4], (0, 1)[p5 - p5], (0, 1)[p6 - p6], (0, 1)[p7 - p7])";
+    let bad_element = "((0, 1)[p0], (0, 1)[p1 - p1], (0, 1)[p2 - p2], (0, 1)[p3 - p3], \
+                       (0, 1)[p4 - p4], (0, 1)[p5 - p5], (0, 1)[p6 - p6], (0, 1)[p7 - p7])";
+    let pair_reads = "(((0, 1), (2, 3))[p0 - p0], ((0, 1), (2, 3))[p1 - p1], \
+                      ((0, 1), (2, 3))[p2 - p2], ((0, 1), (2, 3))[p3 - p3], \
+                      ((0, 1), (2, 3))[p4 - p4], ((0, 1), (2, 3))[p5 - p5], \
+                      ((0, 1), (2, 3))[p6 - p6], ((0, 1), (2, 3))[p7 - p7])";
+    let pairs = "((p0, p1), (p2, p3), (p4, p5))";
+    for (read, arguments, expected) in [
+        (format!("{elements}[0]"), 20, vec![]),
+        (format!("{elements}[p7]"), 8, vec![]),
+        (format!("{elements}[p7]"), 9, vec!["type/tuple.index"]),
+        (format!("{element_reads}[0]"), 20, vec![]),
+        (format!("{element_reads}[p7]"), 8, vec![]),
+        (format!("{element_reads}[p7]"), 9, vec!["type/tuple.index"]),
+        (format!("{bad_element}[0]"), 20, vec!["type/tuple.index"]),
+        (format!("{pair_reads}[0][0]"), 20, vec![]),
+        (format!("{pair_reads}[0][2]"), 20, vec!["type/tuple.index"]),
+        (format!("{pair_reads}[p7][0]"), 8, vec![]),
+        (format!("{pair_reads}[p7][0]"), 9, vec!["type/tuple.index"]),
+        (format!("{pairs}[p6][p7]"), 2, vec![]),
+        (format!("{pairs}[p6][p7]"), 3, vec!["type/tuple.index"]),
+    ] {
+        let nested = (0..8)
+            .rev()
+            .fold(format!("p0 == p0 || {read} == 0"), |body, depth| {
+                format!("any p{depth} in arg_keys(Ts) {{ {body} }}")
+            });
+        let source = format!(
+            "const fn f<...Ts>(xs: ...Ts) -> i64 requires {nested} => 1\n\
+             const fn e() -> i64 => f({})\n",
+            vec!["1"; arguments].join(", ")
+        );
+        // A search of every choice would not end, so it is given a time.
+        let (send, receive) = std::sync::mpsc::channel();
+        let text = source.clone();
+        std::thread::spawn(move || send.send(reported(&text)));
+        let (codes, report) = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|stopped| panic!("{stopped}: {source}"));
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+}
+
+/// EXPR-7, GEN-7p, GEN-10d: a construction whose index waits for the instance
+/// reports it there, with two packs that are bound separately too, as one with
+/// the index known does (#5981).
+#[test]
+fn a_construction_in_an_instance_reports_a_pack_keys_index() {
+    let declared = "struct Box<const m: i64> { x: i64 }\n\
+        struct Two<const m: i64, ...As, ...Bs> requires each p in arg_keys(Bs) { p == p || ((4, 5), (7, 9))[p][m] == 5 } { mark: Box<m>\n a: tuple<...As>\n b: tuple<...Bs> }\n\
+        const fn inner<const n: i64>(mark: Box<n>) -> bool { let s = Two(mark: mark, a: (1,), b: (\"s\", true))\n return true\n}\n";
+    for (index, expected) in [("1", vec![]), ("2", vec!["type/tuple.index"])] {
+        let (codes, report) = reported(&format!(
+            "{declared}const fn e(mark: Box<{index}>) -> bool => inner(mark)\n"
+        ));
+        assert_eq!(codes, expected, "{index}: {report}");
+    }
+}
+
+/// EXPR-7, GEN-2, ERR-9: an index that the fields put outside a tuple is why a
+/// construction rejects, and not the parameter that it leaves unresolved, as at
+/// a call (#5981).
+#[test]
+fn a_construction_reports_an_index_before_an_unresolved_parameter() {
+    let condition = "each p in arg_keys(Ts) { p == p || (7, 9)[p] == 7 }";
+    let declared = format!(
+        "struct Row<const k: i64, ...Ts> requires {condition} {{ cells: tuple<...Ts> }}\n\
+         const fn row<const k: i64, ...Ts>(cells: tuple<...Ts>) -> i64 requires {condition} => 1\n"
+    );
+    for (cells, expected) in [
+        ("(1, 2)", "type/generic.unresolved"),
+        ("(1, 2, 3)", "type/tuple.index"),
+    ] {
+        for made in [format!("Row(cells: {cells})"), format!("row({cells})")] {
+            let (codes, report) = reported(&format!(
+                "{declared}const fn e() -> i64 {{ let r = {made}\n return 1\n}}\n"
+            ));
+            assert_eq!(codes, [expected], "{made}: {report}");
+        }
+    }
+}
+
 /// EXPR-7, GEN-10a: a read in the body of a quantifier that visits nothing is
 /// in no pass, so a key of an outer one puts no index outside there. With one
 /// pass it does (#5777).
@@ -570,23 +662,37 @@ fn a_tuple_read_behind_repeated_field_types_is_judged_once() {
     }
 }
 
-/// Checks a call with two and with three arguments of a function whose
-/// `requires` reads a pair behind three quantifiers: over the fields of `Wide`,
-/// over theirs and over those of theirs. `Wide` has `fields`, and the call with
-/// three arguments reports `outside`.
-fn check_wide(fields: &[String], outside: &[&str]) {
+/// `Wide` with `fields`, and the structs that they name.
+fn wide_structs(fields: &[String]) -> String {
     let fields: String = (fields.iter().enumerate())
         .map(|(at, ty)| format!("    f{at}: {ty}\n"))
         .collect();
+    format!(
+        "struct Row {{ v: i64 }}\n\
+         struct Tag<const n: i64> {{ v: i64 }}\n\
+         struct Mark<const n: i64> {{ v: i64 }}\n\
+         struct Deep {{ row: Row }}\n\
+         struct Wide {{\n{fields}}}\n"
+    )
+}
+
+/// A condition on the keys of `pack` that reads a pair behind three quantifiers:
+/// over the fields of `Wide`, over theirs and over those of theirs.
+fn wide_condition(pack: &str) -> String {
+    format!(
+        "each p in arg_keys({pack}) {{ p == p || any T in field_types(Wide) {{ any F in field_types(T) {{ any G in field_types(F) {{ (7, 9)[p] == 7 }} }} }} }}"
+    )
+}
+
+/// Checks a call with two and with three arguments of a function whose
+/// `requires` is [`wide_condition`]. `Wide` has `fields`, and the call with
+/// three arguments reports `outside`.
+fn check_wide(fields: &[String], outside: &[&str]) {
+    let (structs, condition) = (wide_structs(fields), wide_condition("Ts"));
     let accepted: &[&str] = &[];
     for (arguments, expected) in [("1, 2", accepted), ("1, 2, 3", outside)] {
         let (codes, report) = reported(&format!(
-            "struct Row {{ v: i64 }}\n\
-             struct Tag<const n: i64> {{ v: i64 }}\n\
-             struct Mark<const n: i64> {{ v: i64 }}\n\
-             struct Deep {{ row: Row }}\n\
-             struct Wide {{\n{fields}}}\n\
-             const fn f<...Ts>(xs: ...Ts) -> i64 requires each p in arg_keys(Ts) {{ p == p || any T in field_types(Wide) {{ any F in field_types(T) {{ any G in field_types(F) {{ (7, 9)[p] == 7 }} }} }} }} => 1\n\
+            "{structs}const fn f<...Ts>(xs: ...Ts) -> i64 requires {condition} => 1\n\
              const fn e() -> i64 => f({arguments})\n"
         ));
         assert_eq!(codes, expected, "{arguments}: {report}");
@@ -722,6 +828,23 @@ const REFUSES_TWO: &str = "struct Inner<const m: i64> requires m != 2 { x: i64 }
 
 /// A function that calls the one it is given.
 const CALLS_GIVEN: &str = "const fn via(f: const fn() -> i64) -> i64 => f()\n";
+
+/// GEN-13, ERR-9: an application that the limit on a search rejects adds no
+/// error of its fields either (#5981).
+#[test]
+fn an_application_past_a_limit_leaves_no_field_to_check() {
+    let fields: Vec<_> = (0..=hgl_analyser::INSTANCES)
+        .map(|n| format!("Tag<{n}>"))
+        .chain(["Deep".to_string()])
+        .collect();
+    let (structs, condition) = (wide_structs(&fields), wide_condition("Ps"));
+    let (codes, report) = reported(&format!(
+        "{structs}{REFUSES_TWO}\
+         struct Packed<const m: i64, ...Ps> requires {condition} {{ bad: Inner<m>?\n p: tuple<...Ps> }}\n\
+         const fn e(x: Packed<2, i64, bool, str>) -> i64 => 1\n"
+    ));
+    assert_eq!(codes, ["type/generic.instance_limit"], "{report}");
+}
 
 /// Checks that each use of a declaration that requires `condition`, whose
 /// index is outside its tuple, adds no error of a field or a body, and is
