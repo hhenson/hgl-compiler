@@ -297,9 +297,10 @@ export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
     }
 }
 
-/// SVC-35, GEN-7, SVC-13 and ERR-9: an adaptor whose body an instance rejects
-/// is not asked for its channel calls, each time it is checked, into a sink
-/// that has the report too. Without the check of its body they are told.
+/// SVC-35, GEN-7, TYPE-18, SVC-13 and ERR-9: an adaptor whose body an instance
+/// rejects is not asked for its channel calls, each time it is checked, into a
+/// sink that has the report too — whether the report points at the `bind` or
+/// elsewhere (TYPE-18). Without the check of its body they are told.
 #[test]
 fn a_rejected_adaptor_instance_ends_its_check_each_time() {
     let module = r#"module m
@@ -309,25 +310,49 @@ fn quiet<R>(x: i64) -> R { when valid(x) { } }
 @suppress_warning("requires.unused")
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
 const fn mid<V>() -> i64 => need_add<V>()
+const fn unused<Type>() -> i64 => 1
 export adaptor bad<T, const K: i64> serves numbers<T, K> {
     for i in 0..<K { let got = wire(i) }
     let checked = mid<T>()
     numbers = quiet(checked + K)
 }
+export adaptor reserved<T, const K: i64> serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    let checked = unused<T>()
+    numbers = quiet(checked + K)
+}
 "#;
-    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("bad"))]);
-    let program = &checked.program;
-    let mut sink = Diagnostics::new();
-    let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
-        .expect("the bind is admitted");
-    assert!(sink.is_empty(), "{sink:?}");
-    for check in 1..=2 {
-        program.check_adaptor_instance(&bind, true, &mut sink);
-        assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
+    for (adaptor, expected, at_bind) in [
+        ("bad", "requires.unmet", true),
+        ("reserved", "name.reserved", false),
+    ] {
+        let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open(adaptor))]);
+        let program = &checked.program;
+        let mut sink = Diagnostics::new();
+        let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
+            .expect("the bind is admitted");
+        assert!(sink.is_empty(), "{adaptor}: {sink:?}");
+        for check in 1..=2 {
+            program.check_adaptor_instance(&bind, true, &mut sink);
+            assert_eq!(
+                codes(&sink),
+                [expected],
+                "{adaptor}, check {check}: {sink:?}"
+            );
+            assert_eq!(
+                sink.as_slice()[0].primary == bind.call.at,
+                at_bind,
+                "{adaptor}, check {check}: {sink:?}"
+            );
+        }
+        let mut channels = Diagnostics::new();
+        program.check_adaptor_instance(&bind, false, &mut channels);
+        assert_eq!(
+            codes(&channels),
+            ["channel.call"],
+            "{adaptor}: {channels:?}"
+        );
     }
-    let mut channels = Diagnostics::new();
-    program.check_adaptor_instance(&bind, false, &mut channels);
-    assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
 }
 
 /// CTRL-6, GEN-7p, ERR-9: two instances of one open `bind` that repeat the

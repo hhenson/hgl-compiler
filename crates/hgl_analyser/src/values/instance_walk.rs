@@ -167,11 +167,17 @@ pub(crate) fn bind_instance_rejected(
     call: &Expr,
     diagnostics: &mut Diagnostics,
 ) -> bool {
+    let mut given = Vec::new();
+    made_by(program, call, &mut given);
+    if given.is_empty() {
+        return false;
+    }
+    let source = independent_source_bodies(program);
     let is_error = |report: &Diagnostic| report.severity == Severity::Error;
     // It tells into the caller's sink, where a fault that two instances of
     // one `bind` have is told once and names both (GEN-7p).
     let before = diagnostics.len();
-    check_bind_instances(program, &[call], diagnostics);
+    instances_hold(program, given.clone(), &source, None, 0, diagnostics);
     let told = diagnostics.as_slice().get(before..).unwrap_or_default();
     if told.iter().any(is_error) {
         return true;
@@ -186,9 +192,6 @@ pub(crate) fn bind_instance_rejected(
         .filter(|report| !names_an_instance(report))
         .cloned()
         .collect();
-    let mut given = Vec::new();
-    made_by(program, call, &mut given);
-    let source = independent_source_bodies(program);
     let mut found = Diagnostics::new();
     let keys = (false, None);
     walk_instances(
@@ -1112,6 +1115,7 @@ impl Rechecks {
             && declared.iter().any(|report| {
                 let span = declaration.extent(program);
                 report.severity == Severity::Error
+                    && !names_an_instance(report)
                     && report.primary.file == declaration.at.file
                     && (span.start..span.end).contains(&report.primary.span.start)
             })
