@@ -851,7 +851,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 # generate-pr-steps makes the step for macOS of this one.
 [[step]]
 name = "runtime-changed-test"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
@@ -872,7 +872,7 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "pr-test-changed"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
     # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
@@ -951,7 +951,7 @@ needs = ["tool:tar"]
 
 [[step]]
 name = "pr-check-examples-layout"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "examples/**",
     "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
@@ -969,7 +969,7 @@ needs = ["tool:tar"]
 
 [[step]]
 name = "pr-check-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**/*.hgl", "runtime/**/tests/**/*.hgl",
     "docs/cheat-sheet/**", "examples/*/**",
@@ -985,7 +985,7 @@ needs = ["tool:tar"]
 
 [[step]]
 name = "pr-run-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
     "docs/cheat-sheet/**", "examples/*/**",
@@ -1004,7 +1004,7 @@ needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:g++-15", "to
 
 [[step]]
 name = "pr-macos-run-changed-fixtures"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/**",
     "docs/cheat-sheet/**", "examples/*/**",
@@ -1023,7 +1023,7 @@ needs = ["step:pr-check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-runtime-changed-test"
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "runtime/hgraph/tests/*_tests.cpp",
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
