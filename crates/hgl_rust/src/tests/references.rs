@@ -184,7 +184,7 @@ fn nth(i: i64, xs: list<i64, 2>) -> ref i64 {
 
 /// TIME-10, CTRL-13, ERR-8. The engine copies the value of what leads to another endpoint in
 /// turn and leaves a branch, a member or a captured part. So no `ref` input takes that, through
-/// whatever graphs it comes, and no `capture` gives it. An ordinary reader takes it.
+/// whatever graphs it comes. An ordinary reader takes it, also from a `capture` (ERR-8.5).
 #[test]
 fn a_reference_that_left_a_graph_is_refused() {
     let (_, said) = module(
@@ -216,10 +216,7 @@ fn ordinary(on: bool, a: i64, b: i64) -> i64 => same(quote(on, offer(on, a), b))
     );
     let selected = "a `ref` input that is given what an `if` or a `switch` gives";
     let mut expected: Vec<_> = (12..17).map(|line| format!("{line}: {selected}")).collect();
-    expected.extend([
-        "17: a `ref` input that is given what a `map` makes of a reference".to_owned(),
-        "19: a `capture` of a call that gives a reference".to_owned(),
-    ]);
+    expected.push("17: a `ref` input that is given what a `map` makes of a reference".to_owned());
     assert_eq!(said, expected);
 }
 
@@ -239,6 +236,11 @@ fn captured(a: i64) -> bool {
     return noticed(seen.value)
 }
 fn widened(a: i64) -> bool => asked(a)
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn offered(on: bool, a: i64) -> bool {
+    let seen = capture(offer, on, a)
+    return noticed(seen.value)
+}
 ",
     );
     assert_eq!(
@@ -248,8 +250,35 @@ fn widened(a: i64) -> bool => asked(a)
             "6: a `ref` input that is given what a `reduce` gives, or a side of its step",
             "9: a `ref` input that is given the value of a `capture`",
             "11: a `ref` input that is given another form of a reference",
+            "15: a `ref` input that is given the value of a `capture`",
         ]
     );
+}
+
+/// ERR-8.5. A `capture` of a reference goes on with what that leads to, also from a branch and
+/// from another part. A `map` and a `reduce` do not say what it was (#5501), so a `capture`
+/// takes no reference from behind one, also where a caller gives it.
+#[test]
+fn a_capture_takes_a_reference_that_it_can_follow() {
+    let (_, said) = module(
+        "module m
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn branch(on: bool, a: i64) -> i64 => if on { offer(on, a) } else { a }
+fn inner(on: bool, a: i64) -> i64 => capture(offer, on, a).value
+fn members(d: dict<str, bool>, a: i64) -> dict<str, i64> => map(fn(on: bool) => offer(on, a), d)
+fn total(on: bool, a: i64) -> i64 => reduce(add_, [offer(on, a), a])
+fn summed(x: i64, a: i64) -> i64 => reduce(add_, [x, a])
+fn of_branch(on: bool, a: i64) -> i64 => capture(branch, on, a).value
+fn of_part(on: bool, a: i64) -> i64 => capture(inner, on, a).value
+fn of_members(d: dict<str, bool>, a: i64) -> dict<str, i64> => capture(members, d, a).value
+fn of_total(on: bool, a: i64) -> i64 => capture(total, on, a).value
+fn of_sum(x: i64, a: i64) -> i64 => capture(summed, x, a).value
+fn given(on: bool, a: i64) -> i64 => of_sum(offer(on, a), a)
+",
+    );
+    let kept =
+        "a `capture` of what a `map` or a `reduce` makes of a reference, or of another form of one";
+    assert_eq!(said, [10, 11, 13].map(|line| format!("{line}: {kept}")));
 }
 
 /// MAP-7, RED-9, FN-14. What is done at a position of a fixed list is wired where the `map` or
