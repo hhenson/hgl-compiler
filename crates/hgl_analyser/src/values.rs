@@ -84,7 +84,7 @@ mod callback_targets;
 pub(crate) mod calls;
 // A call by what its callee names, and the choice between a pair (FN-4).
 mod call_reads;
-mod candidate_contracts;
+pub(crate) mod candidate_contracts;
 #[cfg(test)]
 pub(crate) use candidate_contracts::take_core_searches;
 pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_ties};
