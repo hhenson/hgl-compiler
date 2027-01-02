@@ -1053,6 +1053,26 @@ fn an_instantiate_request_checks_paired_and_pack_callables() {
     );
 }
 
+/// GEN-8, ERR-9: a request that neither role of a pair admits is recorded for
+/// none each time it is read, into a sink that has the report too, and is told
+/// once. One that both admit is recorded for both.
+#[test]
+fn a_rejected_paired_request_is_not_recorded_each_time_it_is_read() {
+    let text = concat!(
+        "module m\n",
+        "const fn split_arity<T>(x: T) -> T => x\n",
+        "fn split_arity<T, U>(x: T, y: U) -> T => x\n",
+        "instantiate split_arity<i64>\n",
+        "instantiate split_arity<i64, str, bool>\n",
+    );
+    common::read_twice(text, "generic.argument_count", |module, read| {
+        let given: Vec<usize> = (module.instantiation_checks.iter())
+            .map(|check| check.arguments.len())
+            .collect();
+        assert_eq!(given, [1, 1], "read {read}");
+    });
+}
+
 /// UNIT-10: Pack-view names used as values or types need ordinary bindings.
 #[test]
 fn unbound_pack_view_names_are_reported_outside_view_calls() {
