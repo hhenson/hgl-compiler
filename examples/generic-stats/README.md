@@ -74,6 +74,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- An operator, `checked_rows`, whose rows have the order of the inputs of the
+  check it is given, in whatever order the call names the cells
+  ([FN-8][functions], [GEN-17][generics]).
 - A function written in place, `fn(minor) => minor + fee`, that captures a
   fee and is given to a value function ([FN-14][functions],
   [FN-17][functions]).
@@ -132,7 +135,7 @@ changed. And it compares quotes by price, and trades of one kind by size.
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
 
-`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`. `Feed` tells a venue's primary line from its backup. Its `compare_` makes the two equal, so a source written as a tuple matches on either feed ([OPS-2][core-scalar]).
 
 ### The running summary
 
@@ -229,6 +232,41 @@ impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
 const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
     let rows = opening_rows(amount)
     return rows
+}
+```
+
+A batch can also take its cells from a check of its rows, given as a function.
+`checked_rows` names each cell as the check names its input, and its rows have
+the order of those inputs ([FN-8][functions], [GEN-17][generics]).
+`starts_empty` knows only that the check takes a `label` first. It writes the
+amount before the label, and `no_rows_yet` still takes the rows, whose first
+cell has to be a `str`.
+
+```hgl
+operator checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>>
+
+impl const fn checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>> => []
+
+const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => len(labelled) == 0
+
+const fn starts_empty<...Us{1}>(
+    check: const fn(label: str, ...{Us}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {
+    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    return no_rows_yet(rows)
+}
+
+const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+
+test a_checked_batch_keeps_the_label_first {
+    assert starts_empty(has_amount, (150,))
 }
 ```
 

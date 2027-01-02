@@ -26,6 +26,7 @@ hgl-rust: partial
 analyser: partial
 
 - A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`. Nor have two dictionaries where one entry differs and the comparison of another fails, as a dictionary has no order (CTRL-12).
+- A constant `==` or `!=` of two lists, tuples or dictionaries whose type a `null` or an empty list leaves open asks each part's own equality, as one of a known type does (#5485, #5703). So does such a one in a `requires` (GEN-3), and one where only a test declares the `compare_` of a part that an instance then selects (TST-1). Left: where a declared comparison in view may take the whole of an open type, there is no value, and an argument reports `generic.argument_constant`; so too where an empty list leaves it open whether the whole has an order and the view has a `compare_` of a number at a position (OPS-12, OPS-14). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5686).
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -74,8 +75,9 @@ hgraph: partial
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
 - Compares two boxes that a compile-time argument leaves to the run by the box's own
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
-  Declines it for each test or application that sees a declared equality for `any`, or
-  for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+  A comparison that a declared candidate may take, or that holds a struct, does not get
+  here: the analyser reports `generic.argument_constant` (TYPE-8, GEN-8, TST-1, #4510,
+  #4580, #5384).
 - Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
   argument, and the program compares the two by core's equality when it runs (TYPE-8,
   GEN-5l, #5766).

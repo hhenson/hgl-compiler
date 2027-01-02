@@ -638,7 +638,7 @@ fn materialize_function(
 /// The arguments of a request of a function that writes `arguments`, where
 /// they leave none open and its `requires` holds with them, and the same as
 /// its instance has them, one for each generic parameter. A `requires` that
-/// does not hold is reported only for a closed request (GEN-8a.3).
+/// does not hold, or has an index outside its tuple (EXPR-7), is reported only for a closed request (GEN-8a.3).
 fn admitted_arguments(
     typer: &mut Typer<'_>,
     at: Location,
@@ -682,6 +682,18 @@ fn admitted_arguments(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
+        // EXPR-7: an index outside its tuple rejects whatever the condition
+        // comes to, as in a call. A request that takes a default is not
+        // judged (GEN-8a.3), but makes no instance a call would refuse.
+        let given = (generics.as_slice(), type_packs.as_slice());
+        let outside = if took_default {
+            typer.outside_applied_tuple(at, callee, given).is_some()
+        } else {
+            typer.skipped_index_rejects(at, callee, given)
+        };
+        if outside {
+            return None;
+        }
         // GEN-18: a request supplies no callback. An unknown law stays
         // pending until a call supplies one, even with all generics given.
         // GEN-8a.3, GEN-2d: a binding from requires can close the request.

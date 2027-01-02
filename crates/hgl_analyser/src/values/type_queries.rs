@@ -1248,7 +1248,7 @@ struct TakenDefault<'a> {
     /// What the parameters that have their values are given.
     instance: &'a [(Location, Argument)],
     /// The name of the parameter that takes it, and the text of it.
-    written: (&'a str, &'a str),
+    spelling: (&'a str, &'a str),
     /// The struct's name in the application that a failure is reported at
     /// (GEN-2d, item 7). `None` where it is reported where it is written.
     applied_at: Option<Location>,
@@ -1257,7 +1257,7 @@ struct TakenDefault<'a> {
 impl TakenDefault<'_> {
     /// The report of `why` at the application, where that is its place.
     fn refused(&self, why: NoDefault) -> Option<Diagnostic> {
-        Some(why.report(self.written, "type", self.applied_at?))
+        Some(why.report(self.spelling, "type", self.applied_at?))
     }
 }
 
@@ -1325,7 +1325,7 @@ pub(super) fn applied_defaults<'a>(
         };
         let taken = TakenDefault {
             instance: &instance,
-            written: (generic(index).map_or("", |own| own.name.as_str()), text),
+            spelling: (generic(index).map_or("", |own| own.name.as_str()), text),
             applied_at: waiting_default(&arguments[index]).and_then(|(_, applied)| applied),
         };
         let value = evaluate_deferred_declared(
