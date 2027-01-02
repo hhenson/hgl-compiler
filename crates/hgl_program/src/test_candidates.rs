@@ -80,14 +80,17 @@ impl TestCandidateScope {
     }
 
     /// GEN-6h: the views in which the search for ties meets the types of the
-    /// program's applications, but of the first, whose types the ordinary view
-    /// has. A type can witness a tie where no comparison meets it, so an
-    /// application has one here also where [`Self::of`] gives it none.
+    /// program's applications, leaving out the first only where the ordinary
+    /// view already has its types (`Self::of` gives it no view of its own). A
+    /// type can witness a tie where no comparison meets it, so an application
+    /// has one here also where [`Self::of`] gives it none.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
+        let first = first_application(program);
         (program.modules.iter().enumerate())
-            .filter(|(_, module)| module.application)
-            .skip(1)
-            .filter(|(_, module)| declares_types(module, false))
+            .filter(|(_, module)| module.application && declares_types(module, false))
+            .filter(move |&(index, module)| {
+                Some(index) != first || Self::of(program, module, false).is_some()
+            })
             .map(|(module, _)| Self {
                 module,
                 view: View::Application,

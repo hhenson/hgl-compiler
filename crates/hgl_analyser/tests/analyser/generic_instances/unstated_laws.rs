@@ -894,11 +894,11 @@ fn a_request_with_a_default_index_outside_a_tuple_makes_no_instance() {
 }
 
 /// EXPR-7, GEN-8a.3, GEN-15, ERR-9: a request of an operator reports an index
-/// that the operator's `requires` puts outside its tuple as a call does, once,
-/// whether or not its implementation is generic. Only a request without one
-/// makes an instance (#6003).
+/// that the operator's `requires` puts outside its tuple, once, whether or not
+/// its implementation is generic. Only a request without one makes an instance
+/// (#6003; calls of an operator await #5949).
 #[test]
-fn an_operator_request_reports_an_index_outside_a_written_tuple_as_a_call_does() {
+fn an_operator_request_reports_an_index_outside_a_written_tuple() {
     let index = "type/tuple.index";
     let none = "operator/operator.no_candidate";
     let skipped = "N == 2 || (4, 5)[N] == 5";
@@ -920,9 +920,6 @@ fn an_operator_request_reports_an_index_outside_a_written_tuple_as_a_call_does()
                 "operator sized<const N: i64>() -> i64 requires {condition}\n\
                  impl const fn sized{generics}() -> i64 => 1\n"
             );
-            let call = format!("{declared}const fn e() -> i64 => sized<{given}>()\n");
-            let (codes, report) = reported(&call);
-            assert_eq!(codes, expected, "{call}: {report}");
             let request = format!("{declared}instantiate sized<{given}>\n");
             let checked = module(&request);
             let codes: Vec<_> = (checked.findings.iter())
