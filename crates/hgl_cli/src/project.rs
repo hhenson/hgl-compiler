@@ -179,7 +179,7 @@ fn is_fetched_root(directory: &Path) -> bool {
     let (Some(name), Some(commit)) = (name.to_str(), commit.to_str()) else {
         return false;
     };
-    Cache::check_name(name).is_ok() && Cache::new(root).placed(name, commit)
+    Cache::new(root).placed(name, commit)
 }
 
 /// The directories of the project's `path` libraries, those for its tests and

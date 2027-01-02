@@ -539,26 +539,6 @@ fn with_no_path_a_path_library_in_the_cache_is_not_read() {
     }
 }
 
-/// LIB-7, LIB-11: an install lock left in `.inventory/NAME/install.lock` is
-/// not an inventory, so an ordinary path library at `cache/NAME/install.lock`
-/// still has its manifest read and its own path dependencies excluded.
-#[test]
-fn with_no_path_an_install_lock_does_not_hide_a_path_library_below_the_cache() {
-    let directory = scratch("cache_install_lock");
-    let manifest = "source = ['.']\n[dependencies]\nlib = { path = 'cache/lib/install.lock' }\n";
-    write(&directory, "hgl.toml", manifest);
-    write(&directory, "cache/.inventory/lib/install.lock", "");
-    write(
-        &directory,
-        "cache/lib/install.lock/hgl.toml",
-        "source = ['.']\n[dependencies]\nsibling = { path = '../../../sibling' }\n",
-    );
-    write(&directory, "sibling/hgl.toml", "source = ['.']\n");
-    let local = write(&directory, "cache/lib/install.lock/a.hgl", UGLY);
-    let sibling = write(&directory, "sibling/b.hgl", UGLY);
-    only_its_own_is_formatted(&directory, &[&local, &sibling]);
-}
-
 /// LIB-7, LIB-11: only the root `NAME/COMMIT` of a fetched checkout is
 /// restricted to no local dependencies. A nested directory inside a valid
 /// checkout used by `path` can name local dependencies, which stay untouched.
@@ -593,15 +573,31 @@ fn with_no_path_a_nested_path_library_in_a_fetched_checkout_is_read() {
     only_its_own_is_formatted(&directory, &[&nested, &sibling]);
 }
 
-/// LIB-7: a library that was not fetched may name another by its directory,
-/// also where it lies below the cache. That other one is not visited.
+/// LIB-7, LIB-11: a library that was not fetched may name another by its
+/// directory, also where it lies below the cache (including where an
+/// `install.lock` of that library name sits in `.inventory`). That other one
+/// is not visited.
 #[test]
 fn with_no_path_an_ordinary_library_below_the_cache_is_read() {
-    for (name, local, sibling) in [
-        ("cache_local", "cache/local", "../../sibling"),
-        ("cache_local_deep", "cache/local/deep", "../../../sibling"),
+    for (name, local, sibling, lock) in [
+        ("cache_local", "cache/local", "../../sibling", None),
+        (
+            "cache_local_deep",
+            "cache/local/deep",
+            "../../../sibling",
+            None,
+        ),
+        (
+            "cache_install_lock",
+            "cache/lib/install.lock",
+            "../../../sibling",
+            Some("cache/.inventory/lib/install.lock"),
+        ),
     ] {
         let directory = scratch(name);
+        if let Some(lock) = lock {
+            write(&directory, lock, "");
+        }
         let manifest = format!("source = ['.']\n[dependencies]\nlocal = {{ path = '{local}' }}\n");
         write(&directory, "hgl.toml", &manifest);
         let manifest =
