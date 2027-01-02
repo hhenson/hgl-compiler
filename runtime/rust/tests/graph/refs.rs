@@ -406,7 +406,7 @@ mod select_parts_refs {
     use crate::common::members::{MAP, desc};
     use crate::common::refs::{CountWakes, Pick, Sample, keyed, row, shows};
     use hgl_engine::composite::{Both, InPlace, Moved};
-    use hgl_engine::{Cx, Fault, Join, NodeDesc, Out, Piece, Wiring, stored};
+    use hgl_engine::{Cx, Fault, Join, NodeDesc, Out, Piece, stored};
 
     node! {
         /// Positive writes `bid`, negative writes `ask` as `-x` (leaving `bid` quiet).
@@ -523,7 +523,7 @@ mod select_parts_refs {
 mod split_refs {
     use crate::common::members::Act::{Remove, Set};
     use crate::common::members::{MAP, OUTER, Shown, desc, drive};
-    use crate::common::refs::{CountRef, keyed, row};
+    use crate::common::refs::{CountRef, keyed};
     use hgl_engine::{Cx, Dict, Fault, In, Join, Named, NodeDesc, Out, Piece, Ref, Wiring, stored};
 
     const IF: &NodeDesc = &desc("if", 71);
@@ -657,7 +657,7 @@ mod split_refs {
     #[test]
     fn branch_inside_map_preserves_split_presence() {
         let mut graph = Wiring::new();
-        let on = row(&mut graph, "1 _ _ _ _");
+        let on = graph.replay(vec![(0, true)]);
         let keys = keyed(&mut graph, &[&[Set(1, 1)], &[], &[], &[], &[]]);
         let items = keyed(
             &mut graph,

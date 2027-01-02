@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Signature, Type};
+use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Scalar, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::each::{Each, Over};
@@ -553,7 +553,7 @@ fn type_slots(
             seen.remove(&key);
             total
         }
-        Type::Any | Type::Parameter(_) => max_struct,
+        Type::Scalar(Scalar::Any) | Type::Parameter { .. } => max_struct,
         _ => 1,
     }
 }
