@@ -497,7 +497,7 @@ ignores which target the record names. Each of these is a fault:
 A case of the sources that the run does not report by its name and place is a
 fault too, as is an exit status that does not fit the results. Status 0 means
 no fault, 1 a fault, and 2 input that cannot be read or is refused, such as a
-pack without a list for the target, a link that leads outside the workspace or a
+pack without a list for the target, a root or link that leads outside the workspace or a
 record that is cut short, also with `--write-expected`.
 
 ### The baseline programs
