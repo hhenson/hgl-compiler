@@ -957,7 +957,9 @@ mod tests {
         ] {
             let dir = source.join(name);
             fs::create_dir_all(dir.join("src"))?;
-            fs::write(dir.join("src/lib.rs"), text)?;
+            // A temporary fixture is no repository input for the source checker.
+            let library = PathBuf::from(format!("{}/src/lib.rs", dir.display()));
+            fs::write(&library, text)?;
             packages.push(Package {
                 name: name.into(),
                 manifest_path: dir.join("Cargo.toml"),
@@ -967,8 +969,7 @@ mod tests {
                     kind: vec!["lib".into()],
                     test: true,
                     doctest,
-                    // A temporary fixture is no repository input for the source checker.
-                    src_path: PathBuf::from(format!("{}/src/lib.rs", dir.display())),
+                    src_path: library,
                 }],
             });
         }
