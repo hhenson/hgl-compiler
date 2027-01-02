@@ -132,7 +132,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::{equal_operands, outside_tuple, requirement_tuple_index};
+use super::constants::{TupleCheck, equal_operands, outside_tuple, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::inference::{fixed, mentions, unsaid};
@@ -994,7 +994,8 @@ impl<'a> Typer<'a> {
                     return Some(Some(past_field_types(program, at, &found)));
                 }
             };
-        let as_written = requirement_tuple_index(&condition, generics, &[], constants);
+        let as_written =
+            requirement_tuple_index(&condition, generics, &[], constants, TupleCheck::Condition);
         Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
@@ -1755,9 +1756,13 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             let file = module.files[declaration.file].file;
             // EXPR-7: an index that names no parameter is judged here.
             let constants = crate::constant::Constants::default();
-            if let Some(found) =
-                requirement_tuple_index(&clause, generics, &[], (program, &constants))
-            {
+            if let Some(found) = requirement_tuple_index(
+                &clause,
+                generics,
+                &[],
+                (program, &constants),
+                TupleCheck::Condition,
+            ) {
                 diagnostics.emit(outside_tuple(found.at, Some(found.length)));
             }
             let uncallable = |name: &TokenSite, rule| {

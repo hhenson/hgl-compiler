@@ -441,6 +441,7 @@ impl<'a> Reader<'a> {
         // guard can close over constants already substituted by the typer.
         if let Callee::Anonymous(function) = callee
             && function.captures.is_empty()
+            && function.pack_captures.is_empty()
         {
             let (frame, functions) = self.argument_values(arguments, depth, generics)?;
             let called = (&function.body, expression.at);

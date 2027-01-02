@@ -650,30 +650,18 @@ pub(crate) fn check(
     for index in 0..program.modules.len() {
         let positions = published.get(&index);
         let selected = std::mem::take(&mut program.modules[index].selecting);
+        let ModuleOutput {
+            value: (mut declarations, mut other),
+            direct,
+            resolved_written,
+            ..
+        } = read_module(program, index, &empty, diagnostics, reports, |read| {
+            let mut declarations = read.read_declarations(false, positions, selected, &mut headers);
+            let other = read.read_other_bodies(&tree);
+            read.read_defaults(&mut declarations);
+            (declarations, other)
+        });
         let module = &program.modules[index];
-        let (written, calls) = tables(module);
-        let selecting = RefCell::new(Vec::new());
-        let direct = RefCell::new(Vec::new());
-        let resolved_written = RefCell::new(Vec::new());
-        let found = Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        };
-        let mut read = ModuleRead {
-            program,
-            module,
-            index,
-            empty: &empty,
-            found,
-            reports,
-            diagnostics,
-            direct: &direct,
-            resolved_written: &resolved_written,
-        };
-        let mut declarations = read.read_declarations(false, positions, selected, &mut headers);
-        let mut other = read.read_other_bodies(&tree);
-        read.read_defaults(&mut declarations);
         declarations.lift_bodies(program, module);
         other.lift(program);
         declarations.lift_conditions_and_defaults(program);
@@ -687,7 +675,7 @@ pub(crate) fn check(
                     std::mem::take(&mut module.expect_selecting[position]);
             }
         }
-        apply_resolved_written(&mut program.modules[index], resolved_written.into_inner());
+        apply_resolved_written(&mut program.modules[index], resolved_written);
         program.modules[index].bodies = declarations.bodies;
         program.modules[index].test_bodies = other.test_bodies;
         program.modules[index].run_body = other.run_body;
@@ -698,9 +686,7 @@ pub(crate) fn check(
         program.modules[index].selecting = declarations.selected;
         program.modules[index].expect_selecting = declarations.expect_selected;
         program.modules[index].default_selecting = declarations.default_selected;
-        program.modules[index]
-            .direct_anonymous
-            .extend(direct.into_inner());
+        program.modules[index].direct_anonymous.extend(direct);
         program.modules[index].graph_return_checks = declarations.graph_return_checks;
         program.graph_sources.extend(declarations.graph_sources);
         program
@@ -738,22 +724,30 @@ fn start_reading(program: &mut Program) {
         .collect();
 }
 
-/// Types the bodies at `positions` of the module `index`, with their `expect`
-/// lines, and gives them to the program before the module's others.
-fn publish_bodies(
-    program: &mut Program,
-    (index, positions): (usize, &HashSet<usize>),
+/// Side outputs collected while reading one module with [`read_module`].
+struct ModuleOutput<R> {
+    value: R,
+    selecting: Vec<Selecting>,
+    direct: Vec<DirectAnonymous>,
+    resolved_written: ResolvedWritten,
+}
+
+/// Runs `read` over module `index` with fresh per-module lookup tables and
+/// returns its value beside the collected side outputs for publication.
+fn read_module<R>(
+    program: &Program,
+    index: usize,
     empty: &Signature,
     diagnostics: &mut Diagnostics,
     reports: Option<&Reports>,
-) {
-    let selected = std::mem::take(&mut program.modules[index].selecting);
+    read: impl FnOnce(&mut ModuleRead<'_>) -> R,
+) -> ModuleOutput<R> {
     let module = &program.modules[index];
     let (written, calls) = tables(module);
     let selecting = RefCell::new(Vec::new());
     let direct = RefCell::new(Vec::new());
     let resolved_written = RefCell::new(Vec::new());
-    let mut read = ModuleRead {
+    let mut reader = ModuleRead {
         program,
         module,
         index,
@@ -768,13 +762,39 @@ fn publish_bodies(
         direct: &direct,
         resolved_written: &resolved_written,
     };
-    // An early reading reads no header.
-    let mut headers = HeaderConstants::new();
-    let declarations = read.read_declarations(true, Some(positions), selected, &mut headers);
+    let value = read(&mut reader);
+    ModuleOutput {
+        value,
+        selecting: selecting.into_inner(),
+        direct: direct.into_inner(),
+        resolved_written: resolved_written.into_inner(),
+    }
+}
+
+/// Types the bodies at `positions` of the module `index`, with their `expect`
+/// lines, and gives them to the program before the module's others.
+fn publish_bodies(
+    program: &mut Program,
+    (index, positions): (usize, &HashSet<usize>),
+    empty: &Signature,
+    diagnostics: &mut Diagnostics,
+    reports: Option<&Reports>,
+) {
+    let selected = std::mem::take(&mut program.modules[index].selecting);
+    let ModuleOutput {
+        value: declarations,
+        direct,
+        resolved_written,
+        ..
+    } = read_module(program, index, empty, diagnostics, reports, |read| {
+        // An early reading reads no header.
+        let mut headers = HeaderConstants::new();
+        read.read_declarations(true, Some(positions), selected, &mut headers)
+    });
     declarations.publish_early(program, index, positions);
     let module = &mut program.modules[index];
-    module.direct_anonymous.extend(direct.into_inner());
-    apply_resolved_written(module, resolved_written.into_inner());
+    module.direct_anonymous.extend(direct);
+    apply_resolved_written(module, resolved_written);
 }
 
 /// UNIT-13: makes `program`, a copy that nothing else reads, ready for
@@ -834,32 +854,20 @@ fn publish_defaults(
     empty: &Signature,
     diagnostics: &mut Diagnostics,
 ) {
-    let module = &program.modules[index];
-    let (written, calls) = tables(module);
-    let selecting = RefCell::new(Vec::new());
-    let direct = RefCell::new(Vec::new());
-    let resolved_written = RefCell::new(Vec::new());
-    let mut read = ModuleRead {
-        program,
-        module,
-        index,
-        empty,
-        found: Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        },
-        reports: None,
-        diagnostics,
-        direct: &direct,
-        resolved_written: &resolved_written,
-    };
-    let mut defaults = read.read_default(position, &module.declarations[position]);
+    let ModuleOutput {
+        value: mut defaults,
+        selecting,
+        direct,
+        ..
+    } = read_module(program, index, empty, diagnostics, None, |read| {
+        let module = read.module;
+        read.read_default(position, &module.declarations[position])
+    });
     lift_defaults(program, &mut defaults);
     let module = &mut program.modules[index];
     module.defaults[position] = defaults;
-    module.default_selecting[position] = selecting.into_inner();
-    module.direct_anonymous.extend(direct.into_inner());
+    module.default_selecting[position] = selecting;
+    module.direct_anonymous.extend(direct);
 }
 
 fn read_constants(

@@ -205,7 +205,11 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
 fn file_of_test(tree: &Tree, program: &str, test: &str) -> Option<String> {
     let (krate, target) = program.split_once('-').unwrap();
     let (kind, target) = target.split_once('-').unwrap();
-    let krate = format!("crates/{krate}");
+    let krate = match krate {
+        "rust" => "runtime/rust".to_owned(),
+        "io" => "runtime/rust/io".to_owned(),
+        _ => format!("crates/{krate}"),
+    };
     let root = match kind {
         "lib" => format!("{krate}/src/lib.rs"),
         "bin" => format!("{krate}/src/main.rs"),
@@ -286,9 +290,9 @@ fn meta_ignores(meta: &syn::Meta) -> bool {
 }
 
 /// #5637: each test in `inputs::READERS` is there and needs no Cargo, and `test-changed`
-/// starts for each program that it reads, and for each that a test embeds (#5927).
+/// starts for each file that it reads, and for each program that a test embeds (#5927).
 #[test]
-fn the_changed_tests_start_for_each_program_they_read() {
+fn the_changed_tests_start_for_each_file_they_read() {
     let tree = Tree::repository();
     let mut inputs = BTreeSet::new();
     for Reader {
@@ -367,13 +371,23 @@ fn a_reader_is_found_in_each_kind_of_program() {
         ),
         (
             tool,
-            "test_pack::changed::inputs::tests::a_changed_program_names_the_tests_that_read_it",
+            "test_pack::changed::inputs::tests::a_changed_file_names_the_tests_that_read_it",
             Some("crates/hgl_build_tool/src/test_pack/changed/inputs.rs"),
         ),
         (
             tool,
-            "test_pack::changed::inputs::other::a_changed_program_names_the_tests_that_read_it",
+            "test_pack::changed::inputs::other::a_changed_file_names_the_tests_that_read_it",
             None,
+        ),
+        (
+            "rust-lib-hgl_engine",
+            "memory::tests::unsafe_stays_in_memory_and_stored",
+            Some("runtime/rust/src/memory/tests.rs"),
+        ),
+        (
+            "io-lib-hgl_io",
+            "unsafe_stays_in_kernel",
+            Some("runtime/rust/io/src/lib.rs"),
         ),
         (
             "hgl_rust_driver-lib-hgl_rust_driver",

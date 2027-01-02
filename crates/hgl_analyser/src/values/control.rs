@@ -29,7 +29,7 @@ use super::lifting::{
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_is_null, branch_is_tagged, branch_needs_context};
-use super::read_flow::LoopMark;
+use super::read_flow::{LoopMark, RangeDomain};
 use super::read_results::Reports;
 
 use super::operands::ungrouped;
@@ -1767,9 +1767,17 @@ impl<'a> Typer<'a> {
         if self.modes.graph() && self.constant_range(node, sequence) {
             self.flow.bind_range(names);
             if let [name] = names {
-                let known = self.bounds_answered_by_core(sequence);
-                self.flow
-                    .bind_range_domain(*name, known.then(|| node.clone()));
+                let passes = match self.passes_over(node, sequence) {
+                    Some(RangePasses::Known(values)) => Some(values),
+                    _ => None,
+                };
+                self.flow.bind_range_domain(
+                    *name,
+                    RangeDomain {
+                        domain: node.clone(),
+                        passes,
+                    },
+                );
             }
         }
         outer

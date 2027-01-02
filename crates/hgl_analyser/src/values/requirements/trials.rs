@@ -571,7 +571,7 @@ impl<'a> Typer<'a> {
         // EXPR-7: an index outside its tuple rejects whatever the condition
         // comes to. One that names no parameter is reported where it is
         // written (ERR-9).
-        let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let outside = self.outside_applied_tuple(at, callee, (&slots, packs));
         let index_rejects = outside.is_some();
         let report = match (outside, held) {
             (Some(None), _) => return true,

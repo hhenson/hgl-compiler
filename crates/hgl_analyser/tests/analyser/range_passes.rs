@@ -489,6 +489,33 @@ fn a_compound_constant_bound_counts_the_passes_and_an_exhausted_operator_stays_u
     assert!(exhausted.findings.is_empty(), "{}", exhausted.report);
 }
 
+/// CTRL-16, EXPR-7 (#2944): a range sized by an own operator or a loop call
+/// keeps its evaluated passes for list-index bounds checking even when the
+/// loop body is read once rather than unrolled per pass.
+#[test]
+fn a_list_index_in_an_evaluated_range_checks_each_pass() {
+    let own = module(concat!(
+        "struct S { n: i64 }\n",
+        "const A: S = S(n: 1)\n",
+        "const B: S = S(n: 3)\n",
+        "impl const fn add_(lhs: S, rhs: S) -> i64 => lhs.n + rhs.n\n",
+        "fn take(xs: list<i64, 2>) -> list<i64, 4> => [for i in 0..<(A + B): xs[i]]\n",
+    ));
+    let own_codes: Vec<_> = own.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(own_codes, ["type/list.index"], "{}", own.report);
+
+    let looped = module(concat!(
+        "const fn up_to(n: i64) -> i64 {\n",
+        "    var total = 0\n",
+        "    for i in 0..<n { total += i }\n",
+        "    return total\n",
+        "}\n",
+        "fn take(xs: list<i64, 2>) -> list<i64, 3> => [for i in 0..<up_to(3): xs[i]]\n",
+    ));
+    let loop_codes: Vec<_> = looped.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(loop_codes, ["type/list.index"], "{}", looped.report);
+}
+
 /// LEX-12, EXPR-16, CTRL-16 (#2944): a bound that needs the offset the run's
 /// provider finds is no compile-time constant. The graph's building counts the
 /// passes, and the name is an ordinary value, so both branches are checked.

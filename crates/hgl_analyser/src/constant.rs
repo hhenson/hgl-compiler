@@ -81,7 +81,7 @@ use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
-use crate::type_facts::contains_query;
+use crate::type_facts::{contains_part, contains_query};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
 use crate::types::{
     Argument, ConstantValue, Detail, EntryOrigin, EnumOf, GenericKind, MemberOf, NamedKind, Scalar,
@@ -121,9 +121,11 @@ pub(crate) use given::{
 };
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
+pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
-    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
+    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
+    position,
 };
 pub(crate) use refusals::{
     FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
@@ -2447,7 +2449,7 @@ pub(crate) fn open_constants(program: &Program) -> Vec<(usize, usize)> {
 
 /// LEX-12: whether any part of `value` leaves out a `zoned_datetime` offset.
 fn has_offset_left_out(value: &ConstantValue) -> bool {
-    any_constant_part(value, &|part| {
+    contains_part(value, &|_| false, &|part| {
         matches!(
             part,
             ConstantValue::Named {
@@ -2460,35 +2462,9 @@ fn has_offset_left_out(value: &ConstantValue) -> bool {
 
 /// Whether any part of `value` is [`ConstantValue::Unevaluated`].
 fn has_unevaluated(value: &ConstantValue) -> bool {
-    any_constant_part(value, &|part| matches!(part, ConstantValue::Unevaluated))
-}
-
-/// Whether `matches` holds for `value` or any constant inside it.
-fn any_constant_part(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    if matches(value) {
-        return true;
-    }
-    let part = |value: &ConstantValue| any_constant_part(value, matches);
-    match value {
-        ConstantValue::Boxed(_, operand, _)
-        | ConstantValue::BoxRead(_, operand)
-        | ConstantValue::Compared(operand, _)
-        | ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _, _)
-        | ConstantValue::Octets { read: operand, .. }
-        | ConstantValue::PackKeyMembership { key: operand, .. }
-        | ConstantValue::Constructed { from: operand, .. } => part(operand),
-        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| part(value)),
-        ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right, _)
-        | ConstantValue::RangeLength(left, right) => part(left) || part(right),
-        ConstantValue::Choice(values) => values.iter().any(part),
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => values.iter().any(part),
-        _ => false,
-    }
+    contains_part(value, &|_| false, &|part| {
+        matches!(part, ConstantValue::Unevaluated)
+    })
 }
 
 /// UNIT-13: what to say beside two types that differ where one of `types` holds
@@ -2653,7 +2629,7 @@ fn differ_constant(
 /// excluding constants whose offset is left to the run (LEX-12).
 fn unvalued_in_constant(program: &Program, value: &ConstantValue) -> Option<String> {
     let found = RefCell::new(None);
-    any_constant_part(value, &|part| {
+    contains_part(value, &|_| false, &|part| {
         let ConstantValue::Named {
             module,
             declaration,

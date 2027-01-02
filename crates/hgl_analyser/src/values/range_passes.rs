@@ -19,6 +19,7 @@ use hgl_diagnostics::{Category, Location};
 use super::constants::{INTEGER, RangePasses, integer, is_range};
 use super::forms::{atomic_payload, indexed_payload, iterates};
 use super::operands::{SourceOperands, SourceUse, ungrouped};
+use super::read_flow::RangeDomain;
 use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
@@ -562,13 +563,19 @@ impl Typer<'_> {
     /// the explanation, even when the enclosing loop has other errors.
     pub(super) fn limited_field_range(&self, guard: &SourceUse) -> Option<Location> {
         let names = self.field_guard_names(guard);
-        for (local, domain) in self.flow.range_domains() {
+        for (local, range) in self.flow.range_domains() {
+            let values = range
+                .passes
+                .clone()
+                .or_else(|| match self.range_bounds(&range.domain) {
+                    Some(RangePasses::Known(values)) => Some(values),
+                    _ => None,
+                });
             if names.contains(local)
-                && let Some(domain) = domain
-                && let Some(RangePasses::Known(values)) = self.range_bounds(domain)
+                && let Some(values) = values
                 && self.past_pass_limit(&values)
             {
-                return Some(domain.at());
+                return Some(range.domain.at());
             }
         }
         None
@@ -580,7 +587,7 @@ impl Typer<'_> {
         &self,
         node: &SourceUse,
         range: LocalId,
-        inner: &[(LocalId, Option<SourceUse>)],
+        inner: &[(LocalId, RangeDomain)],
     ) -> bool {
         if self.flow.field_passes().is_empty() {
             return false;
@@ -588,11 +595,9 @@ impl Typer<'_> {
         // Walk from the subscript outwards. A bound can only name
         // earlier binders, so a single reverse pass finds the whole chain.
         let mut dependencies = self.locals_named(node);
-        for (local, domain) in inner.iter().rev() {
-            if dependencies.contains(local)
-                && let Some(domain) = domain
-            {
-                dependencies.extend(self.locals_named(domain));
+        for (local, range) in inner.iter().rev() {
+            if dependencies.contains(local) {
+                dependencies.extend(self.locals_named(&range.domain));
             }
         }
         dependencies.contains(&range)
@@ -608,12 +613,12 @@ impl Typer<'_> {
     /// passes looked at.
     fn range_index(
         &mut self,
-        ranges: &[(LocalId, Option<SourceUse>)],
+        ranges: &[(LocalId, RangeDomain)],
         node: &SourceUse,
         length: i64,
         allowance: &mut usize,
     ) -> RangeIndex {
-        let Some(((local, domain), inner)) = ranges.split_first() else {
+        let Some(((local, range), inner)) = ranges.split_first() else {
             return match self.source_constant(node, Some(INTEGER)) {
                 Ok(ConstantValue::Int(position)) if !(-length..length).contains(&position) => {
                     RangeIndex::Outside(position)
@@ -622,7 +627,12 @@ impl Typer<'_> {
                 _ => RangeIndex::Within,
             };
         };
-        let mut values = match domain.as_ref().and_then(|domain| self.range_bounds(domain)) {
+        let mut values = match range
+            .passes
+            .clone()
+            .map(RangePasses::Known)
+            .or_else(|| self.range_bounds(&range.domain))
+        {
             Some(RangePasses::Known(values)) => values,
             Some(RangePasses::InInstance) => return RangeIndex::InInstance,
             Some(RangePasses::TooMany) | None => return RangeIndex::Within,
@@ -630,8 +640,9 @@ impl Typer<'_> {
         // Every pass of a range that decides neither the index nor the passes
         // within it is as the first: that there is one is all it says.
         let decides = self.locals_named(node).contains(local)
-            || (inner.iter().filter_map(|(_, domain)| domain.as_ref()))
-                .any(|domain| self.locals_named(domain).contains(local));
+            || inner
+                .iter()
+                .any(|(_, range)| self.locals_named(&range.domain).contains(local));
         // CTRL-16: the guard also limits an index through the bounds
         // of an inner range, as in j over 0..<i under a guard on i.
         if decides && self.past_pass_limit(&values) && self.field_guarded_index(node, *local, inner)
