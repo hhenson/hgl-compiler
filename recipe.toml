@@ -683,7 +683,7 @@ job_budget_mib = 3072
 memcap_gb = 6
 time = "40m"
 parser = "cargo"
-needs = ["tool:cargo", "tool:git"]
+needs = ["step:source-checks", "tool:cargo", "tool:git"]
 
 # --- The C++ before and after a change ---
 # Information for the author and the reviewer, never a failure (#5510): the script exits 0
