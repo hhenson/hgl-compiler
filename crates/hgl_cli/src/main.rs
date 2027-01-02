@@ -889,7 +889,8 @@ fn main() -> ExitCode {
             .driver()
             .native_build_child(parent, &program, &arguments),
     };
-    // The summary of what the command did, after all it printed.
+    // The summary of what the command did, after all it printed. A failed
+    // check that names `hgl explain` has given it already, before that line.
     hgl_driver::progress::finish();
     hgl_driver::stdout::finish(status)
 }
@@ -1130,8 +1131,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
-            // The list fails the check.
-            explain::print_hint();
+            // The list fails the check, and has no code to explain.
             ExitCode::from(EXIT_REJECTED)
         } else {
             status
@@ -1200,10 +1200,12 @@ fn check(arguments: &CheckArgs) -> ExitCode {
 }
 
 /// Prints the diagnostics of `hgl check` and gives its exit status. Where
-/// the check failed, the last line says how to read the rule of a code.
+/// the check failed with a code that `hgl explain` knows, the last line names
+/// that command.
 fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
+    let explained = explain::knows_an_error(&diagnostics);
     let status = report(sources, diagnostics);
-    if status != ExitCode::SUCCESS {
+    if explained && status != ExitCode::SUCCESS {
         explain::print_hint();
     }
     status
@@ -1238,20 +1240,9 @@ impl DumpArgs {
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     let limits = arguments.limits.lowering.limits();
     arguments.with_program(|program, diagnostics| {
-        // UNIT-14: a concrete instance uses the module indices of the
-        // typed program that produced it, including in the dump.
-        let dump = |view: &Program| {
-            out!("{}", hgl_analyser::dump_typed_bodies(view));
-            if !diagnostics.has_errors() {
-                out!("{}", concrete_instances(view, &limits));
-            }
-        };
-        if program.application_views.is_empty() {
-            dump(program);
-        } else {
-            for view in &program.application_views {
-                dump(view);
-            }
+        out!("{}", hgl_analyser::dump_typed_bodies(program));
+        if !diagnostics.has_errors() {
+            out!("{}", concrete_instances(program, &limits));
         }
     })
 }

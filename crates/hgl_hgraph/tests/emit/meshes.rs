@@ -1,6 +1,6 @@
 //! HGraph reports unsupported mesh asks at their source sites (MESH-1).
 
-use super::{CALLABLE_LIMITS, analysed, emit, provides, transpile_for};
+use super::{analysed, emit, provides, transpile_for};
 
 /// MESH-1: the declaration needs no wiring until there is an ask.
 #[test]
@@ -34,7 +34,7 @@ fn quotes(ids: list<str>) -> list<result<f64, error>> =>
     let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
     let lowered = hgl_lower::lower(
         &program,
-        CALLABLE_LIMITS,
+        hgl_hgraph::CALLABLE_LIMITS,
         hgl_hgraph::RETURNING_PASSES,
         &mut diagnostics,
     );

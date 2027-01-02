@@ -26,8 +26,8 @@ use hgl_diagnostics::Location;
 
 use super::operator_calls::named;
 use super::{
-    At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
-    parts, value, worked_out, written_type,
+    At, Constants, Fault, Scope, Typed, Worked, body_of, bound, fails_to_evaluate, fit,
+    names_constant_of, parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
     Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
@@ -194,6 +194,17 @@ pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scop
 /// The payloads copied with a constant, including the outer value.
 /// The iterator keeps the pending children between calls to `next`.
 pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, false)
+}
+
+/// The [`copied_parts`] that every instance evaluates: not the right side of
+/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
+/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
+pub(super) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, true)
+}
+
+fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
     let mut waiting = vec![value];
     std::iter::from_fn(move || {
         let value = waiting.pop()?;
@@ -205,6 +216,12 @@ pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
+            ConstantValue::Binary(operator, left, _)
+                if sure && super::skipping(*operator).is_some() && symbolic(left) =>
+            {
+                waiting.push(left)
+            }
+            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
             ConstantValue::Binary(_, left, right)
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
@@ -303,6 +320,12 @@ pub(crate) fn skipped_in_argument(
 
 /// What a reading of its own keeps that reads on in `scope`.
 fn apart(scope: &Scope) -> Constants {
+    // UNIT-13: made by the reader that may share its own values with it.
+    scope.constants.modules();
+    let worked = Worked {
+        settled: scope.constants.worked().settled.clone(),
+        ..Worked::default()
+    };
     Constants {
         defer_type_queries: scope.constants.defer_type_queries,
         folded_structs: scope.constants.folded_structs.clone(),
@@ -310,7 +333,8 @@ fn apart(scope: &Scope) -> Constants {
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
         )),
-        settled: scope.constants.settled.clone(),
+        worked: RefCell::new(Rc::new(worked)),
+        released: scope.constants.released.clone(),
         ..Constants::default()
     }
 }
@@ -395,8 +419,8 @@ pub(super) fn of_constant(
     let Some(read) = settled(read, ty, scope) else {
         return Ok(hold(Some(needs_offset)));
     };
-    let mut kept = scope.constants.settled.borrow_mut();
-    kept.insert(key, read.clone());
+    let worked = scope.constants.worked();
+    worked.settled.borrow_mut().insert(key, read.clone());
     Ok(read)
 }
 
@@ -1261,8 +1285,8 @@ impl<'b> Function<'b> {
         let declared = &scope.program.modules[module].declarations[index];
         let target = match declared.kind {
             DeclarationKind::Function(FunctionRole::Value) => call.id,
-            // GEN-5, UNIT-13, UNIT-14: before signatures are complete a
-            // size can already need this application's implementation.
+            // GEN-5, UNIT-13: before signatures are complete a size can
+            // already need an operator's implementation.
             // Follow only an unambiguous value body. The typing pass still
             // checks admission and the operator's public contract.
             DeclarationKind::Operator => {

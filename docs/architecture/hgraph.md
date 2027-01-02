@@ -994,7 +994,9 @@ absolute path (LIB-15f), and repeats its declarations in a comment, so that
 it is compiled again when one changes. The types header of a module with a native
 type includes it too, and `emit/natives.rs` writes there what the library asks of
 a value. That file also writes, in the module's own unit, the functions that
-convert the struct of a property or of a native function's call. The driver (`hgraph/providers.rs`)
+convert the struct of a property or of a native function's call. `emit/described.rs`
+writes the description of each type that a call gives a generic native function, a
+constant in the unnamed namespace of the unit that has the call. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes
 `modules/prov-MODULE.inputs`, a digest of what the provider is compiled
 from, which its object depends on: Ninja compares times, and a file put back
@@ -1181,23 +1183,22 @@ number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-After the fixtures, the same step runs the cheat sheet or an example
-([Checked documents](../examples.md)) that has a test which the change adds or
-edits. The packer finds these tests by their lines. The document's own test in
-`hgraph/documents.rs` runs those of the cheat sheet by name. An example runs
-whole, once: the commands of its README run all its tests. A release note is
-not among them. Last, it runs each other checked document of which the change
-touches a file, and the cheat sheet's other tests, one harness for each, so that
-these take no time from the others. No run repeats a test of an earlier one, be
-it one to run or one to be rejected. The rejection cases of declarations and
-imports belong to no test, and `hgl test` checks them in each run (TST-14).
+After the fixtures, the same step runs each checked document of which the change
+touches a file, one harness for each, those with an edited case first
+([Where it is checked](../examples.md#where-it-is-checked)). An example or a
+release note runs whole. The cheat sheet has hundreds of generated units and does
+not fit in the limit on Linux. So it runs the cases that the change adds or edits
+in its sources, and all the cases of a source in which no case changed. The packer
+finds them by the lines that the runner gives each case, and the document's own
+test in `hgraph/documents.rs` runs them.
 The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and the documents, with their changed tests, that those lists leave
-out. It has a longer limit and the same two failures. It is paused on the
-landing train, whose groups only compile for now, and runs only when it is
-dispatched. It and `run-changed-fixtures` unpack the SDK only if the change
-leaves them a file, which can be a companion module with no case.
+leave out, and the documents that they leave out. Of a document that they have
+it runs the changed integration tests, which its commands need not run (TST-17).
+It has a longer limit and the same two failures. It is paused on the landing
+train, whose groups only compile for now, and runs only when it is dispatched. It
+and `run-changed-fixtures` unpack the SDK only if the change leaves them a file,
+which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
@@ -1444,6 +1445,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `output.h` | `write` and `Stream`, with ordinary stream buffering and an explicit flush | OUT-1, OUT-2 |
 | `formatting.h` | Core's value formatter and native collection text. Only units that use them include the header. Emission reads the places, arguments and selected conversions from the lowered `Format` plan. Generated code supplies typed arguments, compiled fmt specifiers and checked chrono directives. | FMT-1 to FMT-5, FMT-7, FMT-9 |
 | `conversions.h` | Every `convert` of core's: those that cannot fail, and those that can under `invalid`; `fn_int_in_bytes` and `fn_bytes_of_int` for `i64` and `bytes`; core's `Rounding`, `ByteOrder` and `InvalidPolicy` | OPS-4, OPS-6 to OPS-8 |
+| `described.h` | `description`, the constant data that a generic native function of a provider is given for each type: its `kind`, its text, fields, parts and members | NATIVE-7, TYPE-4, TYPE-7, TYPE-9 |
 | `tenors.h` | Core's natives of `tenor`, which is hgraph's `Tenor` (counts and form alone): its arithmetic, order and text, and the parts core's calendar candidates use, `business_days`, `moved`, `weekend`, `same_month` | TYPE-17, TEN-1 to TEN-9 |
 | `lists.h` | `append`, `extend` | LIST-1 to LIST-3 |
 | `slices.h` | The natives for core's `slice` (hgl_core#835): `fn_slice_str`, `fn_slice_bytes`, which shares its blocks, and `fn_slice_walk`, the first position and the count of a list's slice, from which core's loop makes it; core's `ClosedEnds` | EXPR-35 |

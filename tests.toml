@@ -202,10 +202,10 @@ needs = ["tool:tar"]
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
 # The launcher unpacks the SDK only where the change leaves a file for the step,
 # which can be a companion with no case.
-# After the fixtures it runs the tests that the change adds or edits in the cheat sheet,
-# and each example with such a test (#5295). Then it runs the cheat sheet's other tests
-# and the case of each other checked document of which a file changed (document_cases.rs
-# of the harness), an ignored test. No other case runs (#5379).
+# After the fixtures it runs the ignored test of each checked document of which a file
+# changed (document_cases.rs of the harness), those with an edited case first (#5295).
+# The cheat sheet does not fit in the limit: the cases of its changed sources run, and
+# no other (#5379).
 # After ten minutes it stops what runs, starts no other and fails, naming each
 # fixture or document left. A pack with no comparison base fails too (#5599).
 # The rest of `time` is for unpacking.

@@ -13,8 +13,8 @@ use std::path::Path;
 use std::process::Command;
 
 use super::checked::{
-    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands,
-    run_other_sources, run_sources, run_tests, unregistered,
+    Checked, Document, cheat_sheet, checked_document, checked_documents, run_cases, run_commands,
+    run_sources, unregistered,
 };
 use super::common::{copied_files, workspace};
 use super::{scratch, sdk_named, write};
@@ -24,14 +24,9 @@ use super::{scratch, sdk_named, write};
 #[path = "document_cases.rs"]
 mod document_cases;
 
-/// The sources and the identities, `module::name`, of the tests to run of a
-/// document, in place of all that it shows. The packed runner sets both for the
-/// tests that a change adds or edits (#5295).
-const FILES: &str = "HGL_DOCUMENT_FILES";
-const TESTS: &str = "HGL_DOCUMENT_TESTS";
-/// The identities of the cheat sheet's tests that such a run had, which the run of
-/// its other tests leaves out (#5379).
-const RAN: &str = "HGL_DOCUMENT_RAN";
+/// A JSON file with the cases to run of a document, in place of all that it
+/// shows. The packed runner sets it for the cases that the packer chose (#5295).
+const CASES: &str = "HGL_DOCUMENT_CASES";
 
 /// Runs the commands of the checked document named `document`, a path
 /// relative to the workspace, in a copy of its sources, and fails with
@@ -45,16 +40,12 @@ fn commands_hold(document: &str) {
         return;
     }
     let copy = scratch(&format!("documents/{}", document.replace('/', "-")));
-    let problems = if let Ok(names) = std::env::var(TESTS) {
-        let files = std::env::var_os(FILES).expect("the sources of the named tests");
-        let files: Vec<_> = std::env::split_paths(&files).collect();
-        let names: Vec<_> = names.split(',').collect();
-        run_tests(&checked, &copy, &files, &names)
+    let problems = if let Some(cases) = std::env::var_os(CASES) {
+        let cases = std::fs::read(cases).expect("the file of the cases");
+        let cases: Vec<_> = serde_json::from_slice(&cases).expect("the cases are JSON");
+        run_cases(&checked, &copy, &cases)
     } else if checked.name() == cheat_sheet().name() {
-        match std::env::var(RAN) {
-            Ok(ran) => run_other_sources(&checked, &copy, &ran.split(',').collect::<Vec<_>>()),
-            Err(_) => run_sources(&checked, &copy),
-        }
+        run_sources(&checked, &copy)
     } else {
         run_commands(&Document::read(&checked), &copy)
     };

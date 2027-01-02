@@ -37,9 +37,9 @@ use crate::reasons;
 /// those of a program.
 const CONTEXT: &str = "_run";
 /// Whether an active input woke the evaluation, as it was entered (TIME-3).
-const INPUT_WOKE: &str = "_input_woke";
+pub(super) const INPUT_WOKE: &str = "_input_woke";
 /// Whether the node's timer did (TIME-9, TIME-11).
-const TIMER_WOKE: &str = "_timer_woke";
+pub(super) const TIMER_WOKE: &str = "_timer_woke";
 /// The field that has the activity of the inputs.
 const ACTIVITY: &str = "_activity";
 

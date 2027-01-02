@@ -6,6 +6,8 @@
 //! those builds on the SDK, and `hgraph/documents.rs` does it, one test for
 //! each document.
 
+use std::path::Path;
+
 mod common;
 
 #[allow(dead_code)]
@@ -24,11 +26,15 @@ use std::process::Command;
 use checked::{
     Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, other_tests, pages, part_links, run_commands, selection,
-    shown_code, shown_places, sources_accepted, table_code, tests_not_run, unmet_tests,
-    unregistered,
+    examples_index, index, links, pages, part_links, run_cases, run_commands, shown_code,
+    shown_places, sources_accepted, table_code, tests_not_run, unexpected_results, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
+use hgl_driver::case_outcome::Status;
+use hgl_driver::case_results::{CaseResult, Cause};
+use hgl_driver::source::parse_program_as_written;
+use hgl_driver::tree::SourcePath;
+use hgl_runner::{CaseKind, CaseSite, Place, WrittenCase};
 use markdown::read_text;
 
 /// Fails with every problem found, one to a line.
@@ -242,7 +248,7 @@ fn stale_example_and_table_entries_fail() {
     let root = scratch("stale");
     let demo = root.join("demo");
     write(&demo, "demo.hgl", "module demo\n");
-    write(&demo, "not_yet.hgl", "module future\nday.year\n");
+    write(&demo, "not_yet_checked.hgl", "module future\nday.year\n");
     write(
         &demo,
         "README.md",
@@ -491,119 +497,147 @@ wrong output
     rejects(&problems, "printed other output than the document shows");
 }
 
-/// #5295: each named test is to pass, a rejection among them. One in a source
-/// that the release cannot run is to be declined, and no other. A test of the
-/// same name in another module says nothing of it.
-#[test]
-fn a_named_test_that_did_not_pass_is_a_problem() {
-    let output = "\
-passed   executable  sheet.values::holds
-passed   rejection   sheet.values::rejected
-not run  executable  sheet.not_yet_run::later
-not run  executable  sheet.values::declined
-passed   executable  sheet.not_yet_run::runs_now
-passed   executable  sheet.values::smoke
-not run  executable  sheet.units::smoke
-";
-    let problems = |names: &[&str]| unmet_tests(output, names);
-    assert_none(problems(&[
-        "sheet.values::holds",
-        "sheet.values::rejected",
-        "sheet.not_yet_run::later",
-        "sheet.values::smoke",
-    ]));
-    for name in [
-        "sheet.values::declined",
-        "sheet.values::missing",
-        "sheet.values::old",
-        "sheet.units::smoke",
-        "holds",
-    ] {
-        rejects(&problems(&[name]), &format!("`{name}` did not pass"));
+/// The result of `name`, an executable test in `file`.
+fn result(file: &str, name: &str, outcome: Status, cause: Option<Cause>) -> CaseResult {
+    CaseResult {
+        site: CaseSite {
+            module: "examples.not_yet_paid".into(),
+            name: name.into(),
+            place: Place {
+                file: file.into(),
+                line: 2,
+                column: 6,
+            },
+        },
+        kind: CaseKind::Executable,
+        outcome,
+        reason: None,
+        cause,
     }
-    rejects(&problems(&["sheet.not_yet_run::runs_now"]), "it runs now");
-    let failed = "FAILED   executable  sheet.values::holds: 1 == 2\n";
-    assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }
 
-/// #5379: the run of the changed tests of a document and that of the others take
-/// each test that `hgl test` lists, once. Here the changed one is a rejection case,
-/// which is checked without a target too. The document is a small one: the cases of
-/// the cheat sheet take more than a minute to check.
+/// #5295, #5722: each case is to pass. Only the cheat sheet has sources of what
+/// the target refuses, and the name of the file says which, not its module. A
+/// build that failed leaves a test not run too, and is no refusal.
 #[test]
-fn the_other_tests_are_those_that_did_not_run() {
-    const CHANGED: &str = "a::refused";
-    let root = scratch("other-tests");
-    let refused =
-        "    # expect-error(type, \"type.mismatch\")\n    const fn bad() -> i64 => true\n";
-    let first = format!(
-        "module a
-
-/**
-Doubles a number.
-
-Examples:
-    ~~~hgl
-    assert twice(2) == 4
-    ~~~
-*/
-const fn twice(x: i64) -> i64 => x * 2
-test holds {{ assert twice(1) == 2 }}
-test refused {{
-{refused}    assert bad() == 1
-}}
-test also_refused {{
-{refused}    assert bad() == 2
-}}
-"
-    );
-    write(&root, "a.hgl", &first);
-    let second = "module b
-# expect-error(type, \"type.mismatch\")
-const fn wrong() -> i64 => true
-test holds { assert true }
-integration_test live { assert true }
-";
-    write(&root, "b.hgl", second);
-
-    let listed = |files: &[PathBuf], names: &[&str]| -> Vec<String> {
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&root)
-            .args(["test", "."])
-            .args(selection(files, names))
-            .output()
-            .expect("the hgl binary runs");
-        let listing = text(&output.stdout);
-        // With no target `hgl test` runs no test, and exits with 2 where it lists one.
-        let status = if listing.contains("not run  ") { 2 } else { 0 };
-        let errors = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(status), "{listing}{errors}");
-        let mut names: Vec<_> = listing
-            .lines()
-            .filter_map(|line| {
-                let rejected = line.strip_prefix("passed   rejection   ");
-                // The name of a declaration's case is its place and has a space.
-                line.strip_prefix("not run  executable  ")
-                    .or(rejected.filter(|name| !name.contains(' ')))
-            })
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        names
+fn a_result_that_the_document_does_not_have_is_a_problem() {
+    let unsupported = || Some(Cause::Unsupported("a form".into()));
+    let sheet = cheat_sheet();
+    let example = Checked::example("examples/positions");
+    let of = |checked: &Checked, file: &str, outcome, cause| {
+        unexpected_results(checked, &[result(file, "a", outcome, cause)])
     };
-    let changed = listed(&["a.hgl".into()], &[CHANGED]);
-    assert_eq!(changed, [CHANGED]);
-
-    let others = other_tests(&Checked::example(&root), &[CHANGED]);
-    for name in ["a::also_refused", "a::holds", "b::holds"] {
-        assert!(others.iter().any(|other| other == name), "{others:?}");
+    for (checked, file) in [
+        (&sheet, "venue.hgl"),
+        (&sheet, "not_yet.hgl"),
+        (&sheet, "not_yesterday.hgl"),
+        (&example, "venue.hgl"),
+        (&example, "not_yet_run.hgl"),
+    ] {
+        assert_none(of(checked, file, Status::Passed, None));
+        for cause in [unsupported(), None] {
+            let problems = of(checked, file, Status::NotRun, cause);
+            rejects(&problems, "it is to pass");
+        }
+        rejects(&of(checked, file, Status::Failed, None), "it is to pass");
     }
-    // The documentation example is a test too.
-    assert_eq!(others.len(), 4, "{others:?}");
-    let names: Vec<_> = others.iter().map(String::as_str).collect();
-    let ran = listed(&[], &names);
-    let mut both = [changed, ran].concat();
-    both.sort();
-    // None is there twice, as none is in the whole list.
-    assert_eq!(both, listed(&[], &[]));
+    for file in ["not_yet_run.hgl", "units/not_yet_run.hgl"] {
+        let of = |outcome, cause| of(&sheet, file, outcome, cause);
+        assert_none(of(Status::NotRun, unsupported()));
+        rejects(&of(Status::NotRun, None), "it ended otherwise");
+        rejects(&of(Status::Failed, None), "it ended otherwise");
+        rejects(&of(Status::Passed, None), "it runs now");
+    }
+    // A rejection case is the compiler's own, and is to pass there too.
+    let mut rejection = result("not_yet_checked.hgl", "fn whole", Status::Passed, None);
+    rejection.kind = CaseKind::Rejection;
+    assert_none(unexpected_results(&sheet, &[rejection]));
+}
+
+/// The cases that `source`, the file `file` of a document, writes.
+fn written(source: &Path, file: &str) -> Vec<WrittenCase> {
+    let roots = [SourcePath::given(source.to_owned())];
+    let parsed = parse_program_as_written(&roots, Default::default(), true).expect("a source");
+    let mut cases = hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    for case in &mut cases {
+        case.place.file = file.into();
+    }
+    cases
+}
+
+/// The target refuses each test of this source before a build, so that none
+/// needs the SDK. The source stands alone here: an error in another one of the
+/// sheet is for that one's tests.
+#[test]
+fn the_cheat_sheets_refused_tests_are_refused_for_a_form() {
+    let root = scratch("refused-sources");
+    let file = "not_yet_run.hgl";
+    let source = write(&root, file, &read_text(&cheat_sheet().sources.join(file)));
+    let sheet = Checked::new(cheat_sheet().document, &root);
+    let cases = written(Path::new(&source), file);
+    assert!(!cases.is_empty());
+    assert_none(run_cases(&sheet, &scratch("refused-tests"), &cases));
+}
+
+/// #5722: the same test in an example is to pass, whatever its module is called.
+#[test]
+fn an_example_has_no_refused_tests() {
+    let root = scratch("refused-example");
+    let refused = read_text(&cheat_sheet().sources.join("not_yet_run.hgl"));
+    let (source, _) = refused.split_once("# EXPR-17").expect("the first test");
+    let source = source.replace("module sheet.", "module examples.");
+    write(&root, "venue.hgl", &source);
+    let cases = written(&root.join("venue.hgl"), "venue.hgl");
+    assert_eq!(cases.len(), 1);
+    let problems = run_cases(
+        &Checked::example(&root),
+        &scratch("refused-example-run"),
+        &cases,
+    );
+    rejects(
+        &problems,
+        "`examples.not_yet_run::values_of_a_dictionary`: it is to pass",
+    );
+}
+
+/// TST-14, TST-18: a declaration's or a file's rejection runs by its path alone,
+/// and no test beside it does. A case that the run does not have is a problem.
+/// Linux and macOS take a colon in a source's name.
+#[test]
+fn a_rejection_case_with_no_name_runs_by_its_file() {
+    let root = scratch("unnamed-rejections");
+    let file = if cfg!(windows) {
+        "lots.hgl"
+    } else {
+        "desk:lots.hgl"
+    };
+    write(
+        &root,
+        file,
+        concat!(
+            "module m\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => true\n",
+            "test beside { assert false }\n",
+        ),
+    );
+    write(
+        &root,
+        "second.hgl",
+        concat!(
+            "# expect-error(module, \"module.duplicate_unnamed\")\n",
+            "module m\n",
+            "test inside { assert true }\n",
+        ),
+    );
+    let mut cases = written(&root.join(file), file);
+    cases.retain(|case| case.kind == CaseKind::Rejection);
+    cases.extend(written(&root.join("second.hgl"), "second.hgl"));
+    assert_eq!(cases.len(), 2);
+    let checked = Checked::example(&root);
+    let copy = scratch("unnamed-rejections-run");
+    assert_none(run_cases(&checked, &copy, &cases));
+    cases[0].place.line += 1;
+    let problems = run_cases(&checked, &copy, &cases);
+    rejects(&problems, &format!("the case at {file}:4 did not run"));
 }
