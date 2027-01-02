@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::module;
+use common::{check, module};
 
 /// TIME-5: all inputs are passive in stop; activity queries are still
 /// metadata, while changing that activity rejects.
@@ -29,24 +29,36 @@ fn stop_rejects_both_activity_mutations() {
     );
 }
 
-/// END-4: the operation clears the node's own out; an input is not
-/// writable, whether it holds a value or a reference designation.
+/// FN-15, END-11: `invalidate` writes its `var` endpoint parameter, so an
+/// input is read-only whether it holds a value or a reference designation.
 #[test]
 fn invalidation_rejects_value_and_ref_inputs() {
-    let checked = module(concat!(
-        "fn plain(input: i64) { when { invalidate(input) } }\n",
-        "fn reference(ref input: i64) { when { invalidate(input) } }\n",
-        "fn output(input: i64) -> i64 {\n",
-        " inject out\n",
-        " when { invalidate(out) }\n",
-        "}\n",
-    ));
+    let checked = check(&[
+        (
+            "core.hgl",
+            "module core\nexport native const fn invalidate<T>(var input: endpoint<T>)\n",
+        ),
+        (
+            "m.hgl",
+            &format!(
+                "module m\n{}",
+                concat!(
+                    "fn plain(input: i64) { when { invalidate(input) } }\n",
+                    "fn reference(ref input: i64) { when { invalidate(input) } }\n",
+                    "fn output(input: i64) -> i64 {\n",
+                    " inject out\n",
+                    " when { invalidate(out) }\n",
+                    "}\n",
+                )
+            ),
+        ),
+    ]);
     assert_eq!(checked.findings.len(), 2, "{}", checked.report);
     assert!(
         checked
             .findings
             .iter()
-            .all(|f| f.code == "phase/endpoint.argument" && f.rule == "END-4"),
+            .all(|f| f.code == "name/binding.immutable" && f.rule == "FN-15"),
         "{}",
         checked.report
     );
@@ -187,7 +199,7 @@ fn invalidation_rejects_a_place_that_is_no_endpoint_it_may_write() {
         ),
         (
             "fn n(x: Pair) { when { invalidate(x.b) } }",
-            "phase/endpoint.argument",
+            "name/binding.immutable",
         ),
         (
             "fn n(x: i64) -> Pair { inject out\n when { invalidate(out.c) } }",

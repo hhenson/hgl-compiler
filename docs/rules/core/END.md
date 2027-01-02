@@ -59,7 +59,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- `invalidate` takes the node's own `out` or a part of it (END-11); a direct value or reference input is `endpoint.argument`.
+- `invalidate` takes the node's own `out` or a part of it (END-11); a direct value or reference input, or a child of either, is `binding.immutable` (FN-15).
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
@@ -337,9 +337,9 @@ hgl-rust: partial
 analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
+- A direct value or reference input, or a child of either, is `binding.immutable` in any hook (FN-15). Tests: `endpoint_hooks`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
 - A part of a `Pair?` result is named as one of a `Pair`: `invalidate(out.b)` (TYPE-9, END-8, #3908).
-- Left: a place in an input is `endpoint.argument`, as an input is (END-4); the text has `binding.immutable`.
 
 hgraph: partial
 
