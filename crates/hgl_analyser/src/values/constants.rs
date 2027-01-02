@@ -125,17 +125,32 @@ pub(super) fn equal_operands(
     })
 }
 
-/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// Which literal tuple check [`requirement_tuple_index`] runs on a `requires`
+/// expression (EXPR-7).
+pub(super) enum TupleCheck<'k> {
+    /// Check every literal tuple read written inside the condition.
+    Condition,
+    /// Check a single literal tuple read, binding quantifier keys from the
+    /// lookup as each selected element is followed.
+    Read(&'k dyn Fn(Location) -> Option<&'k [Argument]>),
+}
+
+/// EXPR-7: a known index in a `requires` expression `at` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters and of the keys that quantifiers bind.
+/// parameters and of any keys that `check` supplies.
 pub(super) fn requirement_tuple_index(
-    condition: &SourceUse,
+    at: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     constants: (&Program, &Constants),
+    check: TupleCheck<'_>,
 ) -> Option<crate::constant::OutsideTuple> {
-    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
-        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    with_operand_scope(at.at().file, generics, given, constants, |scope| {
+        let used = (at.owner, at.used);
+        match check {
+            TupleCheck::Condition => crate::constant::outside_literal_tuple(used, scope),
+            TupleCheck::Read(keys) => crate::constant::outside_literal_read(used, scope, keys),
+        }
     })
 }
 

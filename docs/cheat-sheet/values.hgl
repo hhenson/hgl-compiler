@@ -1680,6 +1680,33 @@ test a_joined_generic_comparison {
     assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
 }
 
+# GEN-6f, GEN-8: a plain `==` gives no `forced`, so it skips this `eq_`.
+# branches.hgl has one with a default, which a plain `==` calls.
+struct Ticket { id: i64 }
+impl const fn eq_(lhs: Ticket, rhs: Ticket, forced: bool) -> bool => forced
+const TICKET: Ticket = Ticket(id: 1)
+const SAME_TICKET: Ticket = Ticket(id: 1)
+const OTHER_TICKET: Ticket = Ticket(id: 2)
+
+test a_comparison_that_gives_no_option {
+    assert flag<(TICKET == SAME_TICKET)>()
+    assert !flag<(TICKET == OTHER_TICKET)>()
+    assert eq_(TICKET, OTHER_TICKET, forced: true)
+}
+
+# GEN-6f, GEN-8: nor does a plain `==` give the generic option `strict`.
+struct Voucher { id: i64 }
+impl const fn eq_<const strict: bool>(lhs: Voucher, rhs: Voucher) -> bool => strict
+const VOUCHER: Voucher = Voucher(id: 1)
+const SAME_VOUCHER: Voucher = Voucher(id: 1)
+const OTHER_VOUCHER: Voucher = Voucher(id: 2)
+
+test a_comparison_that_gives_no_generic_option {
+    assert flag<(VOUCHER == SAME_VOUCHER)>()
+    assert !flag<(VOUCHER == OTHER_VOUCHER)>()
+    assert eq_(VOUCHER, OTHER_VOUCHER, strict: true)
+}
+
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
 const fn has_limit<const limit: i64?>() -> bool => limit != null
 

@@ -189,6 +189,19 @@ test a_type_that_an_alternative_leaves {
     assert unit_lots<bool>([true, false]) == 2
 }
 
+# GEN-6, GEN-8d, GEN-3c: `U in {T, list<T>}` leaves a choice for every input, so
+# each candidate declares `U` by name and takes what the call writes.
+operator shape_lots<U, T>(lots: T) -> str requires U in {T, list<T>}
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == T => "one"
+impl const fn shape_lots<U, T>(lots: T) -> str requires U == list<T> => "list"
+operator missed_shape<U, T>(lots: T) -> str requires U in {T, list<T>}
+# expect-error(operator, "impl.parameter")
+impl const fn missed_shape<T>(lots: T) -> str => "one"
+test a_type_that_an_input_leaves_open {
+    assert shape_lots<i64, i64>(7) == "one"
+    assert shape_lots<list<i64>, i64>(7) == "list"
+}
+
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
 struct Rated<const rate: f64> { lots: f64 }
 operator rated<N>(lots: f64) -> Rated<N>
