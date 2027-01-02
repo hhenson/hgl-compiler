@@ -1871,12 +1871,15 @@ impl Emitter<'_> {
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
+        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
+        // `compose` takes each as a value function takes it.
+        let node = wired.starts_with("::hglrt::shared_node<");
         // FN-16, TIME-10: emit a separate `*_refs_` helper when a node's `ref`
         // result follows a child of a `ref` parameter (or whole follower), so
         // callers with dual-routed inputs can supply the original `REF` port
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
-        let split_params = if wired.starts_with("::hglrt::shared_node<") {
+        let split_params = if node && signature.reference && !again.designates.is_empty() {
             // Not `again.observed`, which a reader variant narrows: a caller asks for the
             // helper by the declared signature.
             let observed = hgl_lower::nodes::observed_inputs(signature, body);
@@ -1890,9 +1893,6 @@ impl Emitter<'_> {
         };
         let mut split_given = vec![super::graphs::WIRING.to_string()];
         let mut split_parameters: Vec<String> = Vec::new();
-        // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
-        // `compose` takes each as a value function takes it.
-        let node = wired.starts_with("::hglrt::shared_node<");
         let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
