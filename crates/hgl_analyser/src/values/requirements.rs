@@ -908,9 +908,9 @@ impl<'a> Typer<'a> {
 
     /// EXPR-7: a tuple's index selects a type, also in an operand that the
     /// evaluation of a `requires` skips, `m == 2 || (4, 5)[m] == 5`. Rejects
-    /// the call or application of `callee` at `at` whose condition is told
-    /// without such an index. True where there is one.
-    fn skipped_index_rejects(
+    /// the call, the application or the `instantiate` request (GEN-8a.3) of
+    /// `callee` at `at` that gives such an index. True where there is one.
+    pub(super) fn skipped_index_rejects(
         &mut self,
         at: Location,
         callee: (usize, usize),
@@ -945,7 +945,7 @@ impl<'a> Typer<'a> {
     /// [`Typer::outside_written_tuple`] with what a whole call or application
     /// gives. GEN-10c: a struct's application can write its pack's types among
     /// its arguments, so each is first placed at its parameter.
-    fn outside_applied_tuple(
+    pub(super) fn outside_applied_tuple(
         &self,
         at: Location,
         callee: (usize, usize),

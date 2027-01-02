@@ -386,17 +386,15 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         constants.open_parts.borrow_mut().pop();
         return read;
     }
-    if let Some(known) = constants.parts.borrow().get(&key) {
+    let worked = constants.worked();
+    if let Some(known) = worked.parts.borrow().get(&key) {
         return known.clone();
     }
     // A default that reads itself is reported as that (UNIT-8), and ends
     // here.
-    constants
-        .parts
-        .borrow_mut()
-        .insert(key, Err(Fault::Reported));
+    worked.parts.borrow_mut().insert(key, Err(Fault::Reported));
     let read = read_part(at, scope);
-    constants.parts.borrow_mut().insert(key, read.clone());
+    worked.parts.borrow_mut().insert(key, read.clone());
     read
 }
 
@@ -576,9 +574,16 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     }
     // A local, a parameter and a function are no constant.
     let root = name(base, scope)?;
+    // UNIT-13, TST-1: the type a constant is declared with is the module's too.
+    let declaring = Scope {
+        constants: names_constant_of(base, scope)
+            .and_then(|key| scope.constants.released(scope.program, key))
+            .unwrap_or(scope.constants),
+        ..*scope
+    };
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
-        let ty = type_of_steps(base, &mut steps, scope).map(|(ty, _)| ty);
+        let ty = type_of_steps(base, &mut steps, &declaring).map(|(ty, _)| ty);
         return Ok(failure(ty.as_ref()));
     }
     // EXPR-7, LEX-12: every index is evaluated. Keep its dependency
@@ -587,7 +592,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .iter()
         .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
-    let (ty, place) = type_of_steps(base, &mut steps, scope).ok_or(Fault::NotConstant)?;
+    let (ty, place) = type_of_steps(base, &mut steps, &declaring).ok_or(Fault::NotConstant)?;
     // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
     let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
@@ -1468,6 +1473,7 @@ fn opened(
                 ..
             } => {
                 let key = (*module, *declaration);
+                let constants = constants.released(program, key).unwrap_or(constants);
                 let place = type_of_constant(program, key)?;
                 let scope = plain_scope(program, place.file, constants);
                 let ty = place_type(&place, &scope)?;
@@ -1730,6 +1736,7 @@ pub(super) fn type_from_its_name(
     if steps.is_empty() {
         return super::given_type(program, root);
     }
+    let constants = constants.released(program, declared).unwrap_or(constants);
     let place = type_of_constant(program, declared)?;
     let scope = plain_scope(program, place.file, constants);
     let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;
@@ -1744,6 +1751,7 @@ fn read_from_its_name(
     constants: &Constants,
 ) -> Option<Typed> {
     let (root, declared, mut steps) = steps_from_its_name(value, program)?;
+    let constants = constants.released(program, declared).unwrap_or(constants);
     let place = type_of_constant(program, declared)?;
     let scope = Scope {
         program,
@@ -2207,6 +2215,7 @@ fn followed(
     scope: &Scope,
 ) -> Result<Option<Typed>, Fault> {
     let program = scope.program;
+    let mut constants = scope.constants;
     let failed = failure(Some(ty));
     let mut source = Source::Value(root);
     // An expression that is reached again reads itself, through a constant
@@ -2221,6 +2230,9 @@ fn followed(
                 ..
             }) if !steps.is_empty() => {
                 let key = (module, declaration);
+                // UNIT-13, TST-1: all that its expression reaches is read as
+                // the module is released.
+                constants = constants.released(program, key).unwrap_or(constants);
                 let Some((body, file)) = body_of_declaration(program, key) else {
                     return Ok(None);
                 };
@@ -2243,7 +2255,7 @@ fn followed(
                 },
             },
             Source::Written((at, file), place, given) => {
-                let inner = plain_scope(program, file, scope.constants);
+                let inner = plain_scope(program, file, constants);
                 let at = at.to(walk::ungrouped(at.body, at.used));
                 if at.missing() {
                     return Err(Fault::Reported);
@@ -3139,11 +3151,13 @@ pub(super) fn made_octets(at: At, scope: &Scope) -> Option<Octets> {
 /// names the next (UNIT-13). `None` where `at` names none.
 fn first_name(at: At, scope: &Scope) -> Option<(usize, usize)> {
     let key = names_constant_of(at.to(walk::ungrouped(at.body, at.used)), scope)?;
-    if !scope.constants.known.borrow().contains_key(&key) {
+    // The reader that works it out is the one that keeps its names.
+    let constants = (scope.constants.released(scope.program, key)).unwrap_or(scope.constants);
+    if !constants.worked().known.borrow().contains_key(&key) {
         // Working it out finds what it names.
         module_constant(scope, key).ok()?;
     }
-    let first = scope.constants.first_names.borrow().get(&key).copied();
+    let first = constants.first_names.borrow().get(&key).copied();
     Some(first.unwrap_or(key))
 }
 
