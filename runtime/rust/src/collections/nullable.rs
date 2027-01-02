@@ -463,4 +463,101 @@ mod tests {
         assert_eq!(cycle::<ListRecord<i64>, _>(&mut same, 3, &resize(1)), "");
         assert!(!In::new(&same, 3).valid());
     }
+
+    /// CSVC-11, TIME-7h, TYPE-16e: 2,000 resizes `1, 2, 3, ..., 1, 2` on a nullable growing
+    /// list drop positions >= 1 (shrinking to 1 and regrowing to 2 with a gap at 1). In one
+    /// evaluation, `[size_modified: 1, size_modified: 2]` matches all 2,000 offers, whereas
+    /// `size_modified: 2` alone wrongly retains position 1.
+    #[test]
+    fn repeated_positive_resizes_drop_shrunk_positions_and_keep_null() {
+        let resize = |size| {
+            NullEdit::Held(ListEdit::Delta(ListDelta {
+                size_modified: Some(size),
+                ..ListDelta::default()
+            }))
+        };
+        let offers: Vec<_> = (0_i64..2_000)
+            .map(|value| resize(1 + (value % 3)))
+            .collect();
+        let pair = [resize(1), resize(2)];
+        let apply_batch = |initial: NullEdit<ListEdit<i64>>, batch: &[NullEdit<ListEdit<i64>>]| {
+            let mut list = Stamped::never(Dict::<i64, i64>::default());
+            cycle::<ListRecord<i64>, _>(&mut list, 1, &initial);
+            {
+                let mut out = Evaluation::new(&mut list, 2);
+                for offer in batch {
+                    offer.publish(&mut out, AT, &mut Cx::ending(2)).unwrap();
+                }
+            }
+            let view = In::new(&list, 2);
+            let record = NullRecord::<ListRecord<i64>>::observe(view, true)
+                .map_or_else(String::new, |r| r.to_text());
+            (
+                view.valid(),
+                view.null(),
+                view.value().and_then(|d| d.listed_length(true)),
+                view.at_position(0).value().copied(),
+                view.at_position(1).value().copied(),
+                record,
+            )
+        };
+
+        // Starting from [10, 20, 30]: all 2,000 offers and [1, 2] both drop positions 1 and 2,
+        // leaving [10, _]; `size_modified: 2` alone leaves [10, 20].
+        let three = NullEdit::Held(ListEdit::Whole(vec![10, 20, 30]));
+        let from_three_all = apply_batch(three.clone(), &offers);
+        let from_three_pair = apply_batch(three.clone(), &pair);
+        assert_eq!(from_three_all, from_three_pair);
+        assert_eq!(
+            from_three_all,
+            (
+                true,
+                Some(false),
+                Some(2),
+                Some(10),
+                None,
+                "delta<list<i64>?>(value: delta<list<i64>>(removed: {1, 2}, size_modified: 2))"
+                    .to_owned(),
+            )
+        );
+        let from_three_one = apply_batch(three, &[resize(2)]);
+        assert_eq!(from_three_one.4, Some(20));
+
+        // Starting from [_, 20]: shrinking to 1 drops the only valid element, leaving the list
+        // invalid with length 2 and no tick; `size_modified: 2` alone keeps it valid.
+        let second_only = NullEdit::Held(ListEdit::Delta(ListDelta {
+            updated: vec![(1, 20)],
+            size_modified: Some(2),
+            ..ListDelta::default()
+        }));
+        let from_second_all = apply_batch(second_only.clone(), &offers);
+        let from_second_pair = apply_batch(second_only.clone(), &pair);
+        assert_eq!(from_second_all, from_second_pair);
+        assert_eq!(
+            from_second_all,
+            (false, None, None, None, None, String::new())
+        );
+        let from_second_one = apply_batch(second_only, &[resize(2)]);
+        assert!(from_second_one.0);
+        assert_eq!(from_second_one.4, Some(20));
+
+        // Starting from null: positive gap-only resizes keep null with no tick.
+        let from_null_all = apply_batch(NullEdit::Null, &offers);
+        let from_null_pair = apply_batch(NullEdit::Null, &pair);
+        assert_eq!(from_null_all, from_null_pair);
+        assert_eq!(
+            from_null_all,
+            (true, Some(true), Some(2), None, None, String::new())
+        );
+
+        // Starting from []: growing with gaps invalidates the list with no tick.
+        let empty = NullEdit::Held(ListEdit::Whole(Vec::new()));
+        let from_empty_all = apply_batch(empty.clone(), &offers);
+        let from_empty_pair = apply_batch(empty, &pair);
+        assert_eq!(from_empty_all, from_empty_pair);
+        assert_eq!(
+            from_empty_all,
+            (false, None, None, None, None, String::new())
+        );
+    }
 }
