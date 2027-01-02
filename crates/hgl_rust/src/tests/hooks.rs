@@ -110,8 +110,38 @@ fn starts(const n: i64) -> i64 => ticks(n)
     }
 }
 
+/// FN-12, FN-20, TYPE-10: a line reads a list that grows whole, as a value function takes it,
+/// and is checked before the handler.
+#[test]
+fn an_expect_line_reads_a_list_that_grows() {
+    let (text, said) = module(
+        "module m
+fn counted(xs: list<i64>) -> i64
+    expect len(xs) > 0 raises \"numeric.out_of_range\"
+{
+    when { return len(xs) }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let node = function(&text, "counted");
+    let (_, run) = node.split_once("fn run(").unwrap();
+    let found = |part: &str| {
+        run.find(part)
+            .unwrap_or_else(|| panic!("no `{part}` in\n{node}"))
+    };
+    let steps = [
+        "xs.valid()",
+        "let xs: ::std::vec::Vec<i64> = (xs.value().and_then(|temp3| temp3.listed(None))).ok_or_else(",
+        "return Err(::hgl_engine::Fault::new(\"numeric.out_of_range\", crate::at(3))\
+         .with_message(&\"expect len(xs) > 0\").called_at(temp1._called));",
+        "temp0.write(temp2);",
+    ];
+    assert!(steps.map(found).is_sorted(), "{node}");
+}
+
 /// FN-12, FN-20: an input with parts is read only where all of them are valid, which is not
-/// written yet.
+/// written yet. Nor is a line that reads a nullable collection.
 #[test]
 fn an_expect_line_of_an_input_with_parts_is_named() {
     let (_, said) = module(
@@ -125,11 +155,19 @@ fn spread(quote: Quote) -> i64
 {
     when valid(quote.bid) { return quote.bid }
 }
+fn known(row: list<i64>?) -> bool
+    expect row != null raises \"numeric.out_of_range\"
+{
+    when { return true }
+}
 ",
     );
     assert_eq!(
         said,
-        ["7: an `expect` check of an input of the type `Quote`"]
+        [
+            "7: an `expect` check of an input of the type `Quote`",
+            "12: an `expect` check of an input of the type `list<i64>?`",
+        ]
     );
 }
 

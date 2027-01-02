@@ -227,7 +227,8 @@ impl<'a> Typer<'a> {
                 at,
                 via: None,
             };
-            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
+            if let Some(report) = argument_fails(program, &made, &given, &own, self.own_constants())
+            {
                 if let Some(mark) = speculative {
                     self.take_back(mark, false);
                     self.report_branch_admission(limit());
@@ -273,7 +274,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in((program, &self.constants), argument, &given, &own),
+                        _ => given_in((program, self.own_constants()), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs
@@ -570,7 +571,7 @@ impl<'a> Typer<'a> {
         // EXPR-7: an index outside its tuple rejects whatever the condition
         // comes to. One that names no parameter is reported where it is
         // written (ERR-9).
-        let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let outside = self.outside_applied_tuple(at, callee, (&slots, packs));
         let index_rejects = outside.is_some();
         let report = match (outside, held) {
             (Some(None), _) => return true,

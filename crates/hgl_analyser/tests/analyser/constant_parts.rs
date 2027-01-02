@@ -977,6 +977,167 @@ fn a_generic_call_computes_a_generic_argument() {
     );
 }
 
+/// GEN-8c, CTRL-10, OPS-2, UNIT-13: an `if` whose guard compares two struct
+/// constants has the value of the arm that their fields select, or the
+/// program's `compare_` (OPS-12), in the argument itself and in a function that
+/// it calls (#5922).
+#[test]
+fn a_comparison_of_struct_constants_selects_an_argument() {
+    let shared = format!("{COMPUTED}const WIDE: Settings = Settings(width: 5)\n");
+    // The cases start on line 37.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn of_width() -> i64 => if settings == WIDE {{ 1 }} else {{ 2 }}\n\
+             const fn a() -> list<f64, 2> => wide<f64, (if settings == WIDE {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn b() -> list<f64, 1> => wide<f64, (if settings != WIDE {{ 1 }} else {{ 2 }})>(1.0)\n\
+             const fn c() -> list<f64, 2> => wide(1.0, n: (if settings == WIDE {{ 1 }} else {{ 2 }}))\n\
+             const fn d() -> list<f64, 3> => wide<f64, (if settings == WIDE {{ 1 }} \
+             else if WIDE == WIDE {{ 3 }} else {{ 2 }})>(1.0)\n\
+             const fn e() -> list<f64, 2> => wide<f64, of_width()>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    // The arm that is not taken is checked as well.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 2> => \
+             wide<f64, (if settings == WIDE {{ \"a\" }} else {{ 2 }})>(1.0)\n"
+        )),
+        ["37 type/type.mismatch"]
+    );
+    let chosen = |size: i64| {
+        format!(
+            "const fn a() -> list<f64, {size}> => \
+             wide<f64, (if settings == WIDE {{ 1 }} else {{ 2 }})>(1.0)\n"
+        )
+    };
+    assert_eq!(
+        found(&format!("{shared}{}", chosen(1))),
+        ["37 type/type.mismatch"]
+    );
+    let compare = |given: &str| {
+        format!("impl const fn compare_(a: Settings, b: Settings) -> CmpResult => {given}\n")
+    };
+    assert_eq!(
+        found(&format!("{shared}{}{}", compare(".equivalent"), chosen(1))),
+        [""; 0]
+    );
+    let fails = compare("if 1 // (a.width - a.width) == 0 { .equivalent } else { .less }");
+    assert_eq!(
+        found(&format!("{shared}{fails}{}", chosen(1))),
+        ["38 type/constant.failure"]
+    );
+}
+
+/// FN-7, UNIT-13, GEN-8c: a direct call of an anonymous function in a generic
+/// value argument is one of a `const fn`, and the argument is what it gives
+/// (#5339). FN-14: its body sees the names around it. One that the run gives a
+/// value, and a recursion without end, leave it no constant.
+#[test]
+fn a_direct_call_computes_a_generic_argument() {
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 4> => wide<f64, (fn(x: i64) => x + 1)(3)>(1.0)\n\
+             const fn b() -> list<f64, 5> => wide<f64, (fn(x) => x + K)(3)>(1.0)\n\
+             const fn c() -> list<f64, 1> => wide(1.0, n: (fn() => 1)())\n\
+             const fn d() -> list<f64, 4> => wide<f64, (fn(x: i64) {{ return x + 1 }})(3)>(1.0)\n\
+             const fn e() -> list<f64, 6> => wide<f64, (fn(x: i64, y: i64) -> i64 {{\n    \
+             let z = x * y\n    return z\n}})(2, 3)>(1.0)\n\
+             const fn f() -> list<f64, 7> => wide<f64, (fn(x: i64) => (fn(y: i64) => x + y)(4))(3)>(1.0)\n\
+             const fn g<const m: i64>() -> i64 => sized<f64, (fn(x: i64) => x + m)(1)>(1.0)\n\
+             const fn h() -> i64 => g<2>()\n\
+             operator sizes<const n: i64>(x: f64) -> i64\n\
+             impl const fn sizes<const n: i64>(x: f64) -> i64 => n\n\
+             const fn i() -> i64 => sizes<(fn(x: i64) => x + 1)(3)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    // The cases start on line 36. A written type takes no such call yet.
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 5> => wide<f64, (fn(x: i64) => x + 1)(3)>(1.0)\n\
+             const fn b(p: i64) -> i64 => sized<f64, (fn(x: i64) => x + p)(3)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, (fn(x: i64) => 1 // x)(0)>(1.0)\n\
+             const fn d() -> i64 => sized<f64, fall(100000)>(1.0)\n\
+             const fn fall(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ (fn(x: i64) => fall(x))(n - 1) }}\n\
+             struct Fixed<const n: i64> {{ v: f64 }}\n\
+             const fn e(f: Fixed<(fn(x: i64) => x + 1)(3)>) -> i64 => 1\n"
+        )),
+        [
+            "36 type/type.mismatch",
+            "37 type/generic.argument_constant",
+            "38 type/constant.failure",
+            "39 type/generic.argument_constant",
+            "42 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-7, ERR-9: an argument that the typing pass reads tells what is wrong in
+/// its expression, once, and not that it has no value. One with nothing wrong
+/// and no value is told once too, where its type names another parameter as well.
+#[test]
+fn a_fault_in_a_followed_argument_is_told_as_that() {
+    let shared = format!(
+        "{COMPUTED}const WIDE: Settings = Settings(width: 5)\n\
+         const fn same<T, const v: T>() -> T => v\n"
+    );
+    // The cases start on line 38.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> i64 => sized<f64, (fn(x: i64) => \"a\")(3)>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (fn(x: str) => 1)(3)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, (fn(x: i64) => x + \"a\")(3)>(1.0)\n\
+             const fn d() -> i64 => sized<f64, (fn(x: i64) {{ return }})(3)>(1.0)\n\
+             const fn e() -> i64 => \
+             sized<f64, (if settings == WIDE {{ 1 }} else {{ double(\"a\") }})>(1.0)\n\
+             const fn f() -> i64 => same<i64, (fn(x: i64) => \"a\")(3)>()\n\
+             const fn g(p: i64) -> i64 => same<i64, (fn(x: i64) => x + p)(3)>()\n\
+             const fn h() -> i64 => same<i64, (fn(x: i64) => x + 1)(3)>()\n"
+        )),
+        [
+            "38 type/type.mismatch",
+            "39 type/type.mismatch",
+            "40 operator/operator.no_candidate",
+            "41 type/type.mismatch",
+            "42 type/type.mismatch",
+            "43 type/type.mismatch",
+            "44 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// FN-7, UNIT-13, GEN-8c: a module constant and the default of a parameter, an
+/// option or a field give such an argument as a body does, and an argument left
+/// out for a parameter written `T?` is null (UNIT-8).
+#[test]
+fn a_followed_argument_stands_in_a_constant_and_a_default() {
+    let call = "sized<f64, (fn(x: i64) => x + 1)(3)>(1.0)";
+    let chosen = "sized<f64, (if settings == WIDE { 1 } else { 2 })>(1.0)";
+    for value in [call, chosen] {
+        assert_eq!(
+            found(&format!(
+                "{COMPUTED}const WIDE: Settings = Settings(width: 5)\n\
+                 const C: i64 = {value}\n\
+                 const fn given(n: i64 = {value}) -> i64 => n\n\
+                 const fn option{{n: i64 = {value}}}(x: i64) -> i64 => x + n\n\
+                 struct Sized {{\n    n: i64 = {value}\n}}\n\
+                 const fn all() -> i64 => C + given() + option(1) + Sized().n\n"
+            )),
+            [""; 0],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        found(&format!(
+            "{COMPUTED}const fn a() -> list<f64, 4> => wide<f64, (fn(x: i64?) -> i64 => 4)()>(1.0)\n\
+             const fn b() -> i64 => sized<f64, (fn(x: i64) -> i64 => 4)()>(1.0)\n"
+        ))
+        .len(),
+        1
+    );
+}
+
 /// GEN-8c: in a followed call too, a generic value is given in braces or by
 /// name before an ordinary parameter of that name, and may have a type that a
 /// later one completes. GEN-14: the call may be all that a body gives (#4908).
@@ -1088,6 +1249,36 @@ fn a_const_parameter_takes_what_constants_compute() {
             "42 type/constant.failure",
         ]
     );
+}
+
+/// EXPR-7, ERR-9: the report of a `const` argument whose evaluation fails
+/// names a read outside a text or a `bytes`, in an ordinary call and in a hook
+/// (#5733).
+#[test]
+fn a_failed_read_of_a_text_is_among_the_reasons() {
+    let checked = module(concat!(
+        "const WORD: str = \"a\"\n",
+        "const fn shown(const s: str) -> str => s\n",
+        "const fn a() -> str => shown(WORD[1])\n",
+        "fn b(tick: i64) -> str {\n    when modified(tick) { return shown(WORD[1]) }\n}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 type/constant.failure ERR-9",
+            "m.hgl:6:40 type/constant.failure ERR-9",
+        ],
+        "{}",
+        checked.report
+    );
+    for finding in &checked.findings {
+        let message = &finding.message;
+        assert!(
+            message.starts_with("evaluating what the `const` parameter `s` is given fails: ")
+                && message.contains("reads what a list, a text, a `bytes` or a dictionary"),
+            "{message}"
+        );
+    }
 }
 
 /// FN-1, LEX-12: an operator on a part of a date and time constant is a
@@ -2049,6 +2240,19 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
     assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
     assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
+    // ERR-9: so it can where no instance is made, and is told once there too.
+    let written = "const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                   const fn direct() -> i64 => flags<{(settings == settings): 1, true: 2}>()\n";
+    let codes = |source: &str| -> Vec<_> {
+        (found(source).iter())
+            .map(|finding| finding.split(' ').nth(1).unwrap_or_default().to_string())
+            .collect()
+    };
+    assert_eq!(codes(written), ["type/dict.duplicate_key"]);
+    assert_eq!(found(&written.replace("==", "!=")), [""; 0]);
+    // EXPR-9: two keys that each repeat another one are two faults.
+    let twice = written.replace("true: 2", "true: 2, (settings != settings): 3, false: 4");
+    assert_eq!(codes(&twice), ["type/dict.duplicate_key"; 2]);
     // EXPR-9, ERR-9: so can it repeat a set's member, which is one fault too.
     let members = keys
         .replace("dict<i64, i64>", "set<i64>")
@@ -2340,22 +2544,31 @@ struct F<const X: f64> { w: i64 }
 }
 
 /// OPS-14, OPS-2 (#5324): an entry that a comparison of struct constants
-/// selects is taken in an instance only where their fields tell the
-/// comparison. Two that hold an abstract struct can differ in what its parent
-/// does not say, and the entry is then left unread.
+/// selects is taken in an instance only where their type tells the comparison.
+/// The entry of two that hold an abstract struct is left unread. Arithmetic over
+/// it compares the structs that they hold, and not the parent's fields alone
+/// (#5543).
 #[test]
 fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
-    for (ty, given, other, instances) in [
-        ("Point", "Point(x: 1)", "Point(x: 2)", 1),
+    let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
+    for (ty, given, other, selected) in [
+        (
+            "Point",
+            "Point(x: 1)",
+            "Point(x: 2)",
+            ["20", "21"].as_slice(),
+        ),
         (
             "Holds",
             "Holds(s: Round(area: 1.0, radius: 2.0))",
             "Holds(s: Square(area: 1.0, side: 2.0))",
-            0,
+            ["21"].as_slice(),
         ),
     ] {
-        let checked = module(&format!(
-            "struct Point {{ x: i64 }}\n\
+        let mut values = Vec::new();
+        for argument in [entry.to_string(), format!("({entry} + 1)")] {
+            let checked = module(&format!(
+                "struct Point {{ x: i64 }}\n\
              abstract struct Shape {{ area: f64 }}\n\
              struct Round : Shape {{ radius: f64 }}\n\
              struct Square : Shape {{ side: f64 }}\n\
@@ -2365,15 +2578,80 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
              const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
              const fn counted<const n: i64>() -> i64 => n\n\
              const fn step<const at: {ty}>() -> i64 =>\n    \
-             counted<STEPS[(if at == OTHER {{ 1 }} else {{ 2 }})]>()\n\
+             counted<{argument}>()\n\
              const fn called() -> i64 => step<GIVEN>()\n"
-        ));
-        assert_eq!(
-            specializations(&checked, "counted").len(),
-            instances,
-            "{ty}\n{}",
-            checked.report
-        );
+            ));
+            values.extend(specializations(&checked, "counted").into_iter().map(|id| {
+                let instance = checked.program.instance(id);
+                instance.key().generics[0].text().unwrap().to_string()
+            }));
+        }
+        assert_eq!(values, selected, "{ty}");
+    }
+}
+
+/// OPS-2, OPS-14 (#5543): a struct held in a field of its own type is compared by
+/// its `compare_`, which the fields contradict here, and so is one that is a
+/// dictionary's value (COLL-11). The type of one held through a `T?` does not
+/// tell, so the entry is left unread, and arithmetic over it asks that `compare_`
+/// too. One in an `any` is not told.
+#[test]
+fn an_operation_does_not_compare_a_held_struct_by_its_fields() {
+    let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
+    for (ty, [given, other], selected) in [
+        (
+            "Cell",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [true, true],
+        ),
+        (
+            "any",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [false, false],
+        ),
+        (
+            "Cell?",
+            ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"],
+            [false, true],
+        ),
+        (
+            "dict<str, Cell>",
+            ["{\"a\": Cell(n: 1, m: 1)}", "{\"a\": Cell(n: 1, m: 2)}"],
+            [true, true],
+        ),
+    ] {
+        let arguments = [(entry.to_string(), "10"), (format!("({entry} + 1)"), "11")];
+        for ((argument, value), selected) in arguments.into_iter().zip(selected) {
+            let checked = module(&format!(
+                "struct Cell {{\n    n: i64\n    m: i64\n}}\n\
+                 impl const fn compare_(a: Cell, b: Cell) -> CmpResult =>\n    \
+                 if a.n == b.n {{ .equivalent }} else {{ .less }}\n\
+                 struct Holds {{ s: {ty} }}\n\
+                 const GIVEN: Holds = Holds(s: {given})\n\
+                 const OTHER: Holds = Holds(s: {other})\n\
+                 const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
+                 const fn counted<const n: i64>() -> i64 => n\n\
+                 const fn step<const at: Holds>() -> i64 =>\n    \
+                 counted<{argument}>()\n\
+                 const fn called() -> i64 => step<GIVEN>()\n"
+            ));
+            let values: Vec<_> = specializations(&checked, "counted")
+                .into_iter()
+                .map(|id| {
+                    checked.program.instance(id).key().generics[0]
+                        .text()
+                        .unwrap()
+                })
+                .collect();
+            let expected: &[&str] = if selected { &[value] } else { &[] };
+            assert_eq!(values, expected, "{ty} {argument}\n{}", checked.report);
+            // The call that holds the comparison is made in every case.
+            assert_eq!(
+                specializations(&checked, "step").len(),
+                1,
+                "{ty} {argument}"
+            );
+        }
     }
 }
 

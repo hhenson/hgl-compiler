@@ -10,7 +10,7 @@
 use super::{
     At, Scope, Typed, at, combined, compared_in, contains_unknown, different_pack_key_kinds, fit,
     fits, given_type, is_pack_key, operand, operand_types, read, selected_in, tests_of, unknown,
-    value, waits_for_selection, with_type, worked_out,
+    value, waits_for_selection, with_operand_type, worked_out,
 };
 use crate::body::terms::{Head, Operand, Predicate, Primitive};
 use crate::body::{OwnerId, Term, Use, walk};
@@ -131,8 +131,8 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             if waits_for_selection(operator, (&left, &right), scope)
                 && operand_types(operator, &left, &right, scope).is_none() =>
         {
-            let [left, right] = [left, right].map(|read| read.value.compared_operand());
-            let held = combined(operator, &left, &right);
+            let marked = [left, right].map(|read| read.value.compared_operand(None));
+            let held = combined(operator, &marked[0], &marked[1]);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
         Ok((of_left, of_right)) => {
@@ -162,8 +162,8 @@ fn equal_parts(
         .filter(|ty| !unknown(ty))
         .or_else(|| given_type(scope.program, &left.value));
     if let Some([of_left, of_right]) = operand_types(BinaryOperator::Equal, &left, &right, scope) {
-        left.value = with_type(of_left, left.value, tests);
-        right.value = with_type(of_right, right.value, tests);
+        left.value = with_operand_type(of_left, &left, tests);
+        right.value = with_operand_type(of_right, &right, tests);
     }
     let held = combined(BinaryOperator::Equal, &left.value, &right.value);
     if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {

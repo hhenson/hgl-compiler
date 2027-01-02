@@ -478,3 +478,45 @@ const fn paired(a: Entry, b: Entry) -> bool => (a, 1) == (b, 1)
         "{orders:#?}"
     );
 }
+
+/// OPS-14, COLL-1 to COLL-5: only core's `compare_` receives `declared_order`,
+/// not other 1-type-argument native candidates such as `len`, `has`, or `remove`.
+#[test]
+fn non_comparison_native_candidates_skip_parent_order() {
+    let output = emitted(
+        "m.hgl",
+        r#"module m
+struct Grade { rank: i64 }
+impl const fn compare_(a: Grade, b: Grade) -> CmpResult => a.rank <=> b.rank
+abstract struct Shape { id: i64 }
+struct Leaf : Shape { g: Grade }
+const fn count_if_same(a: Shape, b: Shape, xs: list<Shape>, s: set<Shape>) -> i64 {
+    var copy = s
+    if has(copy, a) {
+        remove(copy, a)
+    }
+    return if a == b { len(xs) + len(copy) } else { 0 }
+}
+"#,
+    );
+    let orders = tables(&output);
+    assert!(
+        orders.iter().any(|table| table.contains("Grade_hgl")),
+        "{orders:#?}"
+    );
+    let unit = output.module_cpp("m");
+    for native in [
+        "::hglrt::len_list_T_<",
+        "::hglrt::len_set_T_<",
+        "::hglrt::has_set_T__T<",
+        "::hglrt::remove_set_T__T<",
+    ] {
+        assert!(unit.contains(native), "`{native}` in {unit}");
+        assert!(
+            !unit
+                .lines()
+                .any(|line| line.contains(native) && line.contains(", declared)")),
+            "`{native}` wrapped in parent_order in {unit}"
+        );
+    }
+}

@@ -28,7 +28,7 @@ use crate::declared::{
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
-use crate::program::{Binding, Declaration, Program, WitnessAllowance};
+use crate::program::{Binding, Declaration, Program, WitnessAllowance, WitnessPaths};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type,
 };
@@ -561,7 +561,7 @@ impl Witnesses<'_, '_> {
             .get()
             .is_none()
             .then(|| WitnessAllowance::enter(self.program));
-        if self.program.witness_paths.get() == Some(0) {
+        if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
             return false;
         }
         let mut chosen = found.to_vec();
@@ -606,7 +606,7 @@ impl Witnesses<'_, '_> {
             );
             // Never publish a prefix winner or turn exhaustion into
             // proof that the requirement is false.
-            if self.program.witness_paths.get() == Some(0) {
+            if self.program.witness_paths.get() == Some(WitnessPaths::PastLimit) {
                 return false;
             }
             offered |= progress;
@@ -1941,7 +1941,7 @@ fn only_one_complete_joint_witness_is_tested() {
             );
             assert!(!rejected);
             assert_eq!(built.get(), 2);
-            assert_eq!(program.witness_paths.get(), Some(0));
+            assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
             assert!(limited.iter().all(Option::is_none));
             drop(call);
             continue;
@@ -2359,7 +2359,7 @@ fn last_slot_filters_spend_the_witness_allowance() {
     assert_eq!(inputs.into_inner(), [Scalar::I64, Scalar::Str]);
     assert!(!rejected);
     assert!(found.iter().all(Option::is_none));
-    assert_eq!(program.witness_paths.get(), Some(0));
+    assert_eq!(program.witness_paths.get(), Some(WitnessPaths::PastLimit));
 }
 
 /// GEN-10b, ERR-9: even a valid third offer is beyond the limit.

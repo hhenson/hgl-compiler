@@ -1026,7 +1026,7 @@ fn constant_weight_by(
         | ConstantValue::Field(part, _, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::BoxRead(_, part)
-        | ConstantValue::Compared(part)
+        | ConstantValue::Compared(part, _)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
         | ConstantValue::Entry(first, second, _)
@@ -1909,7 +1909,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         }
         match value {
             ConstantValue::BoxRead(_, part)
-            | ConstantValue::Compared(part)
+            | ConstantValue::Compared(part, _)
             | ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
@@ -2148,8 +2148,8 @@ fn with_simplest_parts(
     Ok(match value {
         ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
             .map(|value| crate::constant::box_read(*required, value)),
-        ConstantValue::Compared(operand) => {
-            simplest_within(operand, rules, room)?.map(ConstantValue::compared_operand)
+        ConstantValue::Compared(operand, tests) => {
+            simplest_within(operand, rules, room)?.map(|operand| operand.compared_operand(*tests))
         }
         ConstantValue::Unary(operator, operand) => {
             let (operand, true) = simplest_operand(operand, rules, room)? else {
@@ -2666,7 +2666,7 @@ pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMu
             }
         }
         V::BoxRead(_, operand)
-        | V::Compared(operand)
+        | V::Compared(operand, _)
         | V::Unary(_, operand)
         | V::Field(operand, _, _)
         | V::PackKeyMembership { key: operand, .. }
@@ -2701,7 +2701,7 @@ pub(crate) fn change_held_types(value: &mut ConstantValue, change: &mut dyn FnMu
         | V::Parameter { .. }
         | V::Named { .. }
         | V::DeferredTypeQuery(_)
-        | V::DeferredDefaultQuery(_)
+        | V::DeferredDefaultQuery { .. }
         | V::Unevaluated
         | V::Unknown => {}
     }

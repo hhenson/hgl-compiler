@@ -32,12 +32,7 @@ fn quotes(ids: list<str>) -> list<result<f64, error>> =>
     map(price{rate: 0.02}, ids)
 "#;
     let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
-    let lowered = hgl_lower::lower(
-        &program,
-        hgl_hgraph::CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = hgl_lower::Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let _ = transpile_for(&lowered, &provides, None, &mut diagnostics);
     let start = source.find("price{rate: 0.02}").unwrap();
     assert!(

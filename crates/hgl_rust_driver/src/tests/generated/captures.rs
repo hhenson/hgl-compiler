@@ -283,3 +283,31 @@ fn the_cheat_sheets_unmatched_switch_is_written() {
     fs::write(&file, unmatched_switch()).unwrap();
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
+
+/// Programs that capture a call whose result is a reference, which `fixtures::captures` of
+/// `hgl_cli` runs on hgraph.
+fn references() -> &'static str {
+    hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_references.hgl"
+    )
+}
+
+/// ERR-7, ERR-8.5, FN-16, TIME-10: `.value` goes on with what a reference made in the part
+/// designates, also where the node that made it failed in that evaluation (#5710). The fixture
+/// holds the traces.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_reference_made_in_a_part_is_followed_after_it() {
+    let directory = scratch();
+    let record = record(directory.path(), &[("references.hgl", references())]);
+    assert_eq!(record.matches("\npassed\n").count(), 7, "{record}");
+}
+
+/// ERR-7, FN-16. The program of the test before this one checks, and the target writes it.
+#[test]
+fn a_reference_made_in_a_part_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("references.hgl");
+    fs::write(&file, references()).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}

@@ -1,4 +1,4 @@
-//! The traces of a list that grows in a test, and what is recorded of one (TST-5, TYPE-16).
+//! The traces of a list that grows in a test (TST-5, TYPE-16).
 //! Part of the hgl-rust transpiler, beside `test_body`, which writes the other traces.
 //!
 //! ```text
@@ -7,19 +7,14 @@
 //!                                                ListEdit::Delta(ListDelta { .. })
 //! ```
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr};
+use hgl_analyser::{Scalar, Type};
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::simple::{self, Positions};
 
 use super::Writer;
 use super::test_body::timed;
 use crate::collections::PATH;
-
-/// The Rust type of what a test records of such a list, whose elements are `element`s.
-pub(super) fn record(element: &str) -> String {
-    format!("{PATH}::ListRecord<{element}>")
-}
 
 impl Writer<'_> {
     /// CEVAL-1. The source that publishes a trace of such a list.
@@ -46,7 +41,8 @@ impl Writer<'_> {
         timed(&cells)
     }
 
-    fn list_edit(&mut self, positions: Positions<'_>) -> String {
+    /// What one cell publishes that is written out.
+    pub(super) fn list_edit(&mut self, positions: Positions<'_>) -> String {
         let (updated, removed, size, order) = match positions {
             Positions::Whole(elements) => {
                 return format!("{PATH}::ListEdit::Whole({})", self.literals(&elements));
@@ -73,7 +69,13 @@ impl Writer<'_> {
                 1 => left = self.literals(&removed),
                 _ => {
                     if let Some(size) = &size {
-                        resized = format!("Some({})", self.held_literal(size));
+                        // TYPE-14, TYPE-16c. `size_modified` takes `i64?`, so a
+                        // nullable local or computed expression already has its `Option`.
+                        let ty = Type::Nullable(Box::new(Type::Scalar(Scalar::I64)));
+                        resized = match simple::nullable_payload(size) {
+                            Some(plain) => self.nullable_of(&plain, &ty),
+                            None => "None".to_owned(),
+                        };
                     }
                 }
             }
