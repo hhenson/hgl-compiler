@@ -24,7 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -47,6 +47,10 @@ const SLOWEST: usize = 30;
 /// failure stands before it, and a line of a message can look the same.
 static ENTRY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\S+) <([0-9]+\.[0-9]+)s>$").unwrap());
+
+/// How an entry in libtest's file begins: of a test that passed, failed or was
+/// ignored.
+const BEGINS: [&str; 3] = ["ok ", "failed", "ignored"];
 
 /// The end of a transcript's line that has a time.
 static TIMED: LazyLock<bytes::Regex> =
@@ -366,18 +370,41 @@ fn banner(line: &[u8]) -> Option<usize> {
 }
 
 /// Read libtest's file. An ignored test has no time.
+///
+/// The message of a failure can have lines that look like the end of its entry.
+/// The end has the next entry right after it, or is the last line. And a test
+/// ends once, so the name of one that has ended is a part of the message.
 fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Written> {
     let mut written = Written::default();
-    // Whether the lines are of a failure's message, which goes on at least to a
-    // line that can end the entry.
+    // Whether the lines are of a failure's message.
     let mut message = false;
     // Whether there has been such a message.
     let mut any_message = false;
+    // The names of the entries so far.
+    let mut ended = HashSet::new();
+    // What the last line with text says, where it can be the end of a message.
+    let mut held: Option<Timed> = None;
+    // Whether an empty line follows it. `Results::end` writes one at the end.
+    let mut gap = false;
     for line in lines {
         let line = line?;
+        if held.is_some() && line.is_empty() {
+            gap = true;
+            continue;
+        }
+        let begins = BEGINS.map(|begin| line.starts_with(begin.as_bytes()));
+        if let Some(test) = held.take()
+            && !gap
+            && begins.contains(&true)
+        {
+            ended.insert(test.name.clone());
+            written.tests.push(test);
+            message = false;
+        }
+        gap = false;
         if !message {
-            for (count, begin) in written.counts.iter_mut().zip(["ok ", "failed", "ignored"]) {
-                *count += usize::from(line.starts_with(begin.as_bytes()));
+            for (count, begins) in written.counts.iter_mut().zip(begins) {
+                *count += usize::from(begins);
             }
             message = line.starts_with(b"failed: ");
             any_message |= message;
@@ -389,14 +416,20 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
                 true => Outcome::Passed,
                 false => Outcome::Failed,
             };
-            written.tests.push(Timed {
+            let test = Timed {
                 name: entry[1].to_owned(),
                 time: entry[2].to_owned(),
                 outcome,
-            });
-            message = false;
+            };
+            if !message {
+                ended.insert(test.name.clone());
+                written.tests.push(test);
+            } else if !ended.contains(&test.name) {
+                held = Some(test);
+            }
         }
     }
+    written.tests.extend(held);
     Ok(written)
 }
 
@@ -856,6 +889,30 @@ ok
     #[test]
     fn a_failed_test_in_a_failure_message_hides_no_failed_test() {
         check_a_quoted_time("x", "FAILED");
+    }
+
+    /// The quoted test ends later, with a message of its own. To quote it is not
+    /// to end it.
+    #[test]
+    fn a_later_test_in_a_failure_message_keeps_its_time() {
+        let results = "failed: first line
+ details c <0.000s>
+last line b <0.001s>
+failed: first line
+last line c <0.002s>
+ok d <0.003s>
+";
+        let log = b"test b ... FAILED <0.001s>
+test c ... FAILED <0.002s>
+test d ... ok <0.003s>
+";
+        let (plain, tests) = printed(log, results);
+        let expected = [("b", "0.001"), ("c", "0.002"), ("d", "0.003")];
+        assert_eq!(tests, named(&expected));
+        assert_eq!(
+            plain,
+            b"test b ... FAILED\ntest c ... FAILED\ntest d ... ok\n"
+        );
     }
 
     /// The log that is printed has every other byte as it was.
