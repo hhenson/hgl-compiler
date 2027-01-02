@@ -49,6 +49,7 @@ mod solving;
 mod stated;
 mod stated_types;
 mod trials;
+mod tuple_indices;
 mod type_pass;
 mod type_tests;
 mod unmatched;
@@ -132,7 +133,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::{TupleCheck, outside_tuple, related_operands, requirement_tuple_index};
+use super::constants::{outside_tuple, related_operands, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::inference::{fixed, mentions, unsaid};
@@ -994,9 +995,11 @@ impl<'a> Typer<'a> {
                 OutsideIndex::PastLimit(found) => {
                     return Some(Some(past_field_types(program, at, &found)));
                 }
+                OutsideIndex::PastKeyLimit(index_at) => {
+                    return Some(Some(past_tuple_index_combinations(program, at, index_at)));
+                }
             };
-        let as_written =
-            requirement_tuple_index(&condition, generics, &[], constants, TupleCheck::Condition);
+        let as_written = requirement_tuple_index(&condition, generics, &[], constants);
         Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
@@ -1760,13 +1763,9 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             let file = module.files[declaration.file].file;
             // EXPR-7: an index that names no parameter is judged here.
             let constants = crate::constant::Constants::default();
-            if let Some(found) = requirement_tuple_index(
-                &clause,
-                generics,
-                &[],
-                (program, &constants),
-                TupleCheck::Condition,
-            ) {
+            if let Some(found) =
+                requirement_tuple_index(&clause, generics, &[], (program, &constants))
+            {
                 diagnostics.emit(outside_tuple(found.at, Some(found.length)));
             }
             let uncallable = |name: &TokenSite, rule| {
@@ -2004,6 +2003,31 @@ fn past_field_types(program: &Program, at: Location, found: &OutsideTuple) -> Di
             "the index is {}, outside its tuple, with the arguments given here",
             found.index
         ),
+    )
+}
+
+/// GEN-13: the rejection of a call or an application at `at` where checking
+/// the quantifier-key combinations of a tuple index at `index_at` exceeded
+/// [`crate::limits::Limit::Instances`].
+fn past_tuple_index_combinations(
+    program: &Program,
+    at: Location,
+    index_at: Location,
+) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::INSTANCE_LIMIT,
+        at,
+        format!(
+            "checking the quantifier keys of a tuple index in this `requires` takes more than {} \
+             combinations",
+            program.limits.value(crate::limits::Limit::Instances)
+        ),
+        "GEN-13",
+    )
+    .with_related(
+        index_at,
+        "this tuple index names too many key combinations to check",
     )
 }
 

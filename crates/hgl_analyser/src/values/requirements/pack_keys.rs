@@ -4,6 +4,7 @@
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
 use super::constants::one_of;
+use super::tuple_indices::{LiteralReadOutcome, outside_literal_read};
 use super::{
     ConstraintKey, PackScope, conjoined_terms, field_types, field_view, guaranteed_member,
     named_subject, pack_view,
@@ -20,7 +21,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericParameter, NamedKind, Pack, Signature,
     StructWidths, Type,
 };
-use crate::values::constants::{TupleCheck, requirement_tuple_index};
+use crate::values::constants::requirement_tuple_index;
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -317,18 +318,19 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 ///
 /// Each read is tried with the keys that it names alone: another quantifier
 /// around it changes its index in no pass, and matters only where it has none.
-/// Following each selected element step by step binds only the keys named in
-/// that step's index, so keys inside unselected elements do not multiply.
-/// Whether it has a pass is asked only of a read that some key puts outside.
+/// Following each selected element step by step binds only the keys needed at
+/// each step, so keys inside unselected elements do not multiply. Reads inside
+/// an already empty quantifier are skipped, and each read's key search is
+/// bounded by [`crate::limits::Limit::Instances`] (GEN-13). Whether a read has
+/// a pass through `field_types` is asked only when a key puts it outside or
+/// exhausts the key search.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
     constants: (&Program, &Constants),
 ) -> Option<OutsideIndex> {
-    if let Some(found) =
-        requirement_tuple_index(condition, generics, given, constants, TupleCheck::Condition)
-    {
+    if let Some(found) = requirement_tuple_index(condition, generics, given, constants) {
         return Some(OutsideIndex::Visited(found));
     }
     let program = constants.0;
@@ -346,31 +348,38 @@ pub(super) fn outside_tuple_index(
     }
     let around = enclosing(reads.iter().map(|(read, _)| read));
     let quantifiers = Quantifiers::of(program, condition, &around, (generics, given, packs));
+    let empty = quantifiers.empty_bodies();
     let lookup = |at| quantifiers.keys_of(at);
-    let outside: Vec<_> = reads
+    let outcomes: Vec<_> = reads
         .iter()
         .filter_map(|(read, names)| {
-            if !quantifiers.has_keys(names) {
+            if empty.contains(&read.used.at) || !quantifiers.has_keys(names) {
                 return None;
             }
-            let found = requirement_tuple_index(
-                read,
-                generics,
-                given,
-                constants,
-                TupleCheck::Read(&lookup),
-            )?;
-            Some((read, found))
+            match outside_literal_read(read, generics, given, constants, &lookup) {
+                LiteralReadOutcome::Inside => None,
+                LiteralReadOutcome::Outside(found) => Some((read, ReadCheck::Outside(found))),
+                LiteralReadOutcome::PastLimit(at) => Some((read, ReadCheck::PastLimit(at))),
+            }
         })
         .collect();
-    if outside.is_empty() {
+    if outcomes.is_empty() {
         return None;
     }
-    let around = enclosing(outside.iter().map(|(read, _)| *read));
-    Passes::of(program, &quantifiers, &around).first_of(outside)
+    let around = enclosing(outcomes.iter().map(|(read, _)| *read));
+    Passes::of(program, &quantifiers, &around).first_of(outcomes)
 }
 
-/// An index in a `requires` that the arguments put outside its tuple.
+/// Result of checking one literal tuple read against quantifier keys.
+enum ReadCheck {
+    /// A reachable combination put an index outside its tuple (EXPR-7).
+    Outside(OutsideTuple),
+    /// GEN-13: checking combinations reached `Limit::Instances` at this index.
+    PastLimit(Location),
+}
+
+/// An index in a `requires` that the arguments put outside its tuple, or whose
+/// check exhausted a GEN-13 bound.
 pub(super) enum OutsideIndex {
     /// The quantifiers around it make a pass, which rejects (EXPR-7).
     Visited(OutsideTuple),
@@ -378,6 +387,9 @@ pub(super) enum OutsideIndex {
     /// tell than [`Program::most_instances`], or one past the bounds of an
     /// instance's arguments.
     PastLimit(OutsideTuple),
+    /// GEN-13: checking the quantifier-key combinations of the tuple index at
+    /// this location exceeded [`Program::most_instances`].
+    PastKeyLimit(Location),
 }
 
 /// Where each name in `read` is declared that is none of `generics`: in a
@@ -564,6 +576,22 @@ impl Quantifiers {
     fn has_keys(&self, names: &[Location]) -> bool {
         names.iter().any(|at| self.keys_of(*at).is_some())
     }
+
+    /// Origins inside a quantifier whose domain is already empty without
+    /// searching struct fields.
+    fn empty_bodies(&self) -> HashSet<OriginId> {
+        let mut unvisited = HashSet::new();
+        for (node, name) in &self.nodes {
+            let empty = match &self.domains[name] {
+                Domain::Keys(keys) => keys.is_empty(),
+                Domain::Types { roots, .. } => roots.is_empty(),
+            };
+            if empty && let Some(body) = node.iteration_body() {
+                unvisited.extend(body.operations().map(|inner| inner.used.at));
+            }
+        }
+        unvisited
+    }
 }
 
 /// The passes that quantifiers are known to make (GEN-10a).
@@ -603,21 +631,29 @@ impl Passes {
         passes
     }
 
-    /// The first of the reads `outside` their tuples that is in a pass, or else
-    /// the first that may be in one.
-    fn first_of(&self, outside: Vec<(&SourceUse, OutsideTuple)>) -> Option<OutsideIndex> {
+    /// The first of the reads in `outcomes` that is in a pass and outside its
+    /// tuple, or else the first whose check or pass search hit a GEN-13 limit
+    /// and is not known to be unvisited.
+    fn first_of(&self, outcomes: Vec<(&SourceUse, ReadCheck)>) -> Option<OutsideIndex> {
         let mut untold = None;
-        for (read, found) in outside {
+        for (read, outcome) in outcomes {
             let at = &read.used.at;
             if self.unvisited.contains(at) {
                 continue;
             }
-            if !self.past_limit.contains(at) {
-                return Some(OutsideIndex::Visited(found));
+            match outcome {
+                ReadCheck::Outside(found) if !self.past_limit.contains(at) => {
+                    return Some(OutsideIndex::Visited(found));
+                }
+                ReadCheck::Outside(found) => {
+                    untold.get_or_insert(OutsideIndex::PastLimit(found));
+                }
+                ReadCheck::PastLimit(index_at) => {
+                    untold.get_or_insert(OutsideIndex::PastKeyLimit(index_at));
+                }
             }
-            untold.get_or_insert(found);
         }
-        untold.map(OutsideIndex::PastLimit)
+        untold
     }
 }
 
@@ -1293,4 +1329,97 @@ fn field_search_honors_program_limits() {
             "{report:?}"
         );
     }
+}
+
+/// GEN-13, EXPR-7, GEN-10a: quantifier-key combinations for a tuple index
+/// honor `Limit::Instances`, report `generic.instance_limit` at the initiating
+/// call when exhausted, preserve `tuple.index` when a bad combination is
+/// reached within the limit, and do not consume combinations for unused keys
+/// inside a nested literal selection (#6088, #6077, #5998).
+#[test]
+fn tuple_index_key_search_honors_instance_limit() {
+    use crate::limits::{Limit, Limits};
+    use hgl_diagnostics::Code;
+
+    let tuple_index = Code::Catalogued(crate::codes::TUPLE_INDEX);
+    let instance_limit = Code::Catalogued(crate::codes::INSTANCE_LIMIT);
+
+    // Four combinations `(0,0), (0,1), (1,0), (1,1)`: at limit 4 all finish
+    // with index zero; at limit 3 the 4th combination hits `generic.instance_limit`.
+    let zero_source = "module m\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64\n\
+             requires any p0 in arg_keys(Ts) {\n\
+                 any p1 in arg_keys(Ts) { p0 == p0 || (1, 2)[(p0 + p1) * 0] == 1 }\n\
+             } => 1\n\
+         const fn e() -> i64 => f(1, 1)\n";
+    let call = zero_source.find("f(1, 1)").unwrap() as u32;
+    let call_span = hgl_source::Span::new(call, call + "f(1, 1)".len() as u32);
+    assert!(
+        crate::pipeline::check_values_with_limits(
+            zero_source,
+            Limits::DEFAULT.with(Limit::Instances, 4),
+        )
+        .is_empty()
+    );
+    let diagnostics = crate::pipeline::check_values_with_limits(
+        zero_source,
+        Limits::DEFAULT.with(Limit::Instances, 3),
+    );
+    let [report] = diagnostics.as_slice() else {
+        panic!("expected one report, got {diagnostics:?}");
+    };
+    assert_eq!(report.code, instance_limit, "{report:?}");
+    assert_eq!(report.rule, Some("GEN-13"), "{report:?}");
+    assert_eq!(report.primary.span, call_span, "{report:?}");
+    assert!(
+        report.message.contains("more than 3 combinations"),
+        "{report:?}"
+    );
+
+    // Control with a bad combination `(1, 1)` on the 4th step: reported as
+    // `tuple.index` when reachable within the limit, and `generic.instance_limit`
+    // when the limit stops before it.
+    let bad_source = "module m\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64\n\
+             requires any p0 in arg_keys(Ts) {\n\
+                 any p1 in arg_keys(Ts) { p0 == p0 || (1, 2)[p0 + p1] == 1 }\n\
+             } => 1\n\
+         const fn e() -> i64 => f(1, 1)\n";
+    let diagnostics = crate::pipeline::check_values_with_limits(
+        bad_source,
+        Limits::DEFAULT.with(Limit::Instances, 4),
+    );
+    let [report] = diagnostics.as_slice() else {
+        panic!("expected one report, got {diagnostics:?}");
+    };
+    assert_eq!(report.code, tuple_index, "{report:?}");
+    assert_eq!(report.rule, Some("EXPR-7"), "{report:?}");
+
+    let diagnostics = crate::pipeline::check_values_with_limits(
+        bad_source,
+        Limits::DEFAULT.with(Limit::Instances, 3),
+    );
+    let [report] = diagnostics.as_slice() else {
+        panic!("expected one report, got {diagnostics:?}");
+    };
+    assert_eq!(report.code, instance_limit, "{report:?}");
+    assert_eq!(report.rule, Some("GEN-13"), "{report:?}");
+
+    // Nested literal selection `(7, 9)[(0, p0..p7)[0]]` uses zero quantifier
+    // combinations, so even `Limit::Instances = 1` succeeds with 20 arguments.
+    let nested = (0..8).rev().fold(
+        "p0 == p0 || (7, 9)[(0, p0, p1, p2, p3, p4, p5, p6, p7)[0]] == 7".to_string(),
+        |body, depth| format!("any p{depth} in arg_keys(Ts) {{ {body} }}"),
+    );
+    let nested_source = format!(
+        "module m\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64 requires {nested} => 1\n\
+         const fn e() -> i64 => f({})\n",
+        vec!["1"; 20].join(", ")
+    );
+    let diagnostics = crate::pipeline::check_values_with_limits(
+        &nested_source,
+        Limits::DEFAULT.with(Limit::Instances, 1),
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
