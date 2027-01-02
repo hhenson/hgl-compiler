@@ -240,75 +240,6 @@ struct Collapsing<S> {
 //   may_give()   whether its part has a value if it started empty, as after null
 //   may_give_after(d) whether `may_give()` still holds after merging `d`, without copying
 
-/// Whether `property`, a delta of a value of `F`, sets a value in a part or
-/// explicitly sets a growing list empty (so a later removal could take that value
-/// away, leaving an invalid value rather than a held null). Removal-only and
-/// positive-size-only list deltas return false so consecutive removals merge.
-template <class F, class P>
-[[nodiscard]] bool sets_value_within([[maybe_unused]] const P& property) {
-    if constexpr (hglrt::detail::is_optional<F>::value && hglrt::detail::is_nullable_delta<P>::value) {
-        return !property.value.has_value() || sets_value_within<typename F::value_type>(*property.value);
-    } else if constexpr (hglrt::detail::value_with_parts<F> && !std::is_same_v<F, P> &&
-                         (hglrt::struct_change<P> || hglrt::detail::is_tuple_delta<P>::value)) {
-        if constexpr (hglrt::detail::part_count<F> == 0) {
-            return true;
-        } else {
-            return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return ([&] {
-                    using Part = typename hglrt::detail::part_type<I, F>::type;
-                    const auto& given = part_of<I>(property);
-                    return given.has_value() && sets_value_within<Part>(*given);
-                }() || ...);
-            }(std::make_index_sequence<hglrt::detail::part_count<F>>{});
-        }
-    } else if constexpr (hglrt::detail::is_fixed_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
-        return std::tuple_size_v<F> == 0 || std::ranges::any_of(property.updated, [](const auto& entry) {
-            return sets_value_within<typename F::value_type>(entry.second);
-        });
-    } else if constexpr (hglrt::detail::is_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
-        return property.size_modified == i64{0} || std::ranges::any_of(property.updated, [](const auto& entry) {
-            return sets_value_within<typename F::value_type>(entry.second);
-        });
-    } else {
-        return true;
-    }
-}
-
-/// Whether `property`, a delta of a value of `F` without removals, resizes a
-/// growing list to a non-zero length or grows it with an update that sets no part:
-/// the only non-removal changes that can turn `may_give()` from true to false.
-template <class F, class P>
-[[nodiscard]] bool may_empty_list_within([[maybe_unused]] const P& property) {
-    if constexpr (hglrt::detail::is_optional<F>::value && hglrt::detail::is_nullable_delta<P>::value) {
-        return property.value.has_value() && may_empty_list_within<typename F::value_type>(*property.value);
-    } else if constexpr (hglrt::detail::value_with_parts<F> && !std::is_same_v<F, P> &&
-                         (hglrt::struct_change<P> || hglrt::detail::is_tuple_delta<P>::value)) {
-        if constexpr (hglrt::detail::part_count<F> == 0) {
-            return false;
-        } else {
-            return [&]<std::size_t... I>(std::index_sequence<I...>) {
-                return ([&] {
-                    using Part = typename hglrt::detail::part_type<I, F>::type;
-                    const auto& given = part_of<I>(property);
-                    return given.has_value() && may_empty_list_within<Part>(*given);
-                }() || ...);
-            }(std::make_index_sequence<hglrt::detail::part_count<F>>{});
-        }
-    } else if constexpr (hglrt::detail::is_fixed_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
-        return std::ranges::any_of(property.updated, [](const auto& entry) {
-            return may_empty_list_within<typename F::value_type>(entry.second);
-        });
-    } else if constexpr (hglrt::detail::is_list<F>::value && hglrt::detail::is_list_delta<P>::value) {
-        return (property.size_modified.has_value() && *property.size_modified != 0) ||
-               std::ranges::any_of(property.updated, [](const auto& entry) {
-                   return !hglrt::detail::sets_part<typename F::value_type>(entry.second) ||
-                          may_empty_list_within<typename F::value_type>(entry.second);
-               });
-    } else {
-        return false;
-    }
-}
-
 /// Of a delta that is all that its part then holds: the last.
 template <class D>
 class Last {
@@ -562,15 +493,19 @@ class MergedParts {
             const auto one = [&]<std::size_t I, class Part>(std::integral_constant<std::size_t, I>,
                                                            const MergedEntry<Part>& held) {
                 using Field = typename hglrt::detail::field_of<I, S>::schema;
+                const bool removed = removes_part<I>(change);
                 const auto& given = part_of<I>(change);
                 if (!given.has_value()) {
-                    return held.set.has_value() && held.set->may_give();
+                    return !removed && held.set.has_value() && held.set->may_give();
                 }
-                if (stays_removed<Field>(held, *given)) {
+                if (!removed && held.set.has_value()) {
+                    return held.set->may_give_after(*given);
+                }
+                if ((removed || held.removed) &&
+                    !keyed_detail::gives_entry<Field>(*given, std::source_location::current())) {
                     return false;
                 }
-                return held.set.has_value() ? held.set->may_give_after(*given)
-                                            : Part(fresh_ || held.removed).may_give_after(*given);
+                return Part(fresh_ || removed || held.removed).may_give_after(*given);
             };
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 return (one(std::integral_constant<std::size_t, I>{}, std::get<I>(parts_)) || ...);
@@ -867,7 +802,12 @@ class MergedList {
             if (size_.has_value() && static_cast<std::uint64_t>(position) >= *size_) {
                 continue;
             }
-            entries_[position].remove();
+            Entry& entry = entries_[position];
+            const bool had_gives = entry_gives(entry);
+            const bool had_may = entry_may_give(entry);
+            entry.remove();
+            gives_count_ -= static_cast<std::size_t>(had_gives);
+            may_give_count_ -= static_cast<std::size_t>(had_may);
         }
         for (auto& [position, given] : change.updated) {
             Entry& entry = entries_[position];
@@ -877,7 +817,21 @@ class MergedList {
                     continue;
                 }
             }
+            const bool had_gives = entry_gives(entry);
+            const bool had_may = entry_may_give(entry);
             entry.merge(std::move(given), dropped(position));
+            const bool has_gives = entry_gives(entry);
+            const bool has_may = entry_may_give(entry);
+            if (has_gives && !had_gives) {
+                ++gives_count_;
+            } else if (!has_gives && had_gives) {
+                --gives_count_;
+            }
+            if (has_may && !had_may) {
+                ++may_give_count_;
+            } else if (!has_may && had_may) {
+                --may_give_count_;
+            }
         }
         if constexpr (Shape::growing) {
             if (!change.updated.empty()) {
@@ -947,9 +901,7 @@ class MergedList {
         if constexpr (!Shape::growing && Shape::size == 0) {
             return true;
         } else {
-            return size_ == std::size_t{0} || std::ranges::any_of(entries_, [](const auto& entry) {
-                       return entry.second.set.has_value() && entry.second.set->gives();
-                   });
+            return size_ == std::size_t{0} || gives_count_ > 0;
         }
     }
     /// Whether the merged deltas give a value if the list started empty (as after
@@ -957,35 +909,30 @@ class MergedList {
     [[nodiscard]] bool may_give() const {
         if constexpr (!Shape::growing && Shape::size == 0) {
             return true;
+        } else if constexpr (Shape::growing) {
+            return (!size_.has_value() && !grown_.has_value()) || size_ == std::size_t{0} || may_give_count_ > 0;
         } else {
-            if constexpr (Shape::growing) {
-                if ((!size_.has_value() && !grown_.has_value()) || size_ == std::size_t{0}) {
-                    return true;
-                }
-            }
-            return std::ranges::any_of(entries_, [](const auto& entry) {
-                return entry.second.set.has_value() && entry.second.set->may_give();
-            });
+            return may_give_count_ > 0;
         }
     }
-    /// Whether `may_give()` still holds after merging `change` (which removes no
-    /// part and passed `takes`), inspecting only affected positions without copying.
+    /// Whether `may_give()` still holds after merging `change` (which passed
+    /// `takes`), inspecting only affected positions without copying.
     [[nodiscard]] bool may_give_after([[maybe_unused]] const D& change) const {
         if constexpr (!Shape::growing && Shape::size == 0) {
             return true;
         } else {
-            const auto gives_position = [&](i64 position, const typename D::member_delta& given) {
-                const auto held = entries_.find(position);
-                if (held != entries_.end() && held->second.set.has_value()) {
+            const auto gives_position = [&](auto held, i64 position, const typename D::member_delta& given,
+                                            bool cleared) {
+                if (!cleared && held != entries_.end() && held->second.set.has_value()) {
                     return held->second.set->may_give_after(given);
                 }
+                const bool was_removed = cleared || (held != entries_.end() && held->second.removed);
                 if constexpr (!Shape::growing) {
-                    if (held != entries_.end() && stays_removed<C>(held->second, given)) {
+                    if (was_removed && !keyed_detail::gives_entry<C>(given, std::source_location::current())) {
                         return false;
                     }
                 }
-                const bool fresh = dropped(position) || (held != entries_.end() && held->second.removed);
-                return M(fresh).may_give_after(given);
+                return M(dropped(position) || was_removed).may_give_after(given);
             };
             if constexpr (Shape::growing) {
                 if (change.size_modified.has_value()) {
@@ -994,40 +941,94 @@ class MergedList {
                         return true;
                     }
                     for (const auto& [position, given] : change.updated) {
-                        if (gives_position(position, given)) {
+                        if (gives_position(entries_.find(position), position, given,
+                                           change.removed.contains(position))) {
                             return true;
                         }
                     }
-                    for (const auto& [position, entry] : entries_) {
-                        if (static_cast<std::uint64_t>(position) >= after_size) {
-                            break;
-                        }
-                        if (!change.updated.contains(position) && entry.set.has_value() && entry.set->may_give()) {
-                            return true;
+                    if (may_give_count_ == 0) {
+                        return false;
+                    }
+                    // Count giving entries lost by shrinking, removal, or non-giving overwrites.
+                    std::size_t lost = 0;
+                    for (auto it = entries_.lower_bound(static_cast<i64>(after_size)); it != entries_.end(); ++it) {
+                        lost += static_cast<std::size_t>(entry_may_give(it->second));
+                    }
+                    for (const i64 position : change.removed) {
+                        if (static_cast<std::uint64_t>(position) < after_size && !change.updated.contains(position)) {
+                            const auto held = entries_.find(position);
+                            if (held != entries_.end() && entry_may_give(held->second)) {
+                                ++lost;
+                            }
                         }
                     }
-                    return false;
+                    for (const auto& [position, given] : change.updated) {
+                        static_cast<void>(given);
+                        const auto held = entries_.find(position);
+                        if (held != entries_.end() && entry_may_give(held->second)) {
+                            ++lost;
+                        }
+                    }
+                    return may_give_count_ > lost;
                 }
                 if (change.updated.empty()) {
-                    return may_give();
+                    if ((!size_.has_value() && !grown_.has_value()) || size_ == std::size_t{0}) {
+                        return true;
+                    }
+                    if (may_give_count_ == 0) {
+                        return false;
+                    }
+                    std::size_t lost = 0;
+                    for (const i64 position : change.removed) {
+                        if (size_.has_value() && static_cast<std::uint64_t>(position) >= *size_) {
+                            continue;
+                        }
+                        const auto held = entries_.find(position);
+                        if (held != entries_.end() && entry_may_give(held->second)) {
+                            ++lost;
+                        }
+                    }
+                    return may_give_count_ > lost;
+                }
+            }
+            std::size_t left = may_give_count_;
+            for (const i64 position : change.removed) {
+                if (change.updated.contains(position)) {
+                    continue;
+                }
+                if constexpr (Shape::growing) {
+                    if (size_.has_value() && static_cast<std::uint64_t>(position) >= *size_) {
+                        continue;
+                    }
+                }
+                const auto held = entries_.find(position);
+                if (held != entries_.end() && entry_may_give(held->second)) {
+                    --left;
                 }
             }
             for (const auto& [position, given] : change.updated) {
-                if (gives_position(position, given)) {
-                    return true;
+                const auto held = entries_.find(position);
+                const bool had = held != entries_.end() && entry_may_give(held->second);
+                const bool has = gives_position(held, position, given, change.removed.contains(position));
+                if (has && !had) {
+                    ++left;
+                } else if (!has && had) {
+                    --left;
                 }
             }
-            for (const auto& [position, entry] : entries_) {
-                if (!change.updated.contains(position) && entry.set.has_value() && entry.set->may_give()) {
-                    return true;
-                }
-            }
-            return false;
+            return left > 0;
         }
     }
 
   private:
     using Entry = MergedPart<M>;
+
+    [[nodiscard]] static bool entry_gives(const Entry& entry) {
+        return entry.set.has_value() && entry.set->gives();
+    }
+    [[nodiscard]] static bool entry_may_give(const Entry& entry) {
+        return entry.set.has_value() && entry.set->may_give();
+    }
 
     [[nodiscard]] static bool valid_removals_only(const D& change) {
         if (change.size_modified.has_value() || !change.updated.empty() || change.removed.empty() ||
@@ -1051,11 +1052,18 @@ class MergedList {
     void resize(std::size_t size) {
         size_ = size;
         least_ = std::min(least_.value_or(size), size);
-        entries_.erase(entries_.lower_bound(static_cast<i64>(size)), entries_.end());
+        for (auto it = entries_.lower_bound(static_cast<i64>(size)); it != entries_.end();) {
+            gives_count_ -= static_cast<std::size_t>(entry_gives(it->second));
+            may_give_count_ -= static_cast<std::size_t>(entry_may_give(it->second));
+            it = entries_.erase(it);
+        }
         grown_.reset();
     }
 
     std::map<i64, Entry> entries_{};
+    /// Counts of entries currently satisfying `gives()` and `may_give()`.
+    std::size_t gives_count_ = 0;
+    std::size_t may_give_count_ = 0;
     /// The size now and the least since the first delta, where they are known.
     std::optional<std::size_t> size_{};
     std::optional<std::size_t> least_{};
@@ -1101,8 +1109,8 @@ class MergedNullable {
         // A removal can take all that the offers before it set. V then has no value,
         // and no null either, though one was held as the first of them came: a
         // merged delta would leave that null. So it goes on its own. When no earlier
-        // offer set a value, consecutive removals can still merge (CSVC-11).
-        if (set_part_ && hglrt::detail::removes_part_within<T>(*change.value)) {
+        // offer established a value, consecutive removals can still merge (CSVC-11).
+        if (set_.has_value() && set_->gives() && hglrt::detail::removes_part_within<T>(*change.value)) {
             return false;
         }
         if (!(set_.has_value() ? set_->takes(*change.value) : M(fresh_ || null_).takes(*change.value))) {
@@ -1111,8 +1119,7 @@ class MergedNullable {
         // A growing list resized or grown to a positive length can likewise leave V
         // invalid where an earlier offer would have cleared null (CSVC-11, TIME-7).
         if constexpr (M::keeps_size) {
-            if (set_.has_value() && may_empty_list_within<T>(*change.value) && set_->may_give() &&
-                !set_->may_give_after(*change.value)) {
+            if (set_.has_value() && set_->may_give() && !set_->may_give_after(*change.value)) {
                 return false;
             }
         }
@@ -1122,7 +1129,6 @@ class MergedNullable {
         if (!change.value.has_value()) {
             null_ = true;
             set_.reset();
-            set_part_ = false;
             return;
         }
         if (!set_.has_value()) {
@@ -1133,7 +1139,6 @@ class MergedNullable {
             }
             set_.emplace(fresh_ || null_);
         }
-        set_part_ = set_part_ || sets_value_within<T>(*change.value);
         set_->merge(*std::move(change.value));
     }
     [[nodiscard]] std::optional<D> before() {
@@ -1176,8 +1181,6 @@ class MergedNullable {
     /// Whether it had no value before the first delta, as after a removal.
     bool fresh_;
     bool null_ = false;
-    /// Whether an offer since the last null set a part or emptied a growing list.
-    bool set_part_ = false;
     std::optional<M> set_{};
 };
 

@@ -1490,8 +1490,8 @@ operator requirement makes it the required operation; a membership
 `values::selected_calls`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
-however many calls make it, and at most `hgl_analyser::INSTANCES`
-(4096) instances of one declaration from one call, whose arguments are
+however many calls make it, and at most the program's limit `instances`
+(4096) of instances of one declaration from one call, whose arguments are
 no longer than 65536 characters written out; a call whose instances go
 past that is `generic.instance_limit` (GEN-13), for what is
 past it is not told. The target makes no more than that many either
@@ -1748,6 +1748,15 @@ beside their checks still, and move here later. A test holds this table equal to
 `choice-origins`. Each node also adds the parser's nesting limit to `choice-visits`.
 
 The reports of these checks keep their own words for now, and no command sets a limit yet.
+
+Each check of an instance's argument length or type nesting, and each count of
+the instances of one declaration, reads the program's value. These still read
+the default: the type weight; the bounds of `hgl_analyser` on other work that
+take the number of `instances` or `type-nesting`, such as trials, passes, pack
+entries, walks over several declarations, the search of a whole test or
+application for what a dispatch chooses from, and walks of a struct's fields
+that report no limit; and the `choice-` rows, as the body tree is built before
+there is a program.
 
 ## Prelude
 

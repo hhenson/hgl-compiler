@@ -543,7 +543,22 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         CHECK(merged_sized.front().value->updated.size() == 2'000);
         CHECK(conflated<MaybeRows>(std::move(resizes)).size() == 1);
     }
-    SUBCASE("a growing list of structs grown with an empty update after an empty delta") {
+    SUBCASE("a tuple holding a growing list") {
+        using Tuple = hgraph::UnNamedTSB<Field<"_0", Rows>>;
+        using MaybeTuple = hglrt::null_or<Tuple>;
+        using TupleD = Change<Tuple>;
+        using D = Change<MaybeTuple>;
+        const D null{};
+        const D empty_list{TupleD{{RowsD{}}}};
+        const D remove_pos{TupleD{{RowsD{.removed = {0}}}}};
+        const D remove_field{TupleD{{}, {0}}};
+        // An empty list delta clears null; removing the tuple field then leaves it invalid (CSVC-11, TIME-7).
+        CHECK(conflated<MaybeTuple>({null, empty_list, remove_field}).size() == 3);
+        check_merged<MaybeTuple>(null, {empty_list, remove_field}, "(_[])");
+        check_merged<MaybeTuple>(D{TupleD{{RowsD{.updated = {{0, 1}}}}}}, {null, empty_list, remove_field}, "(_[])");
+        check_merged<MaybeTuple>(D{TupleD{{RowsD{.updated = {{0, 1}}}}}}, {null, remove_pos, remove_field}, "(_[])");
+    }
+    SUBCASE("a growing list of structs grown with an empty update or populated sparsely") {
         using PairRows = Growing<PairTS>;
         using MaybePairRows = hglrt::null_or<PairRows>;
         using PairRowsD = Change<PairRows>;
@@ -553,6 +568,24 @@ TEST_CASE("CSVC-11, TIME-7, TYPE-16: a removal or emptying resize from a nullabl
         const D empty_update{PairRowsD{.updated = {{0, PairD{}}}}};
         CHECK(conflated<MaybePairRows>({empty, empty_update}) == std::vector<D>{empty, empty_update});
         check_merged<MaybePairRows>(null, {empty, empty_update}, "_[(_ _)]");
+        // Sparse empty struct updates after a positive resize merge in one step without rescanning.
+        std::vector<D> sparse_empty;
+        sparse_empty.emplace_back(PairRowsD{.size_modified = 2'000});
+        for (i64 index = 0; index < 2'000; ++index) {
+            sparse_empty.emplace_back(PairRowsD{.updated = {{index, PairD{}}}});
+        }
+        const auto merged_empty = conflated<MaybePairRows>(std::move(sparse_empty));
+        REQUIRE(merged_empty.size() == 1);
+        CHECK(merged_empty.front().value->updated.size() == 2'000);
+        // Same when one position holds a value and the remaining distinct positions receive empty updates.
+        std::vector<D> sparse_mixed;
+        sparse_mixed.emplace_back(PairRowsD{.updated = {{0, PairD{.a = 1}}}, .size_modified = 2'000});
+        for (i64 index = 1; index < 2'000; ++index) {
+            sparse_mixed.emplace_back(PairRowsD{.updated = {{index, PairD{}}}});
+        }
+        const auto merged_mixed = conflated<MaybePairRows>(std::move(sparse_mixed));
+        REQUIRE(merged_mixed.size() == 1);
+        CHECK(merged_mixed.front().value->updated.size() == 2'000);
     }
 }
 
