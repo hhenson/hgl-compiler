@@ -1,0 +1,134 @@
+module demo.references
+
+/** FN-16, TIME-10: a `ref` parameter is sampled, and an ordinary one is followed. */
+fn pick(first: bool, ref a: i64, b: i64) -> ref i64 {
+    when modified(first) && valid([]) {
+        if first { return a }
+        return b
+    }
+}
+fn follow(x: i64) -> i64 { when { return x } }
+/** How often the reference woke it, below zero where it holds none. */
+fn wakes(ref x: i64) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        return if valid(x) { count } else { -count }
+    }
+}
+fn picked(first: bool, a: i64, b: i64) -> i64 => follow(pick(first, a, b))
+fn picked_wakes(first: bool, a: i64, b: i64) -> i64 => wakes(pick(first, a, b))
+
+/** END-4, END-11: a result that is cleared holds no reference. */
+fn offer(on: bool, price: i64) -> ref i64 {
+    inject out
+    when modified(on) && valid([]) {
+        if on { return price }
+        invalidate(out)
+    }
+}
+fn offer_wakes(on: bool, price: i64) -> i64 => wakes(offer(on, price))
+
+/** FN-16: what follows an input has its later designation without an evaluation. */
+fn kept(take: bool, offered: i64) -> ref i64 {
+    when modified(take) && valid([]) { return offered }
+}
+fn offered(take: bool, on: bool, price: i64) -> i64 => follow(kept(take, offer(on, price)))
+fn offered_wakes(take: bool, on: bool, price: i64) -> i64 => wakes(kept(take, offer(on, price)))
+
+/** END-10: an entry that is followed by its key, and one that is sampled. */
+fn entry(key: str, book: dict<str, i64>) -> ref i64 { when modified(key) { return book[key] } }
+fn saved(take: bool, ref x: i64) -> ref i64 { when modified(take) { return x } }
+fn quoted(key: str, book: dict<str, i64>) -> i64 => follow(entry(key, book))
+fn saved_entry(take: bool, key: str, book: dict<str, i64>) -> i64 =>
+    follow(saved(take, entry(key, book)))
+fn saved_wakes(take: bool, key: str, book: dict<str, i64>) -> i64 =>
+    wakes(saved(take, entry(key, book)))
+
+/** CTRL-2, TIME-10: a branch has the reference of the graph around it. */
+fn in_a_branch(on: bool, first: bool, a: i64, b: i64) -> i64 {
+    let t = pick(first, a, b)
+    return if on { wakes(t) } else { follow(t) }
+}
+
+/** CTRL-13: a branch gives what its reference leads to. */
+fn from_a_branch(on: bool, first: bool, a: i64, b: i64) -> i64 =>
+    follow(if on { pick(first, a, b) } else { b })
+
+/** MAP-2, MAP-10: a member gives a reference, and takes one of the graph around it. */
+fn each_picks(ks: dict<str, bool>, a: i64, b: i64) -> dict<str, i64> =>
+    map(fn(first: bool) => follow(pick(first, a, b)), ks)
+fn each_wakes(ks: dict<str, bool>, first: bool, a: i64, b: i64) -> dict<str, i64> {
+    let t = pick(first, a, b)
+    return map(fn(take: bool) => wakes(saved(take, t)), ks)
+}
+
+/** EXPR-7: a position of a fixed list, whose own element can be a reference. */
+fn at(i: i64, xs: list<i64, 2>) -> ref i64 { when modified(i) { return xs[i] } }
+fn placed(i: i64, a: i64, b: i64) -> i64 => follow(at(i, [a, b]))
+fn placed_pick(i: i64, first: bool, a: i64, b: i64) -> i64 => follow(at(i, [pick(first, a, b), b]))
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+/** TYPE-5: a field of a struct, by `out`. */
+fn side(buy: bool, quote: Quote) -> ref i64 {
+    inject out
+    when modified(buy) {
+        if buy { out = quote.bid } else { out = quote.ask }
+    }
+}
+fn sided(buy: bool, quote: Quote) -> i64 => follow(side(buy, quote))
+
+/** TIME-9: a timer names an input, and a later designation of that runs no handler. */
+fn later(x: i64) -> ref i64 {
+    inject scheduler
+    start { schedule(scheduler, 1us) }
+    when scheduled() && valid([]) { return x }
+}
+fn named_later(first: bool, a: i64, b: i64) -> i64 => follow(later(pick(first, a, b)))
+
+test a_reader_moves_between_two_inputs {
+    eval picked(first: [true, true, false, _, _], a: [1, 2, _, 3, _], b: [_, 10, _, _, 11])
+    eval picked_wakes(first: [true, true, false, _, _], a: [1, 2, _, 3, _], b: [_, 10, _, _, 11])
+}
+
+test a_cleared_result_wakes_once {
+    eval offer_wakes(on: [true, false, false, true], price: [5])
+}
+
+test a_followed_input_is_named_anew {
+    eval offered(take: [true, _, _, _, true], on: [_, true, false, true, _], price: [5, _, 6, _, 7])
+    eval offered_wakes(take: [true, _, _, _, true], on: [_, true, false, true, _], price: [5, _, 6, _, 7])
+}
+
+test an_entry_leaves_and_comes_back {
+    eval quoted(key: ["a", _, _, _, "b"], book: [{"a": 1}, {"a": 2, "b": 8}, {"b": 8}, {"a": 3, "b": 8}])
+    eval saved_entry(take: [true, _, _, _, true], key: ["a"], book: [{"a": 1}, {"a": 2, "b": 8}, {"b": 8}, {"a": 3, "b": 8}])
+    eval saved_wakes(take: [true, _, _, true, true], key: ["a"], book: [{"a": 1}, {"a": 2, "b": 8}, {"b": 8}, {"a": 3, "b": 8}])
+}
+
+test a_branch_takes_a_reference {
+    eval in_a_branch(on: [true, _, false, _, _], first: [true, false, _, true, _], a: [1, _, _, 5, 6], b: [10, _, 11, _, _])
+}
+
+test a_branch_gives_a_reference {
+    eval from_a_branch(on: [true, _, false, true, _], first: [true, false, _, _, true], a: [1, _, _, 2, _], b: [10, _, 11, _, _])
+}
+
+test a_member_gives_and_takes_a_reference {
+    eval each_picks(ks: [{"x": true, "y": false}, {"x": false, "y": false}, _], a: [1, _, 2], b: [10, _, 11])
+    eval each_wakes(ks: [{"x": true}, _, {"x": false}], first: [true, false, _], a: [1], b: [10])
+}
+
+test a_part_is_named {
+    eval placed(i: [0, 1, _, _], a: [1, _, 2, _], b: [_, _, _, 5])
+    eval placed_pick(i: [0, _, 1], first: [true, false, _], a: [1, _, 2], b: [10, _, _])
+    eval sided(buy: [true, _, false], quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3), _])
+}
+
+test a_timer_names_an_input {
+    eval named_later(first: [true, _, false, _], a: [1, _, _, 3], b: [10, _, _, 11])
+}

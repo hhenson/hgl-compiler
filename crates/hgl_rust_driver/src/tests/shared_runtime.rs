@@ -161,7 +161,9 @@ fn copy_of(kept: &Path) -> Option<tempfile::TempDir> {
 }
 
 /// Puts the built workspace `root` in the place of `kept`. It is copied beside it
-/// first, so that a run that is stopped leaves no half of one there.
+/// first, and the old one is moved aside before it is deleted. So a run that is
+/// stopped leaves a whole one there or none, and never one without its marker,
+/// which each later run would refuse (#5874).
 fn keep(root: &Path, kept: &Path) -> io::Result<()> {
     // The caller names the directory, and may name a wrong one.
     if fs::symlink_metadata(kept).is_ok() && !kept.join(MARKER).is_file() {
@@ -175,7 +177,8 @@ fn keep(root: &Path, kept: &Path) -> io::Result<()> {
     fs::create_dir(&whole)?;
     copy_parts(root, &whole)?;
     fs::write(whole.join(MARKER), "")?;
-    match fs::remove_dir_all(kept) {
+    // `new` takes the old one with it when it is dropped.
+    match fs::rename(kept, new.path().join("old")) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
@@ -294,6 +297,42 @@ fn kept_engine_crates_are_compiled_again_only_where_something_changed() {
     breaks.set(true);
     let damaged = "built, as the kept ones failed (damaged), and kept for the next run";
     assert_eq!(run(), is(damaged, 2, "two"));
+}
+
+/// #5874: old crates that are deleted only in part, as by a run that is stopped,
+/// do not stand in the way of the new ones or of a later run.
+#[cfg(unix)]
+#[test]
+fn kept_engine_crates_are_replaced_where_the_old_ones_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = scratch();
+    let root = unbuilt();
+    fs::create_dir(root.path().join("target")).unwrap();
+    let parent = directory.path().join("target");
+    let kept = parent.join("kept");
+    keep(root.path(), &kept).unwrap();
+    // Nobody but root can delete a file of a directory that is read-only.
+    let locked = Path::new("target/locked");
+    let allow = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::create_dir_all(kept.join(locked)).unwrap();
+    fs::write(kept.join(locked).join("old"), "").unwrap();
+    allow(&kept.join(locked), 0o555);
+
+    for _ in 0..2 {
+        keep(root.path(), &kept).unwrap();
+        assert!(kept.join(MARKER).is_file());
+        assert!(!kept.join(locked).exists());
+    }
+    // So that `directory` can be deleted.
+    for beside in fs::read_dir(&parent).unwrap() {
+        let left = beside.unwrap().path().join("old").join(locked);
+        if left.exists() {
+            allow(&left, 0o755);
+        }
+    }
 }
 
 /// A directory that the variable names by mistake keeps its files.
