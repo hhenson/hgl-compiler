@@ -1970,10 +1970,9 @@ impl InstanceWalk<'_> {
             made,
             parent,
             making,
-            root_calls,
             from,
             key: made_key,
-            told,
+            ..
         } = &visit;
         let mut exhausted = false;
         let mut link = None;
