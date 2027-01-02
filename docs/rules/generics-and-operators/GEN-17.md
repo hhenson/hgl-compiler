@@ -37,5 +37,5 @@ analyser: partial
 
 hgraph: partial
 
-- A struct's field or parent names one member of its type pack by a constant index, in its delta too: `Ts[FIRST]` is `hglrt::member_t<0, Ts_...>`, and a negative index counts from the end (#5241). Tests: `struct_templates`, `demo.tuple_fields`.
-- Left: an index that a generic value gives, `Ts[key]` of a `const key: i64`, in a struct's field.
+- A struct's field or parent names one member of its type pack by a constant index or a generic integer value parameter expression, in its delta too: `Ts[FIRST]` is `hglrt::member_t<0, Ts_...>`, `Us[k]` is `hglrt::member_t<k_p_, Us_p_...>`, and a negative index counts from the end (#5241, #5956, #5988, #6026). Tests: `struct_templates`, `demo.tuple_fields`, `sheet.instants`.
+- Left: a pack index that is no integer constant expression of the struct's parameters.

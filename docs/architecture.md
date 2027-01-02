@@ -290,7 +290,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
 | `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_release_notes`, the tests of `hgl_analyser`, `hgl_rust` and `hgl_rust_driver` | the manifest, source ranges for edits and the lock file, workspace version, pin check paths and Core conformance inventory; the manifests of a generated Rust program; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
-| `strsim` | `hgl_diagnostics` | the edit distance between an unknown name and the one that was probably meant |
+| `strsim` | `hgl_diagnostics` | the edit distance between an unknown name, also a rule or code given to `hgl explain`, and the one that was probably meant |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
 | `nix` | `hgl_build_tool` on Unix | measures user and system CPU time for the SDK pool or each serial job, and makes the named pipe to which a test program writes the times of its tests |
@@ -301,7 +301,6 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
-| `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
@@ -349,7 +348,9 @@ is counted. A test passes only with a result under its name (#5874). The step
 fails without a base, where a program's tests were not listed in time, and where
 a planned test has no result at its limit of seven minutes (#5877).
 After the temporary pause, restore `train` on the full producer, list checks
-and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
+and kept runtime, set `OCCASION` in `crates/hgl_build_tool/src/pr_steps.rs`
+and the `on` of `runtime-changed-test` back to `pull-request`, and do the same
+in `list_checks.rs`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
 source steps. This copies the limits, filters and commands from the full
 steps and changes the trigger, archive, flags and step references. It also
