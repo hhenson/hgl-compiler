@@ -746,6 +746,11 @@ mod tests {
     use super::*;
     use crate::workspace::Package;
 
+    /// A path in a temporary test directory, which is no repository input.
+    fn temporary_path(directory: &Path, relative: &str) -> PathBuf {
+        PathBuf::from(format!("{}/{}", directory.display(), relative))
+    }
+
     // #4900: use the real roots and shared helper, including the driver's
     // cross-package #[path]. The tester has the sources but no Cargo.
     #[test]
@@ -956,13 +961,12 @@ mod tests {
             ),
         ] {
             let dir = source.join(name);
-            fs::create_dir_all(dir.join("src"))?;
-            // A temporary fixture is no repository input for the source checker.
-            let library = PathBuf::from(format!("{}/src/lib.rs", dir.display()));
+            fs::create_dir_all(temporary_path(&dir, "src"))?;
+            let library = temporary_path(&dir, "src/lib.rs");
             fs::write(&library, text)?;
             packages.push(Package {
                 name: name.into(),
-                manifest_path: dir.join("Cargo.toml"),
+                manifest_path: temporary_path(&dir, "Cargo.toml"),
                 dependencies: Vec::new(),
                 targets: vec![Target {
                     name: name.into(),
@@ -1036,8 +1040,8 @@ mod tests {
         let source = root.path().canonicalize()?;
         let dir = source.join("crates/sample/tests");
         fs::create_dir_all(&dir)?;
-        fs::write(dir.join("shared.rs"), "#[test] fn shared() {}")?;
-        fs::write(dir.join("direct.rs"), "mod shared;")?;
+        fs::write(temporary_path(&dir, "shared.rs"), "#[test] fn shared() {}")?;
+        fs::write(temporary_path(&dir, "direct.rs"), "mod shared;")?;
         let workspace = Workspace {
             packages: vec![Package {
                 name: "sample".into(),
@@ -1050,7 +1054,7 @@ mod tests {
                         kind: vec!["test".into()],
                         test: true,
                         doctest: false,
-                        src_path: dir.join(format!("{name}.rs")),
+                        src_path: temporary_path(&dir, &format!("{name}.rs")),
                     })
                     .collect(),
             }],
@@ -1062,7 +1066,7 @@ mod tests {
             r#"macro_rules! load { () => { include!("shared.rs"); } } load!();"#,
             r#"other::include!("shared.rs");"#,
         ] {
-            fs::write(dir.join("indirect.rs"), indirect)?;
+            fs::write(temporary_path(&dir, "indirect.rs"), indirect)?;
             let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true));
             // The pack's last line gives this error, so it names the file.
             let error = plan.err().ok_or(indirect)?.to_string();
@@ -1075,7 +1079,7 @@ mod tests {
             r#"::core::include!("shared.rs");"#,
             r#"mod inner { include!("shared.rs"); }"#,
         ] {
-            fs::write(dir.join("indirect.rs"), indirect)?;
+            fs::write(temporary_path(&dir, "indirect.rs"), indirect)?;
             let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
             let both = ["sample-test-direct", "sample-test-indirect"];
             assert_eq!(
@@ -1146,15 +1150,21 @@ mod tests {
         let root = tempfile::tempdir()?;
         let source = root.path().canonicalize()?;
         let dir = source.join("crates/sample");
-        fs::create_dir_all(dir.join("src"))?;
-        fs::create_dir_all(dir.join("tests/made"))?;
-        fs::write(dir.join("src/lib.rs"), "pub fn f() {}")?;
+        fs::create_dir_all(temporary_path(&dir, "src"))?;
+        fs::create_dir_all(temporary_path(&dir, "tests/made"))?;
+        fs::write(temporary_path(&dir, "src/lib.rs"), "pub fn f() {}")?;
         fs::write(
-            dir.join("tests/root.rs"),
+            temporary_path(&dir, "tests/root.rs"),
             "include!(\"made/checks.inc\");\n",
         )?;
-        fs::write(dir.join("tests/made/checks.inc"), "#[test] fn check() {}\n")?;
-        fs::write(dir.join("tests/made/notes.txt"), "not included\n")?;
+        fs::write(
+            temporary_path(&dir, "tests/made/checks.inc"),
+            "#[test] fn check() {}\n",
+        )?;
+        fs::write(
+            temporary_path(&dir, "tests/made/notes.txt"),
+            "not included\n",
+        )?;
         let workspace = library(&dir, &["root"]);
 
         let plan = workspace.plan(
@@ -1231,8 +1241,8 @@ mod tests {
         let root = tempfile::tempdir()?;
         let source = root.path().canonicalize()?;
         let dir = source.join("crates/sample");
-        fs::create_dir_all(dir.join("src"))?;
-        let file = dir.join("src/lib.rs");
+        fs::create_dir_all(temporary_path(&dir, "src"))?;
+        let file = temporary_path(&dir, "src/lib.rs");
         let workspace = library(&dir, &[]);
         // Without the tests of the changed crate (#5287).
         for (text, needed) in [
@@ -1263,7 +1273,7 @@ mod tests {
             kind: vec![kind.into()],
             test: true,
             doctest: false,
-            src_path: dir.join(path),
+            src_path: temporary_path(dir, &path),
         };
         let mut targets = vec![target("lib", "sample", "src/lib.rs".into())];
         targets.extend(
@@ -1274,7 +1284,7 @@ mod tests {
         Workspace {
             packages: vec![Package {
                 name: "sample".into(),
-                manifest_path: dir.join("Cargo.toml"),
+                manifest_path: temporary_path(dir, "Cargo.toml"),
                 dependencies: Vec::new(),
                 targets,
             }],
@@ -1287,8 +1297,8 @@ mod tests {
         let root = tempfile::tempdir()?;
         let source = root.path().canonicalize()?;
         let dir = source.join("crates/sample");
-        fs::create_dir_all(dir.join("src/values"))?;
-        fs::create_dir_all(dir.join("tests"))?;
+        fs::create_dir_all(temporary_path(&dir, "src/values"))?;
+        fs::create_dir_all(temporary_path(&dir, "tests"))?;
         for (path, text) in [
             ("src/lib.rs", "mod values;\n#[cfg(test)]\nmod helpers;"),
             ("src/values.rs", "mod calls;"),
@@ -1296,7 +1306,7 @@ mod tests {
             ("src/helpers.rs", "pub fn help() {}"),
             ("tests/whole.rs", "#[test] fn whole() {}"),
         ] {
-            fs::write(dir.join(path), text)?;
+            fs::write(temporary_path(&dir, path), text)?;
         }
         let workspace = library(&dir, &["whole"]);
         for (path, crate_tests, expected) in [
@@ -1322,9 +1332,9 @@ mod tests {
             })?;
             assert_eq!(plan.expected.len(), expected, "{removed}");
         }
-        let modules = modules(&source, &dir.join("src/lib.rs"))?;
+        let modules = modules(&source, &temporary_path(&dir, "src/lib.rs"))?;
         assert_eq!(
-            modules[&dir.join("src/values/calls.rs")].path,
+            modules[&temporary_path(&dir, "src/values/calls.rs")].path,
             ["values", "calls"]
         );
         Ok(())
@@ -1337,11 +1347,11 @@ mod tests {
         let source = root.path().canonicalize()?;
         for (krate, both) in [("hgl_lower", true), ("sample", false)] {
             let dir = source.join("crates").join(krate);
-            fs::create_dir_all(dir.join("src"))?;
-            fs::create_dir_all(dir.join("tests/lower"))?;
-            fs::write(dir.join("src/lib.rs"), "pub fn f() {}")?;
+            fs::create_dir_all(temporary_path(&dir, "src"))?;
+            fs::create_dir_all(temporary_path(&dir, "tests/lower"))?;
+            fs::write(temporary_path(&dir, "src/lib.rs"), "pub fn f() {}")?;
             for program in ["tests/lower/main.rs", "tests/whole.rs"] {
-                fs::write(dir.join(program), "#[test] fn whole() {}")?;
+                fs::write(temporary_path(&dir, program), "#[test] fn whole() {}")?;
             }
             let mut workspace = library(&dir, &["lower/main", "whole"]);
             // The order in which Cargo names the targets does not matter.
