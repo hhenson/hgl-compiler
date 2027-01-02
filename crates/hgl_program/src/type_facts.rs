@@ -1780,12 +1780,45 @@ mod tests {
             (delta(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(atomic(three())), Some("list<i64,3>")),
             (delta(window(ConstantValue::Int(3))), Some("i64")),
+            (atomic(delta(window(ConstantValue::Int(3)))), Some("i64")),
             (delta(window(ConstantValue::Unknown)), Some("i64")),
             (atomic(list(ConstantValue::Unknown)), None),
             (delta(list(ConstantValue::Unknown)), None),
             (delta(atomic(window(ConstantValue::Unknown))), None),
         ] {
             assert_eq!(ty.identity().as_deref(), identity, "{ty:?}");
+        }
+    }
+
+    /// TYPE-9, TYPE-16, TYPE-18 (#6032): raw `atomic(delta(...))` and
+    /// `Type::atomic(Type::delta(...))` share one identity and one spelling,
+    /// whether the inner delta reduces to a scalar, a composite or a delta.
+    #[test]
+    fn raw_and_constructed_window_deltas_agree() {
+        let three = || list(ConstantValue::Int(3));
+        let window = |value| Type::RollingWindow {
+            value: Box::new(value),
+            maximum: constant(ConstantValue::Int(3)),
+            minimum: None,
+        };
+        let nullable = |inner| Type::Nullable(Box::new(inner));
+        for (inner, expected_id) in [
+            (window(int()), "i64"),
+            (window(three()), "atomic<list<i64,3>>"),
+            (window(nullable(int())), "delta<i64?>"),
+            (window(nullable(three())), "delta<atomic<list<i64,3>?>>"),
+            (atomic(int()), "i64"),
+            (atomic(three()), "atomic<list<i64,3>>"),
+        ] {
+            let raw = atomic(delta(inner.clone()));
+            let formed = Type::atomic(Type::delta(inner));
+            assert_eq!(raw.identity(), formed.identity(), "{raw:?} vs {formed:?}");
+            assert_eq!(
+                raw.canonical_spelling(),
+                formed.canonical_spelling(),
+                "{raw:?} vs {formed:?}"
+            );
+            assert_eq!(raw.identity().as_deref(), Some(expected_id), "{raw:?}");
         }
     }
 

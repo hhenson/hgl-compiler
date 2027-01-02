@@ -1917,7 +1917,8 @@ fn capture_results() -> &'static str {
 
 /// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a designation
 /// beside its value where its call may return one, and none where a node of
-/// the call makes the result.
+/// the call makes the result. ERR-8.5, CTRL-6 (#5887): one that a `case` gives is
+/// what `.value` goes on with where the selector then matches none.
 #[test]
 fn a_capture_returns_the_designation_of_its_call() {
     let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
@@ -1938,6 +1939,8 @@ fn a_capture_returns_the_designation_of_its_call() {
         "left_prices",
         "stopped_prices",
         "switched_prices",
+        "last_case",
+        "last_case_entry",
     ] {
         let body = of(name);
         assert_eq!(body.matches(marked).count(), 1, "{name}: {body}");
@@ -1962,7 +1965,7 @@ fn a_capture_returns_the_designation_of_its_call() {
             assert_eq!(body.matches(&told).count(), 1, "{name}: {body}");
         }
     }
-    for name in ["prices", "forwarded_prices", "switched_prices"] {
+    for name in ["prices", "forwarded_prices", "switched_prices", "last_case"] {
         let body = of(name);
         assert!(!body.contains("passes_designation"), "{name}: {body}");
     }
