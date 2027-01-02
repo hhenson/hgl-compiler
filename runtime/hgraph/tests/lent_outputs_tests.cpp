@@ -69,4 +69,8 @@ TEST_CASE("a native writes the result it is lent after its arguments are kept in
     CHECK(written<part_with_positions::impl_, WatchPart>() == expected);
 }
 
+TEST_CASE("a native writes the part it is lent where no argument has to be kept in order (FN-15)") {
+    CHECK(written<part_alone::impl_, WatchPart>() == std::vector<i64>{72});
+}
+
 } // namespace

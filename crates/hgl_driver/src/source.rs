@@ -164,21 +164,33 @@ fn discover(
 /// shows each link on the way. `held` is asked of canonical paths. The way
 /// begins at `base` where that holds `path`. A path that cannot be resolved
 /// before it comes to such a place is not one: opening it says what is wrong.
+/// One that cannot be followed further at such a place, as in a directory that
+/// may not be searched, is one. Where nothing is there the link has no target,
+/// which the walk says of it.
 fn leads_into(base: &Path, path: &Path, held: impl Fn(&Path) -> bool) -> bool {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let way = match path.strip_prefix(base) {
         Ok(below) => canonical(base).join(below),
         Err(_) => path.to_path_buf(),
     };
+    // Where `part` itself lies, not what it leads to. The `..` of a directory
+    // has no name, and is looked up in that directory.
+    let place = |part: &Path| {
+        let directory = canonical(part.parent().unwrap_or(part));
+        match part.file_name() {
+            Some(name) => directory.join(name),
+            None => directory,
+        }
+    };
     let mut through = false;
     let end = resolve_path(&way, |part| {
-        if !part.symlink_metadata()?.is_symlink() {
+        let found = part.symlink_metadata().inspect_err(|error| {
+            through = error.kind() != io::ErrorKind::NotFound && held(&place(part));
+        })?;
+        if !found.is_symlink() {
             return Ok(None);
         }
-        // Where the link itself lies, not what it leads to.
-        if let (Some(directory), Some(name)) = (part.parent(), part.file_name()) {
-            through = held(&canonical(directory).join(name));
-        }
+        through = held(&place(part));
         if through {
             // Nothing after it matters: the error only ends the walk.
             return Err(io::Error::other("a link that is held"));

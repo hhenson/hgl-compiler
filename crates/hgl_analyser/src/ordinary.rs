@@ -653,6 +653,15 @@ impl Walk<'_> {
         let shown = self.fields.shown(id, shape.given(&constants, arguments));
         if self.strict {
             goals.extend(shown.lost.iter().map(|run| self.avoids(&whole, run)));
+            for bound in &shown.bounds {
+                let tie = self.tied(&bound.tie, &whole, &Sum::default());
+                goals.extend(
+                    bound
+                        .counts
+                        .iter()
+                        .map(|run| Goal::any(vec![self.avoids(&whole, run), tie.clone()])),
+                );
+            }
         }
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));

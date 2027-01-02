@@ -171,7 +171,8 @@ test the_opening_venue_is_kept {
 
 Where a feed gives one price, the result is a `ref f64`. `valid(out)` says
 whether the node has named a venue ([TIME-10][temporal]). This runs on both
-hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far.
+hgraph and hgl-rust. hgl-rust has references to scalars and enums alone so far,
+and to a `?` of either but `str?`, such as `ref i64?`.
 
 ```hgl
 /** The price of the venue selected first, of two feeds that give one price each. */
@@ -499,6 +500,19 @@ An update at or beyond that depth fails with `value.index_out_of_range`
 ```hgl
 fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
     when { return delta<list<f64>>(updated: {slot: mark}, size_modified: depth) }
+}
+```
+
+A reader of the marks finds the new depth in their change. It is null where a
+mark moved and the depth did not ([TYPE-16][types]). It runs on both hgraph and
+hgl-rust.
+
+```hgl
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
 }
 ```
 

@@ -112,3 +112,23 @@ fn a_call_apart_is_not_kept() {
     assert_eq!(branch(&selection, 0, || 0, first), (0, 2));
     assert_eq!(branch(&selection, 1, || 0, &call), (0, 2));
 }
+
+/// FN-3, CTRL-5, #5959: a call that makes another is one call. A later copy takes its value,
+/// of its own type, and not that of the inner one.
+#[test]
+fn a_call_within_a_call_is_part_of_it() {
+    let call = counter();
+    let text = || once(|| format!("text {}", call()));
+    let selection = Selection::new();
+    let tail = || (text(), call());
+    let first = ("text 1".to_owned(), 2);
+    let none = || (String::new(), 0);
+    assert_eq!(branch(&selection, 0, none, tail).1, first);
+    assert_eq!(branch(&selection, 1, none, tail).1, first);
+
+    // Of one type too, where the wrong value would not show by itself.
+    let sum = || once(|| call() * 10);
+    let selection = Selection::new();
+    assert_eq!(branch(&selection, 0, || 0, sum), (0, 30));
+    assert_eq!(branch(&selection, 1, || 0, sum), (0, 30));
+}

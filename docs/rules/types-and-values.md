@@ -580,11 +580,16 @@ hgraph: partial
   each of the tuple's positions. An `atomic<S>` is one endpoint of the whole struct, whose
   value holds the tuple or nothing. Tests: `nullable_structs`, `given.nullable_fields`,
   `examples.pricing`.
+- Writes nominal bundle schemas for generic structs with both a generic value and a type
+  pack (`pack_arg_slot` in `hglrt::nominal_struct_name`, GEN-10, GEN-17), names atomic
+  collection type arguments in `BundleArguments`, and uses `hglrt::parted` for temporal
+  connections whose generic parameter supplies an atomic collection field (`Own<atomic<list<i64>>>?`,
+  `Given<atomic<list<i64>>>?`, #5956, #5988, #6026). Tests: `struct_templates`, `struct_names`,
+  `sheet.instants`, `examples.generic_stats`.
 - Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
-  not write alone, and a nullable of a generic struct applied to an atomic collection,
-  `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value
-  argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
-  value), a tuple field with an atomic position, a tuple as a
+  not write alone, structs with unsupported generic value
+  argument kinds (such as `str`, a struct or non-finite `f64`), a tuple field with an
+  atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
   dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
@@ -592,11 +597,11 @@ hgraph: partial
   dictionary or list inside another value, crossing an interface, or
   holding a window or an atomic, nullable
   struct or tuple connections other than a bundled struct whose fields (at any depth)
-  are scalars, enums, optional scalars or enums, nested structs or atomic
-  structs, and a tuple (including `tuple<>` and nested empty tuple positions)
+  are scalars, enums, optional scalars or enums, nested structs, atomic
+  structs or atomic lists, and a tuple (including `tuple<>` and nested empty tuple positions)
   whose positions (at any depth) are scalars other than `timezone`,
   `zoned_time` and `any`, enums, optional scalars or enums, such bundled
-  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
+  structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994, #5956); a
   nullable tuple with a collection or an atomic position is reported, and so is
   a key that is a set, a dictionary, a
   fixed list or a nullable, or a tuple or list of one. The family dispatch
@@ -610,11 +615,18 @@ hgl-rust: partial
   dictionary is one too, in the form of value code, and so is one of a list that grows. A
   graph reads a list in it, and an element of a list at a literal index. A test gives one and
   records it, in any order of a set or a dictionary in it (#5302).
+- A nullable struct has a leaf for its null beside its parts (`composite::nullable`), and a
+  nullable set, dictionary or growing list of scalars is that collection with a mark
+  (`collections::nullable`). A node takes, tests, reads and gives one, a branch gives one, and a
+  trace and a record have one (`nullables.hgl`, #5215).
 - A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
   scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
   its own, and lies in place in the result of a node (`composite::rolled`, #5316).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
-  that is a set or a dictionary, and an index that is no literal.
+  of an `atomic` that is a set or a dictionary, and an index that is no literal; the
+  nullable of a tuple, a fixed list or a dictionary of composites; and of any nullable
+  composite a child or a test in a graph, a lifted call over it, its `delta_value`, a
+  `delta<V?>` that a node writes, a write of a part, and one that a source gives.
 
 ## TYPE-10
 
@@ -634,7 +646,7 @@ analyser: partial
 - A size a generic value parameter gives is held where the parameter is given (`values::sizes`): by a struct application written in any type, a construction's and a parent's included, its argument written, defaulted, or worked out from a size expression, through the fields of the structs it applies; and by a call of a generic function, in its parameters and result. A negative count, or no count, is `list.size` there
 - A call or a construction written in a size, `list<i64, double(2)>`, is `list.size` at the size, and an `if` written in one is `list.size` at the `if` (UNIT-13, `read::no_size_form`). A constant may hold what either gives, `const D: i64 = double(2)` and `list<i64, D>`. A size can use `key in arg_keys(Ps)` as a predicate (GEN-17). The constant reader retains the predicate's pack binding and key while the pack is open, so repeated reads give the same size. The tests can also be the parts of a tuple key. A call or an `if` inside `type(e)` is unevaluated (TYPE-18)
 - A struct field's size that tests for a key of the struct's pack is the one the application's types select, in the field's type and in the check where the application is written, through nested applications and a call's signature (`Program::placed`, `values::sizes`, GEN-17c, TYPE-4). A pack passed on, `Row<...Us>`, leaves the size open until it is supplied. An inherited field keeps what its parent's pack is given, `Base<...Us, ...Us>`, until the child's arguments tell the size (`PackPositions`). A pack passed on over a fixed parameter and the struct's own pack is judged in the instance (GEN-10d). An inherited field that such a parent leaves open is judged, and read, once the child's arguments apply the parent that has it again, on each path to the field (`Program::deferred_fields`). More than 512 applied parents on the paths to a size of one such field are `generic.instance_limit` (GEN-13). Each type that another path tells is judged too (`StructType::versions`). A size that the application tells before the pack is given is judged where the parent is written. A parameter behind a pack of an exact width takes the argument that stands there (`declared::Settled`). A call that settles one pack is held to that pack's sizes beside another that is still open
-- Failed arithmetic in a size such as `list<i64, 10 // 0>` reports `constant.failure` at the size. This also covers a missing entry such as `XS[2]` for a one-element list. When generic arguments cause the failure, including through a field of a named constant, the report points to the call or struct application that supplies them (ERR-9, GEN-7l, GEN-7p).
+- Failed arithmetic in a size such as `list<i64, 10 // 0>` reports `constant.failure` at the size. This also covers a missing entry such as `XS[2]` for a one-element list. When generic arguments cause the failure, including through a field or dictionary entry of a named constant, the report points to the call or struct application that supplies them (ERR-9, GEN-7l, GEN-7p, #5827).
 - A size written in a generic callable's body, a local's `list<i64, N - 3>`, is held in each instance, and one that does not hold is `list.size` at the call written outside every generic body that makes it, naming each instance on the way (GEN-7, `values::sizes::instance_sizes`)
 - A literal for `list<T, N>` in a generic body needs a requirement that establishes its length, such as `requires N == 2` for two entries. Otherwise the literal gets `type.mismatch` at declaration (GEN-7 D1). A dependent parameter or field default is checked at the call or construction that omits it (UNIT-8).
 - Ordinary and generic value functions, an operator's value candidates, and a
@@ -699,12 +711,18 @@ hgl-rust: partial
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
 - Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
-  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
-  `map` splits and gives one.
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
-  unsized input of a node or a graph, and a list held in a local as a node's result.
+- A list of scalars that grows is the engine's dictionary of its positions, with its size and a
+  stamp for each (`table::endpoint::positions`). It is an input and a result of a node, a result of a
+  source, an argument and a result of a lifted call, and the result of a branch or a `capture`
+  (`lists.hgl`, #5215).
+- A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
+  past the end extends the list (IDX-7).
+- A graph passes a growing one on, a test gives and expects one (`collections::listed`), and
+  `map` splits and gives one (MAP-6, #5192).
+- Left, as a connection: an empty fixed list, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result; and a
+  growing one of anything but scalars, as an entry of a dictionary or among several results,
+  and a position of it in a graph.
 
 ## TYPE-11
 
@@ -719,7 +737,7 @@ analyser: partial
 - A window's result takes a V and nothing else (TIME-7); its trace's cells are V (TST-5), a generic target's once its arguments are known
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
-- A maximum or minimum that reads the name of a graph range over constant bounds is resolved in each pass, and held there to the kinds and bounds (CTRL-16, `Typer::pass_size`, #3961). One that also reads a connection stays live, of its type's kind, and the other size is held to that kind, in an instance too. A computed constant beside it has the kind of its type where its value is not worked out (#5757). Tests: `range_passes`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`rolling_window.size_kind`). A live size that reads no such name is not judged in a branch that only an instance selects (#5719).
+- A maximum or minimum that reads the name of a graph range over constant bounds is resolved in each pass, and held there to the kinds and bounds (CTRL-16, `Typer::pass_size`, #3961). One that also reads a connection stays live, of its type's kind, and the other size is held to that kind, in an instance too; a live size in a branch selected only by an instance is held to one kind there as well, without a second report where the declaration made one (GEN-7, ERR-9, #5719). A computed constant beside it has the kind of its type where its value is not worked out (#5757). Tests: `range_passes`, `windows`. Left: a loop with no constant passes, in value code or past the pass limit, gives no size (`rolling_window.size_kind`).
 - A window's maximum or minimum whose evaluation fails is `constant.failure`, as a list's size is (ERR-9)
 - A generic hook checks a plain delta read when the instance supplies the window type or its maximum, for a whole input or a child such as `d["a"]`. Nullable and result places admit the read (GEN-7, ERR-14, #4744).
 - An omission-optional window parameter or field selects the list candidate
@@ -872,7 +890,7 @@ analyser: partial
 - An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`.
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A key in a field selects the type it shows, and each pack of each struct on the way is followed, so a wrapper changes nothing (GEN-10d, GEN-17, #5755, #5929). Under a finite `requires` each choice is asked, before the type with its keys open (GEN-7d). Left: where a field that is shown waits for a key or a pack's length, a struct with one type pack is read by the walk that a channel uses (SVC-41). In one with several no key is read, and an argument counts wherever a field could show it. That walk follows only the first pack of a struct inside another. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
+- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A key in a field selects the type it shows, and each pack of each struct on the way is followed, so a wrapper changes nothing (GEN-10d, GEN-17, #5755, #5929). Under a finite `requires` each possible choice is asked, dropping choices that only survive on a contradictory alternative, before the type with its keys open (GEN-3b.5, GEN-7d, #6021). Left: where a field that is shown waits for a key or a pack's length, a struct with one type pack is read by the walk that a channel uses (SVC-41). In one with several no key is read, and an argument counts wherever a field could show it. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
 - Left: a member, an index or a null test of an input whose `?` only a struct's fields show to mark omission still reads it as a nullable.
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
@@ -906,13 +924,15 @@ hgraph: partial
 - A live map child can widen an input or a local node field from `T` to
   `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
-  scalars, enums, optional scalars or enums, nested structs or atomic structs as
-  `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a null mark
-  beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields it names
-  valid and no other, after a null too, and is recorded as it was published. It
-  replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
-  between present values publishes nothing through a guarded read (#965,
-  #1234, #1228).
+  scalars, enums, optional scalars or enums, nested structs, atomic structs or
+  atomic lists — including generic structs applied to atomic arguments, whose
+  traces carry the application's delta (`Own<atomic<list<i64>>>?`, #5956, #6026)
+  — as `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a
+  null mark beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields
+  it names valid and no other, after a null too, and is recorded as it was
+  published. It replays, records, reads, tests against null and refines in a
+  graph (ERR-12) and a hook; a replayed null between present values publishes
+  nothing through a guarded read (#965, #1234, #1228).
 - Writes `set<T>?`, `dict<K, V>?` and both `list<T>?` and `list<T, N>?` as `hglrt::null_or<S>`, a
   mark that a null is held beside the collection's own form, whose parts stay
   endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
@@ -956,8 +976,8 @@ hgraph: partial
   a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key, nullable or not,
   an optional struct field (deferred in
-  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field) are declined, also where a connection of the
+  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a plain list field
+  (at any depth, including inside an atomic struct field) are declined, also where a connection of the
   struct or the tuple itself is given for one. A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
@@ -974,7 +994,7 @@ hgl-rust: partial
   one, and a null written in a graph is published (TYPE-15, #5200).
 - A graph tests a connection of a nullable scalar or enum against null and compares two of a
   nullable scalar whole. One that lost its value reads as null (OPS-2, FN-11, #5311).
-- Left: nullable composite interfaces (#5215), `not_null` and collection key checks.
+- Left: what TYPE-9 names of nullable composites, `not_null` and collection key checks.
 
 ## TYPE-15
 
@@ -1098,6 +1118,7 @@ hgl-rust: partial
   (#5212).
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
+  A node reads and publishes one, `size_modified` too (#5215).
   A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
   with computed positions and names. One that the type does not have fails the write
   (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
@@ -1105,12 +1126,11 @@ hgl-rust: partial
   (`replay_moves`, #5307). A `T?` given to a nullable field of a change sets it, and its null
   leaves it alone. A `T?` and a `delta<T?>?` are compared as the latter (TYPE-16g, OPS-2, #5732).
   Tests: `deltas.hgl`, which hgraph is held to as well.
-  Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
-  of `size_modified`, a change of a dictionary of anything else, and one of a list that
-  grows in a node. A change of a composite is held in a local, and its properties are read,
-  only where each part is a scalar. A computed position is refused in a change that is not
-  written where it stands, and in one that lies in another change. A loss inside a part that has parts itself is not expected by a
-  trace.
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, and a
+  change of a dictionary of anything else. A change of a composite is held in a local, and
+  its properties are read, only where each part is a scalar. A computed position is refused
+  in a change that is not written where it stands, and in one that lies in another change.
+  A loss inside a part that has parts itself is not expected by a trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
   window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that

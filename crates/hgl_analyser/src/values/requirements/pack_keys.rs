@@ -365,8 +365,8 @@ pub(super) enum OutsideIndex {
     /// The quantifiers around it make a pass, which rejects (EXPR-7).
     Visited(OutsideTuple),
     /// GEN-13: whether they make one takes more applications of one struct to
-    /// tell than [`crate::INSTANCES`], or one past the bounds of an instance's
-    /// arguments.
+    /// tell than [`Program::most_instances`], or one past the bounds of an
+    /// instance's arguments.
     PastLimit(OutsideTuple),
 }
 
@@ -662,7 +662,7 @@ impl<'p> FieldSearch<'p> {
             return Ok(false);
         };
         let id = (*module, *declaration);
-        let written = bounded_instance_key(id, arguments, &[], &[]);
+        let written = bounded_instance_key(&self.program.limits, id, arguments, &[], &[]);
         let key = (written.ok_or(PastLimit)?, widths.clone());
         match self.short.get(&key) {
             Some(short) if *short <= steps => return Ok(false),
@@ -671,7 +671,7 @@ impl<'p> FieldSearch<'p> {
                 if !arguments.is_empty() {
                     let visits = self.generic_visits.entry(id).or_default();
                     *visits += 1;
-                    if *visits > crate::INSTANCES {
+                    if *visits > self.program.most_instances() {
                         return Err(PastLimit);
                     }
                 }
@@ -1229,4 +1229,77 @@ fn peel_negation(node: SourceUse) -> Option<(SourceUse, bool)> {
         negated = !negated;
     }
     Some((node, negated))
+}
+
+/// GEN-13, EXPR-7: the quantifier field search reads the program's limits on
+/// instances of one struct, type nesting and argument length, and reports
+/// `generic.instance_limit` at the initiating call with the configured count.
+#[test]
+fn field_search_honors_program_limits() {
+    use crate::limits::{Limit, Limits};
+    use hgl_diagnostics::Code;
+
+    let source = "module m\n\
+         struct Row { v: i64 }\n\
+         struct Tag<const n: i64> { v: i64 }\n\
+         struct Box<T> { v: T }\n\
+         struct Deep { row: Row }\n\
+         struct Wide {\n\
+             a: Tag<0>\n\
+             b: Tag<1>\n\
+             c: Box<list<i64>>\n\
+             d: Deep\n\
+         }\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64\n\
+             requires each p in arg_keys(Ts) {\n\
+                 p == p || any T in field_types(Wide) {\n\
+                     any F in field_types(T) {\n\
+                         any G in field_types(F) { (7, 9)[p] == 7 }\n\
+                     }\n\
+                 }\n\
+             } => 1\n\
+         const fn e() -> i64 => f(1, 2, 3)\n";
+    let call = source.find("f(1, 2, 3)").unwrap() as u32;
+    let call_span = hgl_source::Span::new(call, call + "f(1, 2, 3)".len() as u32);
+    let tuple_index = Code::Catalogued(crate::codes::TUPLE_INDEX);
+    let instance_limit = Code::Catalogued(crate::codes::INSTANCE_LIMIT);
+
+    // Within the limits, `FieldSearch` reaches `Deep -> Row -> i64`, so the
+    // outside index is visited and reported as `tuple.index`.
+    for limits in [Limits::DEFAULT, Limits::DEFAULT.with(Limit::Instances, 2)] {
+        let diagnostics = crate::pipeline::check_values_with_limits(source, limits);
+        let [report] = diagnostics.as_slice() else {
+            panic!("expected one report, got {diagnostics:?}");
+        };
+        assert_eq!(report.code, tuple_index, "{report:?}");
+        assert_eq!(report.primary.span, call_span, "{report:?}");
+    }
+
+    // Past any of the three limits `FieldSearch` checks, the search stops with
+    // `PastLimit`, reporting `generic.instance_limit` at the initiating call
+    // with the program's configured `Instances` value.
+    for (limits, shown) in [
+        (Limits::DEFAULT.with(Limit::Instances, 1), "1"),
+        (
+            Limits::DEFAULT
+                .with(Limit::TypeNesting, 1)
+                .with(Limit::Instances, 1_u64 << 32),
+            "4294967296",
+        ),
+        (Limits::DEFAULT.with(Limit::ArgumentText, 24), "4096"),
+    ] {
+        let diagnostics = crate::pipeline::check_values_with_limits(source, limits);
+        let [report] = diagnostics.as_slice() else {
+            panic!("expected one report, got {diagnostics:?}");
+        };
+        assert_eq!(report.code, instance_limit, "{report:?}");
+        assert_eq!(report.rule, Some("GEN-13"), "{report:?}");
+        assert_eq!(report.primary.span, call_span, "{report:?}");
+        assert!(
+            report
+                .message
+                .contains(&format!("more than {shown} instances of one struct")),
+            "{report:?}"
+        );
+    }
 }

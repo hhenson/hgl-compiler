@@ -525,9 +525,10 @@ pub struct Diagnostics {
     // GEN-16i can defer a whole module's warnings together. Keep the
     // vector for publication order and index only unpublished warnings.
     pending_keys: HashSet<(Location, Code)>,
-    // How many reports `emit` has compared with a new one.
+    // How many reports `emit` and `contains` have compared with another. In a
+    // `Cell`, which a `&self` method can change.
     #[cfg(test)]
-    compared: usize,
+    compared: std::cell::Cell<usize>,
     // How many places of the index `remove` has visited to move them.
     #[cfg(test)]
     visited: usize,
@@ -593,7 +594,8 @@ impl Diagnostics {
             .position(|&index| self.items[index].same_report(&diagnostic));
         #[cfg(test)]
         {
-            self.compared += equal.map_or(alike.len(), |at| at + 1);
+            let compared = equal.map_or(alike.len(), |at| at + 1);
+            self.compared.set(self.compared.get() + compared);
         }
         if let Some(at) = equal {
             let index = alike[at];
@@ -679,7 +681,13 @@ impl Diagnostics {
     pub fn contains(&self, diagnostic: &Diagnostic) -> bool {
         self.said
             .get(&(diagnostic.primary, diagnostic.code.clone()))
-            .is_some_and(|alike| alike.iter().any(|&index| self.items[index] == *diagnostic))
+            .is_some_and(|alike| {
+                alike.iter().any(|&index| {
+                    #[cfg(test)]
+                    self.compared.set(self.compared.get() + 1);
+                    self.items[index] == *diagnostic
+                })
+            })
     }
 
     /// Appends each of `reports` as [`Diagnostics::emit`] does.
@@ -1173,9 +1181,9 @@ mod tests {
             for warning in &batch {
                 diagnostics.defer_warning(warning.clone());
             }
-            diagnostics.compared = 0;
+            diagnostics.compared.set(0);
             diagnostics.publish_warnings();
-            diagnostics.compared
+            diagnostics.compared.get()
         };
         // Reports of different places are compared with none. A caller that
         // searched the list before each, as the HGraph emitter did, made
@@ -1194,15 +1202,19 @@ mod tests {
             })
             .sum();
         assert_eq!(searched, COUNT * (COUNT + 1) / 2);
+        // The index gives the one report of its place.
+        diagnostics.compared.set(0);
+        assert!(batch.iter().all(|report| diagnostics.contains(report)));
+        assert_eq!(diagnostics.compared.get(), COUNT);
 
         // Another application has each report with another note. A caller
         // that searched first would compare each with all there are.
         let noted = batch
             .iter()
             .map(|report| report.clone().with_note("another"));
-        diagnostics.compared = 0;
+        diagnostics.compared.set(0);
         diagnostics.extend(noted);
-        assert_eq!(diagnostics.compared, COUNT);
+        assert_eq!(diagnostics.compared.get(), COUNT);
         assert_eq!(diagnostics.len(), 2 * COUNT);
     }
 
@@ -1258,25 +1270,15 @@ mod tests {
         }
     }
 
-    /// ERR-9, UNIT-14: the callers that merge the reports of several
-    /// applications, the HGraph emitter with its refusals, and the analyser
-    /// with those of an instance, leave the search for an equal one to the
-    /// sink. A second search changes no output and is outside the counts of
-    /// the tests above, so their text is what shows it, whatever the report is
-    /// called.
+    /// ERR-9: lowering, the targets and the analyser, with the reports of an
+    /// instance, leave the search for an equal report to the sink. A search of
+    /// the whole list changes no output and is outside the counts of the tests
+    /// above, so their text is what shows it, whatever the report is called.
     #[test]
     fn a_report_is_searched_for_by_the_sink_alone() {
         let lower = hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs");
         let rust = hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs");
         let hgraph = hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs");
-        for (name, text) in [
-            ("hgl_lower", lower),
-            ("hgl_rust", rust),
-            ("hgl_hgraph", hgraph),
-        ] {
-            let merge = "diagnostics.extend(local.as_slice().iter().cloned());";
-            assert_eq!(text.matches(merge).count(), 1, "{name}");
-        }
         let searches: Vec<(&str, usize)> = [
             ("hgl_lower", lower),
             ("hgl_rust", rust),

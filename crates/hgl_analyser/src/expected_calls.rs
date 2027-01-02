@@ -893,7 +893,14 @@ pub(crate) fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey
     let (generics, answers) = (callee.generics(), callee.requirements());
     if !whole_generics(program, callee)
         || constants.outgrown
-        || bounded_instance_key(called, generics, callee.type_packs(), answers).is_none()
+        || bounded_instance_key(
+            &program.limits,
+            called,
+            generics,
+            callee.type_packs(),
+            answers,
+        )
+        .is_none()
     {
         return None;
     }
