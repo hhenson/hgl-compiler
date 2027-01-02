@@ -25,16 +25,17 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
     let scratch = tempfile::tempdir().unwrap();
     let copy = scratch.path();
     let checkout = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
-    fs::create_dir(copy.join("crates")).unwrap();
+    fs::create_dir(PathBuf::from(format!("{}/crates", copy.display()))).unwrap();
     for entry in fs::read_dir(&checkout).unwrap() {
         let name = entry.unwrap().file_name();
         if name != "crates" {
-            symlink(checkout.join(&name), copy.join(name)).unwrap();
+            let copied = PathBuf::from(format!("{}/{}", copy.display(), name.to_string_lossy()));
+            symlink(checkout.join(&name), copied).unwrap();
         }
     }
     symlink(
         checkout.join("crates/hgl_build_tool"),
-        copy.join("crates/hgl_build_tool"),
+        PathBuf::from(format!("{}/crates/hgl_build_tool", copy.display())),
     )
     .unwrap();
     let shared = Path::new("crates/hgl_stamp_and_path");
@@ -44,7 +45,7 @@ fn native_key_tracks_the_shared_stamp_and_path_crate() {
         "src/resolve_path.rs",
         "src/sdk_stamp.rs",
     ];
-    fs::create_dir_all(copy.join(shared).join("src")).unwrap();
+    fs::create_dir_all(copied_file(copy, shared, "src")).unwrap();
     for file in files {
         fs::copy(
             checkout.join(shared).join(file),
