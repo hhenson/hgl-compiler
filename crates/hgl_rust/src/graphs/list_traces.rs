@@ -7,8 +7,8 @@
 //!                                                ListEdit::Delta(ListDelta { .. })
 //! ```
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr};
+use hgl_analyser::{Scalar, Type};
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::simple::{self, Positions};
 
@@ -69,7 +69,13 @@ impl Writer<'_> {
                 1 => left = self.literals(&removed),
                 _ => {
                     if let Some(size) = &size {
-                        resized = format!("Some({})", self.held_literal(size));
+                        // TYPE-14, TYPE-16c. `size_modified` takes `i64?`, so a
+                        // nullable local or computed expression already has its `Option`.
+                        let ty = Type::Nullable(Box::new(Type::Scalar(Scalar::I64)));
+                        resized = match simple::nullable_payload(size) {
+                            Some(plain) => self.nullable_of(&plain, &ty),
+                            None => "None".to_owned(),
+                        };
                     }
                 }
             }

@@ -70,6 +70,8 @@ thread_local! {
     static WAITS: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     /// See [`last_generation`].
     static LAST: Cell<u32> = const { Cell::new(u32::MAX) };
+    /// See [`max_slots`].
+    static MAX_SLOTS: Cell<u32> = const { Cell::new(u32::MAX) };
     static NUMBERS: RefCell<Vec<InstanceId>> = const { RefCell::new(Vec::new()) };
     static STARTS: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
     static WAKES: RefCell<(usize, Vec<i64>)> = const { RefCell::new((0, Vec::new())) };
@@ -227,6 +229,17 @@ pub(crate) fn last_generation() -> u32 {
 /// For this trial, a slot has at most so many members.
 pub(crate) fn allow_generations(last: u32) -> Restore<u32> {
     Restore::set(&LAST, last)
+}
+
+/// How many slots a table may hold: as many as fit below [`LEFT`](crate::outer::LEFT), or
+/// fewer where [`allow_slots`] says so.
+pub(crate) fn max_slots() -> u32 {
+    MAX_SLOTS.get()
+}
+
+/// For this trial, a table holds at most so many slots.
+pub(crate) fn allow_slots(limit: u32) -> Restore<u32> {
+    Restore::set(&MAX_SLOTS, limit)
 }
 
 /// Notes the number of a member that starts.
