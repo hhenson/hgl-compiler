@@ -21,6 +21,7 @@
 //! [`super::callbacks`] finds it.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
@@ -162,6 +163,28 @@ impl Walk<'_> {
     }
 }
 
+/// The outcome of reading one generic parameter's default in the tests' view.
+enum GenericDefault {
+    /// The default makes no call in the tests' view, so it needs no node.
+    Empty,
+    /// The default was added to the graph as this node.
+    Node(NodeIndex),
+    /// The current root is past the GEN-13 limit for this parameter; do not
+    /// cache the miss for later roots.
+    PastLimit,
+}
+
+/// GEN-13: records one new specialization under `key` for the current root,
+/// returning `false` once `limit` entries have already been admitted.
+fn admit<K: Eq + Hash>(counts: &mut HashMap<K, usize>, key: K, limit: usize) -> bool {
+    let count = counts.entry(key).or_insert(0);
+    if *count >= limit {
+        return false;
+    }
+    *count += 1;
+    true
+}
+
 /// What a call evaluates: the body of an instance, or a default.
 struct Evaluated {
     /// The function called.
@@ -188,6 +211,15 @@ struct Reached<'a> {
     generic_defaults: HashMap<(Declared, usize, String), Option<NodeIndex>>,
     /// The nodes whose calls are not followed yet.
     pending: Vec<(NodeIndex, Vec<Made>)>,
+    /// GEN-13: new instances of each declaration expanded from the current
+    /// root.
+    root_instances: HashMap<Declared, usize>,
+    /// GEN-13: new specialized parameter defaults at each site expanded from
+    /// the current root.
+    root_defaults: HashMap<Location, usize>,
+    /// GEN-13: new generic defaults of each parameter expanded from the
+    /// current root.
+    root_generic_defaults: HashMap<(Declared, usize), usize>,
 }
 
 impl<'a> Reached<'a> {
@@ -202,10 +234,13 @@ impl<'a> Reached<'a> {
             defaults: HashMap::new(),
             generic_defaults: HashMap::new(),
             pending: Vec::new(),
+            root_instances: HashMap::new(),
+            root_defaults: HashMap::new(),
+            root_generic_defaults: HashMap::new(),
         };
         for body in module.test_bodies.iter().flatten() {
             for call in walk.calls_of(&body.statements) {
-                reached.call(None, &call);
+                reached.follow_call(&call);
             }
         }
         // UNIT-8, TST-1: a default that a test declares is read in the tests'
@@ -233,20 +268,42 @@ impl<'a> Reached<'a> {
                     _ => None,
                 };
                 if let Some(name) = name {
-                    reached.default_node(declaration, name, DefaultValue::Declared(default));
+                    reached.follow_default(declaration, name, DefaultValue::Declared(default));
                 }
             }
         }
-        while let Some((from, calls)) = reached.pending.pop() {
-            // GEN-13: what is past the limit is not told here.
-            if reached.graph.node_count() > crate::INSTANCES {
-                break;
-            }
+        reached
+    }
+
+    /// Follows one root call in a test body and the nodes it reaches within
+    /// the program's per-declaration instance limit (GEN-13).
+    fn follow_call(&mut self, call: &Made) {
+        self.reset_root_counts();
+        self.call(None, call);
+        self.drain();
+    }
+
+    /// Follows one test-declared default and the nodes it reaches within the
+    /// program's per-declaration instance limit (GEN-13).
+    fn follow_default(&mut self, declaration: Declared, name: &str, default: DefaultValue<'_>) {
+        self.reset_root_counts();
+        self.default_node(declaration, name, default);
+        self.drain();
+    }
+
+    fn reset_root_counts(&mut self) {
+        self.root_instances.clear();
+        self.root_defaults.clear();
+        self.root_generic_defaults.clear();
+    }
+
+    /// Expands every node queued from the current root.
+    fn drain(&mut self) {
+        while let Some((from, calls)) = self.pending.pop() {
             for call in &calls {
-                reached.call(Some(from), call);
+                self.call(Some(from), call);
             }
         }
-        reached
     }
 
     /// Each cycle that has a default on it, with its declarations.
@@ -272,6 +329,17 @@ impl<'a> Reached<'a> {
         let node = match self.defaults.get(&key) {
             Some(&node) => node,
             None => {
+                // GEN-13: a written default is bounded by source size; only
+                // specializations of one default site can grow without end.
+                if matches!(default, DefaultValue::Specialized(_))
+                    && !admit(
+                        &mut self.root_defaults,
+                        default.at,
+                        self.walk.program.most_instances(),
+                    )
+                {
+                    return None;
+                }
                 let of = Some((default.at, name.to_string()));
                 let node = self.add(declaration, of, calls);
                 self.defaults.insert(key, node);
@@ -297,9 +365,17 @@ impl<'a> Reached<'a> {
             return;
         };
         if let Some((key, instance)) = instance_of(program, &call.value) {
-            let node = match self.instances.get(&key) {
-                Some(&node) => node,
-                None => {
+            let node = match self.instances.get(&key).copied() {
+                Some(node) => Some(node),
+                // GEN-13: what is past one declaration's instance limit for
+                // this root is not expanded, without stopping other roots or
+                // declarations.
+                None if admit(
+                    &mut self.root_instances,
+                    declaration,
+                    program.most_instances(),
+                ) =>
+                {
                     let mut calls = self.walk.calls_of(&instance.body().statements);
                     if let Some(lines) = instance.expectations() {
                         calls.extend(self.walk.calls_of(&lines.as_body().statements));
@@ -307,10 +383,13 @@ impl<'a> Reached<'a> {
                     let node = self.add(declaration, None, calls);
                     self.instances.insert(key, node);
                     self.made.push(instance);
-                    node
+                    Some(node)
                 }
+                None => None,
             };
-            self.edge(from, node);
+            if let Some(node) = node {
+                self.edge(from, node);
+            }
         }
         self.generic_defaults_of(from, callee);
         let unit = &program.modules[declaration.0];
@@ -362,11 +441,17 @@ impl<'a> Reached<'a> {
                 let key = (taken.owner, slot, given);
                 let node = match self.generic_defaults.get(&key) {
                     Some(&node) => node,
-                    None => {
-                        let node = self.generic_default(taken, slot, callee);
-                        self.generic_defaults.insert(key, node);
-                        node
-                    }
+                    None => match self.generic_default(taken, slot, callee) {
+                        GenericDefault::Empty => {
+                            self.generic_defaults.insert(key, None);
+                            None
+                        }
+                        GenericDefault::Node(node) => {
+                            self.generic_defaults.insert(key, Some(node));
+                            Some(node)
+                        }
+                        GenericDefault::PastLimit => continue,
+                    },
                 };
                 if let Some(node) = node {
                     self.edge(from, node);
@@ -383,7 +468,7 @@ impl<'a> Reached<'a> {
         taken: Application<'_>,
         slot: usize,
         callee: &Callee,
-    ) -> Option<NodeIndex> {
+    ) -> GenericDefault {
         let program = self.walk.program;
         let owner = taken.owner;
         let packs = if taken.inherited {
@@ -393,14 +478,26 @@ impl<'a> Reached<'a> {
         };
         let given = (taken.generics, packs.as_slice());
         let view = callee.test_candidates();
-        let default = reread_generic_default(program, owner, slot, given, view)?;
+        let Some(default) = reread_generic_default(program, owner, slot, given, view) else {
+            return GenericDefault::Empty;
+        };
         let Some(Detail::Callable(signature)) = program.modules[owner.0].details.get(owner.1)
         else {
-            return None;
+            return GenericDefault::Empty;
         };
         let of = (default.value.at, signature.generics[slot].name.clone());
         let calls = self.walk.calls_of(&default.into_body().statements);
-        (!calls.is_empty()).then(|| self.add(owner, Some(of), calls))
+        if calls.is_empty() {
+            return GenericDefault::Empty;
+        }
+        if !admit(
+            &mut self.root_generic_defaults,
+            (owner, slot),
+            program.most_instances(),
+        ) {
+            return GenericDefault::PastLimit;
+        }
+        GenericDefault::Node(self.add(owner, Some(of), calls))
     }
 
     /// A new node, whose `calls` are followed later.
@@ -491,4 +588,119 @@ fn a_chain_of_relays_in_a_test_is_walked_a_fixed_number_of_times() {
     };
     let (fewer, more) = (walks(8), walks(16));
     assert!(more - fewer <= 2 * 8, "{fewer} and {more} walks");
+}
+
+/// UNIT-8, FN-17, TST-1, GEN-13: each test root has its own per-declaration
+/// instance allowance, so unrelated test defaults, independent generic calls,
+/// or an over-limit root do not suppress a test callback cycle, while a single
+/// root past one declaration's instance limit still stops there.
+#[test]
+fn independent_test_roots_do_not_share_the_instance_limit() {
+    use crate::limits::{Limit, Limits};
+    use hgl_source::SourceMap;
+
+    let analyse = |text: &str| {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut files: Vec<_> = crate::CORE_FILES
+            .iter()
+            .map(|&(name, text)| sources.add(name, text).unwrap())
+            .collect();
+        files.push(sources.add("m.hgl", text).unwrap());
+        let program = crate::tests::analyse_files(&sources, &files, &mut diagnostics);
+        (program, diagnostics)
+    };
+    let cycle_count = |program: &Program, limit: u64| {
+        let mut tight = program.clone();
+        tight.limits = Limits::DEFAULT.with(Limit::Instances, limit);
+        let callbacks = CallbackUses::of(&tight);
+        let mut found = Diagnostics::new();
+        check(&tight, &callbacks, &mut found);
+        found
+            .as_slice()
+            .iter()
+            .filter(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE))
+            .count()
+    };
+
+    // Distinct test helpers and independent generic calls do not share an
+    // instance budget with an unused struct's field default, in either order.
+    for point_first in [true, false] {
+        let point = "    struct Point { x: i64 = apply(fn(n) => Point().x) }\n";
+        let extras = "    const fn extra1(k: i64 = kind(7)) -> i64 => k\n\
+                      \x20   const fn extra2(k: i64 = kind(8)) -> i64 => k\n";
+        let (first, second) = if point_first {
+            (point, extras)
+        } else {
+            (extras, point)
+        };
+        let text = format!(
+            "module m\n\
+             operator kind<T>(value: T) -> i64\n\
+             impl const fn kind<T>(value: T) -> i64 => 0\n\
+             const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             test t {{\n\
+             \x20   impl const fn kind(value: i64) -> i64 => 1\n\
+             {first}{second}\
+             \x20   assert kind(1) == 1\n\
+             \x20   assert kind(\"a\") == 0\n\
+             }}\n"
+        );
+        let (program, diagnostics) = analyse(&text);
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .all(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE)),
+            "{diagnostics:?}"
+        );
+        assert_eq!(cycle_count(&program, 1), 1, "point_first={point_first}");
+    }
+
+    // One root exceeding a declaration's instance limit stops without
+    // suppressing an unrelated default cycle in the same module.
+    let runaway = concat!(
+        "module m\n",
+        "operator kind<T>(value: T) -> i64\n",
+        "impl const fn kind<T>(value: T) -> i64 => 0\n",
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n",
+        "const fn turn<const N: i64>(v: i64) -> i64 =>\n",
+        "    if v <= 0 { kind(N) } else { turn<((N + 1) % 3)>(v - 1) }\n",
+        "test t {\n",
+        "    impl const fn kind(value: i64) -> i64 => 1\n",
+        "    struct Point { x: i64 = apply(fn(n) => Point().x) }\n",
+        "    assert turn<0>(3) == 1\n",
+        "}\n",
+    );
+    let (program, diagnostics) = analyse(runaway);
+    assert!(
+        diagnostics
+            .as_slice()
+            .iter()
+            .all(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE)),
+        "{diagnostics:?}"
+    );
+    assert_eq!(cycle_count(&program, 2), 1);
+
+    // One root needing two instances of a declaration is followed at limit 2
+    // and stops before the second instance at limit 1.
+    let two_step = concat!(
+        "module m\n",
+        "operator kind<const N: i64>(value: i64) -> i64\n",
+        "test t {\n",
+        "    impl const fn kind<const N: i64>(value: i64) -> i64 => step<((N + 1) % 2)>()\n",
+        "    const fn step<const N: i64>(k: i64 = kind<N>(7)) -> i64 => k\n",
+        "    assert step<0>() == 0\n",
+        "}\n",
+    );
+    let (program, diagnostics) = analyse(two_step);
+    assert!(
+        diagnostics
+            .as_slice()
+            .iter()
+            .all(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE)),
+        "{diagnostics:?}"
+    );
+    assert_eq!(cycle_count(&program, 1), 0);
+    assert_eq!(cycle_count(&program, 2), 1);
 }
