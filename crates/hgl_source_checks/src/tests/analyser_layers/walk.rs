@@ -292,6 +292,8 @@ struct Walker<'c, 'a> {
     scopes: Vec<HashMap<String, Ty>>,
     /// `use` declarations of the blocks being read, innermost last.
     overlays: Vec<Scope>,
+    /// Block-local `macro_rules!` names in scope, innermost last.
+    macro_scopes: Vec<BTreeSet<String>>,
 }
 
 impl<'a> Crate<'a> {
@@ -357,6 +359,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             function: String::new(),
             scopes: vec![HashMap::new()],
             overlays: Vec::new(),
+            macro_scopes: Vec::new(),
         }
     }
 
@@ -401,6 +404,26 @@ impl<'c, 'a> Walker<'c, 'a> {
         let (res, used) = self
             .cx
             .resolve_from(self.module, self.self_ty, &self.overlays, segs, 0);
+        if let Res::Def(d) = res {
+            self.used(d);
+        }
+        if used == segs.len() { res } else { Res::None }
+    }
+
+    /// Records the macro path `segs` in the macro namespace and returns what it names.
+    /// An unqualified name shadowed by a block-local `macro_rules!` resolves locally.
+    fn record_macro_path(&mut self, segs: &[String]) -> Res {
+        if segs.len() == 1
+            && self
+                .macro_scopes
+                .iter()
+                .any(|scope| scope.contains(&segs[0]))
+        {
+            return Res::None;
+        }
+        let (res, used) =
+            self.cx
+                .resolve_macro_from(self.module, self.self_ty, &self.overlays, segs, 0);
         if let Res::Def(d) = res {
             self.used(d);
         }
@@ -910,6 +933,8 @@ impl<'c, 'a> Walker<'c, 'a> {
                     }
                     let after_dot = is_member(&toks, i);
                     let call = parenthesis(toks.get(j)) || callee && i == 0 && j == toks.len();
+                    let macro_call = punct(toks.get(j), '!')
+                        && matches!(toks.get(j + 1), Some(TokenTree::Group(_)));
                     if after_dot {
                         if call && segs.len() == 1 {
                             let on_self = i >= 2
@@ -922,7 +947,12 @@ impl<'c, 'a> Walker<'c, 'a> {
                             };
                             self.call_method(&recv, &segs[0]);
                         }
-                    } else if (segs.len() > 1 || !is_lower(&segs[0]) || call)
+                    } else if macro_call {
+                        self.record_macro_path(&segs);
+                    } else if (segs.len() > 1
+                        || !is_lower(&segs[0])
+                        || call
+                        || self.gives_function(&toks, i, j))
                         && !(segs.len() == 1
                             && matches!(segs[0].as_str(), "Some" | "None" | "Ok" | "Err" | "Self"))
                         && let Res::Def(d) = self.record_path(&segs)
@@ -936,6 +966,297 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
         }
     }
+
+    /// Whether the lone name at `at`, which no call follows, gives a function as a value:
+    /// `top::<T>`, or `top` where that is a function and no local. `end` is past its
+    /// generic arguments. A name that the macro's own tokens bind is not known here, so
+    /// one that is also a function's counts: the guard then fails and misses no use.
+    fn gives_function(&self, toks: &[TokenTree], at: usize, end: usize) -> bool {
+        let punct = |i: usize, c: char| matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+        if end > at + 1 {
+            return true;
+        }
+        // `$top` is the macro's. `top: x` and `top = x` name something new; `top => x`
+        // can still end an expression fragment, so it is not excluded.
+        let binds =
+            punct(end, ':') || (punct(end, '=') && !punct(end + 1, '=') && !punct(end + 1, '>'));
+        if binds || (at > 0 && punct(at - 1, '$')) {
+            return false;
+        }
+        let name = [toks[at].to_string()];
+        if self.local(&name[0]).is_some() {
+            return false;
+        }
+        let (found, _) = self
+            .cx
+            .resolve_from(self.module, self.self_ty, &self.overlays, &name, 0);
+        matches!(found, Res::Def(d) if self.cx.defs[d].kind == Kind::Fn)
+    }
+
+    /// Walks an invocation of a `macro_rules!` defined in this crate when one of its
+    /// arms matches `tokens` without repetitions. Captured fragments never named in the
+    /// arm's body (such as a discarded `$tag:ident`) are skipped, and `:expr` fragments
+    /// are read as expressions. An earlier arm that uses unsupported syntax (such as a
+    /// repetition) aborts arm matching and falls back for the whole invocation.
+    fn visit_macro_rules_call(&mut self, rule: &syn::ItemMacro, tokens: &TokenStream) -> bool {
+        let Some(arms) = macro_rule_arms(&rule.mac.tokens) else {
+            return false;
+        };
+        let args: Vec<TokenTree> = tokens.clone().into_iter().collect();
+        for arm in arms {
+            let captures = match match_macro_arm(&arm.pat, &args) {
+                ArmMatch::Matched(captures) => captures,
+                ArmMatch::NoMatch => continue,
+                ArmMatch::Unsupported => return false,
+            };
+            let mut used = BTreeSet::new();
+            collect_metavars(&arm.body, &mut used);
+            for capture in captures {
+                if !used.contains(&capture.name) {
+                    continue;
+                }
+                let stream: TokenStream = capture.tokens.into_iter().collect();
+                match capture.kind.as_str() {
+                    "expr" => {
+                        if let Ok(expr) = syn::parse2::<Expr>(stream.clone()) {
+                            self.infer(&expr, false);
+                        } else {
+                            self.scan_tokens(stream, false);
+                        }
+                    }
+                    "ty" => {
+                        if let Ok(ty) = syn::parse2::<syn::Type>(stream.clone()) {
+                            self.visit_type(&ty);
+                        } else {
+                            self.scan_tokens(stream, false);
+                        }
+                    }
+                    "path" => {
+                        if let Ok(path) = syn::parse2::<syn::Path>(stream.clone()) {
+                            self.visit_path(&path);
+                        } else {
+                            self.scan_tokens(stream, false);
+                        }
+                    }
+                    "block" => {
+                        if let Ok(block) = syn::parse2::<syn::Block>(stream.clone()) {
+                            self.visit_block(&block);
+                        } else {
+                            self.scan_tokens(stream, false);
+                        }
+                    }
+                    _ => self.scan_tokens(stream, false),
+                }
+            }
+            return true;
+        }
+        false
+    }
+}
+
+/// One `(pattern) => { body }` arm of a `macro_rules!` definition.
+struct MacroArm {
+    pat: Vec<TokenTree>,
+    body: TokenStream,
+}
+
+/// One metavariable matched by [`match_macro_arm`].
+struct Capture {
+    name: String,
+    kind: String,
+    tokens: Vec<TokenTree>,
+}
+
+/// Outcome of matching one `macro_rules!` arm against invocation tokens.
+enum ArmMatch {
+    /// The arm matched and produced these captures.
+    Matched(Vec<Capture>),
+    /// The arm definitely does not match the invocation tokens.
+    NoMatch,
+    /// The arm uses syntax this matcher cannot judge reliably (such as a repetition);
+    /// callers must fall back for the whole invocation rather than trying later arms.
+    Unsupported,
+}
+
+/// Splits a `macro_rules!` body into `(pattern, expansion)` arms.
+fn macro_rule_arms(tokens: &TokenStream) -> Option<Vec<MacroArm>> {
+    let toks: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let punct =
+        |i: usize, c: char| matches!(toks.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    let mut arms = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let TokenTree::Group(pat) = toks.get(i)? else {
+            return None;
+        };
+        if !punct(i + 1, '=') || !punct(i + 2, '>') {
+            return None;
+        }
+        let TokenTree::Group(body) = toks.get(i + 3)? else {
+            return None;
+        };
+        arms.push(MacroArm {
+            pat: pat.stream().into_iter().collect(),
+            body: body.stream(),
+        });
+        i += 4;
+        if punct(i, ';') {
+            i += 1;
+        } else if i < toks.len() {
+            return None;
+        }
+    }
+    Some(arms)
+}
+
+/// Metavariable names (`$name`) referenced anywhere in a macro expansion body.
+fn collect_metavars(tokens: &TokenStream, out: &mut BTreeSet<String>) {
+    let toks: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            TokenTree::Group(g) => {
+                collect_metavars(&g.stream(), out);
+                i += 1;
+            }
+            TokenTree::Punct(p) if p.as_char() == '$' => {
+                if let Some(TokenTree::Ident(id)) = toks.get(i + 1) {
+                    out.insert(id.to_string());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// Matches `args` against a repetition-free `macro_rules!` pattern, distinguishing a
+/// definite mismatch from unsupported pattern syntax (such as repetitions).
+fn match_macro_arm(pat: &[TokenTree], args: &[TokenTree]) -> ArmMatch {
+    let mut captures = Vec::new();
+    let mut pi = 0;
+    let mut ai = 0;
+    while pi < pat.len() {
+        // A metavariable `$name:kind`; repetitions `$(...)` abort matching for the call.
+        if matches!(&pat[pi], TokenTree::Punct(p) if p.as_char() == '$') {
+            let (
+                Some(TokenTree::Ident(name)),
+                Some(TokenTree::Punct(colon)),
+                Some(TokenTree::Ident(kind)),
+            ) = (pat.get(pi + 1), pat.get(pi + 2), pat.get(pi + 3))
+            else {
+                return ArmMatch::Unsupported;
+            };
+            if colon.as_char() != ':' {
+                return ArmMatch::Unsupported;
+            }
+            let kind = kind.to_string();
+            pi += 4;
+            let start = ai;
+            match kind.as_str() {
+                "ident" => {
+                    if !matches!(args.get(ai), Some(TokenTree::Ident(_))) {
+                        return ArmMatch::NoMatch;
+                    }
+                    ai += 1;
+                }
+                "literal" => {
+                    if matches!(args.get(ai), Some(TokenTree::Punct(p)) if p.as_char() == '-') {
+                        ai += 1;
+                        if !matches!(args.get(ai), Some(TokenTree::Literal(_))) {
+                            return ArmMatch::NoMatch;
+                        }
+                        ai += 1;
+                    } else if matches!(args.get(ai), Some(TokenTree::Literal(_)))
+                        || matches!(args.get(ai), Some(TokenTree::Ident(id)) if id == "true" || id == "false")
+                    {
+                        ai += 1;
+                    } else {
+                        return ArmMatch::NoMatch;
+                    }
+                }
+                "tt" => {
+                    if args.get(ai).is_none() {
+                        return ArmMatch::NoMatch;
+                    }
+                    ai += 1;
+                }
+                "block" => {
+                    if !matches!(
+                        args.get(ai),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
+                    ) {
+                        return ArmMatch::NoMatch;
+                    }
+                    ai += 1;
+                }
+                "expr" | "ty" | "path" => {
+                    let Some(end) = parse_fragment_end(kind.as_str(), args, ai) else {
+                        return ArmMatch::NoMatch;
+                    };
+                    ai = end;
+                }
+                _ => return ArmMatch::Unsupported,
+            }
+            captures.push(Capture {
+                name: name.to_string(),
+                kind,
+                tokens: args[start..ai].to_vec(),
+            });
+            continue;
+        }
+        let Some(arg) = args.get(ai) else {
+            return ArmMatch::NoMatch;
+        };
+        match (&pat[pi], arg) {
+            (TokenTree::Ident(a), TokenTree::Ident(b)) if a == b => {}
+            (TokenTree::Punct(a), TokenTree::Punct(b)) if a.as_char() == b.as_char() => {}
+            (TokenTree::Literal(a), TokenTree::Literal(b)) if a.to_string() == b.to_string() => {}
+            (TokenTree::Group(a), TokenTree::Group(b)) if a.delimiter() == b.delimiter() => {
+                let inner_pat: Vec<TokenTree> = a.stream().into_iter().collect();
+                let inner_arg: Vec<TokenTree> = b.stream().into_iter().collect();
+                match match_macro_arm(&inner_pat, &inner_arg) {
+                    ArmMatch::Matched(sub) => captures.extend(sub),
+                    other => return other,
+                }
+            }
+            _ => return ArmMatch::NoMatch,
+        }
+        pi += 1;
+        ai += 1;
+    }
+    if ai == args.len() {
+        ArmMatch::Matched(captures)
+    } else {
+        ArmMatch::NoMatch
+    }
+}
+
+/// Parses one `:expr`, `:ty` or `:path` fragment from `args[start..]` with `syn` and
+/// returns the end index in `args` after the fragment, or `None` if it does not parse.
+fn parse_fragment_end(kind: &str, args: &[TokenTree], start: usize) -> Option<usize> {
+    let stream: TokenStream = args[start..].iter().cloned().collect();
+    let rest_len = (|input: syn::parse::ParseStream<'_>| -> syn::Result<usize> {
+        match kind {
+            "expr" => {
+                let _: Expr = input.parse()?;
+            }
+            "ty" => {
+                let _: syn::Type = input.parse()?;
+            }
+            _ => {
+                let _: syn::Path = input.parse()?;
+            }
+        }
+        let rest: TokenStream = input.parse()?;
+        Ok(rest.into_iter().count())
+    })
+    .parse2(stream)
+    .ok()?;
+    let end = args.len().checked_sub(rest_len)?;
+    (end > start).then_some(end)
 }
 
 /// Whether the token at `at` is a member, `a.b`. The dots of a range, `a..b`, come in
@@ -1197,11 +1518,21 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
         if has_use {
             self.overlays.push(overlay);
         }
+        self.macro_scopes.push(BTreeSet::new());
         for s in &b.stmts {
             if !stmt_is_test_only(s) {
+                if let syn::Stmt::Item(syn::Item::Macro(im)) = s
+                    && let Some(id) = &im.ident
+                {
+                    self.macro_scopes
+                        .last_mut()
+                        .expect("a macro scope")
+                        .insert(id.to_string());
+                }
                 self.visit_stmt(s);
             }
         }
+        self.macro_scopes.pop();
         if has_use {
             self.overlays.pop();
         }
@@ -1215,7 +1546,7 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
             .last()
             .map(|s| s.ident.to_string())
             .unwrap_or_default();
-        self.record_path(&segments(&m.path));
+        let def = self.record_macro_path(&segments(&m.path));
         if matches!(
             name.as_str(),
             "matches" | "assert_matches" | "debug_assert_matches"
@@ -1228,6 +1559,12 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
                 self.infer(&g, false);
             }
             self.scopes.pop();
+            return;
+        }
+        if let Res::Def(d) = def
+            && let Some(rule) = self.cx.macro_rules.get(&d)
+            && self.visit_macro_rules_call(rule, &m.tokens)
+        {
             return;
         }
         if let Ok(exprs) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {

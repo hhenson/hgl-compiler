@@ -707,8 +707,10 @@ const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
 #[test]
 fn a_set_is_asked_for_a_member() {
     let source = "module m\nconst fn among(ids: set<str>, id: str) -> bool => id in ids\n";
-    writes(source, &["::core_::in_"]);
-    let (output, _) = written(&[("m.hgl", source)]);
+    let (output, said) = written(&[("m.hgl", source)]);
+    assert_eq!(said, [""; 0]);
+    let caller = &output.files[0].text;
+    assert!(caller.contains("::core_::in_"), "{caller}");
     let mut files = output.files.iter();
     let core = files.find(|file| file.path == "crates/core_/src/lib.rs");
     let core = &core.unwrap().text;
