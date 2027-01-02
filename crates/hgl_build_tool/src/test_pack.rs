@@ -72,7 +72,7 @@ pub(crate) enum PackCommand {
     },
     /// Run the test programs for one crate.
     Crate { name: String },
-    /// Run the gate, integration or full suite of SDK cases.
+    /// Run the selected suite of SDK cases.
     Sdk { suite: packed::Suite },
     /// Run a command from the unpacked source tree.
     Run {

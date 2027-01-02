@@ -32,7 +32,7 @@ const EXPECTED: &str = "expected";
 
 /// `conformance/pack.toml`: where the pack's files are, from the workspace's
 /// root.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Layout {
     folder: Vec<Folder>,
@@ -41,7 +41,7 @@ pub(crate) struct Layout {
 }
 
 /// One source root of the pack, which one `hgl test` runs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Folder {
     /// What `--folder` takes.
@@ -118,15 +118,14 @@ impl Pack {
     /// Reads the files that `layout` names, whose text `file` gives.
     pub(crate) fn read(layout: &Layout, file: impl Fn(&Path) -> Read<String>) -> Read<Self> {
         let at = |path: &Path, error: String| format!("{}: {error}", path.display());
-        let mut records = Vec::new();
+        let mut expected = BTreeMap::new();
+        let mut names = Vec::new();
         for folder in &layout.folder {
-            records.push((folder, file(&folder.expected)?));
+            let text = file(&folder.expected)?;
+            names.push((folder, case_names(folder, &text)?));
+            expected.insert(folder.name.clone(), text);
         }
-        let known = known_cases(&records)?;
-        let expected = records
-            .into_iter()
-            .map(|(folder, text)| (folder.name.clone(), text))
-            .collect();
+        let known = known_cases(names)?;
         let mut pending = BTreeMap::new();
         for (target, path) in &layout.pending {
             let cases = pending_of(&file(path)?, &known).map_err(|error| at(path, error))?;
@@ -136,17 +135,33 @@ impl Pack {
     }
 }
 
-/// The cases of the expected records of several folders. No two have a case of
-/// one name: a pending list names a case without its folder.
-fn known_cases(records: &[(&Folder, String)]) -> Read<BTreeSet<String>> {
+/// The names of the cases in `text`, the expected record of `folder`.
+fn case_names(folder: &Folder, text: &str) -> Read<BTreeSet<String>> {
+    let tests =
+        expected_tests(text).map_err(|error| format!("{}: {error}", folder.expected.display()))?;
+    Ok(owned_names(&tests))
+}
+
+/// The names of `tests`, which outlive the text of the record.
+fn owned_names(tests: &BTreeMap<&str, Test<'_>>) -> BTreeSet<String> {
+    tests.keys().map(|name| (*name).to_owned()).collect()
+}
+
+/// The cases of several folders, from the names in the expected record of
+/// each. No two have a case of one name: a pending list names a case without
+/// its folder.
+fn known_cases<'a>(
+    records: impl IntoIterator<Item = (&'a Folder, BTreeSet<String>)>,
+) -> Read<BTreeSet<String>> {
     let mut known = BTreeSet::new();
-    for (folder, text) in records {
-        let at = |error: String| format!("{}: {error}", folder.expected.display());
-        for name in expected_tests(text).map_err(at)?.keys() {
-            if !known.insert((*name).to_owned()) {
-                return Err(at(format!("another folder has the case {name} too")));
-            }
+    for (folder, names) in records {
+        if let Some(name) = names.iter().find(|name| known.contains(*name)) {
+            return Err(format!(
+                "{}: another folder has the case {name} too",
+                folder.expected.display()
+            ));
         }
+        known.extend(names);
     }
     Ok(known)
 }
@@ -157,12 +172,16 @@ fn expected_tests(text: &str) -> Read<BTreeMap<&str, Test<'_>>> {
         return Err(format!("its first line is not `{EXPECTED}`"));
     }
     let tests = records::tests(text)?;
-    for (name, test) in &tests {
-        if !has_passed(test) {
-            return Err(format!("{name} does not end with `passed`"));
-        }
-    }
+    all_passed(&tests)?;
     Ok(tests)
+}
+
+/// Refuses a test that did not run to its end: none is expected.
+fn all_passed(tests: &BTreeMap<&str, Test<'_>>) -> Read<()> {
+    match tests.iter().find(|(_, test)| !has_passed(test)) {
+        Some((name, _)) => Err(format!("{name} does not end with `passed`")),
+        None => Ok(()),
+    }
 }
 
 /// Reads a pending list, `REASON = [CASES]`: the reason of each case. A table
@@ -302,15 +321,23 @@ fn name(case: &CaseResult) -> String {
     }
 }
 
-/// Reads a run's record: the target that its first line names, and the cases.
-fn recorded(text: &str) -> Read<(&str, BTreeMap<&str, Test<'_>>)> {
+/// A run's record, which has been read once. It borrows from its text.
+pub(crate) struct Recorded<'a> {
+    /// The target that its first line names.
+    target: &'a str,
+    /// The cases by name.
+    tests: BTreeMap<&'a str, Test<'a>>,
+}
+
+/// Reads the text of a run's record.
+fn recorded(text: &str) -> Read<Recorded<'_>> {
     let target = text
         .lines()
         .next()
         .and_then(|first| first.strip_prefix("target "))
         .ok_or("the run's record: its first line names no target")?;
     let tests = records::tests(text).map_err(|error| format!("the run's record: {error}"))?;
-    Ok((target, tests))
+    Ok(Recorded { target, tests })
 }
 
 /// Whether the record says that the test ran to its end.
@@ -318,10 +345,10 @@ fn has_passed(test: &Test<'_>) -> bool {
     test.steps.last().is_some_and(|step| step.text == "passed")
 }
 
-/// Holds what `target` gave for one folder to the pack. An error says what
-/// cannot be judged: a folder or target that the pack has not, or a record
-/// that is none.
-pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
+/// Holds what `target` gave for one folder to the pack. `record` is what
+/// [`recorded`] read of the run's. An error says what cannot be judged: a
+/// folder or target that the pack has not.
+pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran, record: &Recorded<'_>) -> Read<Verdict> {
     let expected = pack
         .expected
         .get(&ran.folder)
@@ -332,7 +359,7 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
         .get(target)
         .ok_or_else(|| format!("the pack has no pending list for {target}"))?;
     // The first line names the target, which is no part of what is expected.
-    let (_, got) = recorded(&ran.record)?;
+    let got = &record.tests;
     let mut missing: BTreeSet<&str> = expected.keys().copied().collect();
     // The executable cases of the results.
     let mut reported = BTreeSet::new();
@@ -410,15 +437,16 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
     Ok(verdict)
 }
 
-/// The expected record that a run gives. The run is one of hgraph, and each
-/// of its cases passed.
-pub(crate) fn expected_of(ran: &Ran) -> Read<String> {
+/// The expected record that a run gives, and the names of its cases. The run
+/// is one of hgraph, and each of its cases passed. `record` is what
+/// [`recorded`] read of the run's.
+pub(crate) fn expected_of(ran: &Ran, record: &Recorded<'_>) -> Read<(String, BTreeSet<String>)> {
     let passed = |case: &&CaseResult| case.outcome == Status::Passed;
     if let Some(case) = ran.results.iter().find(|case| !passed(case)) {
         return Err(format!("{} did not pass", name(case)));
     }
-    let (target, tests) = recorded(&ran.record)?;
-    if target != REFERENCE.word() {
+    let Recorded { target, tests } = record;
+    if *target != REFERENCE.word() {
         return Err(format!("the run's record is one of {target}"));
     }
     let executable = |case: &&CaseResult| case.kind == CaseKind::Executable;
@@ -435,8 +463,8 @@ pub(crate) fn expected_of(ran: &Ran) -> Read<String> {
     let text = ran
         .record
         .replacen(&format!("target {target}"), EXPECTED, 1);
-    expected_tests(&text)?;
-    Ok(text)
+    all_passed(tests)?;
+    Ok((text, owned_names(tests)))
 }
 
 #[cfg(test)]
