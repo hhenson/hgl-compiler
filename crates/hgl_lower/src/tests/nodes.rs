@@ -650,6 +650,16 @@ const fn bound(x: i64) -> i64 {
             ..
         })
     ));
+    // CTRL-10. The plan says which of the blocks can return from the function.
+    let flow = |statement: &Statement| match statement.plan.as_deref() {
+        Some(StatementKind::Do { value, .. }) => match &value.kind {
+            ValueKind::Do(_, None, flow) => *flow,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    assert!(matches!(flow(block), crate::code::Flow::Statements));
+    assert!(matches!(flow(leaving), crate::code::Flow::Returning(false)));
     // CTRL-5. What follows a block that always returns is not reached.
     assert!(matches!(
         planned_block(leaving).statements[0].kind,
