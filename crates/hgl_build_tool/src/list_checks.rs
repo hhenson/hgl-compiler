@@ -860,17 +860,19 @@ fn release_paths_select_the_release_note_check() {
     }
 }
 
-/// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// An SDK case runs in one of the three lists (#4146, #4398).
+/// Each list, including the gate's runtime subset, is in byte order
 /// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let remaining = include_str!("../../hgl_cli/tests/hgraph/remaining.txt");
     let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
     for (list, text) in [
         ("gate.txt", gate),
         ("integration.txt", integration),
+        ("remaining.txt", remaining),
         ("runtime.txt", runtime),
     ] {
         let names: Vec<_> = text.lines().collect();
@@ -880,11 +882,14 @@ fn no_sdk_case_is_in_both_lists() {
             "{list}: out of order or repeated: {unsorted:?}"
         );
     }
-    let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
+    let mut names: Vec<_> = gate
+        .lines()
+        .chain(integration.lines())
+        .chain(remaining.lines())
+        .collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
-    assert!(twice.is_empty(), "in both lists or twice in one: {twice:?}");
-    assert!(!integration.is_empty(), "integration.txt is empty");
+    assert!(twice.is_empty(), "listed twice: {twice:?}");
 }
 
 /// The name, host and step of each standalone runtime build and of its CTest.

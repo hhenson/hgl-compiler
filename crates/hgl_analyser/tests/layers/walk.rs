@@ -946,9 +946,13 @@ impl<'c, 'a> Walker<'c, 'a> {
         if end > at + 1 {
             return true;
         }
-        // `$top` is the macro's. `top: x`, `top = x` and `top => x` name something new.
-        let binds = punct(end, ':') || (punct(end, '=') && !punct(end + 1, '='));
-        if binds || (at > 0 && punct(at - 1, '$')) {
+        // `$top` is the macro's. `top: x` and `top = x` name something new, and `top!(...)`
+        // invokes a macro in the macro namespace rather than reading the function `top`.
+        // `top => x` can still end an expression fragment, so it is not excluded.
+        let binds =
+            punct(end, ':') || (punct(end, '=') && !punct(end + 1, '=') && !punct(end + 1, '>'));
+        let macro_call = punct(end, '!') && matches!(toks.get(end + 1), Some(TokenTree::Group(_)));
+        if binds || macro_call || (at > 0 && punct(at - 1, '$')) {
             return false;
         }
         let name = [toks[at].to_string()];

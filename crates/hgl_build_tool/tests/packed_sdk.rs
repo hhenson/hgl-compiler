@@ -228,6 +228,53 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("broken example"), "{log}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn remaining_batches_select_exact_cases_and_reject_a_missing_case() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let lists = root.join("crates/hgl_cli/tests/hgraph");
+    fs::create_dir_all(&lists).unwrap();
+    fs::write(
+        lists.join("remaining.txt"),
+        "documents::example\nfixtures::full\nordinary\n",
+    )
+    .unwrap();
+    let harness = root.join("harness");
+    script(
+        &harness,
+        r#"test "$5" = --exact
+           test "$#" = 7
+           if [ "$7" = "$EXPECTED" ]; then
+               printf 'test %s ... ok\n' "$7"
+               echo 'test result: ok. 1 passed; 0 failed;'
+           else
+               echo 'test result: ok. 0 passed; 0 failed;'
+           fi"#,
+    );
+    let runner =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../scripts/check-hgraph-sdk.sh");
+    let run = |mode, expected| {
+        Command::new(&runner)
+            .current_dir(root)
+            .env("EXPECTED", expected)
+            .args(["1", "1", mode, "--packed"])
+            .arg(&harness)
+            .output()
+            .unwrap()
+    };
+    for (mode, expected) in [
+        ("--remaining-fixtures", "fixtures::full"),
+        ("--remaining-tests", "ordinary"),
+        ("--remaining-documents", "documents::example"),
+    ] {
+        let output = run(mode, expected);
+        assert!(output.status.success(), "{output:?}");
+    }
+    let output = run("--remaining-tests", "missing");
+    assert!(!output.status.success(), "{output:?}");
+}
+
 /// A stop addressed to the job leader alone must reach the waiting SDK.
 #[cfg(target_os = "linux")]
 #[test]

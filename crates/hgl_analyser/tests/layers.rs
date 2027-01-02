@@ -562,7 +562,11 @@ fn a_door_covers_a_call_however_it_is_written() {
 fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
     let guarded = |given: &str, uses: u64| {
         let files = cycle_sources(&format!(
-            "use crate::high::top;\npub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
+            "use crate::high::top;\n\
+             macro_rules! top {{ () => {{ () }}; ($e:expr) => {{ $e }}; }}\n\
+             macro_rules! keep {{ ($f:expr => $tag:ident) => {{{{ let _ = $f; }}}}; }}\n\
+             macro_rules! tagged {{ ($tag:ident => $e:expr) => {{{{ let _ = $e; }}}}; }}\n\
+             pub fn up(own: u8) {{\n    top();\n    {given};\n}}\n"
         ));
         // A second use keeps the two units in a cycle without the door's call.
         let counts = [("largest_cycle", 2), ("largest_cycle_without_doors", uses)];
@@ -573,24 +577,30 @@ fn an_imported_function_given_by_name_in_a_macro_is_a_use() {
         broken(&report)
     };
     for given in [
-        "m!(a => top::<i64>)",
-        "m!(a => top)",
-        "m!(a => f(top))",
-        "m!(a => top == own)",
-        "m!(a => 0..top)",
+        "tagged!(a => top::<i64>)",
+        "tagged!(a => top)",
+        "keep!(top => tag)",
+        "keep!(crate::high::top => tag)",
+        "tagged!(a => f(top))",
+        "tagged!(a => top == own)",
+        "tagged!(a => top != own)",
+        "tagged!(a => 0..top)",
+        "tagged!(a => top!(top))",
     ] {
         let found = guarded(given, 2);
         let refused = has(&found, "is no door's call: 2 upward uses");
         assert!(refused, "{given}: {found:?}");
     }
     for other in [
-        "m!(a => own)",
-        "m!(a => own.top)",
-        "m!(top => own)",
-        "m!(a => S { top: own })",
-        "m!(a => let top = own)",
-        "m!(a => $top)",
-        "{ let top = own; m!(a => top) }",
+        "tagged!(a => own)",
+        "tagged!(a => own.top)",
+        "tagged!(tag => top!())",
+        "tagged!(tag => top![])",
+        "tagged!(tag => top!{})",
+        "tagged!(a => S { top: own })",
+        "tagged!(a => { let top = own; })",
+        "tagged!(a => $top)",
+        "{ let top = own; tagged!(a => top) }",
     ] {
         assert_eq!(guarded(other, 1), Vec::<String>::new(), "{other}");
     }
