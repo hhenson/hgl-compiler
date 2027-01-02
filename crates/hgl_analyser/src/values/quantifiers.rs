@@ -22,7 +22,9 @@ use hgl_diagnostics::Location;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::unification::{bare_parameter, infer};
-use crate::declared::{names_parameter, same_type, substitute_with_members};
+use crate::declared::{
+    MemberTypes, names_parameter, same_type, substitute_with_members, types_may_meet,
+};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
@@ -1656,6 +1658,44 @@ fn first_possible_alternative(
         }
         _ => Some(0),
     }
+}
+
+/// GEN-3, GEN-8d: the alternatives of the membership `relation` that admit
+/// its subject, or still may, with the arguments in `found` of the operator's
+/// or function's `generics` in place. `None` where the subject is open. With
+/// `T in {i64, U}` and a `T` that is `i64`, both are left while `U` is open.
+pub(super) fn admitting_alternatives(
+    program: &Program,
+    relation: &SourceUse,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Option<Vec<SourceUse>> {
+    let (subject, set) = relation.predicate_pair()?;
+    if relation.predicate() != Some(Predicate::Membership) || !set.constraint_set() {
+        return None;
+    }
+    let sequences = trial_packs(generics, &[], found);
+    let packs = PackTypes::new(generics, &sequences);
+    let read = type_reader(program, generics, &packs, &[], found);
+    let subject = read(&subject)?;
+    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+    if !known_type(&subject) || super::inference::mentions(&subject, &own) {
+        return None;
+    }
+    let mut admitting = Vec::new();
+    for part in set.parts() {
+        let ty = read(&part)?;
+        // TYPE-9, TYPE-16: a type that is still open can take another form.
+        let apart = if names_parameter(&subject) || names_parameter(&ty) {
+            !types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
+        } else {
+            same_type(&subject, &ty) == Some(false)
+        };
+        if !apart {
+            admitting.push(part);
+        }
+    }
+    Some(admitting)
 }
 
 /// GEN-10b.2: a set of types can offer a binding only for a

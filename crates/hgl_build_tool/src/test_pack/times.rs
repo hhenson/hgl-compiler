@@ -48,9 +48,64 @@ const SLOWEST: usize = 30;
 static ENTRY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\S+) <([0-9]+\.[0-9]+)s>$").unwrap());
 
-/// How an entry in libtest's file begins: of a test that passed, failed or was
-/// ignored.
-const BEGINS: [&str; 3] = ["ok ", "failed", "ignored"];
+/// How a line can begin an entry in libtest's file: a passed, failed or ignored
+/// test, with its name where it is a single line.
+#[derive(Clone, Copy)]
+enum EntryStart<'a> {
+    Passed(&'a str),
+    Failed(&'a str),
+    FailedMessage,
+    Ignored(&'a str),
+    IgnoredMessage,
+}
+
+impl<'a> EntryStart<'a> {
+    /// Whether `line` has the shape of an entry start in libtest's file.
+    fn of(line: &'a str) -> Option<Self> {
+        if line.starts_with("failed: ") {
+            return Some(Self::FailedMessage);
+        }
+        if line.starts_with("ignored: ") {
+            return Some(Self::IgnoredMessage);
+        }
+        if let Some(rest) = line.strip_prefix("ok ")
+            && let Some(entry) = ENTRY.captures(rest)
+            && entry.get(0).unwrap().start() == 0
+        {
+            return Some(Self::Passed(entry.get(1).unwrap().as_str()));
+        }
+        if let Some(rest) = line.strip_prefix("failed ")
+            && let Some(entry) = ENTRY.captures(rest)
+            && entry.get(0).unwrap().start() == 0
+        {
+            return Some(Self::Failed(entry.get(1).unwrap().as_str()));
+        }
+        if let Some(rest) = line.strip_prefix("ignored ")
+            && !rest.is_empty()
+            && !rest.chars().any(char::is_whitespace)
+        {
+            return Some(Self::Ignored(rest));
+        }
+        None
+    }
+
+    /// Which slot of [`Written::counts`] this entry adds to.
+    fn count(self) -> usize {
+        match self {
+            Self::Passed(_) => 0,
+            Self::Failed(_) | Self::FailedMessage => 1,
+            Self::Ignored(_) | Self::IgnoredMessage => 2,
+        }
+    }
+
+    /// The test's name where the entry is a single line.
+    fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Passed(name) | Self::Failed(name) | Self::Ignored(name) => Some(name),
+            Self::FailedMessage | Self::IgnoredMessage => None,
+        }
+    }
+}
 
 /// The end of a transcript's line that has a time.
 static TIMED: LazyLock<bytes::Regex> =
@@ -396,24 +451,29 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
             gap = true;
             continue;
         }
-        let begins = BEGINS.map(|begin| line.starts_with(begin.as_bytes()));
+        let text = String::from_utf8_lossy(&line);
+        let start = EntryStart::of(&text);
         if let Some(test) = held.take()
             && !gap
-            && begins.contains(&true)
+            && let Some(next) = start
+            && next
+                .name()
+                .is_none_or(|name| name != test.name && !ended.contains(name))
         {
             ended.insert(test.name.clone());
             written.tests.push(test);
             message = false;
         }
         gap = false;
-        if !message {
-            for (count, begins) in written.counts.iter_mut().zip(begins) {
-                *count += usize::from(begins);
+        if !message && let Some(start) = start {
+            written.counts[start.count()] += 1;
+            if let EntryStart::Ignored(name) = start {
+                ended.insert(name.to_owned());
             }
-            message = line.starts_with(b"failed: ");
+            message = matches!(start, EntryStart::FailedMessage);
             any_message |= message;
         }
-        if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
+        if let Some(entry) = ENTRY.captures(&text) {
             let outcome = match line.starts_with(b"ok ") {
                 true if message => Outcome::Failed,
                 true if any_message => Outcome::Unknown,
@@ -895,11 +955,18 @@ ok
     /// the time that all but `x` and `b` have. Each test keeps its own time.
     fn check_a_quoted_time(quoted: &str, between: &str) {
         let begin = if between == "ok" { "ok" } else { "failed" };
-        for last in ["last line", "\nlast line", "ok then"] {
+        let messages = [
+            format!(" details {quoted} <0.000s>\nlast line"),
+            format!(" details {quoted} <0.000s>\n\nlast line"),
+            format!(" details {quoted} <0.000s>\nok then"),
+            format!(" details {quoted} <0.000s>\nok"),
+            format!(" details phantom <900.000s>\n{begin} {quoted} <0.000s>\nlast line"),
+        ];
+        for message in messages {
             let results = format!(
                 "failed: first line\nlast line x <0.002s>\nok a0 <0.000s>\nok a1 <0.000s>\n\
                  {begin} z <0.000s>\n\
-                 failed: first line\n details {quoted} <0.000s>\n{last} b <0.001s>\n"
+                 failed: first line\n{message} b <0.001s>\n"
             );
             let log = |x: &str, zero: &str, b: &str| {
                 format!(
@@ -944,24 +1011,23 @@ ok
     /// to end it.
     #[test]
     fn a_later_test_in_a_failure_message_keeps_its_time() {
-        let results = "failed: first line
- details c <0.000s>
-last line b <0.001s>
-failed: first line
-last line c <0.002s>
-ok d <0.003s>
-";
-        let log = b"test b ... FAILED <0.001s>
+        for last in ["last line", "ok then"] {
+            let results = format!(
+                "failed: first line\n details c <0.000s>\n{last} b <0.001s>\n\
+                 failed: first line\nlast line c <0.002s>\nok d <0.003s>\n"
+            );
+            let log = b"test b ... FAILED <0.001s>
 test c ... FAILED <0.002s>
 test d ... ok <0.003s>
 ";
-        let (plain, tests) = printed(log, results);
-        let expected = [("b", "0.001"), ("c", "0.002"), ("d", "0.003")];
-        assert_eq!(tests, named(&expected));
-        assert_eq!(
-            plain,
-            b"test b ... FAILED\ntest c ... FAILED\ntest d ... ok\n"
-        );
+            let (plain, tests) = printed(log, &results);
+            let expected = [("b", "0.001"), ("c", "0.002"), ("d", "0.003")];
+            assert_eq!(tests, named(&expected), "{results}");
+            assert_eq!(
+                plain,
+                b"test b ... FAILED\ntest c ... FAILED\ntest d ... ok\n"
+            );
+        }
     }
 
     /// The log that is printed has every other byte as it was.
