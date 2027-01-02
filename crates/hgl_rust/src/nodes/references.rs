@@ -18,8 +18,8 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
+use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
 use hgl_lower::nodes::{Input, Node};
@@ -61,11 +61,11 @@ pub(super) struct Followed {
 
 /// The Rust of the values that a reference can lead to: a scalar, an enum, or a nullable
 /// of one that is no text. `None` for any other type.
-fn target(ty: &Type) -> Option<String> {
-    if let Some(single) = single_type(ty) {
+fn target(program: &Program, ty: &Type) -> Option<String> {
+    if let Some(single) = single_type(program, ty) {
         return (single != CMP).then(|| single.to_owned());
     }
-    nullable_scalar(ty).filter(|_| !text_payload(ty))
+    nullable_scalar(program, ty).filter(|_| !text_payload(program, ty))
 }
 
 /// The type of an input for a reference to the values `of`.
@@ -78,7 +78,7 @@ impl Writer<'_> {
     /// ordinary connection.
     pub(super) fn reference_input(&mut self, input: &Input, at: Location) -> Port {
         let name = self.locals[input.local].clone();
-        let ty = target(&input.ty).unwrap_or_else(|| {
+        let ty = target(self.lowered.program, &input.ty).unwrap_or_else(|| {
             let name = &self.bindings[input.local].name;
             let what = format!("the `ref` input `{name}` of the type `{}`", input.ty);
             self.decline(at, what);
@@ -94,7 +94,7 @@ impl Writer<'_> {
 
     /// The values that the `ref` result of the type `ty` leads to.
     pub(super) fn reference_result(&mut self, ty: &Type, at: Location) -> String {
-        target(ty).unwrap_or_else(|| {
+        target(self.lowered.program, ty).unwrap_or_else(|| {
             self.decline(at, format_args!("a `ref` result of the type `{ty}`"));
             String::new()
         })
@@ -108,7 +108,7 @@ impl Writer<'_> {
             return followed;
         };
         // `reference_result` says what is not written of it.
-        let Some(result) = target(&result.ty) else {
+        let Some(result) = target(self.lowered.program, &result.ty) else {
             return followed;
         };
         let program = self.lowered.program;
@@ -121,7 +121,7 @@ impl Writer<'_> {
                 // TIME-10. The parameter has the reference itself. `reference_input` says
                 // where its own type is not written.
                 Path::Sample => {
-                    if target(&binding.ty).is_some_and(|ty| ty != result) {
+                    if target(self.lowered.program, &binding.ty).is_some_and(|ty| ty != result) {
                         self.decline(at, OTHER_TYPE);
                     }
                     continue;
@@ -158,7 +158,10 @@ impl Writer<'_> {
                 Path::Element(()) => Err("a designation of a position of a list that grows"),
             };
             let (wires, ty) = match found {
-                Ok((wires, ty)) => (wires, ty.as_ref().and_then(target)),
+                Ok((wires, ty)) => (
+                    wires,
+                    ty.as_ref().and_then(|ty| target(self.lowered.program, ty)),
+                ),
                 Err(what) => {
                     self.decline(at, what);
                     continue;
@@ -169,7 +172,7 @@ impl Writer<'_> {
                 continue;
             };
             let keyed = matches!(designation.path, Path::Key(()));
-            let ty = match Keyed::of(&binding.ty) {
+            let ty = match Keyed::of(self.lowered.program, &binding.ty) {
                 Some(Keyed::Dict(key, _)) if keyed => format!("::hgl_engine::Keyed<{key}, {ty}>"),
                 _ if keyed => {
                     self.decline(at, "a designation of an entry of this dictionary");
@@ -284,7 +287,7 @@ impl Writer<'_> {
                 )
             }
             (Path::Key(key), Some((_, name))) => {
-                let of = match Keyed::of(&self.bindings[local].ty) {
+                let of = match Keyed::of(self.lowered.program, &self.bindings[local].ty) {
                     Some(Keyed::Dict(key, _)) => Some(Repr::Scalar(key)),
                     _ => None,
                 };

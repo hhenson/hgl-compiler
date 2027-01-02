@@ -66,7 +66,8 @@ impl Window {
         let Type::RollingWindow { value, .. } = ty else {
             return None;
         };
-        let held = single_scalar(value).is_some() || nullable_scalar(value).is_some();
+        let held =
+            single_scalar(program, value).is_some() || nullable_scalar(program, value).is_some();
         held.then(|| Self::of(program, ty)).flatten()
     }
 
@@ -112,16 +113,16 @@ impl Window {
 }
 
 /// The Rust type of a scalar or of an enum of a program (TYPE-7), which one value is.
-fn single_scalar(ty: &Type) -> Option<&'static str> {
-    single_type(ty).filter(|&name| name != CMP)
+fn single_scalar(program: &Program, ty: &Type) -> Option<&'static str> {
+    single_type(program, ty).filter(|&name| name != CMP)
 }
 
 /// TYPE-11. A window holds snapshots, including the ordinary representation
 /// of a collection and the unstamped fields of a tuple or struct.
 fn element_type(program: &Program, ty: &Type) -> Option<String> {
-    let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
+    let scalar = |ty| scalar_type(program, ty).filter(|&name| name != CMP);
     Some(match ty {
-        Type::Nullable(_) => nullable_scalar(ty)?,
+        Type::Nullable(_) => nullable_scalar(program, ty)?,
         Type::List { element, .. } => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }
@@ -132,7 +133,7 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
             crate::nodes::ordinary_type(program, ty)?
         }
         Type::Set(_) | Type::Dict { .. } => return None,
-        _ if let Some(ty) = single_scalar(ty) => ty.to_owned(),
+        _ if let Some(ty) = single_scalar(program, ty) => ty.to_owned(),
         // What is read of a window is a list of its elements as they lie there.
         _ if converts(program, ty) => return None,
         _ => Shape::whole(program, ty)?.value(),

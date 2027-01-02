@@ -11,7 +11,5 @@ fn last_case(key: i64, price: i64) -> i64 {
     return seen.value
 }
 
-# ERR-8.5 has a later price go on. hgraph stays at the one it held (#5887), so the
-# test of that is `the_cheat_sheets_unmatched_switch_keeps_the_outside_price` of the
-# `hgl-rust` target, which adds it to this file.
-test the_last_price_is_kept { assert eval last_case(key: [1, 2], price: [7, _]) == [7, _] }
+# ERR-8.5: the outside price that the last case returned goes on.
+test a_later_price_goes_on { assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8] }

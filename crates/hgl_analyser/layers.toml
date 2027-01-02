@@ -117,16 +117,16 @@ results_writers = 1
 # evaluator of typed code replaces it, so a row only falls, or goes with its file, and none
 # is added: new code goes elsewhere. `constant/tests` is not counted.
 [constant_reader]
-"constant.rs" = 4198
+"constant.rs" = 4171
 "constant/comparisons.rs" = 471
 "constant/computed.rs" = 2549
 "constant/configuration.rs" = 212
 "constant/equality.rs" = 360
 "constant/given.rs" = 281
-"constant/left_out.rs" = 408
+"constant/left_out.rs" = 403
 "constant/operator_calls.rs" = 2253
-"constant/parts.rs" = 4312
-"constant/refusals.rs" = 282
+"constant/parts.rs" = 4297
+"constant/refusals.rs" = 270
 "constant/written_out.rs" = 515
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.

@@ -35,7 +35,7 @@ impl Writer<'_> {
         let program = self.lowered.program;
         let input = &admit.input;
         let port = format!("p{slot}");
-        if let Some(keyed) = Keyed::of(input).filter(|_| !admit.holds_back) {
+        if let Some(keyed) = Keyed::of(program, input).filter(|_| !admit.holds_back) {
             let each = match keyed {
                 Keyed::Set(_) => "members",
                 Keyed::Dict(..) => "entries",
@@ -68,7 +68,7 @@ impl Writer<'_> {
     /// The Rust type of the output for a result of the type `ty`. A set or a dictionary is
     /// published whole, so that its readers find what changed (TIME-7).
     pub(super) fn lifted_result(&mut self, ty: &Type, at: Location, ports: &mut Ports) -> String {
-        if let Some(keyed) = Keyed::of(ty) {
+        if let Some(keyed) = Keyed::of(self.lowered.program, ty) {
             let [replace, _] = keyed.publishes();
             ports.publish = Some((replace, keyed.sequence()));
             return keyed.endpoint();
@@ -100,7 +100,7 @@ impl Writer<'_> {
         let held = &admit.input;
         let key = match held {
             Type::Set(key) | Type::Dict { key, .. } => Some(&**key),
-            ty if length && listed(ty).is_some() => None,
+            ty if length && listed(self.lowered.program, ty).is_some() => None,
             _ => return None,
         };
         let (endpoint, _) = self.collection_port(0, held, admit, true)?;
@@ -112,7 +112,7 @@ impl Writer<'_> {
         };
         let (result, body) = match ports.arguments.get(1) {
             Some(key) => ("bool", format!("p0.has(&{key})")),
-            None if let Some(element) = listed(held) => {
+            None if let Some(element) = listed(self.lowered.program, held) => {
                 let length = unset_fails(&listed_length("p0", element));
                 (
                     "i64",

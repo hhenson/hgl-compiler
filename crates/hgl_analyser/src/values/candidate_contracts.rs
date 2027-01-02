@@ -37,9 +37,9 @@ use super::tables::BareReaders;
 
 mod dispatch;
 mod ties;
-#[cfg(test)]
-pub(crate) use ties::take_core_searches;
 pub(crate) use ties::{CoreTies, warn_ties};
+#[cfg(test)]
+pub(crate) use ties::{take_admissions, take_core_searches};
 
 /// Report contradictions that follow from the candidates' declarations.
 /// Their ties are [`warn_ties`]'s.

@@ -33,6 +33,7 @@
 //! capture(passes, offer(on, a))           refused, as `capture(noticed, offer(on, a))` is
 //! ```
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Scalar, Signature, Type};
@@ -61,6 +62,10 @@ const MAX_DEPTH: usize = 8;
 /// [`Carried::flatten_whole`], preventing exponential blowup on shared DAG constructions.
 const MAX_NODES: usize = 1024;
 
+/// Maximum distinct paths kept per parameter in one [`PathSet`] before collapsing that
+/// parameter to a sticky whole-subtree dependency ([`PathStep::All`], FN-16c).
+const MAX_PARAM_PATHS: usize = 64;
+
 /// Identifies one field of a struct (by name, so multiple inheritance aligns parent and child
 /// fields, TYPE-3) or one position of a tuple or fixed list (by index).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,8 +89,134 @@ enum PathStep {
 /// A path of field or list steps from a composite parameter or connection.
 type FieldPath = Vec<PathStep>;
 
-/// One parameter of a graph, or a specific field/position path within it.
-type ParamPath = (usize, FieldPath);
+/// Paths tracked for one graph parameter inside a [`PathSet`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ParamEntries {
+    /// Specific paths (at most [`MAX_PARAM_PATHS`], none equal to `[PathStep::All]`).
+    Exact(BTreeSet<FieldPath>),
+    /// Sticky whole-subtree dependency `[PathStep::All]`: once collapsed, further joins or
+    /// projections for this parameter stay `Whole` so fixed-point rounds remain monotone.
+    Whole,
+}
+
+/// Bounded, monotone set of `(parameter, path)` dependencies.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct PathSet(BTreeMap<usize, ParamEntries>);
+
+impl PathSet {
+    fn singleton(param: usize, path: FieldPath) -> Self {
+        let entry = if path.as_slice() == [PathStep::All] {
+            ParamEntries::Whole
+        } else {
+            ParamEntries::Exact(BTreeSet::from([path]))
+        };
+        Self(BTreeMap::from([(param, entry)]))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Joins `other` into `self`, returning whether anything grew.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (&param, other_entries) in &other.0 {
+            match self.0.entry(param) {
+                Entry::Vacant(slot) => {
+                    slot.insert(other_entries.clone());
+                    changed = true;
+                }
+                Entry::Occupied(mut slot) => {
+                    let overflow = match (slot.get_mut(), other_entries) {
+                        (ParamEntries::Whole, _) => false,
+                        (entry, ParamEntries::Whole) => {
+                            *entry = ParamEntries::Whole;
+                            changed = true;
+                            false
+                        }
+                        (ParamEntries::Exact(mine), ParamEntries::Exact(theirs)) => {
+                            let mut overflow = false;
+                            for path in theirs {
+                                if path.as_slice() == [PathStep::All] {
+                                    overflow = true;
+                                    break;
+                                }
+                                if mine.insert(path.clone()) {
+                                    changed = true;
+                                    if mine.len() > MAX_PARAM_PATHS {
+                                        overflow = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            overflow
+                        }
+                    };
+                    if overflow {
+                        *slot.get_mut() = ParamEntries::Whole;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Transforms every tracked path with `f`, normalizing any `[PathStep::All]` to `Whole`.
+    fn map_paths(&self, f: impl Fn(&[PathStep]) -> FieldPath) -> Self {
+        let mut out = BTreeMap::new();
+        for (&param, entries) in &self.0 {
+            let mapped = match entries {
+                ParamEntries::Whole => ParamEntries::Whole,
+                ParamEntries::Exact(paths) => {
+                    let mut next = BTreeSet::new();
+                    let mut whole = false;
+                    for path in paths {
+                        let mapped = f(path);
+                        if mapped.as_slice() == [PathStep::All] {
+                            whole = true;
+                            break;
+                        }
+                        next.insert(mapped);
+                    }
+                    if whole {
+                        ParamEntries::Whole
+                    } else {
+                        ParamEntries::Exact(next)
+                    }
+                }
+            };
+            out.insert(param, mapped);
+        }
+        Self(out)
+    }
+
+    /// Projects every tracked path onto `step`.
+    fn project(&self, step: &PathStep) -> Self {
+        self.map_paths(|path| extend_path(path, step))
+    }
+
+    /// Marks every tracked path as a whole-subtree dependency so later projections cannot
+    /// narrow it (FN-16c, CTRL-13).
+    fn mark_all(&self) -> Self {
+        self.map_paths(whole_path)
+    }
+
+    /// Visits every `(parameter, path)` pair in `self`.
+    fn for_each(&self, mut f: impl FnMut(usize, &[PathStep])) {
+        const WHOLE: &[PathStep] = &[PathStep::All];
+        for (&param, entries) in &self.0 {
+            match entries {
+                ParamEntries::Whole => f(param, WHOLE),
+                ParamEntries::Exact(paths) => {
+                    for path in paths {
+                        f(param, path);
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Why the designation of a connection is lost.
 ///
@@ -176,10 +307,10 @@ fn whole_path(path: &[PathStep]) -> FieldPath {
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Info {
     /// The parameters of the graph (and paths within them) that this can be.
-    parameters: BTreeSet<ParamPath>,
+    parameters: PathSet,
     /// The parameter paths whose `missing` status can flow into this `ref` result when a
     /// wrapper graph returns a node that designates or samples them (END-10, MAP-8).
-    missing_from: BTreeSet<ParamPath>,
+    missing_from: PathSet,
     /// Whether it can be the `ref` result of a node.
     made: bool,
     /// Whether it can be an entry of a dictionary, which leads elsewhere as the key changes.
@@ -197,8 +328,8 @@ struct Info {
 
 impl Info {
     fn join(&mut self, other: &Self) {
-        self.parameters.extend(other.parameters.iter().cloned());
-        self.missing_from.extend(other.missing_from.iter().cloned());
+        self.parameters.join(&other.parameters);
+        self.missing_from.join(&other.missing_from);
         self.made |= other.made;
         self.chosen |= other.chosen;
         self.missing |= other.missing;
@@ -210,13 +341,8 @@ impl Info {
 
     /// Projects this information onto field or list step `step`.
     fn project(&self, step: &PathStep) -> Self {
-        let parameters = self
-            .parameters
-            .iter()
-            .map(|(param, path)| (*param, extend_path(path, step)))
-            .collect();
         Self {
-            parameters,
+            parameters: self.parameters.project(step),
             ..self.clone()
         }
     }
@@ -224,19 +350,9 @@ impl Info {
     /// Marks every parameter path in `self` as a whole-subtree dependency so later projections
     /// cannot narrow it after flattening (FN-16c, CTRL-13).
     fn mark_all(self) -> Self {
-        let parameters = self
-            .parameters
-            .into_iter()
-            .map(|(param, path)| (param, whole_path(&path)))
-            .collect();
-        let missing_from = self
-            .missing_from
-            .into_iter()
-            .map(|(param, path)| (param, whole_path(&path)))
-            .collect();
         Self {
-            parameters,
-            missing_from,
+            parameters: self.parameters.mark_all(),
+            missing_from: self.missing_from.mark_all(),
             ..self
         }
     }
@@ -310,7 +426,7 @@ impl Carried {
 
     fn parameter(local: usize) -> Self {
         Self::from_info(Info {
-            parameters: BTreeSet::from([(local, Vec::new())]),
+            parameters: PathSet::singleton(local, Vec::new()),
             ..Info::default()
         })
     }
@@ -569,8 +685,8 @@ impl Carried {
     fn substitute(&self, given: &[Carried], depth: usize) -> Self {
         let mut base = Self {
             whole: Info {
-                parameters: BTreeSet::new(),
-                missing_from: BTreeSet::new(),
+                parameters: PathSet::default(),
+                missing_from: PathSet::default(),
                 ..self.whole.clone()
             },
             any: None,
@@ -578,19 +694,19 @@ impl Carried {
             nodes: 1,
             collapsed: self.collapsed,
         };
-        for (param, path) in &self.whole.parameters {
-            if let Some(arg) = given.get(*param) {
+        self.whole.parameters.for_each(|param, path| {
+            if let Some(arg) = given.get(param) {
                 base.join(&arg.project_path(path).capped(depth));
             }
-        }
-        for (param, path) in &self.whole.missing_from {
-            if let Some(arg) = given.get(*param) {
+        });
+        self.whole.missing_from.for_each(|param, path| {
+            if let Some(arg) = given.get(param) {
                 let flat = arg.project_path(path).flatten();
                 base.whole.missing |= flat.missing;
-                base.whole.missing_from.extend(flat.parameters);
-                base.whole.missing_from.extend(flat.missing_from);
+                base.whole.missing_from.join(&flat.parameters);
+                base.whole.missing_from.join(&flat.missing_from);
             }
-        }
+        });
         if let Some(any) = &self.any {
             let substituted = any.substitute(given, depth + 1);
             if base.collapsed || depth >= MAX_DEPTH {
@@ -630,54 +746,48 @@ impl Carried {
 #[derive(Default)]
 struct Summary {
     /// The parameters (or specific paths within them) that a `ref` input can be given.
-    named: BTreeSet<ParamPath>,
+    named: PathSet,
     /// Those of them that a `ref` parameter is given, and not an ordinary input that the
     /// result of its node can name.
-    referred: BTreeSet<ParamPath>,
+    referred: PathSet,
     /// Those of them that a `ref` result samples from a `ref` parameter.
-    sampled: BTreeSet<ParamPath>,
+    sampled: PathSet,
     /// Those that a `capture` can give as its value from behind such a node: see [`KEPT`].
-    kept: BTreeSet<ParamPath>,
+    kept: PathSet,
     result: Carried,
     refused: Option<Refused>,
 }
 
 impl Summary {
     /// Joins `found` into `self`, returning whether anything grew. Keeping the join monotone
-    /// guarantees convergence even when a [`Carried`] result collapses at [`MAX_NODES`]. Of a
-    /// refusal it counts that there is one, and not which use it is of.
+    /// guarantees convergence even when a [`Carried`] result collapses at [`MAX_NODES`] or a
+    /// [`PathSet`] collapses at [`MAX_PARAM_PATHS`]. Of a refusal it counts that there is one,
+    /// and not which use it is of.
     fn join(&mut self, found: Self) -> bool {
-        let before_named = self.named.len();
-        let before_referred = self.referred.len();
-        let before_sampled = self.sampled.len();
-        let before_kept = self.kept.len();
         let before_refused = self.refused.is_some();
         let before_result = self.result.clone();
 
-        self.named.extend(found.named);
-        self.referred.extend(found.referred);
-        self.sampled.extend(found.sampled);
-        self.kept.extend(found.kept);
+        let mut changed = false;
+        changed |= self.named.join(&found.named);
+        changed |= self.referred.join(&found.referred);
+        changed |= self.sampled.join(&found.sampled);
+        changed |= self.kept.join(&found.kept);
         self.result.join(&found.result);
         if found.refused.is_some() {
             self.refused = found.refused;
         }
 
-        self.named.len() != before_named
-            || self.referred.len() != before_referred
-            || self.sampled.len() != before_sampled
-            || self.kept.len() != before_kept
-            || self.refused.is_some() != before_refused
-            || self.result != before_result
+        changed || self.refused.is_some() != before_refused || self.result != before_result
     }
 
     /// How often the summary of a graph with so many input and output slots can grow: by each
-    /// input path (exact or whole-subtree [`PathStep::All`]) in each of the four sets, by each
-    /// node of the result (plus one collapse transition), and by a refusal.
+    /// input path (exact, whole-subtree [`PathStep::All`], or collapsed parameter) in each of
+    /// the four sets, by each node of the result (plus one collapse transition), and by a
+    /// refusal.
     fn growths(input_slots: usize, output_slots: usize) -> usize {
         const SETS: usize = 4;
         const MARKS: usize = 5;
-        let paths = input_slots.saturating_mul(2);
+        let paths = input_slots.saturating_mul(3);
         let result = output_slots
             .saturating_add(1)
             .saturating_mul(paths.saturating_mul(2).saturating_add(MARKS + Lost::COUNT));
@@ -962,7 +1072,7 @@ impl Pass<'_> {
     /// A `ref` input takes `given`.
     fn name(&mut self, given: &Carried, at: Location) {
         let flat = given.flatten();
-        self.found.named.extend(flat.parameters);
+        self.found.named.join(&flat.parameters);
         if let Some(lost) = flat.lost {
             self.refuse((at, lost.what()));
         }
@@ -971,7 +1081,7 @@ impl Pass<'_> {
     /// A `ref` parameter takes `given`.
     fn refer(&mut self, given: &Carried, at: Location) {
         let flat = given.flatten();
-        self.found.referred.extend(flat.parameters);
+        self.found.referred.join(&flat.parameters);
         if flat.argument {
             self.refuse((at, REFERRED));
         }
@@ -980,8 +1090,8 @@ impl Pass<'_> {
     /// A `ref` result samples a `ref` parameter given `given` (END-10, MAP-8).
     fn sample(&mut self, given: &Carried, at: Location) {
         let flat = given.flatten();
-        self.found.sampled.extend(flat.parameters);
-        self.found.sampled.extend(flat.missing_from);
+        self.found.sampled.join(&flat.parameters);
+        self.found.sampled.join(&flat.missing_from);
         if flat.missing {
             self.refuse((at, SAMPLED_MISSING));
         }
@@ -1002,7 +1112,7 @@ impl Pass<'_> {
     }
 
     fn keep_info(&mut self, given: &Info, at: Location) {
-        self.found.kept.extend(given.parameters.iter().cloned());
+        self.found.kept.join(&given.parameters);
         if given.made {
             self.refuse((at, KEPT));
         }
@@ -1160,26 +1270,26 @@ impl Pass<'_> {
 
     /// Applies a graph or fixed-map child summary's four reference checks to `given` at `at`.
     fn check_summary(&mut self, summary: &Summary, given: &[Carried], at: Location) {
-        for (parameter, path) in &summary.named {
-            if let Some(arg) = given.get(*parameter) {
+        summary.named.for_each(|parameter, path| {
+            if let Some(arg) = given.get(parameter) {
                 self.name(&arg.project_path(path), at);
             }
-        }
-        for (parameter, path) in &summary.referred {
-            if let Some(arg) = given.get(*parameter) {
+        });
+        summary.referred.for_each(|parameter, path| {
+            if let Some(arg) = given.get(parameter) {
                 self.refer(&arg.project_path(path), at);
             }
-        }
-        for (parameter, path) in &summary.sampled {
-            if let Some(arg) = given.get(*parameter) {
+        });
+        summary.sampled.for_each(|parameter, path| {
+            if let Some(arg) = given.get(parameter) {
                 self.sample(&arg.project_path(path), at);
             }
-        }
-        for (parameter, path) in &summary.kept {
-            if let Some(arg) = given.get(*parameter) {
+        });
+        summary.kept.for_each(|parameter, path| {
+            if let Some(arg) = given.get(parameter) {
                 self.keep(&arg.project_path(path), at);
             }
-        }
+        });
     }
 
     /// MAP-7. What core's own map over lists of a fixed size gives, which `call` is of. Its
@@ -1378,8 +1488,10 @@ impl Pass<'_> {
                         let entry = of.with_chosen();
                         // END-10. The engine names a scalar entry (`Wiring::select`) and each
                         // scalar or nullable leaf of a composite entry (`Wiring::select_parts`).
-                        if matches!(Keyed::of(parent), Some(Keyed::Dict(..)))
-                            || Entries::held(self.lowered.program, parent).is_some()
+                        if matches!(
+                            Keyed::of(self.lowered.program, parent),
+                            Some(Keyed::Dict(..))
+                        ) || Entries::held(self.lowered.program, parent).is_some()
                         {
                             entry
                         } else {
@@ -1397,64 +1509,24 @@ impl Pass<'_> {
                 if separate {
                     match &**parts {
                         Parts::Entries(entries) => {
-                            let mut total = 1_usize;
-                            for entry in entries {
-                                total = total.saturating_add(
-                                    taken_ref(entry, inputs, temps, frame)
-                                        .map_or(1, |part| part.nodes),
-                                );
-                                if total > MAX_NODES {
-                                    break;
-                                }
-                            }
-                            if total > MAX_NODES {
-                                let mut flat = Info::default();
-                                for entry in entries {
-                                    if let Some(part) = taken_ref(entry, inputs, temps, frame) {
-                                        flat.join(&part.flatten());
-                                    }
-                                }
-                                made = Carried::collapsed(flat.mark_all());
-                            } else {
-                                for (index, entry) in entries.iter().enumerate() {
-                                    made.parts.insert(
-                                        PartKey::Index(index),
-                                        taken(entry, inputs, temps, frame).capped(1),
-                                    );
-                                }
-                                made.enforce_cap();
-                            }
+                            made = made_parts(
+                                entries,
+                                |entry| entry,
+                                |index, _| PartKey::Index(index),
+                                inputs,
+                                temps,
+                                frame,
+                            );
                         }
                         Parts::Members(members) => {
-                            let mut total = 1_usize;
-                            for member in members {
-                                total = total.saturating_add(
-                                    taken_ref(&member.from, inputs, temps, frame)
-                                        .map_or(1, |part| part.nodes),
-                                );
-                                if total > MAX_NODES {
-                                    break;
-                                }
-                            }
-                            if total > MAX_NODES {
-                                let mut flat = Info::default();
-                                for member in members {
-                                    if let Some(part) =
-                                        taken_ref(&member.from, inputs, temps, frame)
-                                    {
-                                        flat.join(&part.flatten());
-                                    }
-                                }
-                                made = Carried::collapsed(flat.mark_all());
-                            } else {
-                                for member in members {
-                                    made.parts.insert(
-                                        member_key(self.lowered.program, ty, member.index),
-                                        taken(&member.from, inputs, temps, frame).capped(1),
-                                    );
-                                }
-                                made.enforce_cap();
-                            }
+                            made = made_parts(
+                                members,
+                                |member| &member.from,
+                                |_, member| member_key(self.lowered.program, ty, member.index),
+                                inputs,
+                                temps,
+                                frame,
+                            );
                         }
                         Parts::Replaced { place, part: from } => {
                             let value = taken(from, inputs, temps, frame);
@@ -1529,7 +1601,7 @@ impl Pass<'_> {
         if let Some(node) = nodes.first() {
             let returns_ref = node.output.as_ref().is_some_and(|output| output.reference);
             let mut returns_missing = false;
-            let mut returns_missing_from = BTreeSet::new();
+            let mut returns_missing_from = PathSet::default();
             for input in &node.inputs {
                 let Some(given) = given.get(input.local) else {
                     continue;
@@ -1559,8 +1631,8 @@ impl Pass<'_> {
                     }
                     let flat = target.flatten();
                     returns_missing |= flat.missing;
-                    returns_missing_from.extend(flat.parameters);
-                    returns_missing_from.extend(flat.missing_from);
+                    returns_missing_from.join(&flat.parameters);
+                    returns_missing_from.join(&flat.missing_from);
                 }
             }
             return Carried::from_info(Info {
@@ -1569,7 +1641,7 @@ impl Pass<'_> {
                 missing_from: if returns_ref {
                     returns_missing_from
                 } else {
-                    BTreeSet::new()
+                    PathSet::default()
                 },
                 ..Info::default()
             });
@@ -1587,6 +1659,42 @@ impl Pass<'_> {
         }
         graph.result.substitute(given, 0)
     }
+}
+
+/// Builds a [`Carried`] composite from `items`, collapsing conservatively before cloning if
+/// the combined materialized nodes would exceed [`MAX_NODES`].
+fn made_parts<T>(
+    items: &[T],
+    from: impl Fn(&T) -> &Result<Operand, Unwritten>,
+    key: impl Fn(usize, &T) -> PartKey,
+    inputs: &[Carried],
+    temps: &Temps,
+    frame: &Frame,
+) -> Carried {
+    let mut total = 1_usize;
+    for item in items {
+        total = total.saturating_add(
+            taken_ref(from(item), inputs, temps, frame).map_or(1, |part| part.nodes),
+        );
+        if total > MAX_NODES {
+            let mut flat = Info::default();
+            for item in items {
+                if let Some(part) = taken_ref(from(item), inputs, temps, frame) {
+                    flat.join(&part.flatten());
+                }
+            }
+            return Carried::collapsed(flat.mark_all());
+        }
+    }
+    let mut made = Carried::default();
+    for (index, item) in items.iter().enumerate() {
+        made.parts.insert(
+            key(index, item),
+            taken(from(item), inputs, temps, frame).capped(1),
+        );
+    }
+    made.enforce_cap();
+    made
 }
 
 /// Resolves a member `index` on `parent`: struct fields are keyed by name (TYPE-3, so a

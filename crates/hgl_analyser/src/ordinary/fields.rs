@@ -1196,7 +1196,6 @@ fn applied_selections(
         part.shown.select(&asked.within(nonempty));
     }
 }
-
 /// An element of a tuple or an argument of a struct, and what it shows. In
 /// an expansion's, [`Part::each`] is the type of the pack that the pattern
 /// is written for.

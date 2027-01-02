@@ -122,9 +122,10 @@ fn a_struct_held_many_times_over_is_written_once() {
     }
 }
 
-/// TYPE-3, FN-16: counting structural slots and constructing shared struct DAGs for
-/// designation analysis stay bounded (memoized `type_slots` and `MAX_NODES` tree cap) so an
-/// 8-level 16-wide shared construction with a `ref` node does not blow up memory or time (#6050).
+/// TYPE-3, FN-16: counting structural slots, constructing shared struct DAGs, and projecting
+/// through wide compile-time branches stay bounded (`type_slots`, `MAX_NODES`, and
+/// `MAX_PARAM_PATHS`) so an 8-level 16-wide struct with a `ref` node does not blow up memory
+/// or time, and still refuses a branched field through the collapsed whole-subtree path (#6050).
 #[test]
 fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
     let mut source = "struct S0 { x: i64 }\n".to_string();
@@ -147,8 +148,59 @@ fn a_wide_shared_struct_with_a_ref_node_settles_quickly() {
         let _ = writeln!(source, "    let s{level} = S{level}({})", fields.join(", "));
     }
     source.push_str("    return noticed(s8.f0.f0.f0.f0.f0.f0.f0.f0.x)\n}\n");
+    source.push_str("fn projected(s: S8, const i: i64) -> bool {\n");
+    for level in (0..8).rev() {
+        let prev = if level == 7 {
+            "s".to_string()
+        } else {
+            format!("t{}", level + 1)
+        };
+        let _ = writeln!(source, "    var t{level} = {prev}.f0");
+        for field in 1..16 {
+            let _ = writeln!(
+                source,
+                "    if i == {field} {{ t{level} = {prev}.f{field} }}"
+            );
+        }
+    }
+    source.push_str("    return noticed(t0.x)\n}\n");
     let (_, said) = written(&source);
     assert_eq!(said, [""; 0]);
+
+    let mut dirty = source;
+    dirty.push_str(
+        "fn projected_dirty(on: bool, a: i64, b: i64) -> bool {\n\
+             let clean0 = S0(x: a)\n\
+             let dirty0 = S0(x: if on { a } else { b })\n",
+    );
+    for level in 1..=8 {
+        let below = level - 1;
+        if level < 8 {
+            let clean_fields: Vec<String> =
+                (0..16).map(|f| format!("f{f}: clean{below}")).collect();
+            let _ = writeln!(
+                dirty,
+                "    let clean{level} = S{level}({})",
+                clean_fields.join(", ")
+            );
+        }
+        let dirty_fields: Vec<String> = (0..15)
+            .map(|f| format!("f{f}: clean{below}"))
+            .chain(std::iter::once(format!("f15: dirty{below}")))
+            .collect();
+        let _ = writeln!(
+            dirty,
+            "    let dirty{level} = S{level}({})",
+            dirty_fields.join(", ")
+        );
+    }
+    dirty.push_str("    return projected(dirty8, 0)\n}\n");
+    let (_, dirty_said) = written(&dirty);
+    assert_eq!(dirty_said.len(), 1, "{dirty_said:?}");
+    assert!(
+        dirty_said[0].ends_with(": a `ref` input that is given what an `if` or a `switch` gives"),
+        "{dirty_said:?}"
+    );
 }
 
 /// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
