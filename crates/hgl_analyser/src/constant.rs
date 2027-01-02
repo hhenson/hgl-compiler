@@ -124,7 +124,8 @@ use left_out::{Followed, reads_left_out_offset};
 pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{
-    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
+    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_read, outside_literal_tuple,
+    position,
 };
 pub(crate) use refusals::{
     FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places, unknown_reason,
