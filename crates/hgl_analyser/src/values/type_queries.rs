@@ -1313,6 +1313,26 @@ pub(super) fn applied_defaults<'a>(
     Cow::Owned(settled)
 }
 
+/// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a
+/// struct named bare ([`Program::bare_default`]), with its comparisons worked
+/// out by the candidates that the struct's declaration sees. `None` where none
+/// is kept. One that they do not tell stays deferred until the final pass,
+/// since a later one may resolve the fields, and is then kept as written.
+fn compared_default(program: &Program, at: Location, final_pass: bool) -> Option<ConstantValue> {
+    let (owner, value) = program.bare_default(at)?;
+    let module = program.module_of(owner)?;
+    let test = (module.declarations.iter())
+        .find(|declared| declared.owner == Some(owner))
+        .is_some_and(|declared| declared.test_only);
+    let constants = Constants::default();
+    constants.see(crate::TestCandidateScope::of(program, module, test));
+    let settled = crate::constant::settled_comparison(&value, program, &constants);
+    Some(settled.unwrap_or(match final_pass {
+        true => value,
+        false => ConstantValue::DeferredDefaultQuery(at),
+    }))
+}
+
 fn evaluate_deferred_declared(
     program: &Program,
     (expr_at, instance): (Location, Option<&[(Location, Argument)]>),
@@ -1322,6 +1342,12 @@ fn evaluate_deferred_declared(
     pass: &mut QueryPass,
 ) -> ConstantValue {
     let final_pass = sink.is_some();
+    if instance.is_some()
+        && let Some(value) = compared_default(program, expr_at, final_pass)
+    {
+        pass.resolved |= !has_deferred_type_query(&value);
+        return value;
+    }
     let pending = if instance.is_some() {
         ConstantValue::DeferredDefaultQuery(expr_at)
     } else {

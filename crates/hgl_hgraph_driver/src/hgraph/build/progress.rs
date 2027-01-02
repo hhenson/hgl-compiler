@@ -255,12 +255,13 @@ impl Steps {
         let Some(line) = Line::read(text) else {
             return text.to_string();
         };
-        let printed = format!("[{}/{}] {}", line.finished, line.total, line.description);
         // Ninja's completion ordinal increases across compiles and links.
-        // Echoed status text must not move progress.
+        // Echoed status text is tool output, not a Ninja status line: leave it
+        // untouched so neither progress nor `first_failure` treats it as one.
         if line.finished <= self.last_finished {
-            return printed;
+            return text.to_string();
         }
+        let printed = format!("[{}/{}] {}", line.finished, line.total, line.description);
         self.last_finished = line.finished;
         match line.kind() {
             Some(Kind::Compile) => {
@@ -401,6 +402,7 @@ mod tests {
     fn the_failed_step_is_found_in_the_lines_given_back() {
         for warning in [
             "a.cpp:1: note: try again\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
+            "[hgl 1/2 1] compile a.cpp\nFAILED: obj/a.o\ng++ -c a.cpp -o obj/a.o",
             "FAILED: optional check",
             "FAILED: optional check\na.cpp:1: note: of the check",
         ] {
@@ -441,8 +443,9 @@ mod tests {
         steps.line(first);
         assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 0, false));
         // An echoed status line right after the real one is not `FAILED:`, so
-        // the compile succeeded, while the replay itself moves nothing on.
-        assert_eq!(steps.line(first), "[1/3] compile modules/a.cpp");
+        // the compile succeeded, while the replay itself is kept untouched and
+        // moves nothing on.
+        assert_eq!(steps.line(first), first);
         assert_eq!((steps.ended, steps.compiled, steps.linking), (1, 1, false));
         steps.line("[hgl 2/3 1] compile entries/main.cpp");
         assert_eq!((steps.ended, steps.linking, steps.linked), (2, true, 0));

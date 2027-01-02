@@ -1345,6 +1345,53 @@ test result: ok. 2 passed; 0 failed; 0 ignored; finished in 0.02s
         );
         assert_eq!(tests, named(&[("a", "0.001"), ("b", "0.010")]));
         assert_eq!(str::from_utf8(&plain).unwrap(), passed("", ""));
+        // With several threads libtest prints each outer line whole when that
+        // test ends, so outer `a` can land inside `b`'s child output while
+        // outer `b` follows the child summary.
+        let interleaved = |outer_a: &str, outer_b: &str| {
+            format!(
+                "running 2 tests
+running 1 test
+test a ... ok{outer_a}
+test b ... FAILED <0.005s>
+
+failures:
+
+---- b stdout ----
+child failed
+
+failures:
+    b
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 0.01s
+
+test b ... FAILED{outer_b}
+
+failures:
+
+---- b stdout ----
+outer failed
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 0.02s
+
+"
+            )
+        };
+        let (plain, tests) = printed_after(
+            true,
+            interleaved(" <0.001s>", " <0.010s>").as_bytes(),
+            results,
+        );
+        let plain = str::from_utf8(&plain).unwrap();
+        assert_eq!(tests, named(&[("a", "0.001"), ("b", "0.010")]));
+        assert_eq!(plain, interleaved("", ""));
+        assert_eq!(
+            plain.lines().filter_map(passed_name).collect::<Vec<_>>(),
+            ["a"]
+        );
     }
 
     /// What a failed test printed can have any size. Only names of the program's

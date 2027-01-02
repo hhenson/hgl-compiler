@@ -27,7 +27,7 @@ lowering: partial
 - Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
 - An expression that stands as a statement of a hook, a call, a block or the tail of one, has a `Do` plan beside its typed form. Its value is dropped, its effects and failures are not (#5247). Tested in `tests/nodes.rs`.
 - In a value function a block, or another expression that is no call, has such a plan too, with a `return` in it as `Give` (#5305).
-- Left: the body of a function written in place stays typed.
+- The body of a function written in place is lowered as a value function's is (`Call::anonymous`).
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 
 hgraph: partial

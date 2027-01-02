@@ -153,8 +153,9 @@ pub struct DefaultInputs<'a> {
 
 impl DefaultInputs<'_> {
     /// TST-1: the tests' view in which `default` is read again: it may select
-    /// another candidate there. UNIT-14: application-specific defaults are
-    /// already typed in their own program by the pipeline.
+    /// another candidate there. An application declares no candidate
+    /// (UNIT-14, UNIT-16), so a default selects in its view as in the
+    /// ordinary one.
     pub(crate) fn tests_view(&self, default: &DefaultExpr) -> Option<crate::TestCandidateScope> {
         self.test_candidates
             .filter(|view| view.is_tests() && default.may_select())

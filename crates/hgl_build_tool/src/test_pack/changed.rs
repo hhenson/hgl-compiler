@@ -1758,7 +1758,9 @@ mod tests {
         Ok(())
     }
 
-    /// #5943: text deleted at the edge of a test is of the test, or of another one.
+    /// #5943, #6022: text deleted at the edge of a test is of the test, or of
+    /// another one, also where a retained comment stands between a body and the
+    /// deletion.
     #[test]
     fn a_deletion_beside_a_test_is_an_edit_where_it_was_of_the_test() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1766,9 +1768,18 @@ mod tests {
         fs::write(
             &path,
             "#[test]\nfn plain() {\n}\nignored_case!(price, {\n    check(1);\n}\n);\n\
-             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n}\n",
+             ignored_case!(commented, {\n    check(1);\n}\n    // Repeat count\n);\n\
+             rows! {\n    fn first() {\n    }\n    fn second() {\n    }\n    // A note.\n    \
+             fn third() {\n    }\n}\n",
         )?;
-        let tests = [(2, "plain"), (4, "price"), (9, "first"), (11, "second")];
+        let tests = [
+            (2, "plain"),
+            (4, "price"),
+            (8, "commented"),
+            (14, "first"),
+            (16, "second"),
+            (19, "third"),
+        ];
         for (hunk, edited) in [
             // An attribute, a whole test and a comment before a function.
             ("@@ -1 +0,0 @@\n-#[should_panic]\n", "plain"),
@@ -1778,11 +1789,20 @@ mod tests {
             ("@@ -7 +6,0 @@\n-    , 2\n", "price"),
             ("@@ -7,2 +6,0 @@\n-    // Twice.\n-    , 2\n", "price"),
             ("@@ -7 +6,0 @@\n-    // A note.\n", ""),
-            // The same between two rows, and the attribute of the later one.
-            ("@@ -11 +10,0 @@\n-    => 2\n", "first"),
-            ("@@ -11 +10,0 @@\n-    #[ignore]\n", "second"),
-            ("@@ -11 +10,0 @@\n-    fn gone() {}\n", ""),
-            ("@@ -13 +12,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -7 +7 @@\n-    , 2\n+\n", "price"),
+            // The same with a retained comment before the deletion, and behind `);`.
+            ("@@ -12 +11,0 @@\n-    , 2\n", "commented"),
+            ("@@ -12 +11,0 @@\n-    // More.\n", ""),
+            ("@@ -12 +12 @@\n-    , 2\n+\n", "commented"),
+            ("@@ -13 +12,0 @@\n-::some_crate::register!();\n", ""),
+            // The same between two rows, with and without a retained comment.
+            ("@@ -16 +15,0 @@\n-    => 2\n", "first"),
+            ("@@ -16 +15,0 @@\n-    #[ignore]\n", "second"),
+            ("@@ -16 +15,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -19 +18,0 @@\n-    => 2\n", "second"),
+            ("@@ -19 +18,0 @@\n-    #[ignore]\n", "third"),
+            ("@@ -19 +18,0 @@\n-    fn gone() {}\n", ""),
+            ("@@ -21 +20,0 @@\n-    fn gone() {}\n", ""),
         ] {
             let file = ChangedFile {
                 hunks: hunks(hunk.as_bytes())?,
@@ -1793,55 +1813,6 @@ mod tests {
                 assert_eq!(found, name == edited, "{name}: {hunk}");
             }
         }
-        // The deleted argument left an empty line.
-        let file = ChangedFile {
-            hunks: hunks(b"@@ -7 +7 @@\n-    , 2\n+\n")?,
-            ..ChangedFile::default()
-        };
-        assert!(file.edits_function(&path, 4)?);
-        Ok(())
-    }
-
-    /// #6022: a comment or empty line between a body and a deleted argument does
-    /// not hide the edit, while a deletion behind the closing delimiter or a
-    /// deleted row still counts as none.
-    #[test]
-    fn a_comment_does_not_hide_a_deleted_macro_argument() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("rows.rs");
-        fs::write(
-            &path,
-            "ignored_case!(price, {\n    check(1);\n}\n    // Repeat count\n);\n\
-             rows! {\n    fn first() {\n    }\n    // A note.\n    fn second() {\n    }\n}\n",
-        )?;
-        let tests = [(1, "price"), (7, "first"), (10, "second")];
-        for (hunk, edited) in [
-            ("@@ -5 +4,0 @@\n-    , 2\n", "price"),
-            ("@@ -5 +4,0 @@\n-    // More.\n", ""),
-            ("@@ -6 +5,0 @@\n-::some_crate::register!();\n", ""),
-            ("@@ -10 +9,0 @@\n-    => 2\n", "first"),
-            ("@@ -10 +9,0 @@\n-    #[ignore]\n", "second"),
-            ("@@ -10 +9,0 @@\n-    fn gone() {}\n", ""),
-        ] {
-            let file = ChangedFile {
-                hunks: hunks(hunk.as_bytes())?,
-                ..ChangedFile::default()
-            };
-            for (line, name) in tests {
-                let found = file.edits_function(&path, line)?;
-                assert_eq!(found, name == edited, "{name}: {hunk}");
-            }
-        }
-        // The deleted argument left an empty line after the comment.
-        fs::write(
-            &path,
-            "ignored_case!(price, {\n    check(1);\n}\n    // Repeat count\n\n);\n",
-        )?;
-        let file = ChangedFile {
-            hunks: hunks(b"@@ -5 +5 @@\n-    , 2\n+\n")?,
-            ..ChangedFile::default()
-        };
-        assert!(file.edits_function(&path, 1)?);
         Ok(())
     }
 

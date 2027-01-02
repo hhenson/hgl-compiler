@@ -503,6 +503,19 @@ fn resize_marks(slot: i64, mark: f64, depth: i64) -> list<f64> {
 }
 ```
 
+A reader of the marks finds the new depth in their change. It is null where a
+mark moved and the depth did not ([TYPE-16][types]). It runs on both hgraph and
+hgl-rust.
+
+```hgl
+fn depth_changes(marks: list<f64>) -> i64 {
+    when modified(marks) {
+        let depth = delta_value(marks).size_modified
+        if depth != null { return depth }
+    }
+}
+```
+
 A user can select which displayed mark to follow. The position is a feed of
 its own, and one below zero counts from the current depth. A position the list
 does not have gives no price until the list reaches it
