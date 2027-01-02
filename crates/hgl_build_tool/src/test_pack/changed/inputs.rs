@@ -1,7 +1,8 @@
-//! The Rust tests that read programs in HGL while they run (#5637). A change of such a
+//! The Rust tests that open programs in HGL while they run (#5637). A change of such a
 //! program edits no Rust, so neither the compiler's test descriptors nor Cargo's targets
 //! lead from it to the test. This list does, for the plan of the changed tests and for the
-//! programs of a pull request's pack.
+//! programs of a pull request's pack. A test that embeds a program needs no row:
+//! [`super::embedded`] finds it.
 //!
 //! It holds the tests that need no Cargo: the others run on main alone. The paths are also
 //! in the `paths` of `test-changed`, which a list check compares
@@ -21,6 +22,7 @@ pub(crate) struct Reader {
     pub(crate) inputs: &'static [&'static str],
 }
 
+const CLI_RUST: &str = "hgl_cli-test-hgl_rust";
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
 const TARGET: &str = "hgl_rust-lib-hgl_rust";
 
@@ -76,6 +78,11 @@ pub(crate) const READERS: &[Reader] = &[
         test: "tests::whole::the_program_with_two_enums_of_one_name",
         inputs: &["crates/hgl_rust_driver/tests/goldens/listed_enums/"],
     },
+    Reader {
+        program: CLI_RUST,
+        test: "a_test_is_not_run_past_a_limit_of_the_command",
+        inputs: &["crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl"],
+    },
     // These two are compiled from the kept text.
     Reader {
         program: "hgl_rust_driver-test-printed_once",
@@ -126,6 +133,8 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let scalar = "the_golden_is_what_is_written_but_for_its_nodes";
+        let continuation_limit = "a_test_is_not_run_past_a_limit_of_the_command";
         let passing = "the_passing_cases_are_written";
         let switch = "the_cheat_sheets_unmatched_switch_is_written";
         let prints = "the_program_that_prints_once";
@@ -137,6 +146,14 @@ mod tests {
                 &[records],
             ),
             (b"runtime/rust/ci/passing_cases.toml\0", &[passing]),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/scalar.hgl\0",
+                &[records, scalar],
+            ),
+            (
+                b"crates/hgl_cli/tests/fixtures/demo.copied_continuation.hgl\0",
+                &[continuation_limit],
+            ),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\
                   examples/pricing/pricing.hgl\0",
@@ -169,7 +186,7 @@ mod tests {
             ),
             (
                 b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/common.hgl\0",
-                &[records, "the_golden_is_what_is_written_but_for_its_nodes"],
+                &[records, scalar],
             ),
             (b"docs/cheat-sheet/unmatched_switch.hgl\0", &[switch]),
             (b"docs/cheat-sheet/values.hgl\0", &[]),

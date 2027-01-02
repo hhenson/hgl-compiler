@@ -672,6 +672,93 @@ test late {
     );
 }
 
+/// TYPE-14, TYPE-16c, TST-5. A nullable `size_modified` in a list delta keeps its single
+/// `Option` layer instead of wrapping an `Option<i64>` in `Some(...)`.
+#[test]
+fn nullable_size_in_a_list_delta_is_not_wrapped_twice() {
+    let text = written(
+        "fn grown(xs: list<i64>?) -> list<i64>? { when { return xs } }
+fn plain(xs: list<i64>) -> list<i64> => xs
+test nullable_size {
+    let n: i64? = null
+    let k: i64 = 2
+    var m: i64? = null
+    assert eval grown(xs: [delta<list<i64>?>(value: delta<list<i64>>(size_modified: n))]) == [delta<list<i64>?>(value: delta<list<i64>>(size_modified: n))]
+    eval plain(xs: [
+        delta<list<i64>>(size_modified: n),
+        delta<list<i64>>(size_modified: k),
+        delta<list<i64>>(size_modified: m),
+        delta<list<i64>>(size_modified: 3),
+        delta<list<i64>>(size_modified: null),
+    ])
+}
+",
+    );
+    assert!(!text.contains("size_modified: Some(n)"), "{text}");
+    assert!(!text.contains("size_modified: Some(m)"), "{text}");
+    in_order(
+        &text,
+        &[
+            "pub fn nullable_size(",
+            "size_modified: n",
+            "size_modified: n",
+            "let cell0: ::std::option::Option<i64> = match (||",
+            "size_modified: n",
+            "size_modified: Some(k)",
+            "size_modified: cell0",
+            "size_modified: Some(3)",
+            "size_modified: None",
+        ],
+    );
+}
+
+/// TST-4, TST-5, TYPE-16g. A comparison on a nullable collection keeps the whole value at
+/// the times of whole non-null cells alone, and keeps only changes when every cell is a
+/// delta or null.
+#[test]
+fn a_nullable_collection_comparison_keeps_only_whole_cells() {
+    let text = written(
+        "fn grown(xs: list<i64>?) -> list<i64>? { when { return xs } }
+fn booked(book: dict<i64, f64>?) -> dict<i64, f64>? { when { return book } }
+test deltas {
+    let ok = eval grown(xs: [[1]]) == [delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}, size_modified: 1))]
+    assert ok
+}
+test null_and_delta {
+    let ok = eval grown(xs: [null, [1]]) == [null, delta<list<i64>>(updated: {0: 1}, size_modified: 1)]
+    assert ok
+}
+test whole {
+    let ok = eval grown(xs: [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]) == [null, [1], delta<list<i64>>(updated: {1: 2}, size_modified: 2)]
+    assert ok
+}
+test tolerance {
+    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [delta<dict<i64, f64>>(updated: {1: 1.5})]
+}
+test late {
+    let t = 1us
+    let ok = eval grown(xs: [0us: [1]]) == [t: [1]]
+    assert ok
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "pub fn deltas(",
+            "::hgl_test_host::Kept::Change,",
+            "pub fn null_and_delta(",
+            "::hgl_test_host::Kept::Change,",
+            "pub fn whole(",
+            "::hgl_test_host::Kept::At(&[1]),",
+            "pub fn tolerance(",
+            "::hgl_test_host::Kept::Change,",
+            "pub fn late(",
+            "::hgl_test_host::Kept::Whole,",
+        ],
+    );
+}
+
 /// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its
 /// name in the catalogue.
 #[test]

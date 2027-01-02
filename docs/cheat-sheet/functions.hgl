@@ -153,6 +153,23 @@ test written_type {
     assert fee_lots<Premium<(GOLD == ALSO_GOLD)>>(1) == 2
 }
 
+# UNIT-13, GEN-8: a struct constant and its fields written out are one argument.
+const fn client_level<const c: Client>() -> i64 => c.level
+instantiate client_level<GOLD>, client_level<Client(level: 1)>
+
+# GEN-6f.3, GEN-10b.1: the operator does not declare n, so an `any` tests its default.
+operator has_row<...Ts>(rows: ...Ts) -> bool
+impl const fn has_row<const n: i64 = 3, ...Ts>(rows: ...Ts) -> bool
+    requires any T in types(Ts) { T == list<i64, n> } => true
+const fn has_three(row: list<i64, 3>) -> bool => has_row(row)
+const fn has_two(row: list<i64, 2>) -> bool => has_row{n: 2}(row)
+# expect-error(operator, "operator.no_candidate")
+const fn has_two_by_default(row: list<i64, 2>) -> bool => has_row(row)
+test an_option_keeps_its_default {
+    assert has_three([1, 2, 3])
+    assert has_two([1, 2])
+}
+
 operator desk_lots<Desk>(lots: i64) -> i64
 # expect-error(operator, "impl.parameter")
 impl const fn desk_lots<Other>(lots: i64) -> i64 => lots

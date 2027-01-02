@@ -34,7 +34,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{ConstantValue, NamedKind, Scalar, Type};
+use crate::types::{Constant, ConstantValue, NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -233,20 +233,37 @@ pub(super) fn declared_result(
         })
 }
 
-/// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
-/// select a candidate that a program declares, in place of core. `equality`
-/// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
+/// GEN-5, OPS-12: whether `operator` over two values of the types `operands`
+/// may select a candidate that a program declares, in place of core. One with a
 /// parameter of another type that the source tells apart does not take them,
 /// nor does one that needs more than the two operands ([`takes_with`]).
 /// What its `requires` says is left to the typing pass. With no `candidates`,
 /// one of any view counts, as in [`may_select`].
 pub(super) fn may_compare(
     program: &Program,
-    equality: bool,
+    operator: BinaryOperator,
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
 ) -> bool {
-    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+    may_compare_by(program, operator, operands, candidates, &|_, _| true)
+}
+
+/// OPS-12, TST-1, GEN-6f: whether `==` of two operands of types `operands` may
+/// select a declared `eq_` visible in `candidates` (not `ne_` and not
+/// `compare_`, which core's `==` of two numbers does not read).
+pub(super) fn may_equate_directly(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    may_compare_by(
+        program,
+        BinaryOperator::Equal,
+        operands,
+        Some(candidates),
+        &|operator, _| Some(operator) != order,
+    )
 }
 
 /// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
@@ -266,7 +283,7 @@ pub(super) fn may_compare_required_boxes(
     let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
     may_compare_by(
         program,
-        true,
+        BinaryOperator::NotEqual,
         operands,
         Some(candidates),
         &|operator, body| holds_optional || Some(operator) == order || !takes_optional_boxes(body),
@@ -276,34 +293,29 @@ pub(super) fn may_compare_required_boxes(
 /// [`may_compare`] with the candidates that `counts` keeps.
 fn may_compare_by(
     program: &Program,
-    equality: bool,
+    operator: BinaryOperator,
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
 ) -> bool {
-    candidate_takes(program, equality, candidates, counts, &|side, of, used| {
+    candidate_takes(program, operator, candidates, counts, &|side, of, used| {
         written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
     })
 }
 
-/// Whether one of the `candidates` declared outside core that a plain `a <=> b`
-/// may call, or a plain `a == b` for an `equality`, takes the two operands. With
-/// no `candidates`, one of any view counts. `counts` keeps some of them, each
-/// given with the operator it implements. `takes` says it of one operand, by its
-/// side and the type written for it.
+/// Whether one of the `candidates` declared outside core that a plain `a op b`
+/// may call takes the two operands. With no `candidates`, one of any view
+/// counts. `counts` keeps some of them, each given with the operator it
+/// implements. `takes` says it of one operand, by its side and the type written
+/// for it.
 fn candidate_takes(
     program: &Program,
-    equality: bool,
+    name: BinaryOperator,
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
     takes: &TakesOperand<'_>,
 ) -> bool {
-    let name = match equality {
-        // `ne_` and `eq_`, and `compare_` beside them.
-        true => BinaryOperator::NotEqual,
-        false => BinaryOperator::Compare,
-    };
-    comparison_operators(program, name, equality).any(|operator| {
+    comparison_operators(program, name, name != BinaryOperator::Compare).any(|operator| {
         let listed = match candidates {
             Some(seen) => seen.of(program, operator),
             None => outside_core(program, operator)[..].into(),
@@ -324,76 +336,499 @@ fn candidate_takes(
 }
 
 /// OPS-12, TST-1: whether one of the `candidates` that a view sees may be the
-/// one selected for `==` of the collections `operands`, whose type a `null` or
-/// an empty list in them leaves open.
+/// one selected for `operator` (`==` or `!=`) of the collections `operands`,
+/// whose type a `null` or an empty list in them leaves open.
 pub(super) fn may_take_whole(
     program: &Program,
+    operator: BinaryOperator,
     operands: [&ConstantValue; 2],
+    types: [Option<&Type>; 2],
+    shapes: [Option<&ConstantValue>; 2],
     candidates: &Candidates,
 ) -> bool {
     candidate_takes(
         program,
-        true,
+        operator,
         Some(candidates),
         &|_, _| true,
-        &|side, of, used| may_hold(program, of, used, operands[side]),
+        &|side, of, used| {
+            let resolved = program.written_of(of.0, used).map(|written| &written.ty);
+            may_hold(
+                program,
+                of,
+                (used, resolved),
+                (operands[side], types[side], shapes[side]),
+            )
+        },
     )
 }
 
-/// Whether a parameter of the written type `used` may take the constant
-/// `value`, by what is known of its parts. A type not told apart here may.
+/// What a parameter slot resolves to for [`may_hold`] and [`may_hold_type`]:
+/// a type constructor with its inputs and `atomic`-unwrapped resolved type, a
+/// leaf shape, or an unconstrained slot (`T`, `any`, or an untold type).
+enum SlotKind<'b, 't> {
+    Constructor(TypeConstructor, &'b [Input], Option<&'t Type>),
+    Leaf(Shape),
+    Any,
+}
+
+/// Normalize a written parameter slot `used` and its optional resolved `Type`
+/// once for both value and known-type checks.
+fn written_slot<'b, 't>(
+    program: &Program,
+    of: (OwnerId, &'b OwnerBody),
+    (used, resolved): (Use, Option<&'t Type>),
+) -> SlotKind<'b, 't> {
+    let (_, body) = of;
+    let used = walk::own(body, used);
+    let resolved = resolved.map(|ty| match ty {
+        Type::Atomic(inner) => &**inner,
+        ty => ty,
+    });
+    if let Term::Apply {
+        head: Head::Primitive(Primitive::Type(constructor)),
+        inputs,
+    } = body.term(used.term)
+    {
+        return SlotKind::Constructor(*constructor, inputs, resolved);
+    }
+    match written_type(program, of, used) {
+        Some(taken) => SlotKind::Leaf(taken.shape),
+        None => SlotKind::Any,
+    }
+}
+
+/// Whether a parameter of the written type `used` (and its resolved `Type`,
+/// where already read) may take the constant `value` (with its known type
+/// `value_ty` and per-node literal shape `shape`, where present), by what is
+/// known of its parts. A type not told apart here may.
 fn may_hold(
     program: &Program,
     of: (OwnerId, &OwnerBody),
-    used: Use,
-    value: &ConstantValue,
+    (used, resolved): (Use, Option<&Type>),
+    (value, value_ty, shape): (&ConstantValue, Option<&Type>, Option<&ConstantValue>),
 ) -> bool {
     use ConstantValue as V;
     use TypeConstructor as Of;
     let (_, body) = of;
-    let used = walk::own(body, used);
-    let Term::Apply {
-        head: Head::Primitive(Primitive::Type(constructor)),
-        inputs,
-    } = body.term(used.term)
-    else {
-        let Some(taken) = written_type(program, of, used) else {
-            return true;
-        };
-        // EXPR-5: an integer literal can be read as an `f64`.
-        return match (taken.shape, value) {
-            (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
-            (_, V::Null) => false,
-            (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
-                matches!(shape, Shape::Collection(_))
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(leaf) => {
+            // TYPE-14: a nullable value cannot fit a non-nullable slot.
+            if matches!(value_ty, Some(Type::Nullable(_))) {
+                return false;
             }
-            (shape, value) => {
-                super::given_type(program, value).is_none_or(|ty| may_take(shape, &ty))
-            }
-        };
-    };
-    let holds = |input: usize, value: &V| {
-        (inputs.get(input)).is_none_or(|input| may_hold(program, of, input.value, value))
-    };
-    // GEN-10: a pack stands for any number of types.
-    let pack = || inputs.iter().any(Input::is_expansion);
-    match (constructor, value) {
-        (Of::Nullable, V::Null) => true,
-        (Of::Nullable, value) => holds(0, value),
-        (Of::Tuple, V::Tuple(values)) => {
-            pack()
-                || inputs.len() == values.len()
-                    && values
-                        .iter()
-                        .enumerate()
-                        .all(|(at, value)| holds(at, value))
+            // EXPR-5: only an open integer expression (`Open::Integer`, or
+            // absent shape in untyped mode) may widen to `f64`.
+            return match (leaf, value) {
+                (Shape::Scalar(Scalar::F64), V::Int(_)) => {
+                    shape.is_none_or(|shape| matches!(shape, V::Bool(true)))
+                }
+                (_, V::Null) => false,
+                (
+                    leaf,
+                    V::List(_)
+                    | V::Tuple(_)
+                    | V::Set(..)
+                    | V::StringSet(_)
+                    | V::Dict(..)
+                    | V::Named { shape: Some(_), .. },
+                ) => {
+                    matches!(leaf, Shape::Collection(_))
+                }
+                (Shape::Declared(expected), value) => value_ty
+                    .filter(|ty| !ty.is_untold())
+                    .cloned()
+                    .or_else(|| super::given_type(program, value))
+                    .is_none_or(|ty| match ty {
+                        Type::Named {
+                            module,
+                            declaration,
+                            kind: NamedKind::Struct,
+                            ..
+                        } => descends(program, (module, declaration), expected),
+                        ty => may_take(Shape::Declared(expected), &ty),
+                    }),
+                (leaf, value) => value_ty
+                    .filter(|ty| !ty.is_untold())
+                    .cloned()
+                    .or_else(|| super::given_type(program, value))
+                    .is_none_or(|ty| may_take(leaf, &ty)),
+            };
         }
-        (Of::List, V::List(values)) => values.iter().all(|value| holds(0, value)),
+    };
+    let holds = |input: usize,
+                 resolved: Option<&Type>,
+                 value: &V,
+                 value_ty: Option<&Type>,
+                 shape: Option<&V>| {
+        (inputs.get(input)).is_none_or(|input| {
+            may_hold(
+                program,
+                of,
+                (input.value, resolved),
+                (value, value_ty, shape),
+            )
+        })
+    };
+    // OPS-2, TYPE-10, TYPE-14, EXPR-5: for an already-typed aggregate (not a
+    // literal aggregate in `shape`), check its known entry type strictly
+    // against the parameter slot even when the collection is empty.
+    let holds_type = |input: usize, resolved: Option<&Type>, value_ty: Option<&Type>| {
+        value_ty
+            .filter(|ty| !ty.any_part(&Type::is_untold, &|_| false))
+            .is_none_or(|ty| {
+                inputs
+                    .get(input)
+                    .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
+            })
+    };
+    match constructor {
+        Of::Atomic => return holds(0, resolved, value, value_ty, shape),
+        Of::Nullable => {
+            return match value {
+                V::Null => true,
+                value => {
+                    let inner = match resolved {
+                        Some(Type::Nullable(inner)) => Some(&**inner),
+                        _ => None,
+                    };
+                    holds(0, inner, value, value_ty.map(super::non_null), shape)
+                }
+            };
+        }
+        // TYPE-14: a nullable value cannot fit a non-nullable constructor slot.
+        _ if matches!(value_ty, Some(Type::Nullable(_))) => return false,
+        _ => {}
+    }
+    // UNIT-13, OPS-2, TYPE-10: a declared aggregate held by name (or a field /
+    // entry read) checks its declared type strictly plus any retained
+    // collection nesting and list lengths.
+    if let V::Named {
+        shape: named_shape, ..
+    } = value
+    {
+        if let Some(ty) = value_ty
+            && !may_hold_type(program, of, (used, resolved), ty)
+        {
+            return false;
+        }
+        if let Some(expected) = resolved
+            && value_ty.is_some_and(|ty| !super::non_null(ty).is_untold())
+        {
+            return !matches!(
+                super::sizes_hold(value, expected, program),
+                Err(super::Fault::Mismatch(_))
+            );
+        }
+        return named_shape.is_none()
+            || named_shape_fits(program, of, (used, resolved), value, &mut HashSet::new());
+    }
+    if matches!(value, V::Field(..) | V::Entry(..)) {
+        return value_ty.is_none_or(|ty| may_hold_type(program, of, (used, resolved), ty));
+    }
+    match (constructor, value) {
+        (Of::Tuple, V::Tuple(values)) => {
+            let value_parts = match value_ty {
+                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
+            let shape_parts = match shape {
+                Some(V::Tuple(parts)) if !matches!(parts.first(), Some(V::Int(_))) => {
+                    Some(parts.as_slice())
+                }
+                _ => None,
+            };
+            // A literal tuple (`shape_parts.is_some()`) fits its positions
+            // individually (EXPR-5, TYPE-14); an existing typed tuple checks
+            // its position types strictly (`fits_part`).
+            tuple_slots_fit(inputs, resolved, values, |at, resolved_part, value| {
+                let part_ty = value_parts
+                    .and_then(|parts| parts.get(at))
+                    .filter(|ty| !super::non_null(ty).is_untold());
+                if let Some(parts) = shape_parts {
+                    holds(at, resolved_part, value, part_ty, parts.get(at))
+                } else {
+                    holds_type(at, resolved_part, part_ty)
+                        && holds(at, resolved_part, value, part_ty, shape)
+                }
+            })
+        }
+        (Of::List, V::List(values)) => {
+            if !list_size_fits(body, inputs, resolved, values.len()) {
+                return false;
+            }
+            let resolved_element = match resolved {
+                Some(Type::List { element, .. }) => Some(&**element),
+                _ => None,
+            };
+            let value_element = match value_ty {
+                Some(Type::List { element, .. }) if !super::non_null(element).is_untold() => {
+                    Some(&**element)
+                }
+                _ => None,
+            };
+            let shape_parts = match shape {
+                Some(V::List(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
+            // A literal list (`shape_parts.is_some()`) fits its elements
+            // individually (EXPR-5, TYPE-14); an existing typed list checks its
+            // element type strictly (`fits_part`).
+            if let Some(parts) = shape_parts {
+                return values.iter().enumerate().all(|(at, value)| {
+                    holds(0, resolved_element, value, value_element, parts.get(at))
+                });
+            }
+            holds_type(0, resolved_element, value_element)
+                && values
+                    .iter()
+                    .all(|value| holds(0, resolved_element, value, value_element, shape))
+        }
         (Of::Dict, V::Dict(..)) => {
-            (value.entries()).all(|(key, value)| holds(0, key) && holds(1, value))
+            let (resolved_key, resolved_value) = match resolved {
+                Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                _ => (None, None),
+            };
+            let (value_key, value_val) = match value_ty {
+                Some(Type::Dict { key, value }) => (
+                    (!super::non_null(key).is_untold()).then_some(&**key),
+                    (!super::non_null(value).is_untold()).then_some(&**value),
+                ),
+                _ => (None, None),
+            };
+            if let Some(entries) = super::dict_shape_entries(shape) {
+                return value.entries().enumerate().all(|(at, (key, value))| {
+                    let (key_shape, val_shape) = super::dict_entry_shapes(entries, at, key);
+                    holds(0, resolved_key, key, value_key, key_shape)
+                        && holds(1, resolved_value, value, value_val, val_shape)
+                });
+            }
+            holds_type(0, resolved_key, value_key)
+                && holds_type(1, resolved_value, value_val)
+                && (value.entries()).all(|(key, value)| {
+                    holds(0, resolved_key, key, value_key, shape)
+                        && holds(1, resolved_value, value, value_val, shape)
+                })
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
         (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
+}
+
+/// GEN-10: check tuple arity (admitting pack expansions) and each element
+/// against its written input slot and optional resolved part type.
+fn tuple_slots_fit<T>(
+    inputs: &[Input],
+    resolved: Option<&Type>,
+    items: &[T],
+    mut fits: impl FnMut(usize, Option<&Type>, &T) -> bool,
+) -> bool {
+    if inputs.iter().any(Input::is_expansion) {
+        return true;
+    }
+    if inputs.len() != items.len() {
+        return false;
+    }
+    let resolved_parts = match resolved {
+        Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+        _ => None,
+    };
+    items
+        .iter()
+        .enumerate()
+        .all(|(at, item)| fits(at, resolved_parts.and_then(|parts| parts.get(at)), item))
+}
+
+/// UNIT-13, TYPE-10: written-slot fallback checking whether the collection
+/// nesting and lengths retained on a [`ConstantValue::Named`] fit a written
+/// parameter slot `used`, memoized by shared `Arc` shape and slot.
+fn named_shape_fits(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    (used, resolved): (Use, Option<&Type>),
+    shape: &ConstantValue,
+    checked: &mut HashSet<(*const ConstantValue, Use)>,
+) -> bool {
+    use ConstantValue as V;
+    use TypeConstructor as Of;
+    if let V::Named { shape, .. } = shape {
+        let Some(arc) = shape else {
+            return true;
+        };
+        if !checked.insert((std::sync::Arc::as_ptr(arc), used)) {
+            return true;
+        }
+        return named_shape_fits(program, of, (used, resolved), arc, checked);
+    }
+    if matches!(shape, V::Null) {
+        return true;
+    }
+    let (_, body) = of;
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(leaf) => return matches!(leaf, Shape::Collection(_)),
+    };
+    let mut fits = |input: usize, resolved: Option<&Type>, part: &V| {
+        inputs.get(input).is_none_or(|input| {
+            named_shape_fits(program, of, (input.value, resolved), part, checked)
+        })
+    };
+    match (constructor, shape) {
+        (Of::Atomic, shape) => fits(0, resolved, shape),
+        (Of::Nullable, shape) => {
+            let inner = match resolved {
+                Some(Type::Nullable(inner)) => Some(&**inner),
+                _ => None,
+            };
+            fits(0, inner, shape)
+        }
+        (Of::List, V::List(values)) => {
+            let resolved_element = match resolved {
+                Some(Type::List { element, .. }) => Some(&**element),
+                _ => None,
+            };
+            list_size_fits(body, inputs, resolved, values.len())
+                && values.iter().all(|part| fits(0, resolved_element, part))
+        }
+        (Of::Tuple, V::Tuple(values)) => tuple_slots_fit(inputs, resolved, values, fits),
+        (Of::Dict, V::Dict(..)) => {
+            let (resolved_key, resolved_value) = match resolved {
+                Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                _ => (None, None),
+            };
+            shape
+                .entries()
+                .all(|(key, value)| fits(0, resolved_key, key) && fits(1, resolved_value, value))
+        }
+        (Of::Set, V::Set(..) | V::StringSet(_)) => true,
+        (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
+}
+
+/// OPS-2, TYPE-3, TYPE-10, TYPE-14, EXPR-5: whether a parameter slot written as
+/// `used` (with optional resolved `Type`) matches an already-typed aggregate's
+/// known element or entry type `value_ty`. Existing aggregates cannot convert
+/// their elements in place (neither gaining `?`, widening `i64` to `f64`, nor
+/// substituting an unrelated or parent struct).
+fn may_hold_type(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    (used, resolved): (Use, Option<&Type>),
+    value_ty: &Type,
+) -> bool {
+    use TypeConstructor as Of;
+    if super::non_null(value_ty).is_untold() {
+        return true;
+    }
+    let (_, body) = of;
+    let (constructor, inputs, resolved) = match written_slot(program, of, (used, resolved)) {
+        SlotKind::Constructor(constructor, inputs, resolved) => (constructor, inputs, resolved),
+        SlotKind::Any => return true,
+        SlotKind::Leaf(shape) => {
+            if let Some(expected) = resolved {
+                return super::fits_part(value_ty, expected);
+            }
+            return !matches!(value_ty, Type::Nullable(_))
+                && match (shape, value_ty) {
+                    (
+                        Shape::Declared(expected),
+                        Type::Named {
+                            module,
+                            declaration,
+                            ..
+                        },
+                    ) => expected == (*module, *declaration),
+                    _ => may_take(shape, value_ty),
+                };
+        }
+    };
+    let holds = |input: usize, resolved: Option<&Type>, ty: &Type| {
+        (inputs.get(input))
+            .is_none_or(|input| may_hold_type(program, of, (input.value, resolved), ty))
+    };
+    match constructor {
+        Of::Atomic => holds(0, resolved, value_ty),
+        Of::Nullable => match value_ty {
+            Type::Nullable(inner_value) => {
+                let inner = match resolved {
+                    Some(Type::Nullable(inner)) => Some(&**inner),
+                    _ => None,
+                };
+                holds(0, inner, inner_value)
+            }
+            _ => false,
+        },
+        Of::Tuple => match value_ty {
+            Type::Tuple(parts) => tuple_slots_fit(inputs, resolved, parts, holds),
+            _ => false,
+        },
+        Of::List => match value_ty {
+            Type::List { element, size } => {
+                if let Some(Constant {
+                    value: ConstantValue::Int(len),
+                    ..
+                }) = size
+                    && let Ok(len) = usize::try_from(*len)
+                    && !list_size_fits(body, inputs, resolved, len)
+                {
+                    return false;
+                }
+                let resolved_element = match resolved {
+                    Some(Type::List { element, .. }) => Some(&**element),
+                    _ => None,
+                };
+                holds(0, resolved_element, element)
+            }
+            _ => false,
+        },
+        Of::Dict => match value_ty {
+            Type::Dict { key, value } => {
+                let (resolved_key, resolved_value) = match resolved {
+                    Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                    _ => (None, None),
+                };
+                holds(0, resolved_key, key) && holds(1, resolved_value, value)
+            }
+            _ => false,
+        },
+        Of::Set => match value_ty {
+            Type::Set(element) => {
+                let resolved_element = match resolved {
+                    Some(Type::Set(element)) => Some(&**element),
+                    _ => None,
+                };
+                holds(0, resolved_element, element)
+            }
+            _ => false,
+        },
+        _ => !matches!(value_ty, Type::Nullable(_)),
+    }
+}
+
+/// TYPE-10: whether a list of `len` elements fits a written `list<T, N>`
+/// parameter. Unbounded lists and generic sizes admit any length.
+fn list_size_fits(body: &OwnerBody, inputs: &[Input], resolved: Option<&Type>, len: usize) -> bool {
+    if let Some(Type::List { size, .. }) = resolved {
+        return match size {
+            Some(size) => match &size.value {
+                ConstantValue::Int(expected) => usize::try_from(*expected) == Ok(len),
+                _ => true,
+            },
+            None => true,
+        };
+    }
+    let Some(size) = inputs.get(1) else {
+        return true;
+    };
+    match body.term(walk::own(body, size.value).term) {
+        Term::Atom(atom) => {
+            walk::integer(atom).is_none_or(|expected| usize::try_from(expected) == Ok(len))
+        }
         _ => true,
     }
 }
@@ -1127,14 +1562,17 @@ fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
 }
 
 /// Whether the candidate `id` of `operator` may take two operands of the shape
-/// `compared` and nothing else ([`takes_with`]).
+/// `compared` with no extra required parameters or options (GEN-6f, [`takes_with`]).
 fn takes_two(program: &Program, operator: Id, id: Id, compared: Option<Shape>) -> bool {
     let declared = &program.modules[id.0].declarations[id.1];
     let Some(owner) = declared.owner else {
         return false;
     };
     let body = program.body_tree.owner(owner);
-    let takes = |parameter: &&Binder| {
+    if !takes_with(program, operator, (owner, body), &[]) {
+        return false;
+    }
+    let takes = |parameter: &Binder| {
         let taken = parameter
             .annotation
             .and_then(|annotation| written_type(program, (owner, body), annotation));
@@ -1145,8 +1583,9 @@ fn takes_two(program: &Program, operator: Id, id: Id, compared: Option<Shape>) -
             (Some(_), None) => true,
         }
     };
-    let operands = body.declaration.parameters.iter().take(2);
-    operands.filter(takes).count() == 2 && takes_with(program, operator, (owner, body), &[])
+    let parameters = &body.declaration.parameters;
+    (parameters.len() >= 2 || parameters.iter().any(|p| p.policy == Policy::Pack))
+        && parameters.iter().take(2).all(takes)
 }
 
 /// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
