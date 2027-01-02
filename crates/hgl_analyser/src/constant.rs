@@ -105,7 +105,7 @@ pub(crate) use comparisons::{
     fold_projected_entries, holds_comparison, scalars_compared, settled_comparison,
     settled_in_type, unselected, unsettled_comparison,
 };
-use comparisons::{has_comparison_operand, selected_in};
+use comparisons::{has_comparison_operand, selected_in, settle_in_scope};
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
     skipped_in_argument,
@@ -2723,8 +2723,11 @@ fn constant_expression(
         read.value = parts::with_octets(read.value, octets);
         return Ok(read);
     }
-    // Its own expression is read from its top.
-    let read = placed_value(expression, ty.as_ref(), &inner);
+    // Its own expression is read from its top. UNIT-13, TST-1: settle any
+    // comparisons in this constant's declaring view before caching so no test
+    // can re-select them later.
+    let read =
+        placed_value(expression, ty.as_ref(), &inner).map(|read| settle_in_scope(read, &inner));
     let needs_offset = read.as_ref().is_ok_and(|read| read.needs_offset);
     match read {
         // UNIT-13: "a failure in evaluating it is a required-constant
@@ -3685,7 +3688,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
     let types = (given_type(program, left)?, given_type(program, right)?);
     let declared = may_compare(
         program,
-        false,
+        BinaryOperator::Compare,
         [&types.0, &types.1],
         Some(scope.constants.left_out.borrow().candidates()),
     );
@@ -3735,6 +3738,14 @@ fn operand_types(
     };
     let known = |read: &Typed| read.ty.clone().filter(told);
     let open = |read: &Typed| (read.ty.clone()).filter(of_parameter);
+    let partial = |read: &Typed| {
+        open_type(read).filter(|ty| {
+            matches!(
+                non_null(ty),
+                Type::List { .. } | Type::Tuple(_) | Type::Dict { .. }
+            )
+        })
+    };
     // EXPR-9: `[]` has the type of what is beside it.
     let types = match (known(left), known(right)) {
         (Some(left), Some(right)) => [left, right],
@@ -3743,6 +3754,13 @@ fn operand_types(
         (None, None) => match (open(left), open(right)) {
             (Some(left), Some(right)) => [left, right],
             (Some(ty), None) | (None, Some(ty)) => [ty.clone(), ty],
+            // OPS-2, TST-1, GEN-7: keep known position types and the declaring
+            // test module even where a sibling `null` or `[]` leaves another
+            // position open.
+            (None, None) if equality => match (partial(left), partial(right)) {
+                (Some(left), Some(right)) => [left, right],
+                _ => return None,
+            },
             (None, None) => return None,
         },
     };
@@ -3752,12 +3770,129 @@ fn operand_types(
         .into_iter()
         .any(|read| crate::type_facts::symbolic(&read.value));
     let candidates = (!symbolic).then(|| view.candidates());
-    let declared = |ty: &Type| may_compare(scope.program, equality, [ty, ty], candidates);
+    let declared = |ty: &Type| may_compare(scope.program, operator, [ty, ty], candidates);
     let held = (types.iter()).any(|ty| match of_parameter(ty) {
         true => declared(ty),
         false => compared_by_type(scope.program, ty, true, &declared),
     });
     held.then_some(types)
+}
+
+/// OPS-2: the type of `read` as far as its parts tell it, recovering known
+/// element or position types from `read.parts` when a sibling `null` or `[]`
+/// left an enclosing collection partly untold.
+fn open_type(read: &Typed) -> Option<Type> {
+    let ty = read.ty.as_ref()?;
+    if !ty.any_part(&Type::is_untold, &|_| false) || read.parts.is_empty() {
+        return Some(ty.clone());
+    }
+    let rewrap = |inner: Type| match ty {
+        Type::Nullable(_) => Type::Nullable(Box::new(inner)),
+        _ => inner,
+    };
+    match non_null(ty) {
+        Type::Tuple(elements) if elements.len() == read.parts.len() => {
+            let parts = elements
+                .iter()
+                .zip(&read.parts)
+                .map(|(ty, part)| {
+                    if !ty.any_part(&Type::is_untold, &|_| false) {
+                        ty.clone()
+                    } else {
+                        open_type(part).unwrap_or_else(|| ty.clone())
+                    }
+                })
+                .collect();
+            Some(rewrap(Type::Tuple(parts)))
+        }
+        Type::List { size, .. } => {
+            let element = read
+                .parts
+                .iter()
+                .map(|part| open_type(part).unwrap_or(Type::Unknown))
+                .reduce(|acc, next| common_open_type(&acc, &next))?;
+            Some(rewrap(Type::List {
+                element: Box::new(element),
+                size: size.clone(),
+            }))
+        }
+        Type::Dict { .. } => {
+            let key = read
+                .parts
+                .iter()
+                .map(|entry| {
+                    entry
+                        .parts
+                        .first()
+                        .and_then(open_type)
+                        .unwrap_or(Type::Unknown)
+                })
+                .reduce(|acc, next| common_open_type(&acc, &next))?;
+            let value = read
+                .parts
+                .iter()
+                .map(|entry| {
+                    entry
+                        .parts
+                        .get(1)
+                        .and_then(open_type)
+                        .unwrap_or(Type::Unknown)
+                })
+                .reduce(|acc, next| common_open_type(&acc, &next))?;
+            Some(rewrap(Type::Dict {
+                key: Box::new(key),
+                value: Box::new(value),
+            }))
+        }
+        _ => Some(ty.clone()),
+    }
+}
+
+/// The type positions where `left` and `right` agree, leaving positions that
+/// differ as [`Type::Unknown`].
+fn common_open_type(left: &Type, right: &Type) -> Type {
+    if left == right {
+        return left.clone();
+    }
+    match (left, right) {
+        (Type::Tuple(left), Type::Tuple(right)) if left.len() == right.len() => Type::Tuple(
+            left.iter()
+                .zip(right)
+                .map(|(left, right)| common_open_type(left, right))
+                .collect(),
+        ),
+        (
+            Type::List {
+                element: left,
+                size: left_size,
+            },
+            Type::List {
+                element: right,
+                size: right_size,
+            },
+        ) => Type::List {
+            element: Box::new(common_open_type(left, right)),
+            size: if left_size == right_size {
+                left_size.clone()
+            } else {
+                None
+            },
+        },
+        (
+            Type::Dict {
+                key: left_key,
+                value: left_value,
+            },
+            Type::Dict {
+                key: right_key,
+                value: right_value,
+            },
+        ) => Type::Dict {
+            key: Box::new(common_open_type(left_key, right_key)),
+            value: Box::new(common_open_type(left_value, right_value)),
+        },
+        _ => Type::Unknown,
+    }
 }
 
 /// Whether `ty` is a type parameter itself, or its `T?`.

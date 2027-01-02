@@ -1039,28 +1039,35 @@ test scoped {{
 /// TST-1, GEN-7: a written type that an instance completes compares by the
 /// candidates that its own declaration sees: a test's for what the test
 /// declares, and the ordinary ones for the module's, whatever other candidate
-/// of a collection the module declares.
+/// of a collection the module declares, including open collections (#6002).
 #[test]
 fn an_instance_completes_a_type_by_the_candidates_of_its_declaration() {
     let unrelated =
         "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n";
-    let written = "[N] == [\"a\"]";
-    let open = |name: &str| {
-        format!("const fn {name}<const N: str>() -> Truth<({written})> => flag<({written})>()\n")
-    };
-    for ordinary in ["", unrelated] {
-        let text = format!(
-            "{ordinary}{}const fn given() -> Truth<false> => open<\"b\">()
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, null) == (\"a\", null)",
+        "[(N, null)] == [(\"a\", null)]",
+    ] {
+        let open = |name: &str| {
+            format!(
+                "const fn {name}<const N: str>() -> Truth<({written})> => flag<({written})>()\n"
+            )
+        };
+        for ordinary in ["", unrelated] {
+            let text = format!(
+                "{ordinary}{}const fn given() -> Truth<false> => open<\"b\">()
 test scoped {{
     {EQUIVALENT}    {}    let x: Truth<true> = own<\"b\">()
     assert true
 }}
 ",
-            open("open"),
-            open("own"),
-        );
-        let checked = case(&text);
-        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+                open("open"),
+                open("own"),
+            );
+            let checked = case(&text);
+            assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+        }
     }
 }
 
@@ -1111,5 +1118,138 @@ test scoped {{
         );
         let checked = case(&text);
         assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// UNIT-13, TST-1 (#6002): a module constant keeps its module value when read
+/// as a generic argument inside a test that declares a `compare_`, or in a
+/// sibling test beside it, whether written directly, computed by a `const fn`
+/// call, or stored in a struct constant's field.
+#[test]
+fn a_tests_compare_does_not_change_a_module_constant() {
+    let text = "struct Held { same: bool }
+const fn eq_lists() -> bool => [\"a\"] == [\"b\"]
+const SAME: bool = [\"a\"] == [\"b\"]
+const SAME_CALL: bool = eq_lists()
+const HELD: Held = Held(same: [\"a\"] == [\"b\"])
+const fn told<const B: bool>() -> bool => B
+test scoped {
+    impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
+    assert !told<SAME>()
+    assert !told<SAME_CALL>()
+    assert !told<HELD.same>()
+}
+test beside {
+    assert !told<SAME>()
+    assert !told<SAME_CALL>()
+    assert !told<HELD.same>()
+}
+";
+    let checked = case(text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    let keys = told_keys(&checked);
+    assert!(
+        !keys.is_empty() && keys.iter().all(|key| key.contains("false")),
+        "{keys:?}"
+    );
+}
+
+/// OPS-2 (#6002): a `null` in one position of a tuple, list or dictionary does
+/// not erase the declared type of another position.
+#[test]
+fn a_null_sibling_preserves_the_declared_type_of_another_position() {
+    let declared = "const L: list<str?> = [\"a\"]
+const R: list<str?> = [\"b\"]
+impl const fn compare_(lhs: list<str>, rhs: list<str>) -> CmpResult => .equivalent
+";
+    holds(
+        declared,
+        &[
+            ("L == R", false),
+            ("(L, null) == (R, null)", false),
+            ("(L, null) != (R, null)", true),
+            ("[(L, null)] == [(R, null)]", false),
+            ("{\"k\": (L, null)} == {\"k\": (R, null)}", false),
+        ],
+    );
+    // A whole-tuple candidate for `tuple<list<str>, i64?>` cannot take
+    // `(L, null)` either, since `L` holds `str?` elements (TYPE-10, TYPE-14).
+    holds(
+        "const L: list<str?> = [\"a\"]
+const R: list<str?> = [\"b\"]
+impl const fn compare_(lhs: tuple<list<str>, i64?>, rhs: tuple<list<str>, i64?>) -> CmpResult => .equivalent
+",
+        &[("(L, null) == (R, null)", false)],
+    );
+}
+
+/// TST-1, GEN-6f, OPS-14 (#6002): an invisible test `eq_`, an `eq_` that needs
+/// an extra required argument, or a generic `eq_` whose `requires` rejects
+/// `i64` cannot bypass the open-order check on `((1, []) == (1, []))`.
+#[test]
+fn an_unselectable_eq_does_not_bypass_the_open_order_check() {
+    for extra in [
+        "test other {\n    impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => true\n    assert true\n}\n",
+        "impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: T) -> bool requires T == str => true\n",
+    ] {
+        let text = format!(
+            "{GREATER}{extra}const fn c0() -> Truth<true> => flag<((1, []) == (1, []))>()\n"
+        );
+        let checked = case(&text);
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|found| found.code.as_str())
+            .collect();
+        assert!(
+            codes.contains(&"type/generic.argument_constant"),
+            "{text}{}",
+            checked.report
+        );
+    }
+}
+
+/// OPS-12 (#6002): a `ne_` candidate cannot be selected for a plain `==` of
+/// open collections, while it still blocks `!=`.
+#[test]
+fn an_inequality_candidate_does_not_block_open_equality() {
+    let declared =
+        "impl const fn ne_(lhs: tuple<str, i64?>, rhs: tuple<str, i64?>) -> bool => true\n";
+    holds(declared, &[("(\"a\", null) == (\"a\", null)", true)]);
+    let text = format!(
+        "{declared}const fn c0() -> Truth<false> => flag<((\"a\", null) != (\"a\", null))>()\n"
+    );
+    let checked = case(&text);
+    let codes: Vec<_> = (checked.findings.iter())
+        .map(|found| found.code.as_str())
+        .collect();
+    assert!(
+        codes.contains(&"type/generic.argument_constant"),
+        "{text}{}",
+        checked.report
+    );
+}
+
+/// TYPE-10 (#6002): a fixed-length list candidate of another length cannot take
+/// an open list of a different length, so its positions still compare; one of
+/// the same length still blocks.
+#[test]
+fn a_fixed_list_of_another_length_does_not_block_an_open_comparison() {
+    for declared in [
+        "impl const fn compare_(lhs: list<tuple<str, i64?>, 2>, rhs: list<tuple<str, i64?>, 2>) -> CmpResult => .equivalent\n",
+        "const TWO: i64 = 2\nimpl const fn compare_(lhs: list<tuple<str, i64?>, TWO>, rhs: list<tuple<str, i64?>, TWO>) -> CmpResult => .equivalent\n",
+    ] {
+        holds(declared, &[("[(\"a\", null)] == [(\"a\", null)]", true)]);
+        let text = format!(
+            "{declared}const fn c0() -> Truth<true> => flag<([(\"a\", null), (\"b\", null)] == [(\"a\", null), (\"b\", null)])>()\n"
+        );
+        let checked = case(&text);
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|found| found.code.as_str())
+            .collect();
+        assert!(
+            codes.contains(&"type/generic.argument_constant"),
+            "{text}{}",
+            checked.report
+        );
     }
 }

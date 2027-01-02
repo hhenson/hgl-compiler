@@ -231,20 +231,40 @@ pub(super) fn declared_result(
         })
 }
 
-/// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
-/// select a candidate that a program declares, in place of core. `equality`
-/// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
+/// GEN-5, OPS-12: whether `operator` over two values of the types `operands`
+/// may select a candidate that a program declares, in place of core. One with a
 /// parameter of another type that the source tells apart does not take them,
 /// nor does one that needs more than the two operands ([`takes_operands_alone`]).
 /// What its `requires` says is left to the typing pass. With no `candidates`,
 /// one of any view counts, as in [`may_select`].
 pub(super) fn may_compare(
     program: &Program,
-    equality: bool,
+    operator: BinaryOperator,
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
 ) -> bool {
-    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+    may_compare_by(program, operator, operands, candidates, &|_, _| true)
+}
+
+/// OPS-12, TST-1, GEN-6f: whether `==` of two operands of types `operands` may
+/// select a declared `eq_` visible in `candidates` (not `ne_` and not
+/// `compare_`, which core's `==` of two numbers does not read).
+pub(super) fn may_equate_directly(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    candidate_takes(
+        program,
+        BinaryOperator::Equal,
+        false,
+        Some(candidates),
+        &|_, _| true,
+        &|side, of, used| {
+            written_type(program, of, used)
+                .is_none_or(|taken| may_take(taken.shape, operands[side]))
+        },
+    )
 }
 
 /// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
@@ -264,7 +284,7 @@ pub(super) fn may_compare_required_boxes(
     let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
     may_compare_by(
         program,
-        true,
+        BinaryOperator::NotEqual,
         operands,
         Some(candidates),
         &|operator, body| holds_optional || Some(operator) == order || !takes_optional_boxes(body),
@@ -274,34 +294,38 @@ pub(super) fn may_compare_required_boxes(
 /// [`may_compare`] with the candidates that `counts` keeps.
 fn may_compare_by(
     program: &Program,
-    equality: bool,
+    operator: BinaryOperator,
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
 ) -> bool {
-    candidate_takes(program, equality, candidates, counts, &|side, of, used| {
-        written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
-    })
+    candidate_takes(
+        program,
+        operator,
+        operator != BinaryOperator::Compare,
+        candidates,
+        counts,
+        &|side, of, used| {
+            written_type(program, of, used)
+                .is_none_or(|taken| may_take(taken.shape, operands[side]))
+        },
+    )
 }
 
-/// Whether one of the `candidates` declared outside core that a plain `a <=> b`
-/// may call, or a plain `a == b` for an `equality`, takes the two operands. With
-/// no `candidates`, one of any view counts. `counts` keeps some of them, each
-/// given with the operator it implements. `takes` says it of one operand, by its
-/// side and the type written for it.
+/// Whether one of the `candidates` declared outside core that a plain `a op b`
+/// (`name`, plus `compare_` when `compares`) may call takes the two operands.
+/// With no `candidates`, one of any view counts. `counts` keeps some of them,
+/// each given with the operator it implements. `takes` says it of one operand,
+/// by its side and the type written for it.
 fn candidate_takes(
     program: &Program,
-    equality: bool,
+    name: BinaryOperator,
+    compares: bool,
     candidates: Option<&Candidates>,
     counts: &Counts<'_>,
     takes: &TakesOperand<'_>,
 ) -> bool {
-    let name = match equality {
-        // `ne_` and `eq_`, and `compare_` beside them.
-        true => BinaryOperator::NotEqual,
-        false => BinaryOperator::Compare,
-    };
-    comparison_operators(program, name, equality).any(|operator| {
+    comparison_operators(program, name, compares).any(|operator| {
         let listed = match candidates {
             Some(seen) => seen.of(program, operator),
             None => outside_core(program, operator)[..].into(),
@@ -322,34 +346,46 @@ fn candidate_takes(
 }
 
 /// OPS-12, TST-1: whether one of the `candidates` that a view sees may be the
-/// one selected for `==` of the collections `operands`, whose type a `null` or
-/// an empty list in them leaves open.
+/// one selected for `operator` (`==` or `!=`) of the collections `operands`,
+/// whose type a `null` or an empty list in them leaves open.
 pub(super) fn may_take_whole(
     program: &Program,
+    operator: BinaryOperator,
     operands: [&ConstantValue; 2],
+    types: [Option<&Type>; 2],
     candidates: &Candidates,
 ) -> bool {
     candidate_takes(
         program,
+        operator,
         true,
         Some(candidates),
         &|_, _| true,
-        &|side, of, used| may_hold(program, of, used, operands[side]),
+        &|side, of, used| {
+            let resolved = program.written_of(of.0, used).map(|written| &written.ty);
+            may_hold(program, of, (used, resolved), (operands[side], types[side]))
+        },
     )
 }
 
-/// Whether a parameter of the written type `used` may take the constant
-/// `value`, by what is known of its parts. A type not told apart here may.
+/// Whether a parameter of the written type `used` (and its resolved `Type`,
+/// where already read) may take the constant `value` (and its known type
+/// `value_ty`, where a part kept one), by what is known of its parts. A type
+/// not told apart here may.
 fn may_hold(
     program: &Program,
     of: (OwnerId, &OwnerBody),
-    used: Use,
-    value: &ConstantValue,
+    (used, resolved): (Use, Option<&Type>),
+    (value, value_ty): (&ConstantValue, Option<&Type>),
 ) -> bool {
     use ConstantValue as V;
     use TypeConstructor as Of;
     let (_, body) = of;
     let used = walk::own(body, used);
+    let resolved = resolved.map(|ty| match ty {
+        Type::Atomic(inner) => &**inner,
+        ty => ty,
+    });
     let Term::Apply {
         head: Head::Primitive(Primitive::Type(constructor)),
         inputs,
@@ -365,33 +401,121 @@ fn may_hold(
             (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
                 matches!(shape, Shape::Collection(_))
             }
-            (shape, value) => {
-                super::given_type(program, value).is_none_or(|ty| may_take(shape, &ty))
-            }
+            (shape, value) => value_ty
+                .filter(|ty| !ty.is_untold())
+                .cloned()
+                .or_else(|| super::given_type(program, value))
+                .is_none_or(|ty| may_take(shape, &ty)),
         };
     };
-    let holds = |input: usize, value: &V| {
-        (inputs.get(input)).is_none_or(|input| may_hold(program, of, input.value, value))
+    let holds = |input: usize, resolved: Option<&Type>, value: &V, value_ty: Option<&Type>| {
+        (inputs.get(input))
+            .is_none_or(|input| may_hold(program, of, (input.value, resolved), (value, value_ty)))
     };
     // GEN-10: a pack stands for any number of types.
     let pack = || inputs.iter().any(Input::is_expansion);
+    let value_ty_inner = value_ty.map(super::non_null);
     match (constructor, value) {
+        (Of::Atomic, value) => holds(0, resolved, value, value_ty),
         (Of::Nullable, V::Null) => true,
-        (Of::Nullable, value) => holds(0, value),
+        (Of::Nullable, value) => {
+            let inner = match resolved {
+                Some(Type::Nullable(inner)) => Some(&**inner),
+                _ => None,
+            };
+            holds(0, inner, value, value_ty_inner)
+        }
         (Of::Tuple, V::Tuple(values)) => {
+            let resolved_parts = match resolved {
+                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
+            let value_parts = match value_ty_inner {
+                Some(Type::Tuple(parts)) => Some(parts.as_slice()),
+                _ => None,
+            };
             pack()
                 || inputs.len() == values.len()
-                    && values
-                        .iter()
-                        .enumerate()
-                        .all(|(at, value)| holds(at, value))
+                    && values.iter().enumerate().all(|(at, value)| {
+                        let resolved_part = resolved_parts.and_then(|parts| parts.get(at));
+                        let part_ty = value_parts
+                            .and_then(|parts| parts.get(at))
+                            .filter(|ty| !ty.is_untold());
+                        // TYPE-14: a nullable tuple position requires a nullable slot.
+                        if matches!(part_ty, Some(Type::Nullable(_)))
+                            && !holds(at, resolved_part, &V::Null, None)
+                        {
+                            return false;
+                        }
+                        holds(at, resolved_part, value, part_ty)
+                    })
         }
-        (Of::List, V::List(values)) => values.iter().all(|value| holds(0, value)),
+        (Of::List, V::List(values)) => {
+            if !list_size_fits(body, inputs, resolved, values.len()) {
+                return false;
+            }
+            let resolved_element = match resolved {
+                Some(Type::List { element, .. }) => Some(&**element),
+                _ => None,
+            };
+            let value_element = match value_ty_inner {
+                Some(Type::List { element, .. }) if !element.is_untold() => Some(&**element),
+                _ => None,
+            };
+            // TYPE-10, TYPE-14: `list<T?>` cannot fit `list<T>`.
+            if matches!(value_element, Some(Type::Nullable(_)))
+                && !holds(0, resolved_element, &V::Null, None)
+            {
+                return false;
+            }
+            values
+                .iter()
+                .all(|value| holds(0, resolved_element, value, value_element))
+        }
         (Of::Dict, V::Dict(..)) => {
-            (value.entries()).all(|(key, value)| holds(0, key) && holds(1, value))
+            let (resolved_key, resolved_value) = match resolved {
+                Some(Type::Dict { key, value }) => (Some(&**key), Some(&**value)),
+                _ => (None, None),
+            };
+            let (value_key, value_val) = match value_ty_inner {
+                Some(Type::Dict { key, value }) => (
+                    (!key.is_untold()).then_some(&**key),
+                    (!value.is_untold()).then_some(&**value),
+                ),
+                _ => (None, None),
+            };
+            if matches!(value_val, Some(Type::Nullable(_)))
+                && !holds(1, resolved_value, &V::Null, None)
+            {
+                return false;
+            }
+            (value.entries()).all(|(key, value)| {
+                holds(0, resolved_key, key, value_key) && holds(1, resolved_value, value, value_val)
+            })
         }
         (Of::Set, V::Set(..) | V::StringSet(_)) => true,
         (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
+}
+
+/// TYPE-10: whether a list of `len` elements fits a written `list<T, N>`
+/// parameter. Unbounded lists and generic sizes admit any length.
+fn list_size_fits(body: &OwnerBody, inputs: &[Input], resolved: Option<&Type>, len: usize) -> bool {
+    if let Some(Type::List { size, .. }) = resolved {
+        return match size {
+            Some(size) => match &size.value {
+                ConstantValue::Int(expected) => usize::try_from(*expected) == Ok(len),
+                _ => true,
+            },
+            None => true,
+        };
+    }
+    let Some(size) = inputs.get(1) else {
+        return true;
+    };
+    match body.term(walk::own(body, size.value).term) {
+        Term::Literal(Literal::Int(expected)) => usize::try_from(*expected) == Ok(len),
         _ => true,
     }
 }
@@ -509,14 +633,18 @@ fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
     })
 }
 
-/// Whether the candidate `id` may take two operands of the shape `compared`.
-fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
+/// Whether the candidate `id` of `operator` may take two operands of the shape
+/// `compared` with no extra required parameters or options (GEN-6f).
+fn takes_two(program: &Program, operator: Id, id: Id, compared: Option<Shape>) -> bool {
     let declared = &program.modules[id.0].declarations[id.1];
     let Some(owner) = declared.owner else {
         return false;
     };
     let body = program.body_tree.owner(owner);
-    let takes = |parameter: &&Binder| {
+    if !takes_operands_alone(program, operator, (owner, body)) {
+        return false;
+    }
+    let takes = |parameter: &Binder| {
         let taken = parameter
             .annotation
             .and_then(|annotation| written_type(program, (owner, body), annotation));
@@ -527,8 +655,9 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
             (Some(_), None) => true,
         }
     };
-    // The others are options or have a default.
-    body.declaration.parameters.iter().filter(takes).count() >= 2
+    let parameters = &body.declaration.parameters;
+    (parameters.len() >= 2 || parameters.iter().any(|p| p.policy == Policy::Pack))
+        && parameters.iter().take(2).all(takes)
 }
 
 /// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
@@ -552,7 +681,7 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
         let declared = outside_core(program, operator);
-        (declared.iter()).any(|&id| takes_two(program, id, compared))
+        (declared.iter()).any(|&id| takes_two(program, operator, id, compared))
     })
 }
 
@@ -597,7 +726,8 @@ fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
 fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
     let compared = Some(Shape::Collection(constructor));
     comparison_operators(program, BinaryOperator::NotEqual, true).any(|operator| {
-        (outside_core(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+        (outside_core(program, operator).iter())
+            .any(|&id| takes_two(program, operator, id, compared))
     })
 }
 

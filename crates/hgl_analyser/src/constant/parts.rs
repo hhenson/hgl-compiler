@@ -932,6 +932,45 @@ fn compare(
     if names_parameter(&left_type) || names_parameter(&right_type) {
         return None;
     }
+    // OPS-2, OPS-12: an open collection keeps its known position types while
+    // another position waits on `null` or `[]`.
+    let open = left_type.any_part(&Type::is_untold, &|_| false)
+        || right_type.any_part(&Type::is_untold, &|_| false);
+    if open {
+        if !equality {
+            return None;
+        }
+        let positional = matches!(
+            (left, right),
+            (ConstantValue::List(_), ConstantValue::List(_))
+                | (ConstantValue::Tuple(_), ConstantValue::Tuple(_))
+                | (ConstantValue::Dict(..), ConstantValue::Dict(..))
+        );
+        if !positional {
+            return None;
+        }
+        let whole = {
+            let seen = constants.left_out.borrow();
+            super::operator_calls::may_take_whole(
+                program,
+                operator,
+                [left, right],
+                [Some(&left_type), Some(&right_type)],
+                seen.candidates(),
+            )
+        };
+        if whole {
+            return None;
+        }
+        return equal_positions(
+            (operator, true),
+            [left, right],
+            Some([&left_type, &right_type]),
+            program,
+            constants,
+            select,
+        );
+    }
     // TYPE-14: a `T` beside a `T?` is compared as one.
     let lifts = |ty: &Type, payload: &Type| {
         equality && matches!(ty, Type::Nullable(inner) if **inner == *payload)
@@ -947,7 +986,7 @@ fn compare(
         && element == other
         && !super::may_compare(
             program,
-            equality,
+            operator,
             [&left_type, &right_type],
             Some(candidates),
         )
@@ -982,7 +1021,19 @@ fn compare(
         Comparison::Value(value) => Some(value),
         Comparison::Failed => Some(super::computed::failing()),
         Comparison::Deferred | Comparison::NoOrder => None,
-        Comparison::Ordered if !equality => None,
+        Comparison::Ordered
+            if !equality
+                || matches!(
+                    ty,
+                    Type::Scalar(_)
+                        | Type::Named {
+                            kind: NamedKind::Enum,
+                            ..
+                        }
+                ) =>
+        {
+            None
+        }
         Comparison::Structural | Comparison::Ordered => {
             let ordered = matches!(selected, Comparison::Ordered);
             let known = (program, constants, field_selection);
@@ -1038,7 +1089,14 @@ fn compare_scalars(
         )
         && super::one_type(left, right);
     let core = |open| match positional {
-        true => equal_positions((operator, open), [left, right], program, constants, select),
+        true => equal_positions(
+            (operator, open),
+            [left, right],
+            None,
+            program,
+            constants,
+            select,
+        ),
         false => Some(super::combined(operator, left, right)),
     };
     // A `null` or an empty list leaves the type of the two open, and so
@@ -1047,7 +1105,13 @@ fn compare_scalars(
     let untyped = || {
         let open = positional && {
             let seen = constants.left_out.borrow();
-            super::operator_calls::may_take_whole(program, [left, right], seen.candidates())
+            super::operator_calls::may_take_whole(
+                program,
+                operator,
+                [left, right],
+                [None, None],
+                seen.candidates(),
+            )
         };
         if open { None } else { core(true) }
     };
@@ -1096,55 +1160,127 @@ fn compare_scalars(
 fn equal_positions(
     (operator, open): (BinaryOperator, bool),
     operands: [&ConstantValue; 2],
+    types: Option<[&Type; 2]>,
     program: &Program,
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> Option<ConstantValue> {
     use ConstantValue as V;
     let equality = BinaryOperator::Equal;
-    // OPS-12: core's own `==` of two numbers is the one selected, but where the
-    // program declares an `eq_` or a `ne_` of them.
-    let number = |value: &V| {
-        matches!(value, V::Int(_) | V::Float(_))
-            && !super::ordinary_type(program, value)
-                .is_some_and(|ty| super::operator_calls::may_select(program, true, Some(&ty)))
+    // OPS-12, TST-1, GEN-6f: core's own `==` of two numbers is the one
+    // selected unless a visible `eq_` taking just the two operands exists.
+    let has_user_eq = |pair: [&V; 2]| {
+        let (Some(left), Some(right)) = (
+            super::ordinary_type(program, pair[0]),
+            super::ordinary_type(program, pair[1]),
+        ) else {
+            return true;
+        };
+        let seen = constants.left_out.borrow();
+        super::operator_calls::may_equate_directly(program, [&left, &right], seen.candidates())
+    };
+    let is_number = |value: &V, ty: Option<&Type>| {
+        matches!(value, V::Int(_) | V::Float(_)) && !matches!(ty, Some(Type::Nullable(_)))
     };
     // Core's `compare_` of two dictionaries asks the `==` of their values, and
     // a number's `compare_` is not its `==`.
     let may_order = LazyCell::new(|| {
-        operands.into_iter().all(|operand| {
-            matches!(operand, V::List(_) | V::Tuple(_))
-                && may_order(operand, program, constants, select)
+        [0, 1].into_iter().all(|side| {
+            matches!(operands[side], V::List(_) | V::Tuple(_))
+                && may_order(
+                    operands[side],
+                    types.map(|types| types[side]),
+                    program,
+                    constants,
+                    select,
+                )
         })
     });
     // TST-1: by a candidate that this view sees.
     let ordered_apart = |value: &V| {
         super::ordinary_type(program, value).is_some_and(|ty| {
             let seen = constants.left_out.borrow();
-            super::may_compare(program, false, [&ty, &ty], Some(seen.candidates()))
+            super::may_compare(
+                program,
+                BinaryOperator::Compare,
+                [&ty, &ty],
+                Some(seen.candidates()),
+            )
         })
     };
-    let mut position = |pair: [&V; 2]| {
-        if pair.into_iter().all(number) {
+    let child_type = |side: usize, index: Option<usize>| -> Option<&Type> {
+        let ty = super::non_null(types?[side]);
+        match (ty, index) {
+            (Type::Tuple(parts), Some(index)) => parts.get(index),
+            (Type::List { element, .. }, None) => Some(element),
+            (Type::Dict { value, .. }, None) => Some(value),
+            _ => None,
+        }
+        .filter(|ty| !ty.is_untold())
+    };
+    let position = |pair: [&V; 2], index: Option<usize>| {
+        let pair_types = [child_type(0, index), child_type(1, index)];
+        if is_number(pair[0], pair_types[0]) && is_number(pair[1], pair_types[1]) {
+            // OPS-14: check whether an open ordered collection would use the
+            // number's `compare_` before any `eq_` check so a conservative
+            // `eq_` match cannot bypass it.
             if open && pair.into_iter().any(ordered_apart) && *may_order {
                 return None;
             }
-            return Some(super::combined(equality, pair[0], pair[1]));
+            if !has_user_eq(pair) {
+                return Some(super::combined(equality, pair[0], pair[1]));
+            }
         }
-        let part = compare(equality, pair, program, constants, select).or_else(|| {
-            let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
-            let held = V::Binary(equality, left, right);
-            compare_scalars(&held, program, constants, select)
-        })?;
+        // OPS-2: preserve each position's known declared type when present so a
+        // `null` or `[]` elsewhere cannot replace it with a value-inferred one.
+        let bare_list =
+            |ty: &Type| matches!(ty, Type::List { element, size: None } if element.is_untold());
+        let typed_pair = match pair_types {
+            [Some(left_ty), Some(right_ty)]
+                if bare_list(right_ty)
+                    && matches!(left_ty, Type::List { .. })
+                    && !left_ty.any_part(&Type::is_untold, &|_| false) =>
+            {
+                Some([left_ty, left_ty])
+            }
+            [Some(left_ty), Some(right_ty)]
+                if bare_list(left_ty)
+                    && matches!(right_ty, Type::List { .. })
+                    && !right_ty.any_part(&Type::is_untold, &|_| false) =>
+            {
+                Some([right_ty, right_ty])
+            }
+            [Some(left_ty), Some(right_ty)] => Some([left_ty, right_ty]),
+            [Some(ty), None] | [None, Some(ty)]
+                if !ty.any_part(&Type::is_untold, &|_| false)
+                    && !matches!(pair[0], V::Null)
+                    && !matches!(pair[1], V::Null) =>
+            {
+                Some([ty, ty])
+            }
+            _ => None,
+        };
+        let part = match typed_pair {
+            Some([left_ty, right_ty]) => {
+                let left = super::with_type(left_ty.clone(), pair[0].clone(), None);
+                let right = super::with_type(right_ty.clone(), pair[1].clone(), None);
+                compare(equality, [&left, &right], program, constants, select)
+            }
+            None => compare(equality, pair, program, constants, select).or_else(|| {
+                let [left, right] = pair.map(|value| Box::new(value.clone().compared_operand()));
+                let held = V::Binary(equality, left, right);
+                compare_scalars(&held, program, constants, select)
+            }),
+        }?;
         // ERR-9: an entry is the comparison of a position that fails.
         matches!(part, V::Bool(_) | V::Entry(..)).then_some(part)
     };
     let equal = match operands {
-        [V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)] => {
+        [V::List(left), V::List(right)] => {
             let mut equal = V::Bool(left.len() == right.len());
             if left.len() == right.len() {
                 for (left, right) in left.iter().zip(right) {
-                    if let Some(answer) = decided(position([left, right])?) {
+                    if let Some(answer) = decided(position([left, right], None)?) {
                         equal = answer;
                         break;
                     }
@@ -1152,7 +1288,21 @@ fn equal_positions(
             }
             equal
         }
-        [V::Dict(..), V::Dict(..)] => equal_entries(operands[0], operands[1], &mut position)?,
+        [V::Tuple(left), V::Tuple(right)] => {
+            let mut equal = V::Bool(left.len() == right.len());
+            if left.len() == right.len() {
+                for (index, (left, right)) in left.iter().zip(right).enumerate() {
+                    if let Some(answer) = decided(position([left, right], Some(index))?) {
+                        equal = answer;
+                        break;
+                    }
+                }
+            }
+            equal
+        }
+        [V::Dict(..), V::Dict(..)] => {
+            equal_entries(operands[0], operands[1], &mut |pair| position(pair, None))?
+        }
         _ => return None,
     };
     Some(answer(operator, equal))
@@ -1164,11 +1314,16 @@ fn equal_positions(
 /// empty list leaves open beside it. A `T?` has none.
 fn may_order(
     value: &ConstantValue,
+    ty: Option<&Type>,
     program: &Program,
     constants: &Constants,
     select: Option<super::CompareConstants>,
 ) -> bool {
-    if let Some(ty) = super::given_type(program, value) {
+    let known = ty
+        .filter(|ty| !ty.any_part(&Type::is_untold, &|_| false))
+        .cloned()
+        .or_else(|| super::given_type(program, value));
+    if let Some(ty) = known {
         let view = constants.left_out.borrow().view();
         let selections = super::ComparisonSelections::default();
         let compare = BinaryOperator::Compare;
@@ -1179,8 +1334,24 @@ fn may_order(
     }
     match value {
         ConstantValue::Null => false,
-        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
-            (parts.iter()).all(|part| may_order(part, program, constants, select))
+        ConstantValue::List(parts) => {
+            let element = ty.and_then(|ty| match super::non_null(ty) {
+                Type::List { element, .. } => Some(&**element),
+                _ => None,
+            });
+            parts
+                .iter()
+                .all(|part| may_order(part, element, program, constants, select))
+        }
+        ConstantValue::Tuple(parts) => {
+            let elements = ty.and_then(|ty| match super::non_null(ty) {
+                Type::Tuple(elements) => Some(elements.as_slice()),
+                _ => None,
+            });
+            parts.iter().enumerate().all(|(index, part)| {
+                let part_ty = elements.and_then(|elements| elements.get(index));
+                may_order(part, part_ty, program, constants, select)
+            })
         }
         _ => true,
     }
@@ -2385,6 +2556,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
         Err(Fault::Failed) => return Err(Fault::Failed),
         Err(_) => return Err(Fault::Reported),
     };
+    let read = super::settle_in_scope(read, scope);
     if read.failed {
         return Ok(Some(failure(Some(ty))));
     }

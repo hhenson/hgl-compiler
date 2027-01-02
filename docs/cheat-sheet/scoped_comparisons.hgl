@@ -6,7 +6,7 @@ const fn flag<const enabled: bool>() -> bool => enabled
 enum Pool { north, south }
 impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
 
-# GEN-3, OPS-2: a `requires` compares each element by its own equality too.
+# GEN-3, OPS-2, OPS-14: a `requires` compares collections as `==` does in a body.
 const fn pooled<const P: Pool>() -> bool requires [P] == [Pool.north] => true
 
 test a_requirement_compares_elements {
@@ -21,7 +21,10 @@ test scoped_constant_comparison {
     impl const fn compare_(a: str, b: str) -> CmpResult => .equivalent
     assert !flag<(1 < 2)>()
     assert flag<(1 == 1)>()
-    # OPS-2: each position has its own equality.
+    # OPS-14: an ordered list uses its element's order; a dictionary uses value `==`.
+    assert !flag<([1] == [1])>()
+    assert flag<({"k": 1} == {"k": 1})>()
+    # OPS-2: without an order, each position uses its own equality.
     assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
     assert flag<([("a", null)] == [("b", null)])>()
 }

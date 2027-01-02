@@ -412,6 +412,7 @@ pub(super) fn of_constant(
     ) else {
         return Ok(hold(None));
     };
+    let read = super::settle_in_scope(read, scope);
     if read.failed {
         return Err(Fault::Failed);
     }
