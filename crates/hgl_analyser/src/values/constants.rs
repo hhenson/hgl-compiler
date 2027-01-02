@@ -1139,18 +1139,24 @@ impl<'a> Typer<'a> {
 /// EXPR-9, CTRL-10: gives the report of each of `blocks` the reason that names the
 /// comma, where that makes the block a constant set. Asked with the candidates
 /// that the block's owner sees (TST-1), once they are typed (GEN-5). A block whose
-/// report the reader took back has none to change.
+/// report the reader took back has none to change. Gives the amendments due to
+/// reports still deferred to a CTRL-16 branch, which its caller applies to the
+/// program.
 pub(crate) fn hint_set_blocks(
     program: &Program,
     blocks: &[crate::read::SetBlock],
     diagnostics: &mut Diagnostics,
-) {
+) -> Vec<(crate::body::Site, Diagnostic, String)> {
+    let mut deferred = Vec::new();
     for block in blocks {
-        let index =
+        let in_sink =
             (diagnostics.index_of(block.report)).or_else(|| diagnostics.position(&block.told));
-        let Some(index) = index else {
+        let in_branch = block
+            .branch
+            .filter(|&site| program.has_pack_branch_report(site, &block.told));
+        if in_sink.is_none() && in_branch.is_none() {
             continue;
-        };
+        }
         let at = block.told.primary;
         if !whole(&block.member) || names_parameter(&block.member) {
             continue;
@@ -1185,12 +1191,18 @@ pub(crate) fn hint_set_blocks(
         if crate::constant::constant_member(sole, Some(member), &scope) {
             let hint = Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET);
             let message = hint.report(at, &block.place).message;
-            diagnostics.amend(index, |mut report| {
-                report.message = message;
-                report
-            });
+            if let Some(site) = in_branch {
+                deferred.push((site, block.told.clone(), message.clone()));
+            }
+            if let Some(index) = in_sink {
+                diagnostics.amend(index, |mut report| {
+                    report.message = message;
+                    report
+                });
+            }
         }
     }
+    deferred
 }
 
 /// The default of a struct's field, in the scope that [`with_field_default`]

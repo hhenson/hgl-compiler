@@ -2497,6 +2497,7 @@ impl Reader<'_> {
             used: node,
             report,
             told,
+            branch: None,
             place: place.to_string(),
             member: member.clone(),
             parameters,

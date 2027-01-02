@@ -511,6 +511,49 @@ fn a_block_of_a_settled_comparison_is_told_how_to_be_a_set() {
     }
 }
 
+/// CTRL-16, EXPR-9: a refused block inside an arm that a test of a type selects
+/// keeps its comma hint once that arm is read, both in an ordinary body and in
+/// a generic instance, and an arm that is not selected reports nothing (#5904).
+#[test]
+fn a_block_inside_a_selected_type_test_arm_is_told_how_to_be_a_set() {
+    let base = "abstract struct Shape { area: i64 }\n\
+                struct Round : Shape { radius: i64 }\n\
+                struct Lot { size: i64 }\n\
+                const FIRST: Lot = Lot(size: 1)\n\
+                const SECOND: Lot = Lot(size: 2)\n\
+                const fn sized<const S: set<bool>>() -> i64 => len(S)\n";
+    let ordinary = module(&format!(
+        "{base}\
+         const fn selected() -> i64 {{\n\
+             if Round is Shape {{ return sized<{{FIRST == SECOND}}>() }} else {{ return 0 }}\n\
+         }}\n\
+         const fn skipped() -> i64 {{\n\
+             if Round is Shape {{ return 0 }} else {{ return sized<{{FIRST == SECOND}}>() }}\n\
+         }}\n"
+    ));
+    let refused: Vec<_> = ordinary.judging().collect();
+    assert_eq!(refused.len(), 1, "{}", ordinary.report);
+    assert_eq!(refused[0].code, "type/generic.argument_constant");
+    assert!(refused[0].message.contains("`{a,}`"), "{}", ordinary.report);
+
+    let generic = format!(
+        "{base}\
+         const fn chosen<T>(x: T) -> i64 {{\n\
+             if T is i64 {{ return sized<{{FIRST == SECOND}}>() }} else {{ return 1 }}\n\
+         }}\n"
+    );
+    let skipped = module(&format!(
+        "{generic}const fn call() -> i64 => chosen(\"a\")\n"
+    ));
+    assert!(skipped.judged().is_empty(), "{}", skipped.report);
+
+    let selected = module(&format!("{generic}const fn call() -> i64 => chosen(1)\n"));
+    let refused: Vec<_> = selected.judging().collect();
+    assert_eq!(refused.len(), 1, "{}", selected.report);
+    assert_eq!(refused[0].code, "type/generic.argument_constant");
+    assert!(refused[0].message.contains("`{a,}`"), "{}", selected.report);
+}
+
 /// EXPR-9: the note is for braces that could have been the set. An arm of an
 /// `if` is no such place, and a value that is no member of the set has none.
 #[test]

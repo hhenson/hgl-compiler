@@ -590,7 +590,7 @@ fn analyse_store(
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    let set_blocks = prepare_signatures(&mut program, diagnostics);
+    let mut set_blocks = prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }
@@ -606,10 +606,15 @@ fn analyse_store(
     }
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
+    values::defer_pack_branch_reports(&mut program, &mut set_blocks, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
     // GEN-5, OPS-12: each `compare_` that a constant can need is typed by now.
-    values::hint_set_blocks(&program, &set_blocks, diagnostics);
+    for (site, told, message) in values::hint_set_blocks(&program, &set_blocks, diagnostics) {
+        program.amend_pack_branch_report(site, &told, |mut report| {
+            report.message = message;
+            report
+        });
+    }
     let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);

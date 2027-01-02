@@ -10,10 +10,11 @@ use crate::body::terms::{
     Predicate, Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
+pub(super) use crate::body::walk::cardinality;
 use crate::body::{
     BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, TermId, TokenSite, Use, WrittenForm,
 };
-pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
+pub(super) use crate::constant_terms::{Form, generic_forms};
 use crate::declared::{names_one_of, same_type};
 use crate::program::{
     Binding, CHANNEL_RESET, Declaration, DeclarationKind, INTERFACE_PATH, InterfaceKind, LocalKind,

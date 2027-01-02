@@ -74,6 +74,7 @@ pub(super) fn call_key_arguments<'a>(
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
 pub(crate) fn defer_pack_branch_reports(
     program: &mut crate::Program,
+    blocks: &mut [crate::read::SetBlock],
     diagnostics: &mut Diagnostics,
     start: usize,
 ) {
@@ -100,8 +101,16 @@ pub(crate) fn defer_pack_branch_reports(
     if branches.is_empty() {
         return;
     }
+    let mut block_places: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if let Some(place) = diagnostics.index_of(block.report)
+            && place >= start
+        {
+            block_places.entry(place).or_default().push(index);
+        }
+    }
     let mut sites = Vec::new();
-    let deferred = diagnostics.take_from(start, |_, report| {
+    let deferred = diagnostics.take_from(start, |place, report| {
         // UNIT-7 excludes formal bindings from every written default
         // arm, even where CTRL-16 defers the arm's type checks.
         if report.code == Code::Catalogued(codes::DEFAULT_FORMAL_ARGUMENT) {
@@ -115,7 +124,14 @@ pub(crate) fn defer_pack_branch_reports(
                 .min_by_key(|(span, _)| span.end - span.start)
                 .map(|&(_, site)| site)
         });
-        sites.extend(branch);
+        if let Some(site) = branch {
+            sites.push(site);
+            if let Some(matched) = block_places.get(&place) {
+                for &index in matched {
+                    blocks[index].branch = Some(site);
+                }
+            }
+        }
         branch.is_some()
     });
     for (site, report) in sites.into_iter().zip(deferred) {
@@ -528,7 +544,8 @@ impl<'a> Typer<'a> {
         let reads_payload = self.modes.hook().is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
-                super::held::held_type(self.env.program, ty.omission_removed())
+                let program = self.env.program;
+                super::held::held_type(program, super::held::omission_removed(program, ty))
             } else {
                 ty.clone()
             }

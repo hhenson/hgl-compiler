@@ -225,6 +225,8 @@ pub(crate) struct SetBlock {
     /// That report as it was told. An arm that CTRL-16 selects tells it again,
     /// by another number.
     pub(crate) told: Diagnostic,
+    /// The CTRL-16 branch to which the report was deferred, if any.
+    pub(crate) branch: Option<crate::body::Site>,
     /// What the report calls its place: `` `n` ``.
     pub(crate) place: String,
     /// The type of the set's members.

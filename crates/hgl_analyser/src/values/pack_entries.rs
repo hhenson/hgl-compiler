@@ -871,7 +871,8 @@ impl<'a> Typer<'a> {
     /// The type an entry declared `ty` has where `pack` is spread (FN-19).
     pub(super) fn spread_type(&self, pack: LocalId, ty: &Type) -> Type {
         if self.spreads_payloads(pack) {
-            super::held::held_type(self.env.program, ty.omission_removed())
+            let program = self.env.program;
+            super::held::held_type(program, super::held::omission_removed(program, ty))
         } else {
             ty.clone()
         }

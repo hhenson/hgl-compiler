@@ -148,7 +148,7 @@ pub(crate) use graph_instance::GraphDestinations;
 mod held;
 mod held_entries;
 pub(crate) use held::{
-    check_omission_limits, connection_in_ordinary, struct_with_a_window,
+    check_omission_limits, connection_in_ordinary, is_ordinary, struct_with_a_window,
     written_struct_with_a_window,
 };
 pub use held::{held_type, omission_removed};
