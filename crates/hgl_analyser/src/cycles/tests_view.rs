@@ -20,7 +20,7 @@
 //! hands on counts where the body called invokes it (FN-17), as
 //! [`super::callbacks`] finds it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -209,8 +209,16 @@ struct Reached<'a> {
     /// the call gives the function's generic parameters written out. `None` for
     /// one that makes no call in the tests' view.
     generic_defaults: HashMap<(Declared, usize, String), Option<NodeIndex>>,
-    /// The nodes whose calls are not followed yet.
-    pending: Vec<(NodeIndex, Vec<Made>)>,
+    /// The nodes whose calls are not followed yet in the current root.
+    pending: Vec<NodeIndex>,
+    /// Whether each graph node (by `NodeIndex::index`) and every node
+    /// transitively reachable from it has been fully expanded without hitting
+    /// any GEN-13 limit.
+    complete: Vec<bool>,
+    /// Outgoing calls kept for nodes that are not yet transitively complete,
+    /// so a later root with a fresh budget can re-expand them without cloning
+    /// the call list.
+    incomplete_calls: HashMap<NodeIndex, Arc<[Made]>>,
     /// GEN-13: new instances of each declaration expanded from the current
     /// root.
     root_instances: HashMap<Declared, usize>,
@@ -220,6 +228,13 @@ struct Reached<'a> {
     /// GEN-13: new generic defaults of each parameter expanded from the
     /// current root.
     root_generic_defaults: HashMap<(Declared, usize), usize>,
+    /// Incomplete nodes already queued in the current root.
+    root_seen: HashSet<NodeIndex>,
+    /// Incomplete nodes queued in the current root, marked complete if the
+    /// root finishes without hitting any limit.
+    root_expanded: Vec<NodeIndex>,
+    /// Whether the current root dropped any edge on a GEN-13 limit.
+    root_truncated: bool,
 }
 
 impl<'a> Reached<'a> {
@@ -234,9 +249,14 @@ impl<'a> Reached<'a> {
             defaults: HashMap::new(),
             generic_defaults: HashMap::new(),
             pending: Vec::new(),
+            complete: Vec::new(),
+            incomplete_calls: HashMap::new(),
             root_instances: HashMap::new(),
             root_defaults: HashMap::new(),
             root_generic_defaults: HashMap::new(),
+            root_seen: HashSet::new(),
+            root_expanded: Vec::new(),
+            root_truncated: false,
         };
         for body in module.test_bodies.iter().flatten() {
             for call in walk.calls_of(&body.statements) {
@@ -278,7 +298,7 @@ impl<'a> Reached<'a> {
     /// Follows one root call in a test body and the nodes it reaches within
     /// the program's per-declaration instance limit (GEN-13).
     fn follow_call(&mut self, call: &Made) {
-        self.reset_root_counts();
+        self.reset_root();
         self.call(None, call);
         self.drain();
     }
@@ -286,22 +306,82 @@ impl<'a> Reached<'a> {
     /// Follows one test-declared default and the nodes it reaches within the
     /// program's per-declaration instance limit (GEN-13).
     fn follow_default(&mut self, declaration: Declared, name: &str, default: DefaultValue<'_>) {
-        self.reset_root_counts();
+        self.reset_root();
         self.default_node(declaration, name, default);
         self.drain();
     }
 
-    fn reset_root_counts(&mut self) {
+    fn reset_root(&mut self) {
         self.root_instances.clear();
         self.root_defaults.clear();
         self.root_generic_defaults.clear();
+        self.root_seen.clear();
+        self.root_expanded.clear();
+        self.root_truncated = false;
     }
 
-    /// Expands every node queued from the current root.
+    fn is_complete(&self, node: NodeIndex) -> bool {
+        self.complete[node.index()]
+    }
+
+    /// Queues an incomplete node to have its calls followed in the current
+    /// root.
+    fn requeue(&mut self, node: NodeIndex) {
+        if self.root_seen.insert(node) {
+            self.root_expanded.push(node);
+            self.pending.push(node);
+        }
+    }
+
+    fn admit_instance(&mut self, declaration: Declared) -> bool {
+        let ok = admit(
+            &mut self.root_instances,
+            declaration,
+            self.walk.program.most_instances(),
+        );
+        if !ok {
+            self.root_truncated = true;
+        }
+        ok
+    }
+
+    fn admit_default(&mut self, site: Location) -> bool {
+        let ok = admit(
+            &mut self.root_defaults,
+            site,
+            self.walk.program.most_instances(),
+        );
+        if !ok {
+            self.root_truncated = true;
+        }
+        ok
+    }
+
+    fn admit_generic_default(&mut self, owner: Declared, slot: usize) -> bool {
+        let ok = admit(
+            &mut self.root_generic_defaults,
+            (owner, slot),
+            self.walk.program.most_instances(),
+        );
+        if !ok {
+            self.root_truncated = true;
+        }
+        ok
+    }
+
+    /// Expands every node queued from the current root. When no GEN-13 limit
+    /// was met, every node expanded in this root is transitively complete.
     fn drain(&mut self) {
-        while let Some((from, calls)) = self.pending.pop() {
-            for call in &calls {
+        while let Some(from) = self.pending.pop() {
+            let calls = Arc::clone(&self.incomplete_calls[&from]);
+            for call in calls.iter() {
                 self.call(Some(from), call);
+            }
+        }
+        if !self.root_truncated {
+            for node in self.root_expanded.drain(..) {
+                self.complete[node.index()] = true;
+                self.incomplete_calls.remove(&node);
             }
         }
     }
@@ -326,27 +406,29 @@ impl<'a> Reached<'a> {
             return None;
         }
         let key = (default.at, format!("{:?}", default.kind));
-        let node = match self.defaults.get(&key) {
-            Some(&node) => node,
+        let specialized = matches!(default, DefaultValue::Specialized(_));
+        match self.defaults.get(&key).copied() {
+            Some(node) => {
+                if !self.is_complete(node) && !self.root_seen.contains(&node) {
+                    if specialized && !self.admit_default(default.at) {
+                        return None;
+                    }
+                    self.requeue(node);
+                }
+                Some(node)
+            }
             None => {
                 // GEN-13: a written default is bounded by source size; only
                 // specializations of one default site can grow without end.
-                if matches!(default, DefaultValue::Specialized(_))
-                    && !admit(
-                        &mut self.root_defaults,
-                        default.at,
-                        self.walk.program.most_instances(),
-                    )
-                {
+                if specialized && !self.admit_default(default.at) {
                     return None;
                 }
                 let of = Some((default.at, name.to_string()));
                 let node = self.add(declaration, of, calls);
                 self.defaults.insert(key, node);
-                node
+                Some(node)
             }
-        };
-        Some(node)
+        }
     }
 
     /// Follows `call`, which `from` makes, or a test's own statements.
@@ -366,16 +448,20 @@ impl<'a> Reached<'a> {
         };
         if let Some((key, instance)) = instance_of(program, &call.value) {
             let node = match self.instances.get(&key).copied() {
-                Some(node) => Some(node),
+                Some(node) => {
+                    if self.is_complete(node) || self.root_seen.contains(&node) {
+                        Some(node)
+                    } else if self.admit_instance(declaration) {
+                        self.requeue(node);
+                        Some(node)
+                    } else {
+                        None
+                    }
+                }
                 // GEN-13: what is past one declaration's instance limit for
                 // this root is not expanded, without stopping other roots or
                 // declarations.
-                None if admit(
-                    &mut self.root_instances,
-                    declaration,
-                    program.most_instances(),
-                ) =>
-                {
+                None if self.admit_instance(declaration) => {
                     let mut calls = self.walk.calls_of(&instance.body().statements);
                     if let Some(lines) = instance.expectations() {
                         calls.extend(self.walk.calls_of(&lines.as_body().statements));
@@ -439,8 +525,17 @@ impl<'a> Reached<'a> {
             for &slot in slots {
                 let given = format!("{:?}{:?}", taken.generics, taken.type_packs);
                 let key = (taken.owner, slot, given);
-                let node = match self.generic_defaults.get(&key) {
-                    Some(&node) => node,
+                let node = match self.generic_defaults.get(&key).copied() {
+                    Some(Some(node)) => {
+                        if !self.is_complete(node) && !self.root_seen.contains(&node) {
+                            if !self.admit_generic_default(taken.owner, slot) {
+                                continue;
+                            }
+                            self.requeue(node);
+                        }
+                        Some(node)
+                    }
+                    Some(None) => None,
                     None => match self.generic_default(taken, slot, callee) {
                         GenericDefault::Empty => {
                             self.generic_defaults.insert(key, None);
@@ -490,17 +585,13 @@ impl<'a> Reached<'a> {
         if calls.is_empty() {
             return GenericDefault::Empty;
         }
-        if !admit(
-            &mut self.root_generic_defaults,
-            (owner, slot),
-            program.most_instances(),
-        ) {
+        if !self.admit_generic_default(owner, slot) {
             return GenericDefault::PastLimit;
         }
         GenericDefault::Node(self.add(owner, Some(of), calls))
     }
 
-    /// A new node, whose `calls` are followed later.
+    /// A new node, whose `calls` are followed in the current root.
     fn add(
         &mut self,
         declaration: Declared,
@@ -511,7 +602,10 @@ impl<'a> Reached<'a> {
             declaration,
             default,
         });
-        self.pending.push((node, calls));
+        debug_assert_eq!(node.index(), self.complete.len());
+        self.complete.push(false);
+        self.incomplete_calls.insert(node, calls.into());
+        self.requeue(node);
         node
     }
 
@@ -703,4 +797,62 @@ fn independent_test_roots_do_not_share_the_instance_limit() {
     );
     assert_eq!(cycle_count(&program, 1), 0);
     assert_eq!(cycle_count(&program, 2), 1);
+
+    // An earlier root hitting its per-root limit leaves visited nodes
+    // incomplete so later roots re-expand them with a fresh budget, across
+    // declared defaults, specialized defaults, instances (including ancestors),
+    // and generic defaults.
+    for first_call in ["ignore(fn() => wrap<0>())", "wrap<0>()"] {
+        let poisoned_default = format!(
+            "module m\n\
+             operator kind<T, const N: i64>(value: T) -> i64\n\
+             impl const fn kind<T, const N: i64>(value: T) -> i64 => 0\n\
+             const fn ignore(f: const fn() -> i64) -> i64 => 0\n\
+             const fn wrap<const N: i64>() -> i64 => kind<i64, N>(7)\n\
+             test t {{\n\
+             \x20   impl const fn kind<const N: i64>(value: i64) -> i64 => Point().x\n\
+             \x20   struct Point {{ x: i64 = wrap<1>() }}\n\
+             \x20   assert {first_call} == 0\n\
+             }}\n"
+        );
+        let (program, diagnostics) = analyse(&poisoned_default);
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .all(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE)),
+            "{first_call}: {diagnostics:?}"
+        );
+        assert_eq!(cycle_count(&program, 1), 1, "{first_call}");
+    }
+
+    // Re-expand cached instance ancestors, specialized parameter defaults, and
+    // generic defaults after an earlier root truncated below them.
+    for leaf in [
+        "const fn leaf<const M: i64>(k: i64 = wrap<M>()) -> i64 => k",
+        "const fn leaf<const M: i64, const K: i64 = wrap<M>()>() -> i64 => K",
+    ] {
+        let poisoned_ancestor = format!(
+            "module m\n\
+             operator kind<T, const N: i64>(value: T) -> i64\n\
+             impl const fn kind<T, const N: i64>(value: T) -> i64 => 0\n\
+             const fn wrap<const N: i64>() -> i64 => kind<i64, N>(7)\n\
+             test t {{\n\
+             \x20   impl const fn kind<const N: i64>(value: i64) -> i64 => bridge()\n\
+             \x20   const fn bridge() -> i64 => leaf<1>()\n\
+             \x20   {leaf}\n\
+             \x20   assert wrap<0>() == 0\n\
+             \x20   assert bridge() == 0\n\
+             }}\n"
+        );
+        let (program, diagnostics) = analyse(&poisoned_ancestor);
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .all(|d| d.code == Code::Catalogued(codes::DEFAULT_CYCLE)),
+            "{leaf}: {diagnostics:?}"
+        );
+        assert_eq!(cycle_count(&program, 1), 1, "{leaf}");
+    }
 }
