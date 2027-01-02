@@ -204,7 +204,9 @@ hgl-rust: partial
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
 - A construction in value code can leave a field out: it has its default, lowered in a scope
-  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). A call
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306). Supplied
+  positions are marked in one pass, so a complete construction does no quadratic search for
+  omissions (#6032). A call
   that gives a fixed list supplies a field default, with its ordinary value converted to the
   engine's rows, also where lists lie in lists or tuples. One outermost field default can take at most 1024 written-out defaults,
   including itself and every expansion of a nested default; siblings count too.
@@ -441,7 +443,7 @@ analyser: partial
 
 - An atomic payload is an ordinary value type
 - A node publishes a V to a result of `atomic<V>`
-- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept)
+- `atomic<S>` of a non-composite S is S, where the type is written and where a generic parameter is replaced, and an `atomic<T>` given a value of such a type says what `T` is; a nullable is composite where its V is (`atomic<i64?>` normalizes to `i64?`, and `atomic<list<i64>?>` is kept). A raw `atomic(delta(window))` has the same identity and spelling as the form the constructors give, including `i64` for an `i64` window (TYPE-16, TYPE-18, #6032).
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - A null guard on an immutable graph binding of `atomic<T?>` preserves the atomic boundary for a composite T. A lifted helper receives the held T (ERR-12, FN-12, #3815).
@@ -1056,7 +1058,7 @@ hgraph: partial
 analyser: partial
 
 - A constant change of fixed size reports `delta.size_mismatch`, including a reduction. A position error in the same phase takes precedence (TYPE-16e, ERR-18).
-- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
+- `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`). A raw `atomic` over a `delta` reduces the inner delta first, so window and atomic deltas cannot leave two identities for one type (#6032).
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.
 - A `signal` has none (`delta.unsupported_shape`); a `ref` parameter's `delta_value` is not read (`ref.read`, FN-16)

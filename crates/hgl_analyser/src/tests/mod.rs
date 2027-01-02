@@ -2053,3 +2053,31 @@ fn angle_guard_keeps_the_hidden_callable_site() {
     let site = module.hidden_callable_sites.values().next().unwrap();
     assert_eq!(&*module.hidden_callables[site][0].0, "x");
 }
+
+/// GEN-6h.2, GEN-8d (#5940): learning two defaults costs one admission, not
+/// a second admission for the all-empty list of type arguments.
+#[test]
+fn a_defaulted_tie_witness_is_admitted_once() {
+    use crate::values::take_admissions;
+
+    let source = concat!(
+        "module m\n",
+        "operator pick<U, T>(x: T) -> i64 requires T in {i64, list<U>}\n",
+        "impl const fn pick(x: list<bool> = [true]) -> i64 => 1\n",
+        "impl const fn pick(x: list<bool> = [false]) -> i64 => 2\n",
+    );
+    let mut sources = SourceMap::new();
+    let input = parsed(&mut sources, "m.hgl", source);
+    let mut diagnostics = Diagnostics::new();
+    take_admissions();
+    analyse(&[input], &mut diagnostics);
+    let admissions = take_admissions();
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let warnings = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|report| report.severity == Severity::Warning)
+        .count();
+    assert_eq!(warnings, 2, "{diagnostics:?}");
+    assert_eq!(admissions, 1, "{diagnostics:?}");
+}
