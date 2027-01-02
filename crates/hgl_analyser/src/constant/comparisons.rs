@@ -89,6 +89,20 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
+/// OPS-2, OPS-12, CTRL-10: `read`, a guard, with its comparisons of constructed
+/// and named constants worked out where their fields tell them. One that names a
+/// generic parameter waits for an instance (GEN-7), and any other that is not
+/// told is left in it.
+pub(super) fn told_in(read: Typed, scope: &Scope) -> Typed {
+    if !holds_comparison(&read.value)
+        || crate::type_facts::symbolic(&read.value)
+        || !comparisons_told(&read.value, scope.program)
+    {
+        return read;
+    }
+    compared_in(read, scope)
+}
+
 /// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.

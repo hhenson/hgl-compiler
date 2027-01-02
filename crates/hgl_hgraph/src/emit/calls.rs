@@ -463,10 +463,15 @@ impl Emitter<'_> {
         scope.acted = true;
         // ERR-17.3: finish even a single fallible argument before entering
         // the callee's location. Preserve lowering's copy and ordering rules.
+        let placed = self.position.is_some() && call.arguments.iter().any(|arg| arg.fails());
+        // FN-15: the view of a part is a temporary, which the `E&` of a native
+        // that writes it does not take. The whole output is a variable.
+        let lends_part = call.arguments.iter().any(|argument| {
+            matches!(argument.pass, Pass::Endpoint(lent)
+                if lent.native && lent.writes && !matches!(lent.of, Endpoint::Whole(_)))
+        });
         let hold = match call.hold(copied.contains(&true)) {
-            Hold::No if self.position.is_some() && call.arguments.iter().any(|arg| arg.fails()) => {
-                Hold::InTurn
-            }
+            Hold::No if placed || lends_part => Hold::InTurn,
             hold => hold,
         };
         // FN-18: each argument stands in its parameter's slot, those of the
