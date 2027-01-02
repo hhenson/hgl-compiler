@@ -10,6 +10,10 @@ use std::cell::Cell;
 /// its table costs more than comparing its length.
 pub const CANDIDATE: usize = 16;
 
+/// How many bytes of a candidate are counted for the cost of one cell: its
+/// length in characters is known only once they are all read.
+const COUNTED: usize = 16;
+
 /// How much all the searches of one analysis may cost together, in cells of
 /// edit-distance tables: about a tenth of a second.
 const LIMIT: usize = 1 << 25;
@@ -62,15 +66,17 @@ pub fn nearest<'a>(
     // The nearest so far, its distance, and whether another is as near.
     let mut best: Option<(&str, usize, bool)> = None;
     for candidate in candidates {
-        let other = candidate.chars().count();
-        let limit = length.max(other) / 3;
-        let comparable = length.abs_diff(other) <= limit;
-        let cost = if comparable { length * other } else { 0 };
-        if !allowance.take(CANDIDATE + cost) {
+        // Charged before the count, which reads the whole name.
+        if !allowance.take(CANDIDATE + candidate.len() / COUNTED) {
             return None;
         }
-        if !comparable {
+        let other = candidate.chars().count();
+        let limit = length.max(other) / 3;
+        if length.abs_diff(other) > limit {
             continue;
+        }
+        if !allowance.take(length * other) {
+            return None;
         }
         let distance = strsim::damerau_levenshtein(written, candidate);
         if distance == 0 || distance > limit {
@@ -166,5 +172,17 @@ mod tests {
         let allowance = Allowance(Cell::new(CANDIDATE));
         assert_eq!(nearest("totl", ["total"], &allowance, |_| true), None);
         assert!(allowance.spent());
+    }
+
+    #[test]
+    fn the_count_of_a_long_name_is_charged() {
+        let allowance = Allowance::default();
+        let long = "x".repeat(1 << 20);
+        let searches = (0..10_000).take_while(|_| {
+            nearest("totl", [long.as_str()], &allowance, |_| true);
+            !allowance.spent()
+        });
+        let searches = searches.count();
+        assert!((100..1_000).contains(&searches), "{searches}");
     }
 }
