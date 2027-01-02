@@ -454,6 +454,23 @@ fn entry_of_literal(
     apply_literal_reads(literal, reads.into_iter().rev(), scope, outside)
 }
 
+/// EXPR-7: applies the innermost-first `reads` to `base` under `scope`,
+/// recording the first index outside a tuple in `outside`.
+pub(crate) fn literal_read_from(
+    base: (OwnerId, Use),
+    reads: &[Use],
+    scope: &Scope,
+    outside: &mut Option<OutsideTuple>,
+) -> Result<Typed, Fault> {
+    let base = super::at(scope.program, base)?;
+    apply_literal_reads(
+        base,
+        reads.iter().map(|&used| base.to(used)),
+        scope,
+        outside,
+    )
+}
+
 /// Applies the innermost-first `reads` to `base`, setting `outside` when a
 /// known index falls outside its tuple.
 fn apply_literal_reads<'b>(

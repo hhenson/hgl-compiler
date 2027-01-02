@@ -3,21 +3,20 @@
 //!
 //! Follows each selected element step by step — including nested literal reads
 //! inside index expressions — so keys in unselected elements are never
-//! enumerated, and bounds combination checks by [`Limit::Instances`].
+//! enumerated, and bounds multi-key combination checks by [`Limit::Instances`].
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use hgl_diagnostics::Location;
-use hgl_source::FileId;
 
-use crate::body::terms::{Aggregate, CoreName, Head, Input, Literal, Operand, Primitive};
-use crate::body::walk::{self, own};
-use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
+use crate::body::terms::{Aggregate, CoreName, Head, Operand};
+use crate::body::{Slot, Term, Use, walk};
 use crate::constant::{
-    Constants, OutsideTuple, Scope, Typed, combined, given_type, position, typed,
+    Constants, OutsideTuple, Scope, Typed, binary_type, combined, given_type, literal_read_from,
+    negated_or_not, position, typed,
 };
-use crate::constant_values::{ConstantParts, Selected};
+use crate::constant_values::ordinary_type;
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::limits::{Budget, Limit};
 use crate::program::{Binding, Program};
@@ -25,6 +24,7 @@ use crate::types::{Argument, ConstantValue, GenericParameter, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::constants::with_operand_scope;
 use crate::values::operands::SourceOperands;
+use crate::written_use::Written;
 
 /// EXPR-7, GEN-13: the outcome of checking a single literal tuple read under
 /// quantifier-key bindings.
@@ -47,41 +47,6 @@ enum ReadStop {
     PastLimit(Location),
 }
 
-/// A body-tree expression with its owner, used to walk literal reads without
-/// copying.
-#[derive(Clone, Copy)]
-struct At<'b> {
-    owner: OwnerId,
-    body: &'b OwnerBody,
-    used: Use,
-}
-
-impl<'b> At<'b> {
-    fn to(self, used: Use) -> Self {
-        Self { used, ..self }
-    }
-
-    fn term(self) -> &'b Term {
-        self.body.term(self.used.term)
-    }
-
-    fn location(self, file: FileId) -> Location {
-        Location::new(file, self.body.origin(self.used.at).span)
-    }
-
-    fn own(self) -> Self {
-        self.to(own(self.body, self.used))
-    }
-
-    fn ungrouped(self) -> Self {
-        self.to(walk::ungrouped(self.body, self.used)).own()
-    }
-
-    fn missing(self) -> bool {
-        matches!(self.term(), Term::Gap { surviving } if surviving.is_empty())
-    }
-}
-
 /// EXPR-7, GEN-10a, GEN-13: check a single literal tuple read `at` in a
 /// `requires`, binding quantifier keys from `keys` on demand within the
 /// program's [`Limit::Instances`] budget.
@@ -93,12 +58,7 @@ pub(super) fn outside_literal_read<'k>(
     keys: &'k dyn Fn(Location) -> Option<&'k [Argument]>,
 ) -> LiteralReadOutcome {
     with_operand_scope(at.at().file, generics, given, constants, |scope| {
-        let root = At {
-            owner: at.owner,
-            body: scope.program.body_tree.owner(at.owner),
-            used: at.used,
-        };
-        let Some((literal, mut reads)) = required_literal(root) else {
+        let Some((literal, mut reads)) = required_literal(at.view()) else {
             return LiteralReadOutcome::Inside;
         };
         reads.reverse();
@@ -137,7 +97,7 @@ enum AggregateStep {
 }
 
 /// True for `base.member` and `base[key]`.
-fn reads_a_part(at: At<'_>) -> bool {
+fn reads_a_part(at: Written<'_>) -> bool {
     matches!(
         at.term(),
         Term::Apply {
@@ -147,57 +107,19 @@ fn reads_a_part(at: At<'_>) -> bool {
     )
 }
 
-/// The input of `at` in operand slot `slot`.
-fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
-    at.term().operand(slot)
-}
-
-/// Written non-missing inputs of an application term.
-fn written_inputs<'b>(at: At<'b>) -> Vec<&'b Input> {
-    match at.term() {
-        Term::Apply { inputs, .. } => inputs
-            .iter()
-            .filter(|input| !at.to(input.value).missing())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// True where `literal` constructs `aggregate`.
-fn constructs(literal: At<'_>, aggregate: Aggregate) -> bool {
-    matches!(
-        literal.term(),
-        Term::Apply {
-            head: Head::Primitive(Primitive::Aggregate(written)),
-            ..
-        } if *written == aggregate
-    )
-}
-
-/// What the part read `at` is taken of, without surrounding parentheses.
-fn base_of(at: At<'_>) -> Option<At<'_>> {
-    let input = operand(at, Operand::Base)?;
-    Some(at.to(walk::ungrouped(at.body, input.value)))
-}
-
 /// The literal tuple or list that `at` reads in a `requires`, with the reads
 /// taken of it (outermost first).
-fn required_literal(at: At<'_>) -> Option<(At<'_>, Vec<At<'_>>)> {
+fn required_literal(at: Written<'_>) -> Option<(Written<'_>, Vec<Written<'_>>)> {
     let mut reads = Vec::new();
     let mut base = at;
     while reads_a_part(base) {
         reads.push(base);
-        base = base_of(base)?;
+        base = base.operand(Operand::Base)?.ungrouped();
     }
     (matches!(
-        base.term(),
-        Term::Apply {
-            head: Head::Primitive(Primitive::Aggregate(
-                Aggregate::Product | Aggregate::Sequence,
-            )),
-            ..
-        }
-    ) && at.body.parents.root(at.used.term) == Some(Slot::Requires))
+        base.aggregate(),
+        Some(Aggregate::Product | Aggregate::Sequence)
+    ) && at.body().parents.root(at.used.term) == Some(Slot::Requires))
     .then_some((base, reads))
 }
 
@@ -206,9 +128,16 @@ fn is_index(key: &Typed) -> bool {
     matches!(key.ty(), Some(Type::Scalar(Scalar::I64)))
 }
 
+/// True where `val` is a non-failing, non-nullable, non-`any` scalar value
+/// suitable for unconfigured unary or binary folding (OPS-1, TYPE-14).
+fn is_plain_scalar(val: &Typed) -> bool {
+    !val.evaluation_failed()
+        && matches!(val.ty(), Some(Type::Scalar(scalar)) if *scalar != Scalar::Any)
+}
+
 /// True where `expr` references the local declared at `target`.
-fn mentions_location(program: &Program, expr: At<'_>, target: Location) -> bool {
-    walk::references(expr.body, expr.used).any(|name| {
+fn mentions_location(program: &Program, expr: Written<'_>, target: Location) -> bool {
+    walk::references(expr.body(), expr.used).any(|name| {
         matches!(
             program.binding_of(expr.owner, name),
             Some(Binding::Local { at, .. }) if *at == target
@@ -217,10 +146,10 @@ fn mentions_location(program: &Program, expr: At<'_>, target: Location) -> bool 
 }
 
 /// True where any key expression in `reads` references `target`.
-fn reads_mention_location(program: &Program, reads: &[At<'_>], target: Location) -> bool {
+fn reads_mention_location(program: &Program, reads: &[Written<'_>], target: Location) -> bool {
     reads
         .iter()
-        .filter_map(|&read| operand(read, Operand::Key).map(|key| read.to(key.value)))
+        .filter_map(|&read| read.operand(Operand::Key))
         .any(|key| mentions_location(program, key, target))
 }
 
@@ -228,8 +157,8 @@ fn reads_mention_location(program: &Program, reads: &[At<'_>], target: Location)
 /// `bound`.
 fn mentions_any_bound(
     program: &Program,
-    expr: At<'_>,
-    reads: &[At<'_>],
+    expr: Written<'_>,
+    reads: &[Written<'_>],
     bound: &[(Location, &Argument)],
 ) -> bool {
     bound.iter().any(|&(target, _)| {
@@ -239,19 +168,21 @@ fn mentions_any_bound(
 
 /// True where `expr` contains a literal tuple or list read whose selection can
 /// drop unbound quantifier keys from unselected elements.
-fn contains_required_literal(expr: At<'_>) -> bool {
-    walk::written(expr.body, [expr.used]).iter().any(|written| {
-        let at = expr.to(Use {
-            term: written.term,
-            at: written.site,
-        });
-        reads_a_part(at) && required_literal(at).is_some()
-    })
+fn contains_required_literal(expr: Written<'_>) -> bool {
+    walk::written(expr.body(), [expr.used])
+        .iter()
+        .any(|written| {
+            let at = expr.to(Use {
+                term: written.term,
+                at: written.site,
+            });
+            reads_a_part(at) && required_literal(at).is_some()
+        })
 }
 
 /// Extracts `(left, right, operator)` from an unconfigured binary expression
-/// whose operator is integer index arithmetic.
-fn index_binary<'b>(expr: At<'b>) -> Option<(At<'b>, At<'b>, BinaryOperator)> {
+/// whose operator can fold scalar operands toward an index (NUM-1, OPS-1).
+fn index_binary<'b>(expr: Written<'b>) -> Option<(Written<'b>, Written<'b>, BinaryOperator)> {
     let Term::Apply {
         head: Head::Identity(CoreName::Binary(operator)),
         ..
@@ -264,78 +195,23 @@ fn index_binary<'b>(expr: At<'b>) -> Option<(At<'b>, At<'b>, BinaryOperator)> {
         BinaryOperator::Add
             | BinaryOperator::Subtract
             | BinaryOperator::Multiply
+            | BinaryOperator::Divide
             | BinaryOperator::FloorDivide
             | BinaryOperator::Modulo
     ) {
         return None;
     }
-    let left = expr.to(operand(expr, Operand::Left)?.value);
-    let right = expr.to(operand(expr, Operand::Right)?.value);
-    (!left.missing() && !right.missing()).then_some((left, right, *operator))
-}
-
-/// Applies `reads` (innermost first) to a non-aggregate `base`, recording the
-/// first index outside a tuple in `outside` (EXPR-7). Returns the resulting
-/// value when every step succeeds.
-fn apply_reads(
-    base: At<'_>,
-    reads: &[At<'_>],
-    scope: &Scope,
-    outside: &mut Option<OutsideTuple>,
-) -> Option<Typed> {
-    let mut current = typed((base.owner, base.used), None, scope).ok()?;
-    let mut failed = current.evaluation_failed();
-    for &at in reads {
-        let key_at = at.to(operand(at, Operand::Key)?.value);
-        let key = typed((key_at.owner, key_at.used), None, scope).ok()?;
-        if !is_index(&key) {
-            return None;
-        }
-        let selected = match (current.ty(), &key.value) {
-            (Some(Type::Tuple(_)), _) if key.evaluation_failed() => None,
-            (None, _) if failed => None,
-            (Some(Type::List { element, .. }), _) => Some((**element).clone()),
-            (Some(Type::Tuple(types)), ConstantValue::Int(chosen)) => {
-                let selected = position(*chosen, types.len());
-                if selected.is_none() {
-                    *outside = Some(OutsideTuple {
-                        at: key_at.location(scope.file),
-                        index: *chosen,
-                        length: types.len() as u64,
-                    });
-                }
-                selected.map(|idx| types[idx].clone())
-            }
-            _ => return None,
-        };
-        let Some(ty) = selected else {
-            failed = true;
-            current = Typed::of(ConstantValue::Unevaluated, None);
-            continue;
-        };
-        if failed || key.evaluation_failed() {
-            failed = true;
-            current = Typed::of(ConstantValue::Unevaluated, Some(ty));
-            continue;
-        }
-        match current.value.entry(&key.value) {
-            Selected::Value(next) => current = Typed::of(next, Some(ty)),
-            Selected::Outside => {
-                failed = true;
-                current = Typed::of(ConstantValue::Unevaluated, Some(ty));
-            }
-            Selected::Untold => return None,
-        }
-    }
-    (!failed).then_some(current)
+    let left = expr.operand(Operand::Left)?;
+    let right = expr.operand(Operand::Right)?;
+    Some((left, right, *operator))
 }
 
 impl<'k> ReadSearch<'k> {
     /// Unbound quantifier keys referenced by `expr` that `self.keys` provides
     /// values for, in first-occurrence order.
-    fn unbound_keys(&self, expr: At<'_>, scope: &Scope) -> Vec<(Location, &'k [Argument])> {
+    fn unbound_keys(&self, expr: Written<'_>, scope: &Scope) -> Vec<(Location, &'k [Argument])> {
         let mut found = Vec::new();
-        for name in walk::references(expr.body, expr.used) {
+        for name in walk::references(expr.body(), expr.used) {
             if let Some(Binding::Local { at, .. }) = scope.program.binding_of(expr.owner, name)
                 && !scope.arguments.iter().any(|(bound, _)| bound == at)
                 && !found.iter().any(|(seen, _)| seen == at)
@@ -389,40 +265,53 @@ impl<'k> ReadSearch<'k> {
         outcome
     }
 
-    /// True where a list literal `node` inside an index expression can select
-    /// its indexed element without evaluating the other elements. Lists with
-    /// `null` yield a nullable element (not an `i64` index), and a final list
-    /// step whose elements include a non-integer literal or a name-only key
-    /// domain cannot form a `list<i64>`.
-    fn lazy_sequence_index(&self, node: At<'_>, rest: &[At<'_>], scope: &Scope) -> bool {
-        let inputs = written_inputs(node);
-        if inputs.is_empty() {
+    /// True where `elem` is guaranteed to evaluate without failure to an `i64`
+    /// under every choice of unbound quantifier keys (EXPR-9, ERR-9).
+    fn guaranteed_int_element(&self, elem: Written<'_>, scope: &Scope) -> bool {
+        let elem = elem.ungrouped().own();
+        if matches!(elem.term(), Term::Reference { .. })
+            && let Some(Binding::Local { at, .. }) = scope.program.binding_of(elem.owner, elem.used)
+            && !scope.arguments.iter().any(|(bound, _)| bound == at)
+            && let Some(values) = (self.keys)(*at)
+        {
+            return !values.is_empty()
+                && values.iter().all(|arg| {
+                    matches!(
+                        arg,
+                        Argument::Constant(c) if matches!(c.value, ConstantValue::Int(_))
+                    )
+                });
+        }
+        if !self.unbound_keys(elem, scope).is_empty() {
             return false;
         }
-        inputs.iter().all(|input| {
-            let elem = node.to(input.value).own();
-            if matches!(elem.term(), Term::Atom(Literal::Null)) {
-                return false;
-            }
-            if !rest.is_empty() {
-                return true;
-            }
-            match elem.term() {
-                Term::Atom(Literal::Integer(_)) => true,
-                Term::Atom(_) => false,
-                _ => {
-                    let keys = self.unbound_keys(elem, scope);
-                    keys.iter().all(|(_, values)| {
-                        values.iter().any(|arg| {
-                            matches!(
-                                arg,
-                                Argument::Constant(c) if matches!(c.value, ConstantValue::Int(_))
-                            )
-                        })
-                    })
-                }
-            }
+        typed((elem.owner, elem.used), None, scope).is_ok_and(|val| {
+            !val.evaluation_failed() && is_index(&val) && matches!(val.value, ConstantValue::Int(_))
         })
+    }
+
+    /// True where `node` is a homogeneous non-empty list literal of nesting
+    /// `depth` whose leaf entries all evaluate without failure to `i64`, so
+    /// projecting one element without binding keys in sibling elements preserves
+    /// both list element typing (EXPR-9) and evaluation failure (ERR-9).
+    fn guaranteed_list_shape(&self, node: Written<'_>, depth: usize, scope: &Scope) -> bool {
+        let node = node.ungrouped();
+        if node.aggregate() != Some(Aggregate::Sequence) {
+            return false;
+        }
+        let entries: Vec<_> = node.entries().collect();
+        if entries.is_empty() {
+            return false;
+        }
+        if depth == 0 {
+            entries
+                .into_iter()
+                .all(|entry| self.guaranteed_int_element(entry, scope))
+        } else {
+            entries
+                .into_iter()
+                .all(|entry| self.guaranteed_list_shape(entry, depth - 1, scope))
+        }
     }
 
     /// Evaluates the index expression `expr`, binding quantifier keys lazily
@@ -430,14 +319,14 @@ impl<'k> ReadSearch<'k> {
     /// unused keys (EXPR-7, GEN-10a, #6077).
     fn eval_index_values(
         &mut self,
-        expr: At<'_>,
+        expr: Written<'_>,
         scope: &Scope,
         limit_at: Location,
         outer_used: &dyn Fn(Location) -> bool,
         on_value: &mut dyn FnMut(&mut Self, &Scope<'_>, &Typed) -> ControlFlow<ReadStop>,
     ) -> ControlFlow<ReadStop> {
         let expr = expr.ungrouped();
-        if expr.missing() {
+        if expr.child_use(expr.used).is_none() {
             return ControlFlow::Continue(());
         }
         let choices = self.unbound_keys(expr, scope);
@@ -459,31 +348,28 @@ impl<'k> ReadSearch<'k> {
                 on_value,
             );
         }
-        if !walk::configured(expr.body, expr.used) {
+        if !walk::configured(expr.body(), expr.used) {
             if let Term::Apply {
                 head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
                 ..
             } = expr.term()
-                && let Some(sole) = operand(expr, Operand::Sole)
-                && contains_required_literal(expr.to(sole.value))
+                && let Some(sole) = expr.operand(Operand::Sole)
+                && contains_required_literal(sole)
             {
                 return self.eval_index_values(
-                    expr.to(sole.value),
+                    sole,
                     scope,
                     limit_at,
                     outer_used,
                     &mut |search, scope, val| {
-                        if val.evaluation_failed() || !is_index(val) {
+                        if !is_plain_scalar(val) {
                             return ControlFlow::Continue(());
                         }
-                        let ConstantValue::Int(n) = val.value else {
+                        let value = negated_or_not(UnaryOperator::Negate, &val.value);
+                        let Some(ty) = ordinary_type(scope.program, &value) else {
                             return ControlFlow::Continue(());
                         };
-                        let Some(neg) = n.checked_neg() else {
-                            return ControlFlow::Continue(());
-                        };
-                        let result =
-                            Typed::of(ConstantValue::Int(neg), Some(Type::Scalar(Scalar::I64)));
+                        let result = Typed::of(value, Some(ty));
                         on_value(search, scope, &result)
                     },
                 );
@@ -499,7 +385,7 @@ impl<'k> ReadSearch<'k> {
                     limit_at,
                     &left_used,
                     &mut |search, left_scope, left_val| {
-                        if left_val.evaluation_failed() || !is_index(left_val) {
+                        if !is_plain_scalar(left_val) {
                             return ControlFlow::Continue(());
                         }
                         search.eval_index_values(
@@ -508,18 +394,22 @@ impl<'k> ReadSearch<'k> {
                             limit_at,
                             outer_used,
                             &mut |search, right_scope, right_val| {
-                                if right_val.evaluation_failed() || !is_index(right_val) {
+                                if !is_plain_scalar(right_val) {
                                     return ControlFlow::Continue(());
                                 }
-                                let ConstantValue::Int(res) =
-                                    combined(operator, &left_val.value, &right_val.value)
+                                let Some(expected_ty) =
+                                    binary_type(operator, left_val.ty(), right_val.ty())
                                 else {
                                     return ControlFlow::Continue(());
                                 };
-                                let result = Typed::of(
-                                    ConstantValue::Int(res),
-                                    Some(Type::Scalar(Scalar::I64)),
-                                );
+                                let value = combined(operator, &left_val.value, &right_val.value);
+                                let Some(ty) = ordinary_type(right_scope.program, &value) else {
+                                    return ControlFlow::Continue(());
+                                };
+                                if ty != expected_ty {
+                                    return ControlFlow::Continue(());
+                                }
+                                let result = Typed::of(value, Some(ty));
                                 on_value(search, right_scope, &result)
                             },
                         )
@@ -540,7 +430,7 @@ impl<'k> ReadSearch<'k> {
     /// other elements are never bound (EXPR-7, GEN-10a, #6077).
     fn eval_literal_read(
         &mut self,
-        (node, reads): (At<'_>, &[At<'_>]),
+        (node, reads): (Written<'_>, &[Written<'_>]),
         scope: &Scope,
         limit_at: Location,
         outer_used: &dyn Fn(Location) -> bool,
@@ -563,16 +453,13 @@ impl<'k> ReadSearch<'k> {
                 on_value,
             );
         }
-        let is_product = constructs(node, Aggregate::Product);
-        let is_sequence = !is_product
-            && constructs(node, Aggregate::Sequence)
-            && self.lazy_sequence_index(node, rest, scope);
+        let is_product = node.aggregate() == Some(Aggregate::Product);
+        let is_sequence = !is_product && self.guaranteed_list_shape(node, rest.len(), scope);
         if is_product || is_sequence {
-            let Some(key_input) = operand(at, Operand::Key) else {
+            let Some(key_at) = at.operand(Operand::Key) else {
                 return ControlFlow::Continue(());
             };
-            let key_at = at.to(key_input.value);
-            let inputs = written_inputs(node);
+            let entries: Vec<_> = node.entries().collect();
             let before = scope.arguments.len();
             let mut checked_independent = HashSet::new();
             let key_used = |loc| {
@@ -592,10 +479,10 @@ impl<'k> ReadSearch<'k> {
                     let ConstantValue::Int(chosen) = key.value else {
                         return ControlFlow::Continue(());
                     };
-                    let Some(selected) = position(chosen, inputs.len()) else {
+                    let Some(selected) = position(chosen, entries.len()) else {
                         return ControlFlow::Continue(());
                     };
-                    let element = node.to(inputs[selected].value);
+                    let element = entries[selected];
                     let newly_bound = &scope.arguments[before..];
                     let independent =
                         !mentions_any_bound(scope.program, element, rest, newly_bound)
@@ -608,18 +495,27 @@ impl<'k> ReadSearch<'k> {
             );
         }
         let choices = self.branch_keys(node, reads, scope);
+        let read_uses: Vec<Use> = reads.iter().map(|read| read.used).collect();
         if choices.is_empty() {
             let mut outside = None;
-            if let Some(value) = apply_reads(node, reads, scope, &mut outside) {
+            if let Ok(value) =
+                literal_read_from((node.owner, node.used), &read_uses, scope, &mut outside)
+                && !value.evaluation_failed()
+            {
                 return on_value(self, scope, &value);
             }
             return ControlFlow::Continue(());
         }
         self.with_bound_keys(scope, &choices, limit_at, &mut |search, scope| {
             let mut outside = None;
-            let Some(value) = apply_reads(node, reads, scope, &mut outside) else {
+            let Ok(value) =
+                literal_read_from((node.owner, node.used), &read_uses, scope, &mut outside)
+            else {
                 return ControlFlow::Continue(());
             };
+            if value.evaluation_failed() {
+                return ControlFlow::Continue(());
+            }
             on_value(search, scope, &value)
         })
     }
@@ -628,14 +524,14 @@ impl<'k> ReadSearch<'k> {
     /// `reads`, in first-occurrence order.
     fn branch_keys(
         &self,
-        node: At<'_>,
-        reads: &[At<'_>],
+        node: Written<'_>,
+        reads: &[Written<'_>],
         scope: &Scope,
     ) -> Vec<(Location, &'k [Argument])> {
         let mut choices = self.unbound_keys(node, scope);
         for &read in reads {
-            if let Some(key) = operand(read, Operand::Key) {
-                for choice in self.unbound_keys(read.to(key.value), scope) {
+            if let Some(key) = read.operand(Operand::Key) {
+                for choice in self.unbound_keys(key, scope) {
                     if !choices.iter().any(|(seen, _)| *seen == choice.0) {
                         choices.push(choice);
                     }
@@ -651,18 +547,17 @@ impl<'k> ReadSearch<'k> {
     /// `rest`.
     fn outside_of_aggregate(
         &mut self,
-        node: At<'_>,
-        at: At<'_>,
-        rest: &[At<'_>],
+        node: Written<'_>,
+        at: Written<'_>,
+        rest: &[Written<'_>],
         scope: &Scope,
         choose: impl Fn(&Typed, Location) -> AggregateStep,
     ) -> ControlFlow<ReadStop> {
-        let Some(key_input) = operand(at, Operand::Key) else {
+        let Some(key_at) = at.operand(Operand::Key) else {
             return ControlFlow::Continue(());
         };
-        let key_at = at.to(key_input.value);
-        let key_loc = key_at.location(scope.file);
-        let inputs = written_inputs(node);
+        let key_loc = key_at.at();
+        let entries: Vec<_> = node.entries().collect();
         let before = scope.arguments.len();
         let mut checked_independent = HashSet::new();
         let outer_used = |loc| {
@@ -685,7 +580,7 @@ impl<'k> ReadSearch<'k> {
                 if rest.is_empty() {
                     return ControlFlow::Continue(());
                 }
-                let element = node.to(inputs[selected].value);
+                let element = entries[selected];
                 let newly_bound = &scope.arguments[before..];
                 if !mentions_any_bound(scope.program, element, rest, newly_bound)
                     && !checked_independent.insert(selected)
@@ -702,8 +597,8 @@ impl<'k> ReadSearch<'k> {
     /// selected element.
     fn outside_of_node(
         &mut self,
-        node: At<'_>,
-        reads: &[At<'_>],
+        node: Written<'_>,
+        reads: &[Written<'_>],
         scope: &Scope,
     ) -> ControlFlow<ReadStop> {
         let Some((&at, rest)) = reads.split_first() else {
@@ -717,8 +612,8 @@ impl<'k> ReadSearch<'k> {
             inner_reads.extend_from_slice(reads);
             return self.outside_of_node(literal, &inner_reads, scope);
         }
-        if constructs(node, Aggregate::Product) {
-            let count = written_inputs(node).len();
+        if node.aggregate() == Some(Aggregate::Product) {
+            let count = node.entries().count();
             return self.outside_of_aggregate(node, at, rest, scope, |key, key_loc| {
                 if !is_index(key) || key.evaluation_failed() {
                     return AggregateStep::Skip;
@@ -736,25 +631,21 @@ impl<'k> ReadSearch<'k> {
                 }
             });
         }
-        if constructs(node, Aggregate::Sequence) {
+        if node.aggregate() == Some(Aggregate::Sequence) {
             if rest.is_empty() {
                 return ControlFlow::Continue(());
             }
-            let inputs = written_inputs(node);
-            if inputs.is_empty()
-                || inputs.iter().any(|input| {
-                    matches!(node.to(input.value).own().term(), Term::Atom(Literal::Null))
-                })
-            {
+            let entries: Vec<_> = node.entries().collect();
+            if entries.is_empty() || entries.iter().any(|entry| entry.null()) {
                 return ControlFlow::Continue(());
             }
-            let Some(fallback) = inputs.iter().position(|input| {
-                let elem = node.to(input.value).own();
-                !(constructs(elem, Aggregate::Sequence) && written_inputs(elem).is_empty())
+            let Some(fallback) = entries.iter().position(|entry| {
+                let elem = entry.ungrouped();
+                !(elem.aggregate() == Some(Aggregate::Sequence) && elem.entries().next().is_none())
             }) else {
                 return ControlFlow::Continue(());
             };
-            let count = inputs.len();
+            let count = entries.len();
             return self.outside_of_aggregate(node, at, rest, scope, |key, _| {
                 if !is_index(key) {
                     return AggregateStep::Skip;
@@ -769,12 +660,17 @@ impl<'k> ReadSearch<'k> {
             });
         }
         let choices = self.branch_keys(node, reads, scope);
-        let limit_at = operand(at, Operand::Key)
-            .map(|key| at.to(key.value).location(scope.file))
-            .unwrap_or_else(|| node.location(scope.file));
+        let limit_at = reads
+            .iter()
+            .filter_map(|read| read.operand(Operand::Key))
+            .find(|&key| !self.unbound_keys(key, scope).is_empty())
+            .or_else(|| at.operand(Operand::Key))
+            .unwrap_or(node)
+            .at();
+        let read_uses: Vec<Use> = reads.iter().map(|read| read.used).collect();
         let run = |scope: &Scope| {
             let mut outside = None;
-            let _ = apply_reads(node, reads, scope, &mut outside);
+            let _ = literal_read_from((node.owner, node.used), &read_uses, scope, &mut outside);
             match outside {
                 Some(found) => ControlFlow::Break(ReadStop::Outside(found)),
                 None => ControlFlow::Continue(()),

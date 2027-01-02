@@ -2438,6 +2438,39 @@ fn a_field_default_callback_cycle_in_a_test_is_reported() {
     );
 }
 
+/// UNIT-8, TYPE-5, FN-17, TST-1, GEN-13: more than `INSTANCES` distinct test
+/// helpers with defaults in the same module do not exhaust the tests-view
+/// cycle scan before following an unused struct's field default through a
+/// callback (#6063).
+#[test]
+fn a_field_default_callback_cycle_in_a_test_survives_many_test_defaults() {
+    use std::fmt::Write;
+
+    let count = hgl_analyser::INSTANCES + 1;
+    let mut source = format!(
+        "{KIND}const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+         test t {{\n    \
+         impl const fn kind(value: i64) -> i64 => 1\n"
+    );
+    for n in 1..=count {
+        writeln!(
+            source,
+            "    const fn extra{n}(k: i64 = kind(7)) -> i64 => k"
+        )
+        .unwrap();
+    }
+    source
+        .push_str("    struct Point { x: i64 = apply(fn(n) => Point().x) }\n    assert true\n}\n");
+    let checked = module(&source);
+    let line = 7 + count;
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:{line}:29 name/default.cycle UNIT-8")],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-16, TST-26: a call of a default that the `requires` answers has the
 /// answer that the module's own candidates give for the types of the call. One
 /// in a test's own default has the tests' (TST-1).

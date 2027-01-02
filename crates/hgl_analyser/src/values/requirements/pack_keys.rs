@@ -1422,4 +1422,33 @@ fn tuple_index_key_search_honors_instance_limit() {
         Limits::DEFAULT.with(Limit::Instances, 1),
     );
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    // Non-aggregate fallback attaches the related note to the index step that
+    // actually names the quantifier keys rather than an earlier constant index.
+    let fallback_source = "module m\n\
+         const PAIR: tuple<tuple<i64, i64>, i64> = ((1, 2), 3)\n\
+         const fn f<...Ts>(xs: ...Ts) -> i64\n\
+             requires any p0 in arg_keys(Ts) {\n\
+                 any p1 in arg_keys(Ts) { p0 == p0 || (PAIR, PAIR)[0][0][(p0 + p1) * 0] == 1 }\n\
+             } => 1\n\
+         const fn e() -> i64 => f(1, 1)\n";
+    let key_text = "(p0 + p1) * 0";
+    let key_start = fallback_source.find(key_text).unwrap() as u32;
+    let key_span = hgl_source::Span::new(key_start, key_start + key_text.len() as u32);
+    let diagnostics = crate::pipeline::check_values_with_limits(
+        fallback_source,
+        Limits::DEFAULT.with(Limit::Instances, 3),
+    );
+    let [report] = diagnostics.as_slice() else {
+        panic!("expected one report, got {diagnostics:?}");
+    };
+    assert_eq!(report.code, instance_limit, "{report:?}");
+    assert_eq!(report.rule, Some("GEN-13"), "{report:?}");
+    assert!(
+        report
+            .related
+            .iter()
+            .any(|note| note.location.span == key_span),
+        "expected related note at `{key_text}` ({key_span:?}), got {report:?}"
+    );
 }

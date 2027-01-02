@@ -131,7 +131,9 @@ pub(crate) use given::{
 use left_out::{Followed, reads_left_out_offset};
 pub(crate) use operator_calls::takes_with;
 use operator_calls::{declared_result, may_compare};
-pub(crate) use parts::{OutsideTuple, literal_tuple_reads, outside_literal_tuple};
+pub(crate) use parts::{
+    OutsideTuple, literal_read_from, literal_tuple_reads, outside_literal_tuple,
+};
 pub(crate) use refusals::{
     FAILURES, NoDefault, Refused, Repeated, Unvalued, repeat_told, repeated_places,
 };

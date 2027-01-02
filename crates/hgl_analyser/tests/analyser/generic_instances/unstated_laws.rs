@@ -589,6 +589,30 @@ fn a_nested_tuple_index_does_not_enumerate_unused_keys() {
             vec![],
         ),
         (
+            "(7, 9)[[2, p0, p1, p2, p3, p4, p5, p6, p7][0]] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        ("(7, 9)[[2, -1.5, p0][0]] == 7", 20, vec![]),
+        ("(7, 9)[[2, 1 // 0, p0][0]] == 7", 20, vec![]),
+        ("(7, 9)[[[2], [\"a\"], [p0]][0][0]] == 7", 20, vec![]),
+        ("(7, 9)[(1s, p0)[0] // 1s] == 7", 20, vec![]),
+        (
+            "(7, 9)[(2s, p0)[0] // 1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "(7, 9)[((1s, p0)[0] + 1s) // 1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
+            "(7, 9)[(-(2s, p0)[0]) // -1s] == 7",
+            20,
+            vec!["type/tuple.index"],
+        ),
+        (
             "((7, 9), (8, 10))[((0, 0), (0, 0))[p0 - p0][0]][p0] == 7",
             3,
             vec!["type/tuple.index"],
@@ -610,6 +634,19 @@ fn a_nested_tuple_index_does_not_enumerate_unused_keys() {
         let (codes, report) = receive
             .recv_timeout(std::time::Duration::from_secs(60))
             .unwrap_or_else(|stopped| panic!("{stopped}: {source}"));
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+
+    // EXPR-7: a multi-step read through a symbolic generic value parameter
+    // still projects its tuple type and reports `type/tuple.index` (#6088).
+    let symbolic_base = "const fn f<const pair: tuple<tuple<i64, i64>, i64>, ...Ts>(xs: ...Ts) -> i64 \
+         requires each p in arg_keys(Ts) { p == p || (pair, pair)[0][0][p] == 0 } => 1\n";
+    for (arguments, expected) in [("1, 2", vec![]), ("1, 2, 3", vec!["type/tuple.index"])] {
+        let source = format!(
+            "{symbolic_base}\
+             const fn g<const pair: tuple<tuple<i64, i64>, i64>>() -> i64 => f<pair>({arguments})\n"
+        );
+        let (codes, report) = reported(&source);
         assert_eq!(codes, expected, "{source}: {report}");
     }
 }
