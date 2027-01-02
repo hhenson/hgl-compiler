@@ -331,13 +331,6 @@ pub struct Program {
     pub tuning: Tuning,
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
-    /// UNIT-13, UNIT-14: independent typed programs in application path order
-    /// when a module value selects differently. Where it does so for the
-    /// modules' own tests, the modules with no application come first, and
-    /// those tests are in that one alone. The outer program retains
-    /// the complete source inventory for tools. Each view owns its indices,
-    /// including the signatures and instances that depend on that value.
-    pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: counter of the current call's witness searches, read as
@@ -455,11 +448,6 @@ pub struct Program {
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
     /// program by shared reference, record one.
     pub equalities: Table<Vec<Equality>>,
-    /// The declarations that call an operator which an application or a
-    /// test has a candidate of, recorded as the call collects its
-    /// candidates: what they select can differ between the views of the
-    /// program (UNIT-14, TST-1, GEN-5).
-    pub private_operator_uses: Table<HashSet<OwnerId>>,
     /// The part types, by declaration and by the comparison site in its
     /// body, that a structural `==` compared where the declaration was
     /// read was reported to have no one `==` (OPS-2, GEN-5). An instance
@@ -742,14 +730,6 @@ impl Program {
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub fn record_reported_part(&self, part: ReportedPart) {
         self.reported_parts.borrow_mut().record(part);
-    }
-
-    /// Records that `caller` calls an operator which an application or a
-    /// test has a candidate of ([`Program::private_operator_uses`]).
-    pub fn record_private_operator_use(&self, caller: &Declaration) {
-        if let Some(owner) = caller.owner {
-            self.add_to(|program| &program.private_operator_uses, owner);
-        }
     }
 
     /// GEN-16i: discard the uses a tentative read added for this declaration.
@@ -1255,7 +1235,6 @@ const _: fn(&Program, &Module) = |program, module| {
         query_sources: _,
         // The typing.
         journal: _,
-        application_views: _,
         dispatch_tables: _,
         witness_paths: _,
         deferred_type_fits: _,
@@ -1287,7 +1266,6 @@ const _: fn(&Program, &Module) = |program, module| {
         rejected_instances: _,
         instance_call_fits: _,
         equalities: _,
-        private_operator_uses: _,
         reported_parts: _,
         declared_tests: _,
         deferred_keys: _,
@@ -1377,11 +1355,6 @@ impl Program {
             Some(InterfaceKind::Publish) => false,
             _ => true,
         }
-    }
-
-    /// UNIT-14: the program as each application reads it, where they differ.
-    pub fn application_views(&self) -> &[Program] {
-        &self.application_views
     }
 
     /// GEN-39: the choices of each dispatch reached.
@@ -1502,11 +1475,6 @@ impl Program {
     /// OPS-2: what `==` selects for each part that a structural `==` compares.
     pub fn equalities(&self) -> Ref<'_, Vec<Equality>> {
         self.equalities.borrow()
-    }
-
-    /// UNIT-14, TST-1: the declarations whose selections can differ between views.
-    pub fn private_operator_uses(&self) -> Ref<'_, HashSet<OwnerId>> {
-        self.private_operator_uses.borrow()
     }
 
     /// OPS-2: the parts reported to have no one `==`.
@@ -2108,6 +2076,12 @@ impl DeclarationKind {
         )
     }
 
+    /// True for what an `instantiate` item can name (GEN-8): an operator, or a
+    /// function that binds its name. An interface has no candidates.
+    pub fn instantiates(self) -> bool {
+        self == Self::Operator || self.binding_role().is_some() && self.interface().is_none()
+    }
+
     /// The declaration's role, when it is a function that binds its
     /// name, or an interface, which is called as a temporal function
     /// (SVC-3).
@@ -2611,12 +2585,11 @@ mod tests {
             comparisons, const_demands, changing_store_slots,
             generic_store_bodies, generic_payload_bodies
         );
-        reads!(program, slice: application_views, dispatch_tables, instance_sites);
+        reads!(program, slice: dispatch_tables, instance_sites);
         reads!(program, cell:
             selected_store_routes, store_input_contexts, selected_const_demands,
             instance_set, given_entries, requirement_uses, rejected_instances,
-            equalities, private_operator_uses, reported_parts, judged_branches,
-            skipped_branches
+            equalities, reported_parts, judged_branches, skipped_branches
         );
         // Its name is taken by a method of the analyser.
         let deferred = program.all_deferred_uses();

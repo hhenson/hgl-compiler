@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use hgl_runner::CaseKind;
+use hgl_driver::case_results::CaseResult;
+use hgl_runner::{CaseKind, PreparedRun};
 
 use super::*;
 
@@ -153,8 +154,11 @@ fn quiet(path: &str) -> String {
     format!("module {path}\n\nexport fn quiet(const n: i64) {{ }}\n")
 }
 
+/// The file with the outcome of each case of [`ran`], beside the workspace.
+const RESULTS: &str = "results.json";
+
 /// Writes `files`, each a path and its text, runs `hgl test` on them, and gives its
-/// status and the record. The workspace is then in `w`.
+/// status and the record. The workspace is then in `w`, and the outcomes in [`RESULTS`].
 fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
     ran_selected(directory, files, &Selection::default())
 }
@@ -166,20 +170,33 @@ fn ran_selected(
     files: &[(&str, &str)],
     selection: &Selection,
 ) -> (ExitCode, String) {
-    let root = directory.join("hgl");
-    fs::create_dir(&root).unwrap();
-    for (path, text) in files {
-        fs::write(root.join(path), text).unwrap();
-    }
-    let record = directory.join("record.txt");
     shared_runtime::write_to(&directory.join("w"));
+    tested(directory, files, selection)
+}
+
+/// The same with no engine crates in the workspace yet. It needs Cargo only where a test
+/// can run.
+fn tested(directory: &Path, files: &[(&str, &str)], selection: &Selection) -> (ExitCode, String) {
+    let root = directory.join("hgl");
+    write_files(&root, files);
+    let record = directory.join("record.txt");
+    let mut arguments = arguments(&root, &directory.join("w"));
+    arguments.results_json = Some(directory.join(RESULTS));
     let status = test(
-        &arguments(&root, &directory.join("w")),
+        &arguments,
         selection,
         None,
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
     (status.unwrap(), fs::read_to_string(&record).unwrap())
+}
+
+/// Writes `files`, each a path and its text, in the new directory `root`.
+fn write_files(root: &Path, files: &[(&str, &str)]) {
+    fs::create_dir(root).unwrap();
+    for (path, text) in files {
+        fs::write(root.join(path), text).unwrap();
+    }
 }
 
 /// Builds `made` in `workspace` and runs its test `name` alone, which passes. Gives what the
@@ -200,19 +217,72 @@ fn streams_of(made: &Checked, workspace: &Path, name: &str) -> std::process::Out
 
 /// The record of `files`, whose tests all pass: see [`ran`].
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
-    passed(ran(directory, files))
+    passed(directory, ran(directory, files))
 }
 
-/// The record of a run whose tests all passed.
-fn passed((status, record): (ExitCode, String)) -> String {
+/// The record of a run in `directory` whose tests all passed.
+fn passed(directory: &Path, (status, record): (ExitCode, String)) -> String {
     // An `ExitCode` has no `==`.
     assert_eq!(
         format!("{status:?}"),
         format!("{:?}", ExitCode::SUCCESS),
-        "{}",
-        not_passed(&record)
+        "{}\n{}",
+        not_passed(&record),
+        reasons(directory)
     );
     record
+}
+
+/// Why tests of the run in `directory` did not pass, which a record does not say: what the
+/// target, the build or the program said, once, after the tests that it is of.
+fn reasons(directory: &Path) -> String {
+    let Ok(results) = fs::read(directory.join(RESULTS)) else {
+        return "the run wrote no results: its output says why".to_owned();
+    };
+    let results: Vec<CaseResult> = serde_json::from_slice(&results).unwrap();
+    // A build that fails has one reason for every test.
+    let mut told: Vec<(String, Vec<String>)> = Vec::new();
+    for result in results {
+        let Some(reason) = result.reason else {
+            continue;
+        };
+        let name = format!("{}::{}", result.site.module, result.site.name);
+        match told.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, names)) => names.push(name),
+            None => told.push((reason, vec![name])),
+        }
+    }
+    let told = told.iter();
+    let told = told.map(|(reason, names)| format!("{}: {reason}", names.join(", ")));
+    told.collect::<Vec<_>>().join("\n")
+}
+
+/// TST-15: the message of a run that did not pass says why each test was not run, and a
+/// reason that several have once. No test can run, so Cargo is not started.
+#[test]
+fn a_test_that_is_not_run_says_why() {
+    let source = "module m
+fn held(x: i64) -> i64 {
+    state seen: any = 1
+    when { return x }
+}
+test first { assert eval held([1]) == [1] }
+test second { assert eval held([2]) == [2] }
+";
+    let directory = scratch();
+    let files = [("m.hgl", source)];
+    let (status, record) = tested(directory.path(), &files, &Selection::default());
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::from(EXIT_FAILED))
+    );
+    assert_eq!(
+        not_passed(&record),
+        "m::first\nnot run\nm::second\nnot run\n"
+    );
+    let said = reasons(directory.path());
+    assert!(said.starts_with("m::first, m::second: "), "{said}");
+    assert_eq!(said.matches("the `state` cell `seen`").count(), 1, "{said}");
 }
 
 /// The part of `record` that is of the tests that did not pass.
@@ -336,7 +406,13 @@ fn ends_uncaught(name: &str, uncaught: &str, (count, fault): (usize, &str), fixt
 /// anything does: the target blocks its test or writes none. The error is what the check
 /// reports. It needs no Cargo.
 fn executable_cases(root: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
-    let (sources, prepared) = Checked::prepare(&arguments(root, root));
+    executable_cases_of(Checked::prepare(&arguments(root, root)))
+}
+
+/// The same for a program that is checked.
+fn executable_cases_of(
+    (sources, prepared): (SourceMap, PreparedRun),
+) -> Result<BTreeMap<String, Option<String>>, String> {
     let Some(program) = prepared.program else {
         let problems = prepared.report.problems.iter();
         let mut text: String = problems
@@ -719,11 +795,20 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 /// Run a generated program and keep both the reports and the full record.
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
+    let checked = Checked::prepare(&args);
+    recorded_of(&args, checked, directory)
+}
+
+/// The same for the program of `args` that is checked.
+fn recorded_of(
+    args: &TestArgs,
+    (sources, prepared): (SourceMap, PreparedRun),
+    directory: &Path,
+) -> (Vec<CaseOutcome>, String) {
     shared_runtime::write_to(&directory.join("w"));
-    let (sources, prepared) = Checked::prepare(&args);
     let Some(program) = prepared.program else {
         let _ = print_report(&sources, &prepared.report, None);
-        panic!("could not check {}", file.display());
+        panic!("could not check the program in {}", directory.display());
     };
     let output = transpiled(&program, &mut Diagnostics::new());
     let tests: Vec<_> = prepared
@@ -733,7 +818,7 @@ fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
         .map(|case| test_case(case, &output, &sources))
         .collect();
     let cases: Vec<_> = tests.iter().collect();
-    let (_, ran) = build_and_run(&args, &output, &cases, true).unwrap();
+    let (_, ran) = build_and_run(args, &output, &cases, true).unwrap();
     let record = directory.join("record.txt");
     let (outcomes, entries): (_, Vec<_>) = cases
         .iter()

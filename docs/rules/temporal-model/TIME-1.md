@@ -18,7 +18,7 @@ analyser: partial
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `var copy = quote`, `var first = rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
 - A whole read in a generic hook needs `all_valid` at the declaration when the requirement already proves a struct or another shape that needs whole-value admission (GEN-7 D1, #2430).
 - A generic hook checks a whole read of an input, or of a child of one such as `d["a"]` of a `dict<str, T>`, against the shape the instance gives it, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7q, ERR-14).
-- For a child of type `T?` or a `T` bound to a nullable struct, tuple or fixed list, `all_valid(rows)` leaves a whole read of `rows[0]` unguarded. Its own `all_valid(rows[0])` admits it when the declaration permits that guard (TIME-9, GEN-7q, #4744).
+- For a child of type `T?` or a `T` bound to a nullable struct, tuple or fixed list, `all_valid(rows)` leaves a whole read of `rows[0]` unguarded. Its own `all_valid(rows[0])` admits it when the declaration permits that guard (TIME-9, GEN-7q, #4744). So for a field, an entry and a deeper child, read by `var`, a typed `let`, an argument or `==` with a value (#5937). `rows[0] == null` needs only the child's ordinary admission, which `all_valid(rows)` gives (ERR-12).
 
 lowering: partial
 

@@ -176,17 +176,13 @@ fn a_declaration_answers_only_for_its_sort() {
     });
 }
 
-/// UNIT-14: the facts of each application are of its own program, and live
-/// as long as that program, past the borrow of the lowered one.
+/// UNIT-14: one program has the facts of both applications, and they live as
+/// long as that program, past the borrow of the lowered one.
 #[test]
-fn each_application_has_facts_of_its_own() {
+fn the_facts_have_each_application() {
     let program = two_applications();
-    let (first, second) = {
-        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
-        (lowered.facts(), lowered.other_applications[0].facts())
-    };
-    for (facts, own, other) in [(first, "p", "q"), (second, "q", "p")] {
-        assert!(facts.is_application(module(facts, own)));
-        assert!((0..facts.modules()).all(|module| facts.path(module) != other));
+    let facts = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new()).facts();
+    for name in ["p", "q"] {
+        assert!(facts.is_application(module(facts, name)));
     }
 }

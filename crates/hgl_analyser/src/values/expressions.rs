@@ -627,7 +627,10 @@ impl<'a> Typer<'a> {
             return matches!(expected, Type::Nullable(_));
         }
         self.holds_as_listed([expected, expected], |ty, _| {
-            matches!(ty.omission_removed(), Type::Nullable(_))
+            matches!(
+                super::held::omission_removed(self.env.program, ty),
+                Type::Nullable(_)
+            )
         })
     }
 
